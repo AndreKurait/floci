@@ -30,8 +30,8 @@ storage mode.
 | `UpdateMalwareProtectionPlan` | `PATCH /malware-protection-plan/{malwareProtectionPlanId}` | Update a plan's role, object prefixes, and tagging action |
 | `DeleteMalwareProtectionPlan` | `DELETE /malware-protection-plan/{malwareProtectionPlanId}` | Delete a plan |
 | `ListMalwareProtectionPlans` | `GET /malware-protection-plan` | List plan ids with pagination |
-| `CreatePublishingDestination` | `POST /detector/{detectorId}/publishingDestination` | Create an S3 findings export destination |
-| `DescribePublishingDestination` | `GET /detector/{detectorId}/publishingDestination/{destinationId}` | Return the destination's properties and status |
+| `CreatePublishingDestination` | `POST /detector/{detectorId}/publishingDestination` | Create an S3 findings export destination, with tags |
+| `DescribePublishingDestination` | `GET /detector/{detectorId}/publishingDestination/{destinationId}` | Return the destination's properties, status and tags |
 | `UpdatePublishingDestination` | `POST /detector/{detectorId}/publishingDestination/{destinationId}` | Update the destination ARN or KMS key ARN |
 | `DeletePublishingDestination` | `DELETE /detector/{detectorId}/publishingDestination/{destinationId}` | Delete the destination |
 | `ListPublishingDestinations` | `GET /detector/{detectorId}/publishingDestination` | List destinations with pagination |
@@ -60,9 +60,9 @@ storage mode.
 | `UpdateThreatEntitySet` | `POST /detector/{detectorId}/threatentityset/{threatEntitySetId}` | Change the name, location or activation |
 | `DeleteThreatEntitySet` | `DELETE /detector/{detectorId}/threatentityset/{threatEntitySetId}` | Delete a list |
 | `ListThreatEntitySets` | `GET /detector/{detectorId}/threatentityset` | List list IDs with pagination |
-| `TagResource` | `POST /tags/{resourceArn}` | Add tags to a detector, its filter or list, or a Malware Protection plan |
-| `UntagResource` | `DELETE /tags/{resourceArn}` | Remove tags from a detector, its filter or list, or a Malware Protection plan |
-| `ListTagsForResource` | `GET /tags/{resourceArn}` | List the tags of a detector, its filter or list, or a Malware Protection plan |
+| `TagResource` | `POST /tags/{resourceArn}` | Add tags to a detector, its filter, list or publishing destination, or a Malware Protection plan |
+| `UntagResource` | `DELETE /tags/{resourceArn}` | Remove tags from a detector, its filter, list or publishing destination, or a Malware Protection plan |
+| `ListTagsForResource` | `GET /tags/{resourceArn}` | List the tags of a detector, its filter, list or publishing destination, or a Malware Protection plan |
 
 Feature lists and each feature's `additionalConfiguration` list are returned in the order
 they were submitted, so Terraform's ordered list blocks re-plan cleanly. A missing detector

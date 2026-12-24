@@ -5,6 +5,10 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -107,6 +111,36 @@ class GuardDutyPublishingDestinationIntegrationTest {
                 .then().statusCode(400)
                 .body("__type", equalTo("BadRequestException"))
                 .body("message", equalTo(GuardDutyService.DETECTOR_NOT_FOUND_MESSAGE));
+    }
+
+    @Test
+    void aPublishingDestinationHoldsItsTags() {
+        String detectorId = createDetector("848484848484");
+        String path = "/detector/" + detectorId + "/publishingDestination";
+        String destinationId = given().contentType("application/json")
+                .header("Authorization", auth("848484848484"))
+                .body("{\"destinationType\":\"S3\",\"destinationProperties\":{\"destinationArn\":\""
+                        + BUCKET_ARN + "\"},\"tags\":{\"stage\":\"old\",\"gone\":\"x\"}}")
+                .post(path).then().statusCode(200).extract().path("destinationId");
+        String tags = "/tags/" + URLEncoder.encode("arn:aws:guardduty:us-east-1:848484848484:detector/" + detectorId
+                + "/publishingdestination/" + destinationId, StandardCharsets.UTF_8);
+
+        given().header("Authorization", auth("848484848484")).get(path + "/" + destinationId)
+                .then().statusCode(200).body("tags", equalTo(Map.of("stage", "old", "gone", "x")));
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .header("Authorization", auth("848484848484")).body("{\"tags\":{\"stage\":\"new\"}}")
+                .post(tags).then().statusCode(204);
+        given().urlEncodingEnabled(false).header("Authorization", auth("848484848484")).queryParam("tagKeys", "gone")
+                .delete(tags).then().statusCode(204);
+        given().urlEncodingEnabled(false).header("Authorization", auth("848484848484")).get(tags)
+                .then().statusCode(200).body("tags", equalTo(Map.of("stage", "new")));
+        given().header("Authorization", auth("848484848484")).get(path + "/" + destinationId)
+                .then().statusCode(200).body("tags", equalTo(Map.of("stage", "new")));
+
+        given().header("Authorization", auth("848484848484")).delete(path + "/" + destinationId)
+                .then().statusCode(200);
+        given().urlEncodingEnabled(false).header("Authorization", auth("848484848484")).get(tags)
+                .then().statusCode(400).body("__type", equalTo("BadRequestException"));
     }
 
     @Test

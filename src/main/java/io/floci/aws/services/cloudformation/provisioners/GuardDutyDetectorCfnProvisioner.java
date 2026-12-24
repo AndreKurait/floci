@@ -60,7 +60,10 @@ public class GuardDutyDetectorCfnProvisioner extends InPlaceCfnLifecycle {
                 detector(r, values, tags, creates, ctx);
             }
             case MEMBER -> member(r, values, creates, ctx);
-            case DESTINATION -> destination(r, values, creates, ctx);
+            case DESTINATION -> {
+                tags = ctx.resolveTags(props, "Tags");
+                destination(r, values, tags, creates, ctx);
+            }
             default -> throw new IllegalArgumentException("Unhandled resource type " + r.getResourceType());
         }
         settle(r, tags, digest);
@@ -132,14 +135,16 @@ public class GuardDutyDetectorCfnProvisioner extends InPlaceCfnLifecycle {
         }
     }
 
-    private void destination(StackResource r, JsonNode values, boolean creates, ProvisionContext ctx) {
+    private void destination(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
+                             ProvisionContext ctx) {
         String region = ctx.region();
         String detector = text(values, "DetectorId");
         ObjectNode request = lowerCamel(take(values, "DestinationType", "DestinationProperties"));
         if (creates) {
+            request.set("tags", MAPPER.valueToTree(tags));
             r.setPhysicalId(guardDuty.createPublishingDestination(region, detector, request).destinationId());
         } else {
-            change(r, null, Map.of(), ctx,
+            change(r, guardDuty.publishingDestinationArn(region, detector, r.getPhysicalId()), tags, ctx,
                     () -> guardDuty.updatePublishingDestination(region, detector, r.getPhysicalId(), request));
         }
         r.getAttributes().put("Id", r.getPhysicalId());

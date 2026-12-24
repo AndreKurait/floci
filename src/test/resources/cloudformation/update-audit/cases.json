@@ -1104,8 +1104,8 @@
   "PublishingDestination": {
     "type": "AWS::GuardDuty::PublishingDestination",
     "fixed": {"DetectorId": "@{Detector}", "DestinationType": "S3"},
-    "a": {"DestinationProperties": {"DestinationArn": "arn:aws:s3:::@{BucketA}", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/one"}},
-    "b": {"DestinationProperties": {"DestinationArn": "arn:aws:s3:::@{BucketB}", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/two"}}
+    "a": {"DestinationProperties": {"DestinationArn": "arn:aws:s3:::@{BucketA}", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/one"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DestinationProperties": {"DestinationArn": "arn:aws:s3:::@{BucketB}", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/two"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
   "ResolverEndpoint": {
     "type": "AWS::Route53Resolver::ResolverEndpoint",

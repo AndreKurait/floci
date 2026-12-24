@@ -91,6 +91,8 @@ public class GuardDutyService implements StoredResourceArns {
     private static final String PLAN_TOKEN_PREFIX = "guardduty:v1:plan:";
     private static final String PLAN_ARN_RESOURCE_PREFIX = GuardDutyResourceType.MALWARE_PROTECTION_PLAN.prefix();
     private static final String DETECTOR_ARN_RESOURCE_PREFIX = GuardDutyResourceType.DETECTOR.prefix();
+    /** What a detector's ARN has before the id of a publishing destination. */
+    private static final String DESTINATION_PATH = "publishingdestination";
     static final String PLAN_NOT_FOUND_MESSAGE =
             "The request is rejected because the input malwareProtectionPlanId is not owned by the current account.";
     private static final Set<String> ORG_AUTO_ENABLE_VALUES = Set.of("NEW", "NONE", "ALL");
@@ -480,7 +482,8 @@ public class GuardDutyService implements StoredResourceArns {
                 optionalText(properties, "destinationArn"),
                 optionalText(properties, "kmsKeyArn"),
                 "PUBLISHING",
-                clientToken);
+                clientToken,
+                readTags(request));
         destinationStore.put(destinationKey(region, detectorId, destination.destinationId()), destination);
         return destination;
     }
@@ -506,7 +509,8 @@ public class GuardDutyService implements StoredResourceArns {
                 properties.has("destinationArn") ? optionalText(properties, "destinationArn") : current.destinationArn(),
                 properties.has("kmsKeyArn") ? optionalText(properties, "kmsKeyArn") : current.kmsKeyArn(),
                 current.status(),
-                current.clientToken()));
+                current.clientToken(),
+                current.tags()));
     }
 
     public synchronized void deletePublishingDestination(String region, String detectorId, String destinationId) {
@@ -849,6 +853,10 @@ public class GuardDutyService implements StoredResourceArns {
             MalwareProtectionPlan plan = planFromArn(arn, parsePlanArn(arn));
             return plan.getTags() == null ? Map.of() : plan.getTags();
         }
+        Optional<DetectorChild> destination = destinationChild(arn);
+        if (destination.isPresent()) {
+            return heldDestination(arn, destination.get()).tags();
+        }
         Optional<String> item = itemKey(arn);
         if (item.isPresent()) {
             return tagsOf(item(item.get(), arn));
@@ -869,6 +877,12 @@ public class GuardDutyService implements StoredResourceArns {
             }
             plan.setTags(merged);
             TagCommits.put(malwareProtectionPlanStore, ref.key(), plan, previous, plan::setTags);
+            return;
+        }
+        Optional<DetectorChild> destination = destinationChild(arn);
+        if (destination.isPresent()) {
+            PublishingDestination held = heldDestination(arn, destination.get());
+            putTags(destination.get(), held, TagCommits.with(held.tags(), tags));
             return;
         }
         Optional<String> item = itemKey(arn);
@@ -896,6 +910,12 @@ public class GuardDutyService implements StoredResourceArns {
             TagCommits.put(malwareProtectionPlanStore, ref.key(), plan, previous, plan::setTags);
             return;
         }
+        Optional<DetectorChild> destination = destinationChild(arn);
+        if (destination.isPresent()) {
+            PublishingDestination held = heldDestination(arn, destination.get());
+            putTags(destination.get(), held, TagCommits.without(held.tags(), tagKeys));
+            return;
+        }
         Optional<String> item = itemKey(arn);
         if (item.isPresent()) {
             ObjectNode held = item(item.get(), arn);
@@ -912,8 +932,11 @@ public class GuardDutyService implements StoredResourceArns {
         TagCommits.put(detectorStore, ref.key(), detector, previous, detector::setTags);
     }
 
-    /** The key of a detector's filter or list, when {@code arn} names one. */
-    private static Optional<String> itemKey(String arn) {
+    /** What an ARN of something a detector has several of names: its Region, its detector, its kind and its id. */
+    private record DetectorChild(String region, String detectorId, String kind, String id) {
+    }
+
+    private static Optional<DetectorChild> detectorChild(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "guardduty")) {
             return Optional.empty();
         }
@@ -922,8 +945,44 @@ public class GuardDutyService implements StoredResourceArns {
             return Optional.empty();
         }
         String[] names = parsed.resource().substring(DETECTOR_ARN_RESOURCE_PREFIX.length()).split("/", -1);
-        return names.length == 3 ? Optional.of(itemKey(parsed.region(), names[0], names[1], names[2]))
+        return names.length == 3 ? Optional.of(new DetectorChild(parsed.region(), names[0], names[1], names[2]))
                 : Optional.empty();
+    }
+
+    /** The key of a detector's filter or list, when {@code arn} names one. */
+    private static Optional<String> itemKey(String arn) {
+        return detectorChild(arn).filter(child -> !DESTINATION_PATH.equals(child.kind()))
+                .map(child -> itemKey(child.region(), child.detectorId(), child.kind(), child.id()));
+    }
+
+    /** The publishing destination of a detector, when {@code arn} names one. */
+    private static Optional<DetectorChild> destinationChild(String arn) {
+        return detectorChild(arn).filter(child -> DESTINATION_PATH.equals(child.kind()));
+    }
+
+    /** The ARN of a destination of {@code detector}: the account of its service role has it, as it has the detector. */
+    private String destinationArn(DetectorChild child, Detector detector) {
+        return AwsArnUtils.Arn.of("guardduty", child.region(), accountIdFromServiceRole(detector.getServiceRole()),
+                DETECTOR_ARN_RESOURCE_PREFIX + child.detectorId() + "/" + DESTINATION_PATH + "/" + child.id())
+                .toString();
+    }
+
+    /** The ARN of the publishing destination {@code destinationId} of a held detector. */
+    public String publishingDestinationArn(String region, String detectorId, String destinationId) {
+        return destinationArn(new DetectorChild(region, detectorId, DESTINATION_PATH, destinationId),
+                getDetector(region, detectorId));
+    }
+
+    /** The destination {@code arn} names, which is none when its Region, its account or its ids are not a held one's. */
+    private PublishingDestination heldDestination(String arn, DetectorChild child) {
+        Detector detector = getDetector(child.region(), child.detectorId());
+        return destinationStore.get(destinationKey(child.region(), child.detectorId(), child.id()))
+                .filter(held -> arn.equals(destinationArn(child, detector)))
+                .orElseThrow(GuardDutyService::itemNotFound);
+    }
+
+    private void putTags(DetectorChild child, PublishingDestination held, Map<String, String> tags) {
+        destinationStore.put(destinationKey(child.region(), child.detectorId(), child.id()), held.withTags(tags));
     }
 
     static String itemKey(String region, String detectorId, String kind, String id) {
@@ -992,6 +1051,10 @@ public class GuardDutyService implements StoredResourceArns {
                     .orElse(Map.of());
         } else if (resource.startsWith(DETECTOR_ARN_RESOURCE_PREFIX)) {
             String detectorId = resource.substring(DETECTOR_ARN_RESOURCE_PREFIX.length());
+            Optional<DetectorChild> destination = destinationChild(arn);
+            if (destination.isPresent()) {
+                return storedDestinationTags(arn, account, destination.get());
+            }
             Optional<String> item = itemKey(arn);
             if (item.isPresent()) {
                 return AccountAwareStorageBackend.readInAccount(itemStore, account, item.get())
@@ -1009,6 +1072,17 @@ public class GuardDutyService implements StoredResourceArns {
             return Map.of();
         }
         return new LinkedHashMap<>(tags);
+    }
+
+    /** The tags of the destination at {@code arn}, read in place in {@code account}, where its detector is held too. */
+    private Map<String, String> storedDestinationTags(String arn, String account, DetectorChild child) {
+        return AccountAwareStorageBackend.readInAccount(detectorStore, account,
+                        storageKey(child.region(), child.detectorId()))
+                .flatMap(detector -> AccountAwareStorageBackend.readInAccount(destinationStore, account,
+                                destinationKey(child.region(), child.detectorId(), child.id()))
+                        .filter(held -> arn.equals(destinationArn(child, detector))))
+                .<Map<String, String>>map(held -> new LinkedHashMap<>(held.tags()))
+                .orElse(Map.of());
     }
 
     /** Whether {@code account} is the request's, the one the stores answer for; a store not scoped by account, any. */

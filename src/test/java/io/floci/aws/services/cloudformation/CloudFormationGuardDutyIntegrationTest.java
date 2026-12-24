@@ -109,7 +109,8 @@ class CloudFormationGuardDutyIntegrationTest {
                   "Destination": {"DependsOn": "Member", "Type": "AWS::GuardDuty::PublishingDestination",
                    "Properties": {
                     "DetectorId": {"Ref": "Detector"}, "DestinationType": "S3", "DestinationProperties": {
-                      "DestinationArn": "arn:aws:s3:::%4$s", "KmsKeyArn": "%4$s-key"}}}%6$s},
+                      "DestinationArn": "arn:aws:s3:::%4$s", "KmsKeyArn": "%4$s-key"},
+                    "Tags": [{"Key": "stage", "Value": "%4$s"}, {"Key": "kept", "Value": "1"}]}}%6$s},
                  "Outputs": {
                   "Detector": {"Value": {"Ref": "Detector"}}, "Member": {"Value": {"Ref": "Member"}},
                   "Destination": {"Value": {"Ref": "Destination"}},
@@ -145,6 +146,7 @@ class CloudFormationGuardDutyIntegrationTest {
         JsonPath destination = get(account, "/detector/" + detector + "/publishingDestination/" + id);
         assertEquals("arn:aws:s3:::" + stage, destination.getString("destinationProperties.destinationArn"));
         assertEquals(stage + "-key", destination.getString("destinationProperties.kmsKeyArn"));
+        assertEquals(Map.of("stage", stage, "kept", "1"), destination.getMap("tags"));
     }
 
     private static CloudFormationClient client(String account) {

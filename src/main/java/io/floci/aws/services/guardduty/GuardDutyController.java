@@ -240,6 +240,10 @@ public class GuardDutyController {
         if (destination.kmsKeyArn() != null) {
             properties.put("kmsKeyArn", destination.kmsKeyArn());
         }
+        if (!destination.tags().isEmpty()) {
+            ObjectNode tags = response.putObject("tags");
+            destination.tags().forEach(tags::put);
+        }
         return Response.ok(response).build();
     }
 

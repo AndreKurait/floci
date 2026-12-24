@@ -143,7 +143,6 @@ AWS::Glue::UserDefinedFunction	ArtifactLocation	accepted and ignored: Floci has 
 AWS::Glue::UserDefinedFunction	GovernanceMode	accepted and ignored: Floci has no Lake Formation governance of functions
 AWS::GuardDuty::Member	DisableEmailNotification	accepted and ignored: Floci sends no invitation
 AWS::GuardDuty::Member	Message	accepted and ignored: Floci sends no invitation
-AWS::GuardDuty::PublishingDestination	Tags	accepted and ignored: Floci keeps no tags of a publishing destination
 AWS::IAM::SAMLProvider	AddPrivateKey	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
 AWS::IAM::SAMLProvider	ContextProvider	Floci's SAML providers have no trusted identity propagation
 AWS::IAM::SAMLProvider	IdentityCenterInstanceArn	Floci's SAML providers have no trusted identity propagation

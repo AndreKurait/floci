@@ -18,7 +18,10 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** A stack makes, changes, tags and deletes a detector's filters and lists only as its caller may on each. */
+/**
+ * A stack makes, changes, tags and deletes a detector's filters, lists and publishing destinations only as its
+ * caller may on each.
+ */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class CloudFormationGuardDutyListIamIntegrationTest extends CloudFormationEnforcementFixture {
@@ -81,6 +84,41 @@ class CloudFormationGuardDutyListIamIntegrationTest extends CloudFormationEnforc
         deleteStack(caller(STACKS_ONLY, statement("Allow", "guardduty:DeleteIPSet", arn("ipset/" + id))));
     }
 
+    @Test
+    void aDestinationIsAskedForByItsId() {
+        String create = "guardduty:CreatePublishingDestination";
+        assertCreateRefused(caller(STACKS_ONLY, allow(create)), destination("first", "old"),
+                "guardduty:TagResource", "");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow(create, "guardduty:TagResource")),
+                destination("first", "old"), "CREATE_COMPLETE");
+        String id = given().port(port()).header("Authorization", auth(account, "guardduty"))
+                .get("/detector/" + detector + "/publishingDestination").then().statusCode(200).extract()
+                .path("destinations[0].destinationId");
+        String name = "publishingdestination/" + id;
+        String path = "publishingDestination/" + id;
+        read(path).body("tags.stage", equalTo("old"));
+
+        Map<String, String> tagger = caller(STACKS_ONLY, statement("Allow", "guardduty:TagResource", arn(name)));
+        updateRefused(tagger, destination("second", "old"), "guardduty:UpdatePublishingDestination");
+        read(path).body("destinationProperties.kmsKeyArn", equalTo("first")).body("tags.stage", equalTo("old"));
+        deploy("UpdateStack", tagger, destination("first", "new"), "UPDATE_COMPLETE");
+        read(path).body("destinationProperties.kmsKeyArn", equalTo("first")).body("tags.stage", equalTo("new"));
+
+        Map<String, String> updater = caller(STACKS_ONLY,
+                statement("Allow", "guardduty:UpdatePublishingDestination", arn(name)));
+        updateRefused(updater, destination("first", null), "guardduty:UntagResource");
+        updateRefused(updater, destination("second", "third"), "guardduty:TagResource");
+        read(path).body("destinationProperties.kmsKeyArn", equalTo("first")).body("tags.stage", equalTo("new"));
+        deploy("UpdateStack", updater, destination("second", "new"), "UPDATE_COMPLETE");
+        read(path).body("destinationProperties.kmsKeyArn", equalTo("second")).body("tags.stage", equalTo("new"));
+
+        deleteRefused(caller(STACKS_ONLY,
+                statement("Allow", "guardduty:DeletePublishingDestination", arn("publishingdestination/other"))),
+                "guardduty:DeletePublishingDestination");
+        deleteStack(caller(STACKS_ONLY, statement("Allow", "guardduty:DeletePublishingDestination", arn(name))));
+    }
+
     private String arn(String name) {
         return "arn:aws:guardduty:us-east-1:" + account + ":detector/" + detector + "/" + name;
     }
@@ -90,6 +128,13 @@ class CloudFormationGuardDutyListIamIntegrationTest extends CloudFormationEnforc
         return resource("AWS::GuardDuty::Filter", "\"DetectorId\": \"" + detector + "\", \"Name\": \"mine\", "
                 + "\"Action\": \"" + action + "\", \"FindingCriteria\": {\"Criterion\": {\"severity\": {\"Lt\": 4}}}"
                 + tags);
+    }
+
+    private String destination(String key, String stage) {
+        String tags = stage == null ? "" : ", \"Tags\": [{\"Key\": \"stage\", \"Value\": \"" + stage + "\"}]";
+        return resource("AWS::GuardDuty::PublishingDestination", "\"DetectorId\": \"" + detector + "\", "
+                + "\"DestinationType\": \"S3\", \"DestinationProperties\": {\"DestinationArn\": \"arn:aws:s3:::lists\", "
+                + "\"KmsKeyArn\": \"" + key + "\"}" + tags);
     }
 
     private String list(String type, boolean active) {
