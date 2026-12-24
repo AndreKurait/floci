@@ -290,7 +290,10 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   value caps the scheduled probe interval without changing settings returned by
   the API, probe timeouts, or healthy and unhealthy thresholds. This local
   extension deliberately accelerates health transitions and does not reproduce
-  AWS wall-clock timing. An ECS service still replaces a task for its failing target
+  AWS wall-clock timing. A target that is still `initial` becomes `unhealthy` only
+  after the time the target group's own interval and unhealthy threshold ask for, so
+  the first check that passes still admits an Application Load Balancer's target that
+  is slow to start. An ECS service likewise replaces a task for its failing target
   only after the time the target group's own interval and unhealthy threshold ask for
   (see [ECS](ecs.md)). When ELBv2 is enabled, negative values are rejected during startup,
   before persisted listeners or health checks are restored, including on an empty store.
@@ -304,7 +307,9 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   by the API. Real HTTP probes, their timeouts, healthy and unhealthy thresholds,
   and the bounded probe queue still apply; one target never has overlapping probes.
   This deliberately accelerates local health transitions and does not reproduce
-  AWS wall-clock timing. Negative values are rejected during startup. Registration
+  AWS wall-clock timing. A target that is still `initial` becomes `unhealthy` only
+  after the time its group's own interval and unhealthy threshold ask for.
+  Negative values are rejected during startup. Registration
   probes start a target's cadence; an earlier group timer tick does not advance its
   health threshold. Probe ownership survives deregistration until the worker exits.
 - `CreateTargetGroup` and `ModifyTargetGroup` validate `HealthCheckIntervalSeconds`

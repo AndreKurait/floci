@@ -266,14 +266,18 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
      * Whether the target has failed its checks for as long as its group asks before a target is unhealthy: at least
      * {@code UnhealthyThresholdCount} probes in a row, over {@code UnhealthyThresholdCount} times the group's own
      * {@code HealthCheckIntervalSeconds}. {@code max-health-check-interval-millis} speeds the probes up, and with them
-     * the state {@link #getHealth} reports, so a target that takes a while to start reads {@code unhealthy} long before
-     * it would on AWS.
+     * the state {@link #getHealth} reports once a target has been healthy, so one that fails reads {@code unhealthy}
+     * before it would on AWS.
      */
     public synchronized boolean failedForGroupInterval(String tgArn, TargetGroup group, String targetId, int port) {
         Map<String, TargetState> targets = states.get(tgArn);
         TargetState state = targets == null ? null : targets.get(stateKey(targetId, port));
+        return state != null && failedForGroupInterval(state, group);
+    }
+
+    private boolean failedForGroupInterval(TargetState state, TargetGroup group) {
         int threshold = ProbeSettings.of(group).unhealthyThreshold();
-        return state != null && state.consecutiveFailures >= threshold
+        return state.consecutiveFailures >= threshold
                 && nanoTime.getAsLong() - state.failingSinceNanos
                         >= TimeUnit.SECONDS.toNanos((long) threshold * groupIntervalSeconds(group));
     }
@@ -398,7 +402,7 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
                 if (!current(work)) {
                     return;
                 }
-                applyResult(state, work.settings(), statusCode, failure);
+                applyResult(state, work.group(), work.settings(), statusCode, failure);
             }
         } finally {
             synchronized (this) {
@@ -407,7 +411,8 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
         }
     }
 
-    private void applyResult(TargetState state, ProbeSettings settings, int statusCode, Exception failure) {
+    private void applyResult(TargetState state, TargetGroup group, ProbeSettings settings, int statusCode,
+                             Exception failure) {
         if (failure == null && ("TCP".equals(settings.protocol())
                 || matchesStatusCode(statusCode, settings.matcher()))) {
             state.consecutiveFailures = 0;
@@ -426,7 +431,12 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
             if (state.consecutiveFailures++ == 0) {
                 state.failingSinceNanos = nanoTime.getAsLong();
             }
-            if (state.consecutiveFailures >= settings.unhealthyThreshold()) {
+            // A starting target that fails probes which come more often than its group asks is not unhealthy yet: at
+            // the group's own pace it may well pass before, and from unhealthy it would have to pass several in a row.
+            boolean mayStillBeStarting = "initial".equals(state.health.state())
+                    && effectiveIntervalMillis(group) < groupIntervalSeconds(group) * 1000L
+                    && !failedForGroupInterval(state, group);
+            if (state.consecutiveFailures >= settings.unhealthyThreshold() && !mayStillBeStarting) {
                 if (failure == null) {
                     state.health = new TargetHealthStatus("unhealthy", "Target.ResponseCodeMismatch",
                             "Health checks failed with these codes: [" + statusCode + "]");
