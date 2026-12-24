@@ -24,7 +24,6 @@ import io.vertx.core.buffer.Buffer;
 import io.vertx.core.datagram.DatagramSocket;
 import io.vertx.core.datagram.DatagramSocketOptions;
 import io.vertx.core.net.NetServer;
-import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -661,7 +660,7 @@ public class EmbeddedDnsServer {
                         .recover(error -> tcp.close().compose(ignored -> Future.failedFuture(error))));
     }
 
-    @PreDestroy
+    /** {@link EmbeddedDnsShutdown} calls this. */
     synchronized void stop() {
         serverIp = null;
         networkResolvers.clear();
