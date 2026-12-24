@@ -4679,17 +4679,16 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 }
 
-                int limit = maxConcurrentResources();
-                ResourceCreation<StackResource> creation = !isCreate && limit == 1 ? null : new ResourceCreation<>(
-                        sortedLogicalIds, creationDependencies(resources, sortedLogicalIds, conditions), limit,
+                ResourceCreation<StackResource> creation = new ResourceCreation<>(sortedLogicalIds,
+                        creationDependencies(resources, sortedLogicalIds, conditions), maxConcurrentResources(),
                         () -> isCreate && (deferredDeletes.containsKey(stack.getStackId())
                                 || waitConditionSignals.isCancelled(stack.getStackId())),
                         () -> waitConditionSignals.cancel(stack.getStackId()),
                         worker -> Thread.ofVirtual().name("cloudformation-resource").start(worker),
                         work -> CloudFormationExecutionScope.call(identity,
                                 () -> RequestScopes.callAs(accountId, region, work)));
-                // Provisions one resource, and answers it when that failed. With a creation it does so for several at
-                // once, which share what is guarded by physicalIds.
+                // Provisions one resource, and answers it when that failed. It does so for several at once, which share
+                // what is guarded by physicalIds.
                 Function<String, StackResource> provision = logicalId -> {
                     JsonNode resDef = resources.get(logicalId);
                     String type = JsonNodes.asText(resDef.path("Type"));
@@ -4698,8 +4697,7 @@ public class CloudFormationService implements ResourceProvider {
                     CloudFormationTemplateEngine engine;
                     synchronized (physicalIds) {
                         // Everything this resource depends on is created, and is all its template values can name.
-                        engine = creation == null ? engineFor.apply(physicalIds, resourceAttrs)
-                                : engineFor.apply(new LinkedHashMap<>(physicalIds), new LinkedHashMap<>(resourceAttrs));
+                        engine = engineFor.apply(new LinkedHashMap<>(physicalIds), new LinkedHashMap<>(resourceAttrs));
                     }
                     // AWS::NoValue removes the property, wherever the template puts it, so no
                     // provisioner sees it: not a member, a list item or a whole property.
@@ -4846,7 +4844,7 @@ public class CloudFormationService implements ResourceProvider {
                         }
                     }
                     resourceSignals.finish(stack.getStackId(), logicalId, signals);
-                    if (creation != null && creation.anyFailed() && !stack.isDisableRollback()
+                    if (creation.anyFailed() && !stack.isDisableRollback()
                             && "CREATE_COMPLETE".equals(resource.getStatus())) {
                         // AWS cancels what it is still creating when another resource fails, and rolls it back too.
                         resource.setStatus("CREATE_FAILED");
@@ -4908,6 +4906,8 @@ public class CloudFormationService implements ResourceProvider {
                     }
                     return null;
                 };
+                Predicate<String> custom = logicalId ->
+                        dispatcher.isCustomResourceType(JsonNodes.asText(resources.path(logicalId).path("Type")));
                 Object oneChange = new Object();
                 Function<String, StackResource> provisionChanged = logicalId -> {
                     boolean held;
@@ -4917,7 +4917,7 @@ public class CloudFormationService implements ResourceProvider {
                         }
                         held = stack.getResources().containsKey(logicalId);
                     }
-                    if (!held) {
+                    if (!held || custom.test(logicalId)) {
                         return provision.apply(logicalId);
                     }
                     // Changes to what the stack holds go one after another: a service may lose one of two at once.
@@ -4925,34 +4925,27 @@ public class CloudFormationService implements ResourceProvider {
                         return provision.apply(logicalId);
                     }
                 };
-                if (creation != null) {
-                    try {
-                        failedResources = creation.run(isCreate ? provision : provisionChanged);
-                    } finally {
-                        // The failure's own; a delete's lasts until this execution ends.
-                        if (creation.anyFailed() && !deferredDeletes.containsKey(stack.getStackId())) {
-                            waitConditionSignals.clearCancellation(stack.getStackId());
-                        }
+                Function<String, StackResource> started = isCreate ? provision : provisionChanged;
+                try {
+                    // A custom resource waits for its function, which may wait for a resource that has yet to start.
+                    failedResources = creation.run(logicalId -> !custom.test(logicalId) ? started.apply(logicalId)
+                            : waitConditionSignals.duringExternalWait(stack.getStackId(), () -> started.apply(logicalId)));
+                } finally {
+                    // The failure's own; a delete's lasts until this execution ends.
+                    if (creation.anyFailed() && !deferredDeletes.containsKey(stack.getStackId())) {
+                        waitConditionSignals.clearCancellation(stack.getStackId());
                     }
-                    if (failedResources.isEmpty() && !creation.startedEvery()) {
-                        LOG.infov("The {0} of stack {1} is cancelled, so it stops", isCreate ? "create" : "update",
-                                stack.getStackName());
-                        // A delete that waits for this create removes what it made. Nothing else does after a parent's
-                        // cancellation or a shutdown, which would leave the stack CREATE_IN_PROGRESS for good.
-                        if (stack.getParentId() != null || !deferredDeletes.containsKey(stack.getStackId())) {
-                            rollbackFailedExecution(stack, region, isCreate, CREATION_CANCELLED, previousState,
-                                    attemptedResourceIds, rollbackDeployment);
-                        }
-                        return;
+                }
+                if (failedResources.isEmpty() && !creation.startedEvery()) {
+                    LOG.infov("The {0} of stack {1} is cancelled, so it stops", isCreate ? "create" : "update",
+                            stack.getStackName());
+                    // A delete that waits for this create removes what it made. Nothing else does after a parent's
+                    // cancellation or a shutdown, which would leave the stack CREATE_IN_PROGRESS for good.
+                    if (stack.getParentId() != null || !deferredDeletes.containsKey(stack.getStackId())) {
+                        rollbackFailedExecution(stack, region, isCreate, CREATION_CANCELLED, previousState,
+                                attemptedResourceIds, rollbackDeployment);
                     }
-                } else {
-                    for (String logicalId : sortedLogicalIds) {
-                        StackResource failure = provisionChanged.apply(logicalId);
-                        if (failure != null) {
-                            failedResources = List.of(failure);
-                            break;
-                        }
-                    }
+                    return;
                 }
             }
 

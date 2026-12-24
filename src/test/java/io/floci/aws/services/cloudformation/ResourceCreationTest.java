@@ -20,7 +20,6 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -76,16 +75,15 @@ class ResourceCreationTest {
     }
 
     @Test
-    void aLimitOfOneCreatesInOrderOnTheCallingThread() {
-        Thread caller = Thread.currentThread();
-
+    void aLimitOfOneCreatesOneAfterAnotherInOrder() {
         creation(List.of("a", "b", "c"), Map.of("b", Set.of("a")), 1).run(id -> {
-            assertSame(caller, Thread.currentThread());
-            events.add(id);
+            events.add("start " + id);
+            sleep();
+            events.add("end " + id);
             return null;
         });
 
-        assertEquals(List.of("a", "b", "c"), events);
+        assertEquals(List.of("start a", "end a", "start b", "end b", "start c", "end c"), events);
     }
 
     @Test
@@ -114,11 +112,12 @@ class ResourceCreationTest {
         assertFalse(creation.startedEvery());
     }
 
-    @Test
-    void aResourceWaitingForASignalLeavesRoomForTheOneThatSendsIt() {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void aResourceWaitingForASignalLeavesRoomForTheOneThatSendsIt(int limit) {
         CountDownLatch signal = new CountDownLatch(1);
 
-        assertEquals(List.of(), creation(List.of("wait1", "wait2", "signaller"), Map.of(), 2).run(id -> {
+        assertEquals(List.of(), creation(List.of("wait1", "wait2", "signaller"), Map.of(), limit).run(id -> {
             if (id.equals("signaller")) {
                 signal.countDown();
                 return null;
