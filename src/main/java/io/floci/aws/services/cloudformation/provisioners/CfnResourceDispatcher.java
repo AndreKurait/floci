@@ -305,12 +305,16 @@ public class CfnResourceDispatcher {
                 Runnable provision = () -> ChosenResourceId.during(chosenId,
                         () -> owner.provision(resource, properties, ctx));
                 boolean asksForWork = handlerWork.asks(resourceType);
-                boolean recovers = asksForWork && owner.requiresUpdateRecovery(resource);
+                boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
+                boolean recovers = (asksForWork || asksItself) && owner.requiresUpdateRecovery(resource);
                 boolean passesRoles = ctx.checksPassedRoles() && CfnRoleRequests.types().contains(resourceType);
-                if (asksForWork || passesRoles) {
+                if (asksForWork || asksItself || passesRoles) {
                     // What is checked is what the provisioner then gets, whatever changes meanwhile.
                     engine.readingOnce(() -> {
                         if (asksForWork && !handlerWork.require(resource, properties, ctx, unfinished, recovers)) {
+                            return;
+                        }
+                        if (asksItself && !handlerWork.changes(resource, properties, ctx, unfinished, recovers)) {
                             return;
                         }
                         if (passesRoles) {

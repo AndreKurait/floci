@@ -301,6 +301,23 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertEquals(List.of("provision one", "provision two", "delete one", "provision one", "delete one"), done);
     }
 
+    /** What the provisioner would ask for is not asked either: an update that leaves the resource makes no request. */
+    @Test
+    void aProvisionerThatRequiresItsRequestsIsNotCalledForWhatAnUpdateLeaves() {
+        requiresItsRequests = true;
+
+        StackResource left = update(allowed("sts:GetCallerIdentity"), PRIOR);
+
+        assertAllowed(left);
+        assertEquals("one", left.getPhysicalId());
+        assertTrue(rollback(allowed("sts:GetCallerIdentity"), left));
+        assertEquals(List.of(), done);
+        recovers = true;
+        assertAllowed(update(allowed("sts:GetCallerIdentity"), PRIOR));
+        assertAllowed(update(CfnResourceAccesses.unchecked(), PRIOR));
+        assertEquals(List.of("provision one", "provision one"), done);
+    }
+
     @Test
     void nothingIsAskedWithEnforcementOff() {
         CfnResourceAccess off = CfnResourceAccesses.unchecked();

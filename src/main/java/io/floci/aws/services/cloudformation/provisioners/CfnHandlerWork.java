@@ -110,6 +110,23 @@ public final class CfnHandlerWork {
         return true;
     }
 
+    /**
+     * Whether a provision has anything to do where the provisioner requires its requests itself
+     * ({@link CfnResourceProvisioner#requiresItsRequests}), as {@link #require} answers: an update that changes nothing
+     * of the resource makes no request, so it needs nothing either.
+     */
+    boolean changes(StackResource resource, JsonNode properties, ProvisionContext ctx, boolean unfinished,
+                    boolean recovers) {
+        String type = resource.getResourceType();
+        if (restores || unfinished || recovers || ctx.writes(type, properties)
+                || CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes())) {
+            return true;
+        }
+        ctx.engine().resolveNodeOmittingNoValue(properties);
+        resource.getAttributes().put(WORK_ATTR, NONE);
+        return false;
+    }
+
     private static List<Work> updateWorks(String resourceType, PropertyChanges changes, ProvisionContext ctx) {
         List<String> written = new ArrayList<>(changes.written());
         List<Work> works = new ArrayList<>();

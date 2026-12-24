@@ -117,6 +117,17 @@ class CfnResourceAccessTest {
         assertEquals("no identity-based policy allows it", refused.getMessage());
     }
 
+    /** The Region a service with one endpoint in the partition is called in is that endpoint's. */
+    @ParameterizedTest
+    @CsvSource({"route53:ChangeResourceRecordSets, eu-west-1, us-east-1",
+            "route53:ChangeResourceRecordSets, cn-north-1, cn-northwest-1", "dynamodb:UpdateTable, eu-west-1, eu-west-1",
+            "s3:PutBucketPolicy, eu-west-1, eu-west-1"})
+    void aGlobalServiceIsAskedInTheRegionOfItsEndpoint(String operation, String stackRegion, String region) {
+        access.require(operation, JacksonConfig.jsonMapper().createObjectNode(), stackRegion);
+
+        verify(roleAccess).requestRefusalAs(eq(operation), any(), anyString(), eq(region), eq(ACCOUNT), any());
+    }
+
     @ParameterizedTest
     @CsvSource({"aws, us-east-1", "aws-cn, cn-northwest-1"})
     void iamIsAskedInItsPartitionsGlobalRegion(String partition, String region) {

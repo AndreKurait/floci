@@ -498,6 +498,8 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 - A request made with the caller's own permissions carries `aws:ViaAWSService` and `aws:CalledVia`
   (`cloudformation.amazonaws.com`); one made as the service role does not. For Cloud Control no AWS page says what
   `aws:CalledVia` names, so there an Allow that depends on it does not hold and a Deny does.
+- `aws:RequestedRegion` is the stack's Region, and for a service with one endpoint in the partition, as Route 53 and
+  Amazon CloudFront are, [the Region of that endpoint](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html).
 - `AWS::CloudFormation::StackSet` instances act as the [execution role of their account](#stack-output-references-fngetstackoutput).
 - A Cloud Control API create or delete acts as its `RoleArn`, or as its caller.
 

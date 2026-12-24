@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartition.GlobalEndpoint;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamEnforcementFilter;
@@ -82,9 +83,22 @@ public class CfnResourceAccess {
             return;
         }
         String partition = AwsRegions.partitionFor(region);
+        String madeIn = requestRegion(operation, region);
         SentRequest request = SentRequest.json(body);
-        refuse(roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
-                decision(partition, region, request)));
+        refuse(roleAccess.requestRefusalAs(operation, request, partition, madeIn, regionResolver.getAccountId(),
+                decision(partition, madeIn, request)));
+    }
+
+    /**
+     * As {@link #require}, for a request to a service with one endpoint for the partition, whatever Region the stack is
+     * in.
+     *
+     * @throws AwsException {@code AccessDenied} when it may not be made
+     */
+    public void requireGlobal(String operation, JsonNode body) {
+        if (enforces()) {
+            require(operation, body, AwsPartitions.byId(regionResolver.getPartition()).implicitGlobalRegion());
+        }
     }
 
     /**
@@ -98,9 +112,10 @@ public class CfnResourceAccess {
             return;
         }
         String partition = AwsRegions.partitionFor(region);
+        String madeIn = requestRegion(operation, region);
         SentRequest request = SentRequest.json(body);
-        RoleResourceAccessAuthorizer.CheckDecision decision = decision(partition, region, request);
-        refuse(roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
+        RoleResourceAccessAuthorizer.CheckDecision decision = decision(partition, madeIn, request);
+        refuse(roleAccess.requestRefusalAs(operation, request, partition, madeIn, regionResolver.getAccountId(),
                 (check, context) -> action.equals(check.action()) ? decision.refusal(check, context)
                         : Optional.empty()));
     }
@@ -146,10 +161,11 @@ public class CfnResourceAccess {
      */
     Optional<String> neededRefusal(Needed needed, JsonNode body, String region) {
         String partition = AwsRegions.partitionFor(region);
+        String madeIn = requestRegion(needed.action(), region);
         SentRequest request = SentRequest.json(body);
         try {
-            return roleAccess.neededRefusal(needed, request, partition, region, regionResolver.getAccountId(),
-                    decision(partition, region, request));
+            return roleAccess.neededRefusal(needed, request, partition, madeIn, regionResolver.getAccountId(),
+                    decision(partition, madeIn, request));
         } catch (AwsException e) {
             return Optional.of(e.getMessage());
         }
@@ -186,6 +202,17 @@ public class CfnResourceAccess {
      */
     public Optional<Caller> requester(String region) {
         return enforces() ? Optional.of(caller(AwsRegions.partitionFor(region))) : Optional.empty();
+    }
+
+    /**
+     * The Region a stack in {@code region} makes the request {@code operation} in: that of the service's only endpoint
+     * where it has one for the whole partition, "because this endpoint is physically located in the US East (N.
+     * Virginia) Region, IAM calls are always made to the us-east-1 Region"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html).
+     */
+    private static String requestRegion(String operation, String region) {
+        return AwsPartitions.forRegionOrCommercial(region).globalEndpoint(operation.substring(0, operation.indexOf(':')))
+                .filter(endpoint -> !endpoint.regionalized()).map(GlobalEndpoint::signingRegion).orElse(region);
     }
 
     private RoleResourceAccessAuthorizer.CheckDecision decision(String partition, String region, SentRequest request) {
