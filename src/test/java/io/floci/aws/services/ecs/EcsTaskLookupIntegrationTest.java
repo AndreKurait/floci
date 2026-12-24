@@ -73,9 +73,11 @@ class EcsTaskLookupIntegrationTest {
         String other = cluster(owner, unique());
         String task = run(owner, cluster);
 
-        for (String reference : List.of(id(task), task, cluster + "/" + id(task))) {
-            missed(owner, other, reference);
-        }
+        missed(owner, other, id(task));
+        missed(owner, other, cluster + "/" + id(task));
+        missing(owner, other, task, task);
+        refused(owner, other, task, "Invalid identifier: cluster identifiers mismatch");
+        refused(owner, unique(), task, "Invalid identifier: cluster identifiers mismatch");
         missed(owner, cluster, cluster + "/" + id(task));
         // The format task ARNs had before they named their cluster, which Floci gives no task.
         missed(owner, cluster, task.replace("task/" + cluster + "/", "task/"));
@@ -91,7 +93,8 @@ class EcsTaskLookupIntegrationTest {
         String inDefault = run(owner, "default");
 
         missed(owner, null, id(task));
-        missed(owner, null, task);
+        missing(owner, null, task, task);
+        refused(owner, null, task, "Invalid identifier: cluster identifiers mismatch");
         for (String action : List.of("GetTaskProtection", "UpdateTaskProtection", "DescribeTaskSets", "CreateTaskSet",
                 "UpdateTaskSet", "DeleteTaskSet", "UpdateServicePrimaryTaskSet")) {
             owner.call(action, Map.of("tasks", List.of(id(inDefault)), "service", "web")).statusCode(400)
@@ -113,17 +116,20 @@ class EcsTaskLookupIntegrationTest {
         String cluster = cluster(owner, unique());
         String task = run(owner, cluster);
 
-        for (Caller other : List.of(new Caller(OTHER_ACCOUNT, REGION), new Caller(ACCOUNT, OTHER_REGION))) {
+        for (Map.Entry<Caller, String> caller : Map.of(new Caller(OTHER_ACCOUNT, REGION), "AccountIDs mismatch",
+                new Caller(ACCOUNT, OTHER_REGION), "Invalid Region in ARN").entrySet()) {
+            Caller other = caller.getKey();
+            String message = caller.getValue();
             cluster(other, cluster);
             missed(other, cluster, id(task));
-            missed(other, cluster, task);
+            missing(other, cluster, task, task);
+            refused(other, cluster, task, message);
             other.call("ListTasks", Map.of("cluster", cluster)).statusCode(200).body("taskArns", empty());
-            for (String action : List.of("DescribeTasks", "GetTaskProtection")) {
-                other.call(action, Map.of("cluster", clusterArn(owner, cluster), "tasks", List.of(id(task))))
-                        .statusCode(400).body("__type", containsString("ClusterNotFoundException"));
+            for (String action : List.of("DescribeTasks", "GetTaskProtection", "StopTask", "DescribeClusters",
+                    "DeleteCluster")) {
+                invalid(other.call(action, Map.of("cluster", clusterArn(owner, cluster), "tasks", List.of(id(task)),
+                        "task", id(task), "clusters", List.of(clusterArn(owner, cluster)))), message);
             }
-            other.call("StopTask", Map.of("cluster", clusterArn(owner, cluster), "task", id(task)))
-                    .statusCode(400).body("__type", containsString("ClusterNotFoundException"));
         }
         untouched(cluster, task);
     }
@@ -177,27 +183,59 @@ class EcsTaskLookupIntegrationTest {
         }
     }
 
+    @Test
+    void anArnOfAnotherResourceIsNoTask() {
+        String cluster = cluster(owner, unique());
+        String arns = "arn:aws:ecs:" + REGION + ":" + ACCOUNT + ":";
+
+        for (String resource : List.of("service/" + cluster + "/web", "container-instance/" + cluster + "/one")) {
+            refused(owner, cluster, arns + resource, "Task Identifier is invalid");
+        }
+        missed(owner, cluster, arns + "task/" + cluster + "/11111111222233334444555566667777");
+    }
+
     /** Every operation that names a task answers {@code reference} as one that does not exist. */
     private static void missed(Caller caller, String cluster, String reference) {
-        String expected = reference.startsWith("arn:") ? reference
-                : "arn:aws:ecs:" + caller.region + ":" + caller.account + ":task/"
-                        + (cluster == null ? "default" : cluster) + "/" + reference;
-        caller.call("DescribeTasks", in(cluster, Map.of("tasks", List.of(reference)))).statusCode(200)
-                .body("tasks", empty())
-                .body("failures.arn", contains(expected)).body("failures.reason", contains("MISSING"));
+        String tasks = "arn:aws:ecs:" + caller.region + ":" + caller.account + ":task/";
+        missing(caller, cluster, reference, reference.startsWith("arn:") ? reference : tasks + reference);
         if (cluster != null) {
             caller.call("UpdateTaskProtection", Map.of("cluster", cluster, "tasks", List.of(reference),
-                    "protectionEnabled", true)).statusCode(200)
-                    .body("protectedTasks", empty())
-                    .body("failures.arn", contains(expected)).body("failures.reason", contains("MISSING"));
+                    "protectionEnabled", true)).statusCode(200).body("protectedTasks", empty())
+                    .body("failures.arn", contains(tasks + id(reference)))
+                    .body("failures.reason", contains("MISSING"));
+        }
+        invalid(caller.call("StopTask", in(cluster, Map.of("task", reference))), "The referenced task was not found");
+        invalid(execute(caller, cluster, reference),
+                "The specified task was not found. Specify a valid task ID and try again.");
+    }
+
+    private static void refused(Caller caller, String cluster, String arn, String message) {
+        invalid(caller.call("StopTask", in(cluster, Map.of("task", arn))), message);
+        invalid(execute(caller, cluster, arn), message);
+        if (cluster != null) {
+            invalid(caller.call("UpdateTaskProtection", Map.of("cluster", cluster, "tasks", List.of(arn),
+                    "protectionEnabled", true)), message);
+        }
+    }
+
+    private static void missing(Caller caller, String cluster, String reference, String arn) {
+        caller.call("DescribeTasks", in(cluster, Map.of("tasks", List.of(reference)))).statusCode(200)
+                .body("tasks", empty())
+                .body("failures.arn", contains(arn)).body("failures.reason", contains("MISSING"));
+        if (cluster != null) {
             caller.call("GetTaskProtection", Map.of("cluster", cluster, "tasks", List.of(reference))).statusCode(200)
                     .body("protectedTasks", empty())
-                    .body("failures.arn", contains(expected)).body("failures.reason", contains("MISSING"));
+                    .body("failures.arn", contains(arn)).body("failures.reason", contains("MISSING"));
         }
-        caller.call("StopTask", in(cluster, Map.of("task", reference))).statusCode(400)
-                .body("__type", containsString("InvalidParameterException"));
-        caller.call("ExecuteCommand", in(cluster, Map.of("task", reference, "command", "ls", "interactive", true)))
-                .statusCode(400).body("message", containsString("is not part of the cluster"));
+    }
+
+    private static ValidatableResponse execute(Caller caller, String cluster, String task) {
+        return caller.call("ExecuteCommand", in(cluster, Map.of("task", task, "command", "ls", "interactive", true)));
+    }
+
+    private static void invalid(ValidatableResponse response, String message) {
+        response.statusCode(400).body("__type", containsString("InvalidParameterException"))
+                .body("message", equalTo(message));
     }
 
     private void untouched(String cluster, String task) {

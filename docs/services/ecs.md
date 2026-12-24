@@ -365,7 +365,9 @@ protection and task set operations require a `cluster`, as on AWS, and answer `I
 `DescribeTasks`, `GetTaskProtection` and `UpdateTaskProtection` report a task they do not find as a
 [`MISSING` entry in `failures`](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/api_failures_messages.html),
 which is what the `TasksRunning` and `TasksStopped` waiters treat as terminal. `StopTask` and `ExecuteCommand` answer
-`InvalidParameterException`. The tag operations find a task, like every other resource, by its full ARN in the
+`InvalidParameterException`. `StopTask`, `ExecuteCommand` and `UpdateTaskProtection` also refuse an ARN of another
+cluster, account or Region or of no task, and every operation refuses a cluster ARN of another account or Region. The
+tag operations find a task, like every other resource, by its full ARN in the
 request's account and Region.
 
 A created service reports the documented defaults: `propagateTags` is `NONE` and

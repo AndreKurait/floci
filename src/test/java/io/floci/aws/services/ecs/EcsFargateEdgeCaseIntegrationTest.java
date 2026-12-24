@@ -1160,11 +1160,14 @@ class EcsFargateEdgeCaseIntegrationTest {
 
         String members = ",\"taskDefinition\":\"" + family + "\",\"cluster\":\"" + otherClusterArn + "\"}";
         call("CreateService", "{\"serviceName\":\"edge-taskset-other\"" + members, 400)
-                .then().body("__type", containsString("ClusterNotFoundException"));
+                .then().body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid Region in ARN"));
         call("CreateTaskSet", "{\"service\":\"edge-taskset-region\"" + members, 400)
-                .then().body("__type", containsString("ClusterNotFoundException"));
+                .then().body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid Region in ARN"));
         call("DescribeTaskSets", "{\"cluster\":\"" + otherClusterArn + "\",\"service\":\"edge-taskset-region\"}", 400)
-                .then().body("__type", containsString("ClusterNotFoundException"));
+                .then().body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid Region in ARN"));
         Response created = call("CreateTaskSet", "{\"cluster\":\"" + CLUSTER
                 + "\",\"service\":\"edge-taskset-region\",\"taskDefinition\":\"" + family + "\"}", 200);
         created.then().body("taskSet.taskSetArn", equalTo(taskSetArns + created.jsonPath().getString("taskSet.id")));

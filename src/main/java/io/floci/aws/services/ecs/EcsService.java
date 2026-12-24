@@ -1094,6 +1094,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (cluster != null) {
                 result.add(cluster);
             } else {
+                requireOwnArn(id, region);
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(id)
                         ? id : regionResolver.buildArn("ecs", region, EcsResourceType.CLUSTER.prefix() + id)));
             }
@@ -2789,6 +2790,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * {@code STOPPED} on return.
      */
     public EcsTask stopTask(String clusterRef, String taskRef, String reason, String region) {
+        requireTaskOfCluster(clusterRef, taskRef, region);
         EcsTask task = resolveTaskOrThrow(resolveClusterOrDefault(clusterRef, region), taskRef);
         if (!dockerMode) {
             return stopTask(task, reason, STOP_CODE_USER_INITIATED, region);
@@ -3318,12 +3320,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     "Amazon ECS only supports initiating interactive sessions, so you must specify "
                             + "true for the interactive parameter.", 400);
         }
-        EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
-        EcsTask task = resolveTask(cluster, taskRef);
+        requireTaskOfCluster(clusterRef, taskRef, region);
+        EcsTask task = resolveTask(resolveClusterOrDefault(clusterRef, region), taskRef);
         if (task == null) {
-            throw new AwsException("InvalidParameterException",
-                    "The task " + taskRef + " is not part of the cluster "
-                            + cluster.getClusterArn() + ".", 400);
+            throw invalidParameter("The specified task was not found. Specify a valid task ID and try again.");
         }
         if (!TaskStatus.RUNNING.name().equals(task.getLastStatus())) {
             throw new AwsException("TargetNotConnectedException",
@@ -3451,7 +3451,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (task != null) {
                 result.add(task);
             } else {
-                failures.add(Failure.missing(taskArn(cluster, ref)));
+                failures.add(missingTask(ref, region));
             }
         }
         return new DescribeTasksResult(result, failures);
@@ -3572,13 +3572,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public TaskProtectionResult updateTaskProtection(String clusterRef, List<String> taskRefs,
                                                      boolean protectionEnabled, Integer expiresInMinutes,
                                                      String region) {
+        taskRefs.forEach(ref -> requireTaskOfCluster(clusterRef, ref, region));
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
         List<ProtectedTask> result = new ArrayList<>();
         List<Failure> failures = new ArrayList<>();
         for (String ref : taskRefs) {
             EcsTask task = resolveTask(cluster, ref);
             if (task == null) {
-                failures.add(Failure.missing(taskArn(cluster, ref)));
+                // ECS answers this call's ARN without the cluster, also when the request gives the full one.
+                failures.add(missingTask(ref.substring(ref.lastIndexOf('/') + 1), region));
                 continue;
             }
             synchronized (task) {
@@ -3600,7 +3602,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         for (String ref : taskRefs) {
             EcsTask task = resolveTask(cluster, ref);
             if (task == null) {
-                failures.add(Failure.missing(taskArn(cluster, ref)));
+                failures.add(missingTask(ref, region));
                 continue;
             }
             synchronized (task) {
@@ -8133,6 +8135,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsCluster cluster = resolveCluster(clusterRef, region);
         if (cluster == null) {
+            requireOwnArn(clusterRef, region);
             throw clusterNotFound();
         }
         return cluster;
@@ -8150,6 +8153,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private EcsCluster resolveClusterOrThrow(String clusterRef, String region) {
         EcsCluster cluster = resolveCluster(clusterRef, region);
         if (cluster == null) {
+            requireOwnArn(clusterRef, region);
             throw clusterNotFound();
         }
         return cluster;
@@ -8394,6 +8398,57 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Refuses an ARN of another service, account or Region than the request's, as ECS does before it looks the
+     * resource up. A name or an id passes.
+     */
+    private void requireOwnArn(String ref, String region) {
+        if (!AwsArnUtils.isArn(ref)) {
+            return;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(ref);
+        if (!"ecs".equals(arn.service())) {
+            throw invalidParameter("Invalid service in ARN");
+        }
+        if (!regionResolver.getAccountId().equals(arn.accountId())) {
+            throw invalidParameter("AccountIDs mismatch");
+        }
+        if (!region.equals(arn.region())) {
+            throw invalidParameter("Invalid Region in ARN");
+        }
+    }
+
+    /**
+     * As {@link #requireOwnArn}, and refuses an ARN of no task and one that names another cluster than the request
+     * does. An id passes, and so does an ARN in the format without a cluster.
+     */
+    private void requireTaskOfCluster(String clusterRef, String taskRef, String region) {
+        requireOwnArn(taskRef, region);
+        if (!AwsArnUtils.isArn(taskRef)) {
+            return;
+        }
+        AwsArnUtils.Arn task = AwsArnUtils.parse(taskRef);
+        if (!"task".equals(task.resourceType())) {
+            throw invalidParameter("Task Identifier is invalid");
+        }
+        String cluster = clusterRef == null || clusterRef.isBlank() ? DEFAULT_CLUSTER
+                : AwsArnUtils.resourceIfArnFor(clusterRef, "ecs", "cluster").orElse(clusterRef);
+        int slash = task.resourceAfterType().indexOf('/');
+        if (slash >= 0 && !task.resourceAfterType().substring(0, slash).equals(cluster)) {
+            throw invalidParameter("Invalid identifier: cluster identifiers mismatch");
+        }
+    }
+
+    private static AwsException invalidParameter(String message) {
+        return new AwsException("InvalidParameterException", message, 400);
+    }
+
+    /** A task that is not found. ECS answers an id in the ARN format without a cluster. */
+    private Failure missingTask(String ref, String region) {
+        return Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
+                : regionResolver.buildArn("ecs", region, EcsResourceType.TASK.prefix() + ref));
+    }
+
+    /**
      * The task of {@code cluster} a request names, by its id or its whole ARN; null when there is none. The map holds
      * the tasks of every account and Region, so a task of another cluster is never the one meant, whatever its id: the
      * request was authorized on a task of this cluster.
@@ -8420,7 +8475,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private EcsTask resolveTaskOrThrow(EcsCluster cluster, String ref) {
         EcsTask task = resolveTask(cluster, ref);
         if (task == null) {
-            throw new AwsException("InvalidParameterException", "Task not found: " + ref, 400);
+            throw invalidParameter("The referenced task was not found");
         }
         return task;
     }
