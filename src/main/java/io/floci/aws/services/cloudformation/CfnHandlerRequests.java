@@ -91,10 +91,12 @@ public final class CfnHandlerRequests {
      * @param apart        whether it is needed on another resource than the one of the type
      * @param with         the properties of which a create has one when it makes this request and no other, or none
      * @param without      the properties of which a create has none when it makes this request
+     * @param fixed        the value of each request member that says what kind of resource the type is, which no property
+     *                     gives
      */
     public record Need(String action, String call, Map<String, String> members, Map<String, String> conditions,
                        boolean requestTags, boolean tagsIncluded, String on, String unless, boolean apart,
-                       List<String> with, List<String> without) {
+                       List<String> with, List<String> without, Map<String, String> fixed) {
     }
 
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
@@ -463,7 +465,8 @@ public final class CfnHandlerRequests {
                     need.has("on") ? text(resourceType, need.path("on")) : null,
                     need.has("unless") ? text(resourceType, need.path("unless")) : null,
                     flag(resourceType, need, "apart"),
-                    texts(resourceType, need.path("with")), texts(resourceType, need.path("without"))));
+                    texts(resourceType, need.path("with")), texts(resourceType, need.path("without")),
+                    properties(resourceType, need.path("fixed"))));
         }
         return List.copyOf(needs);
     }
@@ -480,7 +483,7 @@ public final class CfnHandlerRequests {
         return flag.isBoolean() && flag.booleanValue();
     }
 
-    /** The property giving each of {@code members}. */
+    /** The property giving each of {@code members}, or the value fixed for it. */
     private static Map<String, String> properties(String resourceType, JsonNode members) {
         Map<String, String> properties = new HashMap<>();
         for (Map.Entry<String, JsonNode> member : members.properties()) {

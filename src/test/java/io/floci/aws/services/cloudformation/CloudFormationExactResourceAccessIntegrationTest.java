@@ -190,6 +190,33 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
                    {"Fn::Sub": "arn:aws:elasticmapreduce:us-east-1:%s:cluster/${Cluster}"}}}}""".formatted(tag, account);
     }
 
+    /** Systems Manager and Route 53 are told of what kind it is what they tag, beside its id. */
+    @Test
+    void whatIsTaggedByItsKindAndIdIsTaggedOnlyByWhoMayTagThat() {
+        assertTaggedOnlyOn("ssm:AddTagsToResource", "ssm:us-east-1:" + account + ":patchbaseline/",
+                "AWS::SSM::PatchBaseline", "Tags", "\"Name\": \"" + suffix + "\"");
+        String change = "route53:ChangeTagsForResource";
+        assertTaggedOnlyOn(change, "route53:::healthcheck/", "AWS::Route53::HealthCheck", "HealthCheckTags", """
+                "HealthCheckConfig": {"Type": "HTTP", "FullyQualifiedDomainName": "example.com", "Port": 80}""");
+        assertTaggedOnlyOn(change, "route53:::hostedzone/", "AWS::Route53::HostedZone", "HostedZoneTags",
+                "\"Name\": \"" + suffix + ".example.com\"");
+    }
+
+    private void assertTaggedOnlyOn(String action, String ids, String type, String tags, String properties) {
+        String template = """
+                {"Resources": {"Resource": {"Type": "%s", "Properties": {%s, "%s": [{"Key": "k", "Value": "%%s"}]}}},
+                 "Outputs": {"Id": {"Value": {"Ref": "Resource"}}}}""".formatted(type, properties, tags);
+        deploy("CreateStack", root, template.formatted("one"), "CREATE_COMPLETE");
+        String arn = "arn:aws:" + ids + outputs().get("Id");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(action), statement("Deny", action, arn)),
+                template.formatted("two"), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + action + " on resource: " + arn));
+        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", action, arn)), template.formatted("two"),
+                "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
     /** A stack's put of a rule writes over the one that has the name, whoever made it. */
     @Test
     void aConfigRuleIsWrittenOverAndChangedOnlyByWhoMayPutThatRule() {

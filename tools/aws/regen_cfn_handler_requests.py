@@ -1398,9 +1398,15 @@ class Needs:
         properties = self.properties[resource_type]
         properties = properties if operation == CREATE else list(dict.fromkeys(identifier + properties))
         api = self.api(resource_type)
-        naming = [by_step(members) for members in map(named_by, (
-            resource for resource in self.requests[call]["resources"]
-            if api is None or api.version in resource.get("apis", [api.version]))) if members]
+        resources = [resource for resource in self.requests[call]["resources"]
+                     if api is None or api.version in resource.get("apis", [api.version])]
+        # A tag request that says of what kind the resource is names it as that kind does: the `ResourceId` of an
+        # AddTagsToResource with the `ResourceType` "Document" is the document's `Name`.
+        kinds = [resource for resource in resources if operation in ("tag", "untag") and "when" in resource
+                 and all(None not in values for values in resource["when"].values())
+                 and resource.get("type", "").lower() in nouns(resource_type)]
+        fixed = {member: values[0] for resource in kinds for member, values in resource["when"].items()}
+        naming = [by_step(members) for members in map(named_by, kinds or resources) if members]
         others = {noun for other in self.properties if service_of(other) == service_of(resource_type)
                   for noun in nouns(other)} - nouns(resource_type)
         single = operation != CREATE and len(naming) == 1 and all(
@@ -1451,7 +1457,7 @@ class Needs:
                 noun.endswith(member.removesuffix("Id").lower()) for noun in nouns(resource_type))}
         if operation in ("tag", "untag") and len(identifier) == 1:
             # The `ResourceId` of the TagResource of EFS and Organizations is the id of whatever of theirs is tagged.
-            members |= {member: identifier[0] for member in reaching & {"ResourceId"}}
+            members |= {member: identifier[0] for member in reaching.union(*(naming if kinds else ())) & {"ResourceId"}}
         if operation in (CREATE, UPDATE):
             members |= {member: part for member in sorted(reaching)
                         if (part := self.part(resource_type, member)) is not None}
@@ -1468,6 +1474,7 @@ class Needs:
         tagged = self.tagged_creates.get(call, {}) if operation == CREATE else {}
         through = [each for each in tagged.get("taggedThrough", ()) if api is None or api.version in each["apis"]]
         return {"action": action, "call": call, **({"members": members} if members else {}),
+                **({"fixed": fixed} if fixed else {}),
                 **({"conditions": read} if read else {}),
                 **{given: [*page[given][action]] for given in ("with", "without") if action in page.get(given, {})},
                 **({"requestTags": True} if tagged.get("requestTags") else {}),

@@ -109,7 +109,7 @@ class CfnHandlerRequestsTest {
     void aWorkNeedsTheActionsAHandlerCannotDoWithout() {
         assertEquals(List.of(new Need("s3tables:DeleteTableBucket", "s3tables:DeleteTableBucket",
                 Map.of("tableBucketARN", "TableBucketARN"), Map.of(), false, false, null, null, false, List.of(),
-                List.of())),
+                List.of(), Map.of())),
                 CfnHandlerRequests.needs("AWS::S3Tables::TableBucket", Work.DELETE));
         assertEquals(List.of("wafv2:TagResource"),
                 CfnHandlerRequests.needs("AWS::WAFv2::IPSet", Work.TAG).stream().map(Need::action).toList());
@@ -118,9 +118,11 @@ class CfnHandlerRequestsTest {
         assertEquals(List.of(true),
                 CfnHandlerRequests.needs("AWS::WAFv2::IPSet", Work.CREATE).stream().map(Need::requestTags).toList());
         assertEquals(new Need("apigateway:SetWebACL", null, Map.of(), Map.of(), false, false, "ResourceArn", null,
-                        false, List.of(), List.of()),
+                        false, List.of(), List.of(), Map.of()),
                 CfnHandlerRequests.needs("AWS::WAFv2::WebACLAssociation", Work.DELETE).stream()
                         .filter(need -> need.action().startsWith("apigateway:")).findFirst().orElseThrow());
+        assertEquals(List.of(Map.of("ResourceType", "PatchBaseline")),
+                CfnHandlerRequests.needs("AWS::SSM::PatchBaseline", Work.TAG).stream().map(Need::fixed).toList());
         assertEquals(List.of(), CfnHandlerRequests.needs("AWS::S3Tables::Namespace", Work.UPDATE));
         assertEquals(List.of(), CfnHandlerRequests.needs("Custom::Thing", Work.CREATE));
     }

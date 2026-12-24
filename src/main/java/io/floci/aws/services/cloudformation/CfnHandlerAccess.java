@@ -418,14 +418,16 @@ public final class CfnHandlerAccess {
         members.putAll(need.conditions());
         Optional<String> listed = need.members().values().stream().filter(property -> lists(properties.apply(property)))
                 .findFirst();
-        if (listed.isEmpty()) {
-            return List.of(CfnHandlerRequests.body(members, properties));
-        }
         List<ObjectNode> bodies = new ArrayList<>();
-        for (JsonNode value : properties.apply(listed.get())) {
-            bodies.add(CfnHandlerRequests.body(members, property -> property.equals(listed.get()) ? value
-                    : properties.apply(property)));
+        if (listed.isEmpty()) {
+            bodies.add(CfnHandlerRequests.body(members, properties));
+        } else {
+            for (JsonNode value : properties.apply(listed.get())) {
+                bodies.add(CfnHandlerRequests.body(members, property -> property.equals(listed.get()) ? value
+                        : properties.apply(property)));
+            }
         }
+        bodies.forEach(body -> need.fixed().forEach(body::put));
         return bodies;
     }
 

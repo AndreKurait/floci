@@ -29204,7 +29204,13 @@
         "tag": [
           {
             "action": "route53:ChangeTagsForResource",
-            "call": "route53:ChangeTagsForResource"
+            "call": "route53:ChangeTagsForResource",
+            "members": {
+              "ResourceId": "HealthCheckId"
+            },
+            "fixed": {
+              "ResourceType": "healthcheck"
+            }
           }
         ]
       }
@@ -29286,6 +29292,9 @@
             "call": "route53:ChangeTagsForResource",
             "members": {
               "ResourceId": "Id"
+            },
+            "fixed": {
+              "ResourceType": "hostedzone"
             }
           }
         ]
@@ -32127,7 +32136,10 @@
             "action": "ssm:AddTagsToResource",
             "call": "ssm:AddTagsToResource",
             "members": {
-              "ResourceId": "InstanceId"
+              "ResourceId": "AssociationId"
+            },
+            "fixed": {
+              "ResourceType": "Association"
             }
           }
         ],
@@ -32136,7 +32148,10 @@
             "action": "ssm:RemoveTagsFromResource",
             "call": "ssm:RemoveTagsFromResource",
             "members": {
-              "ResourceId": "InstanceId"
+              "ResourceId": "AssociationId"
+            },
+            "fixed": {
+              "ResourceType": "Association"
             }
           }
         ]
@@ -32188,13 +32203,25 @@
         "tag": [
           {
             "action": "ssm:AddTagsToResource",
-            "call": "ssm:AddTagsToResource"
+            "call": "ssm:AddTagsToResource",
+            "members": {
+              "ResourceId": "Name"
+            },
+            "fixed": {
+              "ResourceType": "Document"
+            }
           }
         ],
         "untag": [
           {
             "action": "ssm:RemoveTagsFromResource",
-            "call": "ssm:RemoveTagsFromResource"
+            "call": "ssm:RemoveTagsFromResource",
+            "members": {
+              "ResourceId": "Name"
+            },
+            "fixed": {
+              "ResourceType": "Document"
+            }
           }
         ]
       },
@@ -32273,13 +32300,25 @@
         "tag": [
           {
             "action": "ssm:AddTagsToResource",
-            "call": "ssm:AddTagsToResource"
+            "call": "ssm:AddTagsToResource",
+            "members": {
+              "ResourceId": "Name"
+            },
+            "fixed": {
+              "ResourceType": "Parameter"
+            }
           }
         ],
         "untag": [
           {
             "action": "ssm:RemoveTagsFromResource",
-            "call": "ssm:RemoveTagsFromResource"
+            "call": "ssm:RemoveTagsFromResource",
+            "members": {
+              "ResourceId": "Name"
+            },
+            "fixed": {
+              "ResourceType": "Parameter"
+            }
           }
         ]
       }
@@ -32331,13 +32370,25 @@
         "tag": [
           {
             "action": "ssm:AddTagsToResource",
-            "call": "ssm:AddTagsToResource"
+            "call": "ssm:AddTagsToResource",
+            "members": {
+              "ResourceId": "Id"
+            },
+            "fixed": {
+              "ResourceType": "PatchBaseline"
+            }
           }
         ],
         "untag": [
           {
             "action": "ssm:RemoveTagsFromResource",
-            "call": "ssm:RemoveTagsFromResource"
+            "call": "ssm:RemoveTagsFromResource",
+            "members": {
+              "ResourceId": "Id"
+            },
+            "fixed": {
+              "ResourceType": "PatchBaseline"
+            }
           }
         ]
       },

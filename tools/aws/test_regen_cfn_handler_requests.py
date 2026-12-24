@@ -583,6 +583,19 @@ def test_a_tag_request_reaches_the_resource_through_its_id():
     assert members(("ThingId", "Name")) == {"update": None, "tag": None, "untag": None}
 
 
+def test_a_tag_request_says_of_what_kind_the_resource_is():
+    rows = [{"type": kind, "fill": {variable: "ResourceId"}, "when": {"ResourceType": [value]}}
+            for kind, variable, value in (("owner", "OwnerId", "Owner"), ("thing", "ThingName", "Thing"))]
+    call = {"test:TagThing": rows}
+    needed, _ = needs({"update": ["test:TagThing"]}, operations=call, identifier=("Key",), properties=("OwnerId", "Tags"))
+    assert needed["tag"] == [{"action": "test:TagThing", "call": "test:TagThing", "members": {"ResourceId": "Key"},
+                              "fixed": {"ResourceType": "Thing"}}]
+    # A member that has to be left out is no kind.
+    call["test:TagThing"] = [rows[1] | {"when": {"OwnerId": [None]}}]
+    needed, _ = needs({"update": ["test:TagThing"]}, operations=call, identifier=("Key",), properties=("OwnerId", "Tags"))
+    assert "fixed" not in needed["tag"][0]
+
+
 def test_a_member_an_arn_is_at_any_depth_of_is_given_whole():
     assert r.named_by({"types": ["ipset"], "arn": "Rules[].**.ARN"}) == {"Rules[]": "Rules[]"}
     assert r.giving({"Rules[]": "Rules[]"}, ["Name", "Rules"], False) == {"Rules[]": "Rules"}
