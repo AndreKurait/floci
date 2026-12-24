@@ -5663,6 +5663,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean volumeBlockDevices();
 
         /**
+         * Publishes the AWS/EBS metrics of every volume that is attached to a running instance, to CloudWatch once a minute.
+         * Env: FLOCI_SERVICES_EC2_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
+
+        /**
          * Image used for the helper container that manages volume loop devices and storage. Floci builds its own,
          * {@code floci/ec2-volume-helper:local}, from alpine with zstd, and the published images name their network
          * helper here, which has the same tools; an image without zstd keeps EBS snapshots without data.

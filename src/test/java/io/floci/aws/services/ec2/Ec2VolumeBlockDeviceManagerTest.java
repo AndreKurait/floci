@@ -2142,6 +2142,44 @@ class Ec2VolumeBlockDeviceManagerTest {
         return HelperShellFixture.run(args.toArray(String[]::new), directory, Map.of());
     }
 
+    /** The script runs in a shell over the kernel's files as they are: with a device of nobody and one of somebody else. */
+    @Test
+    void theCountersOfEachVolumesLoopDeviceAreRead(@TempDir Path block) throws Exception {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.createVolume("vol-0a", 1);
+        manager.ioCounters();
+        String script = commands.getLast().getLast().replace("/sys/block", block.toString());
+        loopDevice(block, "loop1", null, "       0        0        0        0 0 0 0 0 0 0 0 0 0 0 0 0 0");
+        loopDevice(block, "loop2", "/var/lib/snapd/core.snap", "       5        0        8        1 0 0 0 0 0 1 1 0 0 0 0 0 0");
+        loopDevice(block, "loop3", "/volumes/vol-0a.raw",
+                "     120        4     9600       31      250       10    20480       90        0      100      121 0 0 0 0 7 3");
+        Process shell = new ProcessBuilder("sh", "-c", script).start();
+        String printed = new String(shell.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, shell.waitFor());
+        assertEquals("", new String(shell.getErrorStream().readAllBytes(), StandardCharsets.UTF_8));
+
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, printed, "");
+        assertEquals(Map.of("vol-0a", new Ec2VolumeBlockDeviceManager.IoCounters("loop3", 120, 9600 * 512, 31, 250,
+                20480 * 512, 90, 100, 121)), manager.ioCounters());
+    }
+
+    private static void loopDevice(Path block, String name, String backingFile, String counters) throws Exception {
+        Path device = Files.createDirectories(block.resolve(name));
+        Files.writeString(device.resolve("stat"), counters + "\n");
+        if (backingFile != null) {
+            Files.writeString(Files.createDirectory(device.resolve("loop")).resolve("backing_file"), backingFile + "\n");
+        }
+    }
+
+    @Test
+    void countersThatCannotBeReadAreNoCounters() {
+        assertEquals(Map.of(), manager.ioCounters(), "no volume has a device yet");
+        verify(dockerClient, never()).execCreateCmd(anyString());
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, List.of(0L, 137L), "", "killed");
+        manager.createVolume("vol-0a", 1);
+        assertThrows(IllegalStateException.class, () -> manager.ioCounters());
+    }
+
     /** Skips a test that runs the helper's zstd on this host, which lacks it. */
     private static void assumeZstd() {
         assumeTrue(HelperShellFixture.onPath("zstd").isPresent(), "zstd is not installed on this host");
