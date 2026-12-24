@@ -2455,7 +2455,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         } else {
             eventSourceArn = (String) request.get("EventSourceArn");
             if (eventSourceArn == null || eventSourceArn.isBlank()) {
-                throw new AwsException("InvalidParameterValueException", "EventSourceArn is required", 400);
+                throw new AwsException("InvalidParameterValueException", "Unrecognized event source.", 400);
             }
             validatePattern(eventSourceArn, "eventSourceArn", EVENT_SOURCE_ARN_PATTERN);
             EventSourceMappingSettings.requireKnownSource(eventSourceArn);

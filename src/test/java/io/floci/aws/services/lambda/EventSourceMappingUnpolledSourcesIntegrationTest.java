@@ -25,7 +25,6 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
-import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
@@ -123,7 +122,7 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
             .body("message", equalTo("Cannot specify both EventSourceArn and SelfManagedEventSource/Topics"));
         create("\"EventSourceArn\": \"" + MSK.replace(":cluster/", ":topic/") + "\", \"Topics\": [\"orders\"]")
             .statusCode(400)
-            .body("message", containsString("event sources are supported"));
+            .body("message", startsWith("Unrecognized event source."));
     }
 
     @Test

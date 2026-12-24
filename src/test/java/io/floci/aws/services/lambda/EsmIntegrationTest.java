@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -668,21 +669,38 @@ class EsmIntegrationTest {
             .statusCode(404);
     }
 
-    @Test
+    @ParameterizedTest
     @Order(6)
-    void createEventSourceMappingUnsupportedArn() {
+    @ValueSource(strings = {"arn:aws:s3:::a-bucket", "arn:aws:sns:us-east-1:000000000000:my-topic"})
+    void createEventSourceMappingUnsupportedArn(String sourceArn) {
         given()
             .contentType("application/json")
             .body("""
                 {
                     "FunctionName": "%s",
-                    "EventSourceArn": "arn:aws:sns:us-east-1:000000000000:my-topic"
+                    "EventSourceArn": "%s"
                 }
-                """.formatted(FUNCTION_NAME))
+                """.formatted(FUNCTION_NAME, sourceArn))
         .when()
             .post(LAMBDA_BASE + "/event-source-mappings")
         .then()
-            .statusCode(400);
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo("Unrecognized event source. Unsupported source arn : " + sourceArn));
+    }
+
+    @Test
+    @Order(6)
+    void createEventSourceMappingWithoutASource() {
+        given()
+            .contentType("application/json")
+            .body("{\"FunctionName\": \"" + FUNCTION_NAME + "\"}")
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo("Unrecognized event source."));
     }
 
     @Test

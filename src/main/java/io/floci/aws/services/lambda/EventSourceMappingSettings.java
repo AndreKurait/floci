@@ -37,14 +37,16 @@ final class EventSourceMappingSettings {
     private EventSourceMappingSettings() {
     }
 
-    /** Refuses an ARN that is not of a queue, stream or cluster Floci takes a mapping for. */
+    /**
+     * Refuses an ARN that is not of a queue, stream or cluster Floci takes a mapping for, with the text AWS's
+     * evaluation suite records for a bucket (https://github.com/aws/aws-emulator-evaluation-suite).
+     */
     static void requireKnownSource(String eventSourceArn) {
         if (!AwsArnUtils.isArnFor(eventSourceArn, "sqs") && !LambdaService.isStreamSource(eventSourceArn)
                 && !AwsArnUtils.isArnFor(eventSourceArn, "kafka", "cluster")
                 && !AwsArnUtils.isArnFor(eventSourceArn, "kafka", "vpc-connection")
                 && !isDocumentDb(eventSourceArn) && !isBroker(eventSourceArn)) {
-            throw invalid("Only SQS, Kinesis, DynamoDB Streams, Amazon MSK, Amazon MQ, and Amazon DocumentDB event "
-                    + "sources are supported.");
+            throw invalid("Unrecognized event source. Unsupported source arn : " + eventSourceArn);
         }
     }
 
