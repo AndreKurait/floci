@@ -90,6 +90,9 @@ runtimes reach `READY` immediately and hold metadata only. See
 A `DEFAULT` endpoint is created automatically with each runtime, and each runtime
 is associated with an auto-created, resolvable workload identity.
 
+With IAM enforcement on, a call on an API key or OAuth2 credential provider or on a workload identity is checked on the
+ARN of the one its `name` gives, in the `default` token vault or workload identity directory.
+
 Responses use `runtime/<agentRuntimeId>` and `runtime/<agentRuntimeId>/runtime-endpoint/<name>`,
 and requests take those forms alone, the ones AgentCore's ARN formats give: the
 `agent/<uuid>:<version>` and `agentEndpoint/<uuid>` ARNs Floci wrote before name no AWS

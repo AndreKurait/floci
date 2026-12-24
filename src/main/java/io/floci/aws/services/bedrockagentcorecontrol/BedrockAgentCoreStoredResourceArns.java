@@ -22,11 +22,11 @@ import java.util.Set;
  * the account and Region the ARN names, which the request-resources table's resource-tag keys for the type take as
  * their values ({@code aws:ResourceTag/<key>}). A runtime, a runtime endpoint, a gateway, a memory or a harness answers
  * the tags the tag routes act on for the same ARN, so a runtime's ARN with a qualifier answers the runtime's; a custom
- * browser, a custom code interpreter or a browser profile answers those its tool holds. The table asks for a consent
- * portal, a code interpreter by its name or a configuration bundle to be found, which Floci does not serve, so there
- * is nothing to find. It also asks for the memory an event is in, through the event's id, which the path of
- * {@code GetEvent} and {@code DeleteEvent} already names, their handler reading the event in that memory alone, so
- * there is nothing more to give.
+ * browser, a custom code interpreter or a browser profile answers those its tool holds. A credential provider or a
+ * workload identity named by a request is found in the one token vault or directory there is. The table asks for a
+ * consent portal, a code interpreter by its name or a configuration bundle to be found too, which Floci does not
+ * serve, and for the memory an event is in, through the event's id, which the path of {@code GetEvent} and
+ * {@code DeleteEvent} already names, their handler reading the event in that memory alone: those have no answer.
  */
 @ApplicationScoped
 public class BedrockAgentCoreStoredResourceArns implements StoredResourceArns {
@@ -53,9 +53,20 @@ public class BedrockAgentCoreStoredResourceArns implements StoredResourceArns {
         return "bedrock-agentcore";
     }
 
+    /**
+     * The credential provider or workload identity a request names: AgentCore keeps them all in the {@code default}
+     * token vault and directory, which no request gives.
+     */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        return Optional.empty();
+        BedrockAgentCoreResourceType named = switch (type) {
+            case "apikeycredentialprovider" -> BedrockAgentCoreResourceType.API_KEY_CREDENTIAL_PROVIDER;
+            case "oauth2credentialprovider" -> BedrockAgentCoreResourceType.OAUTH2_CREDENTIAL_PROVIDER;
+            case "workload-identity" -> BedrockAgentCoreResourceType.WORKLOAD_IDENTITY;
+            default -> null;
+        };
+        return named == null || names.size() != 1 ? Optional.empty()
+                : Optional.of(regionResolver.buildArn("bedrock-agentcore", region, named.resource(names.getFirst())));
     }
 
     @Override

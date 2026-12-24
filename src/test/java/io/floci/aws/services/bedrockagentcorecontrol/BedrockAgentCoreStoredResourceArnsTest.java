@@ -9,13 +9,14 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-/** What Bedrock AgentCore gives IAM of a resource it keeps tags on: the tags of the resource its ARN reaches. */
+/** What Bedrock AgentCore gives IAM of a resource: the ARN a request names it by, and the tags its ARN reaches. */
 class BedrockAgentCoreStoredResourceArnsTest {
 
     private static final String REGION = "us-east-1";
@@ -100,6 +101,18 @@ class BedrockAgentCoreStoredResourceArnsTest {
         assertEquals(Map.of(), stored.storedTags(foreign + "browser-custom/web-AbCdEfGhIj"));
         assertEquals(Map.of(), stored.storedTags(PREFIX.replace("arn:aws:", "arn:aws-cn:") + "browser-custom/web-x"));
         assertEquals(Map.of(), stored.storedTags(PREFIX.replace(REGION, "us-west-2") + "memory/mem-AbCdEfGhIj"));
+    }
+
+    /** A create, whose resource there is not yet, and any other call are checked on the same ARN. */
+    @Test
+    void aCredentialProviderAndAWorkloadIdentityAreFoundInTheDefaultVaultAndDirectory() {
+        assertEquals(Optional.of(PREFIX + "token-vault/default/apikeycredentialprovider/key-1"),
+                stored.find("apikeycredentialprovider", List.of("key-1"), REGION));
+        assertEquals(Optional.of(PREFIX + "token-vault/default/oauth2credentialprovider/idp-1"),
+                stored.find("oauth2credentialprovider", List.of("idp-1"), REGION));
+        assertEquals(Optional.of(PREFIX + "workload-identity-directory/default/workload-identity/w-1"),
+                stored.find("workload-identity", List.of("w-1"), REGION));
+        assertEquals(Optional.empty(), stored.find("configuration-bundle", List.of("b-1"), REGION));
     }
 
     private static ObjectNode tagged(String key, String value) {

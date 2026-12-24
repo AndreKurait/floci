@@ -5343,9 +5343,10 @@ def test_a_variable_called_only_name_or_id_is_filled_by_the_member_of_that_very_
     assert read([found], "GetIPSet", "ipset")[0] == found
     single = {"ipset": "arn:${Partition}:svc:${Region}:${Account}:ipset/${Name}"}
     assert r.with_bare_variables([], "GetIPSet", ["ipset"], single, {"Name": "Name"}, {}) == []
-    # One under a parent the request leaves out is not named by its own name.
+    # The parent a request leaves out stays open, for the service that knows it.
     nested = {"ipset": "arn:${Partition}:svc:${Region}:${Account}:vault/${VaultId}/ipset/${Name}"}
-    assert r.with_bare_variables([], "GetIPSet", ["ipset"], nested, {"Name": "Name"}, {}) == []
+    assert r.with_bare_variables([], "GetIPSet", ["ipset"], nested, {"Name": "Name"}, {}) == [
+        {"type": "ipset", "fill": {"Name": "Name"}}]
 
 
 def test_a_variable_an_enum_is_called_is_filled_by_that_enum_alone():

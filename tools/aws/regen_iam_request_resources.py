@@ -9668,7 +9668,8 @@ def with_bare_variables(resources: list[dict], operation: str, types: list[str],
     filled by the request's members of these very names, of an operation that is about the type or documents one of
     them as the type's, or by the type's own (`WebACLName`): WAF's `GetIPSet` names
     `${Scope}/ipset/${Name}/${Id}` whole, `CreateIPSet` all but the id its service mints, and
-    `UpdateManagedRuleSetVersionExpiryDate`'s `Name` is "The name of the managed rule set"."""
+    `UpdateManagedRuleSetVersionExpiryDate`'s `Name` is "The name of the managed rule set". A parent the request leaves
+    out stays open for the service that knows it: AgentCore keeps a `DeleteApiKeyCredentialProvider`'s in one vault."""
     found = list(resources)
     single = {member.lower(): member for member, path in members.items() if path == member}
     subject = stem(SUBJECT_RE.sub("", operation))
@@ -9680,8 +9681,7 @@ def with_bare_variables(resources: list[dict], operation: str, types: list[str],
         if not own and (related(subject, stem(kind))
                         or any(doc_names(leads.get(member, ""), kind, formats) for member in plain.values())):
             own = plain
-        # One under a parent the request leaves out stays to the service that knows the parent (AgentCore's token vault).
-        if len(variables) < 2 or not own or any(stem(v) and v.lower() not in single for v in variables):
+        if len(variables) < 2 or not own:
             continue
         row = next((resource for resource in found if resource.get("type") == kind and "find" not in resource), None)
         if row is None:
