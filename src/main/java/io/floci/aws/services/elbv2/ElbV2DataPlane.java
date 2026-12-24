@@ -2454,6 +2454,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         for (CompiledRule compiled : listener.chain()) {
             if (compiled.matches(req, source)) {
                 accessLog.matched(compiled.rule.isDefault(), compiled.rule.getPriority());
+                if (compiled.authentication != null) {
+                    refuseUnauthenticated(req, compiled.authentication, accessLog);
+                    return;
+                }
                 executeAction(req, client, compiled.action, listener.region(), listener.arn(), accessLog);
                 return;
             }
@@ -2712,6 +2716,16 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             normalized = normalized.substring(0, colon);
         }
         return normalized.endsWith(".") ? normalized.substring(0, normalized.length() - 1) : normalized;
+    }
+
+    /**
+     * A rule with an authenticate-oidc or authenticate-cognito action answers 401 until the sign-in flow is
+     * served: its forward, redirect or fixed-response action is never run for a request nobody signed in.
+     */
+    private void refuseUnauthenticated(HttpServerRequest req, Action authentication, ElbV2AccessLogEntry accessLog) {
+        accessLog.action(authentication.getType());
+        ElbV2TraceHeader.update(req.headers());
+        req.response().setStatusCode(401).putHeader("Content-Type", "text/plain").end("Unauthorized");
     }
 
     private void executeAction(HttpServerRequest req, SocketAddress client, Action action, String region,
@@ -3511,6 +3525,20 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         return last;
     }
 
+    /** The rule's authenticate-oidc or authenticate-cognito action, which a request has to satisfy first. */
+    private Action getAuthenticationAction(Rule rule) {
+        List<Action> actions = rule.getActions();
+        if (actions == null) {
+            return null;
+        }
+        for (Action a : actions) {
+            if ("authenticate-oidc".equals(a.getType()) || "authenticate-cognito".equals(a.getType())) {
+                return a;
+            }
+        }
+        return null;
+    }
+
     static List<Compiled> compilePathRegexes(List<String> regexValues) {
         List<Compiled> compiled = new ArrayList<>();
         for (String regex : regexValues) {
@@ -3547,6 +3575,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     private class CompiledRule {
         final Rule rule;
         final Action action;
+        final Action authentication;
         final List<String> hostHeaderPatterns;
         private final Map<RuleCondition, List<Compiled>> pathRegexes =
                 Collections.synchronizedMap(new IdentityHashMap<>());
@@ -3554,6 +3583,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         CompiledRule(Rule rule) {
             this.rule = rule;
             this.action = getRoutingAction(rule);
+            this.authentication = getAuthenticationAction(rule);
             this.hostHeaderPatterns = hostHeaderPatterns(rule);
         }
 
