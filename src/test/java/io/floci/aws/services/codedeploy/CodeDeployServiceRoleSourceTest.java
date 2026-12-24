@@ -33,7 +33,6 @@ import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -428,13 +427,13 @@ class CodeDeployServiceRoleSourceTest {
 
     /** A Classic load balancer that has the instance registered, healthy and not draining. Returns its instances. */
     private List<String> balancer() {
-        List<String> registered = new ArrayList<>(List.of(INSTANCE));
         ClassicLoadBalancer loadBalancer = new ClassicLoadBalancer();
         loadBalancer.setLoadBalancerName(BALANCER);
         loadBalancer.setAccountId(ACCOUNT);
         loadBalancer.setRegion(REGION);
         loadBalancer.setTags(Map.of());
-        loadBalancer.setInstanceIds(registered);
+        loadBalancer.setInstanceIds(List.of(INSTANCE));
+        List<String> registered = loadBalancer.getInstanceIds();
         when(loadBalancers.requireLoadBalancer(REGION, BALANCER)).thenReturn(loadBalancer);
         when(loadBalancers.deregisterInstances(REGION, BALANCER, List.of(INSTANCE))).thenAnswer(call -> {
             registered.clear();
