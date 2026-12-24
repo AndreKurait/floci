@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
@@ -21,7 +22,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -38,6 +38,9 @@ import java.util.stream.Stream;
  * (<a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html">
  * CloudFormation resource tagging</a>). So a tag of the stack alone may be in the request or not, and one neither the
  * template nor the stack has is not in it.
+ *
+ * <p>A property that says who may use the resource, as a key's policy does, takes an action of its own beside what the
+ * rest needs ({@link CfnHandlerRequests#granting}), where any one of an update's actions would do for another.
  */
 public final class CfnHandlerAccess {
 
@@ -86,14 +89,29 @@ public final class CfnHandlerAccess {
                         stackTagKeys.stream().map(key -> REQUEST_TAG + key)).toList();
         refuse(anyRefusal(needs, need -> access.neededRefusal(new Needed(need.action(), need.call(), null, null,
                 List.of(), known, need.requestTags() ? open : ANY_TAGS), body(need, given), region)));
+        Need create = needs.getFirst();
+        String call = needs.size() == 1 ? create.call() : null;
+        for (String property : CfnHandlerRequests.granting(resourceType)) {
+            JsonNode value = given.apply(property);
+            List<Need> granting = CfnHandlerRequests.needs(resourceType, property, Grant.CREATE);
+            if (gives(value) && granting.stream().noneMatch(need -> value.asString("").equals(need.unless()))) {
+                refuse(anyRefusal(granting, need -> access.neededRefusal(new Needed(create.action(),
+                        need.apart() ? null : call, need.action(), null, List.of(), Map.of(), ANY_TAGS),
+                        body(create, given), region)));
+            }
+        }
         if (known.isEmpty() || needs.stream().anyMatch(Need::tagsIncluded)) {
             return;
         }
-        Need create = needs.getFirst();
-        String call = needs.size() == 1 ? create.call() : null;
         refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> access.neededRefusal(
                 new Needed(create.action(), call, tagging.action(), null, List.of(), known, open),
                 body(create, given), region)));
+    }
+
+    /** Whether a property has a value: one given {@code AWS::NoValue} resolves to nothing. */
+    private static boolean gives(JsonNode value) {
+        return value != null && !value.isNull() && !value.isMissingNode()
+                && !(value.isString() && value.stringValue().isEmpty());
     }
 
     /**
@@ -106,8 +124,28 @@ public final class CfnHandlerAccess {
                               UnaryOperator<JsonNode> resolve, String physicalId, Map<String, String> attributes,
                               String region) {
         for (Work work : works) {
-            refuse(refusal(resourceType, work, physicalId, attributes, given(properties, resolve), region));
+            refuse(refusal(resourceType, needs(resourceType, work), physicalId, attributes,
+                    given(properties, resolve), region));
         }
+    }
+
+    /**
+     * Requires what each of {@code grants}, by the property of the resource that says who may use it, needs beside the
+     * rest of the update. Taking a property away needs what gives one or what takes one away, as one who may give the
+     * resource another has all it takes; a property with no action of its own needs none.
+     *
+     * @throws AwsException {@code AccessDenied} when one of them is not allowed
+     */
+    public void requireGrants(String resourceType, Map<String, Grant> grants, JsonNode properties,
+                              UnaryOperator<JsonNode> resolve, String physicalId, Map<String, String> attributes,
+                              String region) {
+        grants.forEach((property, grant) -> {
+            List<Need> needs = new ArrayList<>(CfnHandlerRequests.needs(resourceType, property, grant));
+            if (grant == Grant.TAKE) {
+                needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
+            }
+            refuse(refusal(resourceType, needs, physicalId, attributes, given(properties, resolve), region));
+        });
     }
 
     /**
@@ -116,17 +154,21 @@ public final class CfnHandlerAccess {
      */
     public Optional<String> refusal(String resourceType, Work work, String physicalId, Map<String, String> attributes,
                                     String region) {
-        return refusal(resourceType, work, physicalId, attributes, property -> null, region);
+        return refusal(resourceType, needs(resourceType, work), physicalId, attributes, property -> null, region);
     }
 
-    private Optional<String> refusal(String resourceType, Work work, String physicalId,
-                                     Map<String, String> attributes, Function<String, JsonNode> properties,
-                                     String region) {
+    private static List<Need> needs(String resourceType, Work work) {
         List<Need> needs = new ArrayList<>(CfnHandlerRequests.needs(resourceType, work));
         if (work == Work.UNTAG) {
             // A service that puts the tags of a resource as a whole takes one away by putting the others.
             needs.addAll(CfnHandlerRequests.needs(resourceType, Work.TAG));
         }
+        return needs;
+    }
+
+    private Optional<String> refusal(String resourceType, List<Need> needs, String physicalId,
+                                     Map<String, String> attributes, Function<String, JsonNode> properties,
+                                     String region) {
         if (needs.isEmpty() || !enforces()) {
             return Optional.empty();
         }
@@ -187,8 +229,9 @@ public final class CfnHandlerAccess {
             }
             refused = refused.or(() -> reason);
         }
-        return needs.size() == 1 ? refused : refused.map(reason -> reason + " At least one of these is needed: "
-                + needs.stream().map(Need::action).collect(Collectors.joining(", ")) + ".");
+        List<String> actions = needs.stream().map(Need::action).distinct().toList();
+        return actions.size() == 1 ? refused : refused.map(reason -> reason + " At least one of these is needed: "
+                + String.join(", ", actions) + ".");
     }
 
     private static Function<String, JsonNode> given(JsonNode properties, UnaryOperator<JsonNode> resolve) {

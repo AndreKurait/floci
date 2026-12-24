@@ -203,6 +203,37 @@
             }
           }
         ]
+      },
+      "granting": {
+        "AccessPolicy": {
+          "create": [
+            {
+              "action": "backup:PutBackupVaultAccessPolicy",
+              "call": "backup:PutBackupVaultAccessPolicy",
+              "members": {
+                "BackupVaultName": "BackupVaultName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "backup:DeleteBackupVaultAccessPolicy",
+              "call": "backup:DeleteBackupVaultAccessPolicy",
+              "members": {
+                "BackupVaultName": "BackupVaultName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "backup:PutBackupVaultAccessPolicy",
+              "call": "backup:PutBackupVaultAccessPolicy",
+              "members": {
+                "BackupVaultName": "BackupVaultName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::CloudWatch::Alarm": {
@@ -639,6 +670,34 @@
             }
           }
         ]
+      },
+      "granting": {
+        "ResourcePolicy": {
+          "create": [
+            {
+              "action": "dynamodb:PutResourcePolicy",
+              "call": "dynamodb:PutResourcePolicy"
+            }
+          ],
+          "give": [
+            {
+              "action": "dynamodb:PutResourcePolicy",
+              "call": "dynamodb:PutResourcePolicy",
+              "members": {
+                "ResourceArn": "TableName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "dynamodb:DeleteResourcePolicy",
+              "call": "dynamodb:DeleteResourcePolicy",
+              "members": {
+                "ResourceArn": "TableName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::ECR::PullThroughCacheRule": {
@@ -831,6 +890,37 @@
             }
           }
         ]
+      },
+      "granting": {
+        "RepositoryPolicyText": {
+          "create": [
+            {
+              "action": "ecr:SetRepositoryPolicy",
+              "call": "ecr:SetRepositoryPolicy",
+              "members": {
+                "repositoryName": "RepositoryName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "ecr:SetRepositoryPolicy",
+              "call": "ecr:SetRepositoryPolicy",
+              "members": {
+                "repositoryName": "RepositoryName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "ecr:DeleteRepositoryPolicy",
+              "call": "ecr:DeleteRepositoryPolicy",
+              "members": {
+                "repositoryName": "RepositoryName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::ECR::RepositoryCreationTemplate": {
@@ -848,27 +938,6 @@
           {
             "action": "ecr:UpdateRepositoryCreationTemplate",
             "call": "ecr:UpdateRepositoryCreationTemplate"
-          },
-          {
-            "action": "ecr:PutLifecyclePolicy",
-            "call": "ecr:PutLifecyclePolicy",
-            "members": {
-              "repositoryName": "Prefix"
-            }
-          },
-          {
-            "action": "ecr:SetRepositoryPolicy",
-            "call": "ecr:SetRepositoryPolicy",
-            "members": {
-              "repositoryName": "Prefix"
-            }
-          },
-          {
-            "action": "ecr:CreateRepository",
-            "call": "ecr:CreateRepository",
-            "members": {
-              "repositoryName": "Prefix"
-            }
           }
         ],
         "delete": [
@@ -877,6 +946,22 @@
             "call": "ecr:DeleteRepositoryCreationTemplate"
           }
         ]
+      },
+      "granting": {
+        "RepositoryPolicy": {
+          "create": [
+            {
+              "action": "ecr:SetRepositoryPolicy",
+              "call": "ecr:SetRepositoryPolicy"
+            }
+          ],
+          "give": [
+            {
+              "action": "ecr:SetRepositoryPolicy",
+              "call": "ecr:SetRepositoryPolicy"
+            }
+          ]
+        }
       }
     },
     "AWS::EFS::AccessPoint": {
@@ -1018,6 +1103,37 @@
             }
           }
         ]
+      },
+      "granting": {
+        "FileSystemPolicy": {
+          "create": [
+            {
+              "action": "elasticfilesystem:PutFileSystemPolicy",
+              "call": "elasticfilesystem:PutFileSystemPolicy",
+              "members": {
+                "FileSystemId": "FileSystemId"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "elasticfilesystem:DeleteFileSystemPolicy",
+              "call": "elasticfilesystem:DeleteFileSystemPolicy",
+              "members": {
+                "FileSystemId": "FileSystemId"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "elasticfilesystem:PutFileSystemPolicy",
+              "call": "elasticfilesystem:PutFileSystemPolicy",
+              "members": {
+                "FileSystemId": "FileSystemId"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::EFS::MountTarget": {
@@ -1588,6 +1704,28 @@
             }
           }
         ]
+      },
+      "granting": {
+        "KeyPolicy": {
+          "give": [
+            {
+              "action": "kms:PutKeyPolicy",
+              "call": "kms:PutKeyPolicy",
+              "members": {
+                "KeyId": "KeyId"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "kms:PutKeyPolicy",
+              "call": "kms:PutKeyPolicy",
+              "members": {
+                "KeyId": "KeyId"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::KMS::ReplicaKey": {
@@ -1659,6 +1797,28 @@
             }
           }
         ]
+      },
+      "granting": {
+        "KeyPolicy": {
+          "give": [
+            {
+              "action": "kms:PutKeyPolicy",
+              "call": "kms:PutKeyPolicy",
+              "members": {
+                "KeyId": "KeyId"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "kms:PutKeyPolicy",
+              "call": "kms:PutKeyPolicy",
+              "members": {
+                "KeyId": "KeyId"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::Kinesis::ResourcePolicy": {
@@ -2324,6 +2484,28 @@
             }
           }
         ]
+      },
+      "granting": {
+        "ResourcePolicyDocument": {
+          "create": [
+            {
+              "action": "logs:PutResourcePolicy",
+              "call": "logs:PutResourcePolicy"
+            }
+          ],
+          "give": [
+            {
+              "action": "logs:PutResourcePolicy",
+              "call": "logs:PutResourcePolicy"
+            }
+          ],
+          "take": [
+            {
+              "action": "logs:DeleteResourcePolicy",
+              "call": "logs:DeleteResourcePolicy"
+            }
+          ]
+        }
       }
     },
     "AWS::Logs::LogStream": {
@@ -3618,6 +3800,55 @@
             }
           }
         ]
+      },
+      "granting": {
+        "NamespaceResourcePolicy": {
+          "create": [
+            {
+              "action": "redshift:PutResourcePolicy",
+              "call": "redshift:PutResourcePolicy",
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "redshift:PutResourcePolicy",
+              "call": "redshift:PutResourcePolicy",
+              "members": {
+                "ResourceArn": "ClusterIdentifier"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "redshift:DeleteResourcePolicy",
+              "call": "redshift:DeleteResourcePolicy",
+              "members": {
+                "ResourceArn": "ClusterIdentifier"
+              }
+            }
+          ]
+        },
+        "IamRoles": {
+          "give": [
+            {
+              "action": "redshift:ModifyClusterIamRoles",
+              "call": "redshift:ModifyClusterIamRoles",
+              "members": {
+                "ClusterIdentifier": "ClusterIdentifier"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "redshift:ModifyClusterIamRoles",
+              "call": "redshift:ModifyClusterIamRoles",
+              "members": {
+                "ClusterIdentifier": "ClusterIdentifier"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::Redshift::ClusterParameterGroup": {
@@ -3855,6 +4086,35 @@
             }
           }
         ]
+      },
+      "granting": {
+        "NamespaceResourcePolicy": {
+          "create": [
+            {
+              "action": "redshift:PutResourcePolicy",
+              "call": "redshift:PutResourcePolicy",
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "redshift:PutResourcePolicy",
+              "call": "redshift:PutResourcePolicy",
+              "members": {
+                "ResourceArn": "NamespaceName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "redshift:DeleteResourcePolicy",
+              "call": "redshift:DeleteResourcePolicy",
+              "members": {
+                "ResourceArn": "NamespaceName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::RedshiftServerless::Workgroup": {
@@ -4124,6 +4384,96 @@
             }
           }
         ]
+      },
+      "granting": {
+        "PublicAccessBlockConfiguration": {
+          "create": [
+            {
+              "action": "s3:PutBucketPublicAccessBlock",
+              "call": "s3:PutPublicAccessBlock",
+              "members": {
+                "Bucket": "BucketName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "s3:PutBucketPublicAccessBlock",
+              "call": "s3:DeletePublicAccessBlock",
+              "members": {
+                "Bucket": "BucketName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "s3:PutBucketPublicAccessBlock",
+              "call": "s3:PutPublicAccessBlock",
+              "members": {
+                "Bucket": "BucketName"
+              }
+            }
+          ]
+        },
+        "OwnershipControls": {
+          "create": [
+            {
+              "action": "s3:PutBucketOwnershipControls",
+              "call": "s3:PutBucketOwnershipControls",
+              "members": {
+                "Bucket": "BucketName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "s3:PutBucketOwnershipControls",
+              "call": "s3:DeleteBucketOwnershipControls",
+              "members": {
+                "Bucket": "BucketName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "s3:PutBucketOwnershipControls",
+              "call": "s3:PutBucketOwnershipControls",
+              "members": {
+                "Bucket": "BucketName"
+              }
+            }
+          ]
+        },
+        "AccessControl": {
+          "create": [
+            {
+              "action": "s3:PutBucketAcl",
+              "call": "s3:PutBucketAcl",
+              "members": {
+                "Bucket": "BucketName"
+              },
+              "unless": "Private"
+            }
+          ],
+          "give": [
+            {
+              "action": "s3:PutBucketAcl",
+              "call": "s3:PutBucketAcl",
+              "members": {
+                "Bucket": "BucketName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "s3:PutBucketAcl",
+              "call": "s3:PutBucketAcl",
+              "members": {
+                "Bucket": "BucketName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::S3::BucketPolicy": {
@@ -5108,17 +5458,14 @@
             "action": "secretsmanager:PutResourcePolicy",
             "call": "secretsmanager:PutResourcePolicy",
             "members": {
-              "SecretId": "Id"
+              "SecretId": "SecretId"
             }
           }
         ],
         "delete": [
           {
             "action": "secretsmanager:DeleteResourcePolicy",
-            "call": "secretsmanager:DeleteResourcePolicy",
-            "members": {
-              "SecretId": "Id"
-            }
+            "call": "secretsmanager:DeleteResourcePolicy"
           }
         ]
       }
@@ -5154,10 +5501,7 @@
         "delete": [
           {
             "action": "secretsmanager:CancelRotateSecret",
-            "call": "secretsmanager:CancelRotateSecret",
-            "members": {
-              "SecretId": "Id"
-            }
+            "call": "secretsmanager:CancelRotateSecret"
           }
         ]
       }
@@ -5281,17 +5625,14 @@
             "action": "secretsmanager:PutSecretValue",
             "call": "secretsmanager:PutSecretValue",
             "members": {
-              "SecretId": "Id"
+              "SecretId": "SecretId"
             }
           }
         ],
         "delete": [
           {
             "action": "secretsmanager:PutSecretValue",
-            "call": "secretsmanager:PutSecretValue",
-            "members": {
-              "SecretId": "Id"
-            }
+            "call": "secretsmanager:PutSecretValue"
           }
         ]
       }

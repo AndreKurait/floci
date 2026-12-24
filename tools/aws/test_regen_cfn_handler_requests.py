@@ -85,7 +85,8 @@ def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
 
     built = r.build({"types": {"AWS::Test::Thing": made}, "unread": []},
                     {"types": {"AWS::Test::Thing": {"handlers": {"create": PERMISSIONS}}}},
-                    {"operations": resources}, {"members": {}}, {"writes": {}, "tagging": {}}, {"operations": {}}, {})
+                    {"operations": resources}, {"members": {}}, {"writes": {}, "tagging": {}, "permissions": {}},
+                        {"operations": {}}, {})
 
     assert built["types"]["AWS::Test::Thing"]["operations"]["create"]["generated"] == ["ThingName"]
 
@@ -94,7 +95,7 @@ THING = "AWS::Test::Thing"
 
 
 def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn",), properties=("ThingName", "Size"),
-          tagging=None, keys=None, tagged=None):
+          tagging=None, keys=None, tagged=None, grants=(), part="needs"):
     """What each operation of the type needs, given the actions its schema lists for each handler."""
     entry = {"handlers": handlers, "identifier": list(identifier), **({"tagging": tagging} if tagging else {})}
     actions = sorted({action for listed in handlers.values() for action in listed})
@@ -107,9 +108,10 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
     given |= {call: {"action": call, "types": ["thing"], "resources": resources}
               for call, resources in (operations or {}).items()}
     built = r.build({"types": {}, "unread": []}, {"types": {resource_type: entry}}, {"operations": given},
-                    {"members": keys or {}}, {"writes": writes, "tagging": tags}, {"operations": tagged or {}},
+                    {"members": keys or {}}, {"writes": writes, "tagging": tags, "permissions": {name: list(grants) for name in writes}},
+                    {"operations": tagged or {}},
                     {resource_type: list(properties)}, services=(resource_type.split("::")[1],))
-    return built["types"].get(resource_type, {}).get("needs", {}), built["unasked"]
+    return built["types"].get(resource_type, {}).get(part, {}), built["unasked"]
 
 
 def actions(needed):
@@ -184,6 +186,51 @@ def test_what_a_page_says_goes_before_what_the_names_do(monkeypatch):
     assert needed["delete"][1] == {"action": "api:SetWebAcl", "on": "ResourceArn"}
 
 
+def test_what_says_who_may_use_the_resource_needs_the_action_named_after_it():
+    handlers = {"create": ["test:CreateThing", "test:PutThingPolicy", "test:PutSharing"],
+                "update": ["test:UpdateThing", "test:PutThingPolicy", "test:DeleteThingPolicy", "test:SetSharing"]}
+    options = {"properties": ("PolicyDocument", "Sharing", "Size"), "grants":
+               ("PutThingPolicy", "DeleteThingPolicy", "SetSharing"), "part": "granting"}
+
+    found, _ = needs(handlers, **options)
+
+    assert {name: actions(kinds) for name, kinds in found.items()} == {
+        "PolicyDocument": {"create": ["test:PutThingPolicy"], "give": ["test:PutThingPolicy"],
+                           "take": ["test:DeleteThingPolicy"]},
+        "Sharing": {"give": ["test:SetSharing"], "take": ["test:SetSharing"]}}
+
+
+def test_a_page_says_which_call_gives_or_takes_away_what_says_who_may_use_the_resource(monkeypatch):
+    monkeypatch.setattr(r, "PAGES", {(THING, "create"): {"covers": ("Policy",)},
+                                     (THING, "update"): {"needs": "test:UpdateThing"}})
+
+    found, _ = needs({"create": ["test:CreateThing", "test:PutPolicy"], "update": ["test:UpdateThing", "test:PutPolicy"]},
+                     properties=("Policy",), grants=("PutPolicy",), part="granting")
+
+    assert actions(found["Policy"]) == {"give": ["test:PutPolicy"]}
+
+
+def test_a_page_names_the_action_of_a_property_named_apart_and_the_value_that_needs_none(monkeypatch):
+    monkeypatch.setattr(r, "PAGES", {(THING, "create"): {
+        "own": {"Openness": ("test:PutThingAcl",)}, "unless": {"Openness": "Private"}}})
+
+    found, _ = needs({"create": ["test:CreateThing"]}, properties=("Openness",), grants=("PutThingAcl",),
+                     part="granting")
+
+    assert found == {"Openness": {"create": [{"action": "test:PutThingAcl", "unless": "Private"}]}}
+
+
+@pytest.mark.parametrize("call, apart", [("test:PutThingPolicy", {}), ("other:PutThingPolicy", {"apart": True})])
+def test_an_action_on_another_kind_of_resource_than_the_create_makes_is_marked(call, apart):
+    named = {"PolicyName": "PolicyName"}
+    operations = {each: [{"types": ["thing"], "fill": named}] for each in ("test:CreateThing", call)}
+
+    found, _ = needs({"create": ["test:CreateThing", call]}, operations=operations, properties=("PolicyDocument",),
+                     grants=("PutThingPolicy",), part="granting")
+
+    assert found["PolicyDocument"]["create"] == [{"action": call, "call": call, **apart}]
+
+
 def test_actions_named_after_nothing_of_the_type_are_each_as_good():
     needed, _ = needs({"create": ["test:PutThis", "test:PutThat"]})
 
@@ -223,7 +270,8 @@ def test_what_aws_does_not_say_is_named_and_needs_nothing():
 
 def test_a_type_of_a_service_that_is_not_given_yet_is_in_neither():
     built = r.build({"types": {}, "unread": []}, {"types": {THING: {"handlers": {}, "identifier": ["Id"]}}},
-                    {"operations": {}}, {"members": {}}, {"writes": {}, "tagging": {}}, {"operations": {}}, {THING: []},
+                    {"operations": {}}, {"members": {}}, {"writes": {}, "tagging": {}, "permissions": {}},
+                    {"operations": {}}, {THING: []},
                     services=("Other",))
 
     assert (built["types"], built["unasked"]) == ({}, {})

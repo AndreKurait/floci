@@ -16,6 +16,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Function;
 
 /**
@@ -41,6 +43,12 @@ public final class CfnHandlerRequests {
      * {@link #TAG} gives it tags, on a create too, and {@link #UNTAG} only takes some away.
      */
     public enum Work { CREATE, UPDATE, DELETE, TAG, UNTAG }
+
+    /**
+     * What a handler does with a property that says who may use the resource, which takes an action of its own:
+     * {@link #CREATE} makes the resource with it, {@link #GIVE} gives the resource one and {@link #TAKE} takes it away.
+     */
+    public enum Grant { CREATE, GIVE, TAKE }
 
     /**
      * One handler's request.
@@ -69,13 +77,15 @@ public final class CfnHandlerRequests {
      * @param tagsIncluded whether AWS names no other action for a create with tags
      * @param on           the property giving the ARN the action is needed on, for one of another service than the
      *                     type's that will do where that ARN is one of its service, or null
+     * @param unless       the value of the property it is for that a create gives without it, or null
+     * @param apart        whether a create needs it on another kind of resource than the one it makes
      */
     public record Need(String action, String call, Map<String, String> members, Map<String, String> conditions,
-                       boolean requestTags, boolean tagsIncluded, String on) {
+                       boolean requestTags, boolean tagsIncluded, String on, String unless, boolean apart) {
     }
 
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
-                                Map<Work, List<Need>> needs) {
+                                Map<Work, List<Need>> needs, Map<String, Map<Grant, List<Need>>> granting) {
     }
 
     private static final class Holder {
@@ -98,6 +108,22 @@ public final class CfnHandlerRequests {
     public static List<Need> needs(String resourceType, Work work) {
         ResourceType type = Holder.TYPES.get(resourceType);
         return type == null ? List.of() : type.needs().getOrDefault(work, List.of());
+    }
+
+    /**
+     * What {@code grant} of {@code property}, one that says who may use a resource of {@code resourceType}, needs
+     * beside the rest of the update or the create, as {@link #needs} gives it. Empty for any other property.
+     */
+    public static List<Need> needs(String resourceType, String property, Grant grant) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        return type == null ? List.of()
+                : type.granting().getOrDefault(property, Map.of()).getOrDefault(grant, List.of());
+    }
+
+    /** The properties saying who may use a resource of {@code resourceType} that take an action of their own. */
+    public static Set<String> granting(String resourceType) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        return type == null ? Set.of() : type.granting().keySet();
     }
 
     static boolean hasNeeds(String resourceType) {
@@ -249,12 +275,12 @@ public final class CfnHandlerRequests {
                 handlers.put(named(Handler.values(), type.getKey(), operation.getKey()),
                         request(type.getKey(), operation.getValue(), properties, client));
             }
-            Map<Work, List<Need>> needed = new EnumMap<>(Work.class);
-            for (Map.Entry<String, JsonNode> work : needs.properties()) {
-                needed.put(named(Work.values(), type.getKey(), work.getKey()),
-                        needs(type.getKey(), work.getValue()));
+            Map<String, Map<Grant, List<Need>>> granting = new TreeMap<>();
+            for (Map.Entry<String, JsonNode> property : entry.path("granting").properties()) {
+                granting.put(property.getKey(), needs(Grant.class, type.getKey(), property.getValue()));
             }
-            found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, needed));
+            found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers,
+                    needs(Work.class, type.getKey(), needs), granting));
         }
         return Map.copyOf(found);
     }
@@ -274,6 +300,15 @@ public final class CfnHandlerRequests {
                 List.copyOf(identifier), client);
     }
 
+    private static <T extends Enum<T>> Map<T, List<Need>> needs(Class<T> kind, String resourceType, JsonNode listed) {
+        Map<T, List<Need>> needs = new EnumMap<>(kind);
+        for (Map.Entry<String, JsonNode> each : listed.properties()) {
+            needs.put(named(kind.getEnumConstants(), resourceType, each.getKey()),
+                    needs(resourceType, each.getValue()));
+        }
+        return needs;
+    }
+
     private static List<Need> needs(String resourceType, JsonNode listed) {
         if (!listed.isArray() || listed.isEmpty()) {
             throw malformed(resourceType, "a need of no action");
@@ -285,7 +320,9 @@ public final class CfnHandlerRequests {
                     properties(resourceType, need.path("members")),
                     properties(resourceType, need.path("conditions")),
                     flag(resourceType, need, "requestTags"), flag(resourceType, need, "tagsIncluded"),
-                    need.has("on") ? text(resourceType, need.path("on")) : null));
+                    need.has("on") ? text(resourceType, need.path("on")) : null,
+                    need.has("unless") ? text(resourceType, need.path("unless")) : null,
+                    flag(resourceType, need, "apart")));
         }
         return List.copyOf(needs);
     }

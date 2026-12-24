@@ -15,7 +15,8 @@ For each action listed by a handler in src/main/resources/aws/cfn-handler-permis
 reads one, the file has it under its namespace, in the Service Reference's spelling:
 
 - `writes`: the actions that write or manage permissions and do more than tag;
-- `tagging`: the ones that only tag.
+- `tagging`: the ones that only tag;
+- `permissions`: of the first, the ones that manage permissions, which say who may use a resource.
 
 An action that only reads is in neither, and nor is a listed name the Service Reference has no action of, such as
 `s3:REST.PUT.OBJECT`. Nothing in the output is written by hand.
@@ -39,7 +40,7 @@ INDEX = "https://servicereference.us-east-1.amazonaws.com/"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/iam-action-levels.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("writes", "tagging")
+FIELDS = ("writes", "tagging", "permissions")
 PROPERTIES = {"IsWrite", "IsPermissionManagement", "IsTaggingOnly"}
 
 
@@ -91,6 +92,8 @@ def build(page, listed: dict[str, set[str]]) -> dict:
                 field = level(namespace, action)
                 if field:
                     found[field].setdefault(namespace, []).append(action["Name"])
+                if field == "writes" and action["Annotations"]["Properties"]["IsPermissionManagement"]:
+                    found["permissions"].setdefault(namespace, []).append(action["Name"])
     return {
         "_source": {
             "reference": INDEX,
@@ -98,7 +101,8 @@ def build(page, listed: dict[str, set[str]]) -> dict:
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Of the actions CloudFormation's resource schemas list for a handler, those the Service Reference "
-                    "says write or manage permissions ('writes') and those that only tag ('tagging'), by namespace.",
+                    "says write or manage permissions ('writes'), of these the ones that manage permissions "
+                    "('permissions'), and those that only tag ('tagging'), by namespace.",
         },
         **found,
     }

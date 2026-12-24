@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -14,8 +15,10 @@ import tools.jackson.databind.node.ArrayNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
@@ -30,8 +33,11 @@ public final class CfnHandlerWork {
 
     /** The {@link Work} the update in flight needed, comma separated, or {@link #NONE}. */
     static final String WORK_ATTR = "__FlociHandlerWork";
+    /** The properties saying who may use the resource that it gave or took away, comma separated. */
+    static final String GRANTS_ATTR = "__FlociHandlerGrants";
     /** The requests the provisioner asked for in it, a JSON list. */
     static final String CALLS_ATTR = "__FlociHandlerCalls";
+    private static final List<String> NEEDED_ATTRS = List.of(WORK_ATTR, GRANTS_ATTR, CALLS_ATTR);
     /** The update left the resource as it was. */
     static final String NONE = "NONE";
     /** The create failed after it made the resource, which a stack kept with {@code DisableRollback} still holds. */
@@ -79,6 +85,7 @@ public final class CfnHandlerWork {
             return true;
         }
         List<Work> works = updateWorks(type, changes, ctx);
+        Map<String, Grant> grants = updateGrants(type, changes, recovers);
         if (recovers && !works.contains(Work.UPDATE)) {
             works.add(Work.UPDATE);
         }
@@ -88,8 +95,13 @@ public final class CfnHandlerWork {
             resource.getAttributes().put(WORK_ATTR, NONE);
             return false;
         }
+        handlers.requireGrants(type, grants, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
+                resource.getAttributes(), ctx.region());
         handlers.requireChange(type, works, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
+        if (!grants.isEmpty()) {
+            resource.getAttributes().put(GRANTS_ATTR, String.join(",", grants.keySet()));
+        }
         // Undoing a change of tags takes away what it added or puts back what it took.
         resource.getAttributes().put(WORK_ATTR, works.stream().map(work -> work == Work.TAG ? Work.UNTAG : work)
                 .map(Work::name).collect(Collectors.joining(",")));
@@ -109,6 +121,25 @@ public final class CfnHandlerWork {
             works.add(Work.UPDATE);
         }
         return works;
+    }
+
+    /**
+     * The properties saying who may use the resource that the update gives or takes away.
+     *
+     * @param again whether it gives those again that did not change
+     */
+    private static Map<String, Grant> updateGrants(String resourceType, PropertyChanges changes, boolean again) {
+        Set<String> written = again ? changes.byName().keySet() : changes.written();
+        Map<String, Grant> grants = new LinkedHashMap<>();
+        for (String property : CfnHandlerRequests.granting(resourceType)) {
+            if (written.contains(property)) {
+                Grant grant = changes.byName().get(property).current() == null ? Grant.TAKE : Grant.GIVE;
+                if (!CfnHandlerRequests.needs(resourceType, property, grant).isEmpty()) {
+                    grants.put(property, grant);
+                }
+            }
+        }
+        return grants;
     }
 
     /** Whether the change gives the resource a tag it did not have, or another value of one. */
@@ -171,6 +202,13 @@ public final class CfnHandlerWork {
                     .toList(), null, UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(),
                     region);
         }
+        String grants = resource.getAttributes().get(GRANTS_ATTR);
+        if (grants != null) {
+            // Undoing one given takes it away or gives the former one, so what allowed the update allows either.
+            handlers.requireGrants(resource.getResourceType(), Arrays.stream(grants.split(",")).collect(
+                    Collectors.toMap(UnaryOperator.identity(), property -> Grant.TAKE)), null,
+                    UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(), region);
+        }
         for (JsonNode call : calls(resource)) {
             access.require(JsonNodes.asText(call.path("operation")), call.path("body"), region);
         }
@@ -194,8 +232,7 @@ public final class CfnHandlerWork {
     }
 
     private static void forget(StackResource resource) {
-        resource.getAttributes().remove(WORK_ATTR);
-        resource.getAttributes().remove(CALLS_ATTR);
+        NEEDED_ATTRS.forEach(resource.getAttributes()::remove);
     }
 
     /** The provision failed; one that made the resource is finished by the next update, whatever that changes. */
@@ -208,7 +245,7 @@ public final class CfnHandlerWork {
     /** What the failed update needed goes with the resource put back in its place, for an undo that is tried again. */
     static void carry(StackResource previous, StackResource attempted) {
         forget(previous);
-        for (String attribute : List.of(WORK_ATTR, CALLS_ATTR)) {
+        for (String attribute : NEEDED_ATTRS) {
             String needed = attempted.getAttributes().get(attribute);
             if (needed != null) {
                 previous.getAttributes().put(attribute, needed);

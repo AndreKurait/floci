@@ -174,6 +174,40 @@ class CloudFormationDataStoreAccessIntegrationTest {
         assertEquals(List.of(name + "-renamed"), groupNames(name));
     }
 
+    /** Any other of the many actions an update may take would let its caller open what it may not. */
+    @Test
+    void whatSaysWhoMayUseAStoreIsChangedOnlyByWhoMaySaySo() {
+        String account = "\"" + ACCOUNT + "\"";
+        String opened = account + ", \"arn:aws:iam::" + ACCOUNT + ":user/" + user + "\"";
+        assertOwnAction("AWS::KMS::Key", keyPolicy(account), keyPolicy(opened), "kms:UpdateKeyDescription",
+                "kms:PutKeyPolicy");
+    }
+
+    private static String keyPolicy(String principals) {
+        return """
+                "KeyPolicy": {"Statement": [{"Effect": "Allow", "Action": "kms:*", "Resource": "*",
+                                             "Principal": {"AWS": [%s]}}]}""".formatted(principals);
+    }
+
+    /** A bucket without its block is as open as its policy and its ACLs make it. */
+    @Test
+    void theBlockOfPublicAccessIsTakenAwayOnlyByWhoMay() {
+        assertOwnAction("AWS::S3::Bucket", """
+                "PublicAccessBlockConfiguration": {"BlockPublicPolicy": true}""", "", "s3:PutBucketTagging",
+                "s3:PutBucketPublicAccessBlock");
+    }
+
+    private void assertOwnAction(String type, String before, String after, String harmless, String own) {
+        CfnStackWaits.createStack(root, stack, template(type, before), "CREATE_COMPLETE");
+
+        grant(harmless);
+        CfnStackWaits.updateStack(deployer, stack, template(type, after), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", own);
+
+        grant(own);
+        CfnStackWaits.updateStack(deployer, stack, template(type, after), "UPDATE_COMPLETE");
+    }
+
     private static List<String> groupNames(String prefix) {
         try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), "test", Region.US_EAST_1)) {
             return rds.describeDBParameterGroups().dbParameterGroups().stream()

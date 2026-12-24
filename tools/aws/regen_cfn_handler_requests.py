@@ -27,7 +27,8 @@ The table answers two questions, each from what its sources can say:
                                                             "members": {"<request member>": "<property>"},
                                                             "conditions": {"<request member>": "<property>"},
                                                             "requestTags": true, "tagsIncluded": true,
-                                                            "on": "<property>"}, ...]}
+                                                            "on": "<property>"}, ...]},
+      "granting": {"<property>": {"<create, give or take>": [<a need>, ...]}}
     }
 
 `operations`: the one request every run of the handler makes, for the few types AWS's emulator says it of. An operation
@@ -57,6 +58,14 @@ all properties included in the create request"
 that take one away; an update that only does that needs any one of both, as some services put the tags as a whole. The
 request of a create with `requestTags` has the condition keys `aws:RequestTag/<key>`, and one with `tagsIncluded` takes
 the tags with no action of their own that the Service Reference names, so none is asked for them.
+
+`granting` are the properties that say who may use the resource, where any one of an update's actions is not as good as
+another. Such a property needs the action the Service Reference says manages permissions and that is named after it, or
+after the type and it (PutBackupVaultAccessPolicy, of a BackupVault's AccessPolicy), or that an AWS page gives it
+(`PAGES`): `create` for a create with it,
+`give` for an update that sets it and `take` for one that takes it away, which is the giving one where the handler lists
+none to take it with. A create with the value `unless` does not need it, and one with `apart` needs it on another kind
+of resource than it makes, so on which one is not known. An action a type has for a property named otherwise stays one of the update's.
 
 A handler with no published permissions, or listing no writing action, needs none that AWS says: `unasked` says why for
 each.
@@ -126,6 +135,10 @@ MAKERS = {
 FROM_ANOTHER = ("Restore", "Import", "Copy"), ("From", "ReadReplica")
 # What the name of a tagging action starts with that takes tags away.
 UNTAGGING = ("Untag", "Remove", "Delete")
+# What the name of an action starts with that manages permissions, before what it says them with: giving and taking.
+GIVING, TAKING = ("Put", "Set", "Update", "Modify"), ("Delete", "Remove")
+# What a property may be named after that, for the form it has: `RepositoryPolicyText`, for SetRepositoryPolicy.
+FORMS = ("document", "text", "configuration")
 # What joins two things, which a type names by the noun and an action by the verb.
 JOINING = {"Association": {CREATE: "Associate", DELETE: "Disassociate"},
            "Attachment": {CREATE: "Attach", DELETE: "Detach"}}
@@ -134,7 +147,10 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",)}
 # What an AWS page says of a type's needs that no source above does. `alone`: the one property naming what the action
 # is asked for on, where the page's policies name none of the request's others. `instead`: the actions of other services
 # any one of which is needed instead of the type's own, each on the resource the property `on` gives, of that service.
-# `members`: the property giving a request member where the two are named apart.
+# `members`: the property giving a request member where the two are named apart. `needs`: the one action the page says
+# is needed, which takes a property away too. `covers`: the properties it gives with no action of their own. `own`: the
+# actions of a property that says who may use the resource, where the two are named apart, and `unless` the value of one
+# that a create gives without it.
 CACHE_CLUSTER = {
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
             "aws-resource-elasticache-cachecluster.html",
@@ -145,8 +161,34 @@ FUNCTION_URL = {
     # "TargetFunctionArn": "The name of the Lambda function. Name formats: Function name [...] Function ARN [...]".
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-lambda-url.html",
     "members": {"FunctionName": "TargetFunctionArn"}}
+NAMESPACE_POLICY = {
+    # "NamespaceResourcePolicy": "The policy that is attached to a resource." PutResourcePolicy "Updates the resource
+    # policy for a specified resource", whose ARN is a namespace's.
+    "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_PutResourcePolicy.html",
+    "own": {"NamespaceResourcePolicy": ("redshift:PutResourcePolicy", "redshift:DeleteResourcePolicy")}}
 WAF_ACCESS = "https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html"
 PAGES = {
+    # "Required permissions: kms:CreateKey (IAM policy)", of a request whose Policy is the key policy.
+    ("AWS::KMS::Key", CREATE): {
+        "page": "https://docs.aws.amazon.com/kms/latest/APIReference/API_CreateKey.html", "covers": ("KeyPolicy",)},
+    # "if you specify an access control list (ACL) and set it to public-read, public-read-write, authenticated-read, or if
+    # you explicitly specify any other custom ACLs, both s3:CreateBucket and s3:PutBucketAcl permissions are required.
+    # [...] if you set the ACL to private, or if you don't specify any ACLs, only the s3:CreateBucket permission".
+    ("AWS::S3::Bucket", CREATE): {
+        "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html",
+        "own": {"AccessControl": ("s3:PutBucketAcl",)}, "unless": {"AccessControl": "Private"}},
+    ("AWS::S3::Bucket", UPDATE): {
+        "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAcl.html",
+        "own": {"AccessControl": ("s3:PutBucketAcl",)}},
+    ("AWS::Redshift::Cluster", CREATE): NAMESPACE_POLICY,
+    ("AWS::Redshift::Cluster", UPDATE): NAMESPACE_POLICY,
+    ("AWS::RedshiftServerless::Namespace", CREATE): NAMESPACE_POLICY,
+    ("AWS::RedshiftServerless::Namespace", UPDATE): NAMESPACE_POLICY,
+    # "ecr:UpdateRepositoryCreationTemplate - Grants permission to update a repository creation template", and of
+    # ecr:SetRepositoryPolicy "only required if the repository creation template includes a repository policy".
+    ("AWS::ECR::RepositoryCreationTemplate", UPDATE): {
+        "page": "https://docs.aws.amazon.com/AmazonECR/latest/userguide/repository-creation-templates-create.html",
+        "needs": "ecr:UpdateRepositoryCreationTemplate"},
     ("AWS::ElastiCache::CacheCluster", CREATE): CACHE_CLUSTER,
     ("AWS::ElastiCache::CacheCluster", DELETE): CACHE_CLUSTER,
     ("AWS::Lambda::Url", CREATE): FUNCTION_URL,
@@ -246,6 +288,7 @@ class Needs:
         self.permissions = permissions["types"]
         self.writes = {f"{namespace}:{name}".lower(): f"{namespace}:{name}"
                        for namespace, names in levels["writes"].items() for name in names}
+        self.grants = {f"{namespace}:{name}" for namespace, names in levels["permissions"].items() for name in names}
         self.tags = {f"{namespace}:{name}".lower(): f"{namespace}:{name}"
                      for namespace, names in levels["tagging"].items() for name in names}
         self.requests = requests["operations"]
@@ -287,6 +330,9 @@ class Needs:
     def needed(self, resource_type: str, operation: str) -> list[str]:
         """The one action the handler needs, or those it needs at least one of; none where AWS says none."""
         writing = self.writing(resource_type, operation)
+        said = PAGES.get((resource_type, operation), {}).get("needs")
+        if said:
+            return [said]
         own = [action for action in writing
                if action.split(":")[0] in self.namespaces[service_of(resource_type)]] or writing
         if len(own) < 2 or operation not in MAKERS:
@@ -307,13 +353,54 @@ class Needs:
         return makers + [action for action in own if action not in named and (action in either or operation == CREATE
                          and from_another(action.split(":")[1], type_name))]
 
-    def request(self, resource_type: str, operation: str, action: str) -> dict:
-        """The action with the request it is needed for, as far as the table reads one."""
+    def granting(self, resource_type: str) -> dict[str, dict[str, list[dict]]]:
+        """The needs of each property that says who may use the resource: of a create with that property (`create`), of
+        giving it one (`give`) and of taking it away (`take`)."""
+        identifier = self.permissions[resource_type]["identifier"]
+        found: dict[str, dict[str, list[dict]]] = {}
+        for operation in (CREATE, UPDATE):
+            page = PAGES.get((resource_type, operation), {})
+            own = [action for actions in page.get("own", {}).values() for action in actions]
+            for action in dict.fromkeys([*self.writing(resource_type, operation), *own]):
+                if action not in self.grants or self.needed(resource_type, operation) == [action]:
+                    continue
+                for call in self.calls.get(action.lower(), [action]):
+                    name = call.split(":")[1]
+                    verb = next((verb for verb in GIVING + TAKING if name.startswith(verb)), None)
+                    if verb is None or operation == CREATE and verb in TAKING:
+                        continue
+                    said = name.removeprefix(verb).lower()
+                    kind = CREATE if operation == CREATE else "give" if verb in GIVING else "take"
+                    for each in self.properties[resource_type]:
+                        if each not in identifier and each not in page.get("covers", ()) and (
+                                action in page.get("own", {}).get(each, ())
+                                or said in {noun + stem(each) for noun in ("", *nouns(resource_type))}):
+                            unless = page.get("unless", {}).get(each)
+                            found.setdefault(each, {}).setdefault(kind, []).append(
+                                {**self.request(resource_type, operation, action, call),
+                                 **({"unless": unless} if unless else {}),
+                                 **({"apart": True} if operation == CREATE and self.apart(resource_type, call)
+                                    else {})})
+            if operation == UPDATE and "needs" not in page:
+                for needs in found.values():
+                    if "give" in needs:
+                        needs.setdefault("take", needs["give"])
+        return found
+
+    def apart(self, resource_type: str, call: str) -> bool:
+        """Whether the call acts on another kind of resource than the ones creating the type makes."""
+        types = [{(each.split(":")[0], name) for name in self.requests.get(each, {}).get("types", ())} for each in
+                 (call, *(need.get("call", "") for need in self.of(resource_type)[0].get(CREATE, ())))]
+        made = set().union(*types[1:])
+        return bool(types[0] and made) and not types[0] & made
+
+    def request(self, resource_type: str, operation: str, action: str, named: str | None = None) -> dict:
+        """The action with the request it is needed for, the one of `named` or as far as the table reads one."""
         page = PAGES.get((resource_type, operation), {})
         if action in page.get("instead", ()):
             return {"action": action, "on": page["on"]}
         calls = self.calls.get(action.lower(), [])
-        call = action if action in calls else next(
+        call = named if named in calls else action if action in calls else next(
             (call for call in calls if self.does(call, operation) & nouns(resource_type)), None) \
             if operation in VERBS else calls[0] if len(calls) == 1 else None
         if call is None:
@@ -323,7 +410,10 @@ class Needs:
         properties = properties if operation == CREATE else identifier if operation == DELETE \
             else list(dict.fromkeys(identifier + properties))
         naming = [by_step(members) for members in map(named_by, self.requests[call]["resources"]) if members]
-        single = operation != CREATE and len(naming) == 1
+        others = {noun for other in self.properties if service_of(other) == service_of(resource_type)
+                  for noun in nouns(other)} - nouns(resource_type)
+        single = operation != CREATE and len(naming) == 1 and not any(
+            named_after(variable) in others for variable in naming[0].values())
         alone = page.get("alone")
         members = {member: name for each in naming for member, name in
                    {**giving(each, properties, False), **giving(each, identifier, single)}.items()
@@ -362,6 +452,18 @@ class Needs:
                 kind = "untag" if action.split(":")[1].startswith(UNTAGGING) else "tag"
                 found.setdefault(kind, []).append(self.request(resource_type, kind, action))
         return found, unasked
+
+
+def stem(name: str) -> str:
+    """What a property is named after, without the form it has."""
+    name = name.lower()
+    return next((name.removesuffix(form) for form in FORMS if name.endswith(form)), name)
+
+
+def named_after(variable: str) -> str:
+    """The thing a variable of an ARN says the name or the ID of."""
+    return next((variable[:-len(kind)] for kind in ("Name", "Identifier", "Id") if variable.endswith(kind)),
+                variable).lower()
 
 
 def from_another(name: str, type_name: str) -> bool:
@@ -415,8 +517,11 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
         found, none = needs.of(resource_type)
         unasked |= none
         if found:
-            types.setdefault(resource_type, {"identifier": permissions["types"][resource_type]["identifier"]})[
-                "needs"] = found
+            entry = types.setdefault(resource_type, {"identifier": permissions["types"][resource_type]["identifier"]})
+            entry["needs"] = found
+            granting = needs.granting(resource_type)
+            if granting:
+                entry["granting"] = granting
     return {
         "_source": {
             "generator": "tools/aws/regen_cfn_handler_requests.py",

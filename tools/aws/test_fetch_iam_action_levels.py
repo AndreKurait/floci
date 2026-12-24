@@ -39,6 +39,7 @@ def test_a_listed_action_is_in_the_field_of_what_it_does():
 
     assert built["writes"] == {"thing": ["CreateThing", "GrantThing"]}
     assert built["tagging"] == {"thing": ["TagThing"]}
+    assert built["permissions"] == {"thing": ["GrantThing"]}
 
 
 def test_only_the_documents_of_listed_namespaces_are_read():

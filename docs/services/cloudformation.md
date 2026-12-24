@@ -609,6 +609,7 @@ handler are all it may need, more than one request takes, so Floci asks for less
 |---|---|
 | Create, or an update that replaces the resource | the action that makes the resource, such as `wafv2:CreateWebACL`, and where the template gives it tags one that tags it, such as `wafv2:TagResource` |
 | Update of a property | the action, or at least one of those, that the update handler may change the resource with |
+| Property that says who may use the resource, such as `KeyPolicy` of a key, `RepositoryPolicyText` of a repository or `PublicAccessBlockConfiguration` of a bucket | on a create or an update, its own action besides, such as `ecr:SetRepositoryPolicy`; taking it away, that one or the one that deletes it |
 | Update that adds a tag or changes one | at least one of the tagging actions of the schema that give tags |
 | Update that only takes tags away | at least one of all its tagging actions |
 | Delete, also of a resource an update replaced or removed | the action that deletes the resource |
@@ -616,6 +617,11 @@ handler are all it may need, more than one request takes, so Floci asks for less
 - `src/main/resources/aws/cfn-handler-requests.json` has them, generated from the schemas and from what the
   [Service Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html) says
   each action does (`make cfn-handler-requests-sync`).
+- An action is a property's own where the Service Reference says that it manages permissions and it is named after the
+  property. [`CreateKey`](https://docs.aws.amazon.com/kms/latest/APIReference/API_CreateKey.html) takes the key policy
+  itself, so creating a key needs no other, and
+  [`CreateBucket`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html) needs `s3:PutBucketAcl` for
+  any `AccessControl` but `Private`.
 - They are asked for on the resource as far as the template and the stack name it, with the condition keys of the
   request that the template gives. What neither tells, such as the ID in the ARN of a web ACL to be created, refuses
   nothing: an `Allow` that depends on it holds and a `Deny` does not.

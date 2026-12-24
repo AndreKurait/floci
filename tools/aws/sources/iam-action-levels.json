@@ -4,7 +4,7 @@
     "permissions": "src/main/resources/aws/cfn-handler-permissions.json",
     "fetcher": "tools/aws/fetch_iam_action_levels.py",
     "retrieved": "2026-12-23",
-    "note": "Of the actions CloudFormation's resource schemas list for a handler, those the Service Reference says write or manage permissions ('writes') and those that only tag ('tagging'), by namespace."
+    "note": "Of the actions CloudFormation's resource schemas list for a handler, those the Service Reference says write or manage permissions ('writes'), of these the ones that manage permissions ('permissions'), and those that only tag ('tagging'), by namespace."
   },
   "writes": {
     "access-analyzer": [
@@ -7546,6 +7546,340 @@
     "xray": [
       "TagResource",
       "UntagResource"
+    ]
+  },
+  "permissions": {
+    "acm-pca": [
+      "CreatePermission",
+      "DeletePermission"
+    ],
+    "apigateway": [
+      "AddCertificateToDomain",
+      "CreateAccessAssociation",
+      "RejectAccessAssociation",
+      "RemoveCertificateFromDomain",
+      "SetWebACL",
+      "UpdateDomainNamePolicy",
+      "UpdateRestApiPolicy"
+    ],
+    "apiportal": [
+      "DeleteProductSharingPolicy",
+      "PutProductSharingPolicy"
+    ],
+    "appsync": [
+      "SetWebACL"
+    ],
+    "backup": [
+      "DeleteBackupVaultAccessPolicy",
+      "PutBackupVaultAccessPolicy"
+    ],
+    "bedrock-agentcore": [
+      "ManageAdminPolicy",
+      "ManageResourceScopedPolicy",
+      "SynchronizeGatewayTargets"
+    ],
+    "cloudformation": [
+      "DeleteTypePolicy",
+      "PutTypePolicy",
+      "SetStackPolicy"
+    ],
+    "cloudwatch": [
+      "AssumeAccessProfile",
+      "CreateAccessGrant",
+      "CreateAccessProfile",
+      "CreateDomainAccessGrantForOrganization",
+      "DeleteAccessGrant",
+      "DeleteAccessProfile",
+      "DeleteDomainAccessGrantForOrganization",
+      "UpdateAccessProfile"
+    ],
+    "codeartifact": [
+      "DeleteDomainPermissionsPolicy",
+      "DeleteRepositoryPermissionsPolicy"
+    ],
+    "codeguru-profiler": [
+      "PutPermission",
+      "RemovePermission"
+    ],
+    "codewhisperer": [
+      "AllowVendedLogDeliveryForResource"
+    ],
+    "datazone": [
+      "AddPolicyGrant",
+      "RemovePolicyGrant"
+    ],
+    "dynamodb": [
+      "DeleteResourcePolicy",
+      "PutResourcePolicy"
+    ],
+    "ec2": [
+      "AttachApplianceToNatGateway",
+      "AttachResourcesToPlacementGroup",
+      "CreateNetworkInterfacePermission",
+      "CreateOdbNetworkPeering",
+      "DeleteNetworkInterfacePermission",
+      "DeleteOdbNetworkPeering",
+      "DetachApplianceFromNatGateway",
+      "DetachResourcesFromPlacementGroup",
+      "DisableSnapshotBlockPublicAccess",
+      "EnableSnapshotBlockPublicAccess",
+      "ModifyOdbNetworkPeering",
+      "ModifySnapshotAttribute",
+      "ModifyVpcEndpointServicePermissions"
+    ],
+    "ecr": [
+      "DeleteRegistryPolicy",
+      "DeleteRepositoryPolicy",
+      "PutRegistryPolicy",
+      "SetRepositoryPolicy"
+    ],
+    "ecr-public": [
+      "SetPremiumRepositoryPolicy",
+      "SetRepositoryPolicy"
+    ],
+    "elasticfilesystem": [
+      "DeleteFileSystemPolicy",
+      "PutFileSystemPolicy"
+    ],
+    "entityresolution": [
+      "AddPolicyStatement",
+      "DeletePolicyStatement"
+    ],
+    "events": [
+      "DeleteResourcePolicy",
+      "PutPermission",
+      "PutResourcePolicy",
+      "RemovePermission"
+    ],
+    "gamelift": [
+      "AllowVendedLogDeliveryForResource"
+    ],
+    "glue": [
+      "DescribeConnectionType",
+      "ListConnectionTypes"
+    ],
+    "iam": [
+      "AttachGroupPolicy",
+      "AttachRolePolicy",
+      "AttachUserPolicy",
+      "CreatePolicy",
+      "CreatePolicyVersion",
+      "DeleteGroupPolicy",
+      "DeletePolicy",
+      "DeletePolicyVersion",
+      "DeleteRolePermissionsBoundary",
+      "DeleteRolePolicy",
+      "DeleteUserPermissionsBoundary",
+      "DeleteUserPolicy",
+      "DeleteWorkloadIdentityProviderResourcePolicy",
+      "DeleteWorkloadIdentityTemplateAttestationPolicy",
+      "DetachGroupPolicy",
+      "DetachRolePolicy",
+      "DetachUserPolicy",
+      "PutGroupPolicy",
+      "PutRolePermissionsBoundary",
+      "PutRolePolicy",
+      "PutUserPermissionsBoundary",
+      "PutUserPolicy",
+      "PutWorkloadIdentityProviderResourcePolicy",
+      "PutWorkloadIdentityTemplateAttestationPolicy",
+      "UpdateAssumeRolePolicy"
+    ],
+    "iot": [
+      "AttachPrincipalPolicy",
+      "CreatePolicy",
+      "CreatePolicyVersion",
+      "DeletePolicy",
+      "DeletePolicyVersion",
+      "DetachPrincipalPolicy",
+      "SetDefaultPolicyVersion"
+    ],
+    "kms": [
+      "CreateGrant",
+      "PutKeyPolicy",
+      "RetireGrant",
+      "RevokeGrant"
+    ],
+    "lakeformation": [
+      "GrantPermissions",
+      "PutDataLakeSettings",
+      "RevokePermissions"
+    ],
+    "lambda": [
+      "AddLayerVersionPermission",
+      "AddPermission",
+      "DeleteResourcePolicy",
+      "PutResourcePolicy",
+      "RemoveLayerVersionPermission",
+      "RemovePermission"
+    ],
+    "license-manager": [
+      "UpdateServiceSettings"
+    ],
+    "logs": [
+      "DeleteResourcePolicy",
+      "PutResourcePolicy"
+    ],
+    "mediaconnect": [
+      "GrantFlowEntitlements",
+      "RevokeFlowEntitlement",
+      "UpdateFlowEntitlement"
+    ],
+    "mediatailor": [
+      "DeleteChannelPolicy",
+      "PutChannelPolicy"
+    ],
+    "omics": [
+      "DeleteS3AccessPolicy",
+      "PutS3AccessPolicy"
+    ],
+    "opensearch": [
+      "ApplicationAccessAll"
+    ],
+    "organizations": [
+      "AttachPolicy",
+      "DeleteResourcePolicy",
+      "DetachPolicy",
+      "PutResourcePolicy",
+      "UpdatePolicy"
+    ],
+    "payment-cryptography": [
+      "DeleteResourcePolicy",
+      "PutResourcePolicy"
+    ],
+    "quicksight": [
+      "DescribeKnowledgeBasePermissions",
+      "DescribeSpacePermissions",
+      "DescribeTopicPermissions",
+      "UpdateActionConnectorPermissions",
+      "UpdateAgentPermissions",
+      "UpdateAnalysisPermissions",
+      "UpdateDashboardPermissions",
+      "UpdateDataSetPermissions",
+      "UpdateDataSourcePermissions",
+      "UpdateFlowPermissions",
+      "UpdateFolderPermissions",
+      "UpdateKnowledgeBasePermissions",
+      "UpdateSpacePermissions",
+      "UpdateTemplatePermissions",
+      "UpdateThemePermissions",
+      "UpdateTopicPermissions"
+    ],
+    "redshift": [
+      "AuthorizeEndpointAccess",
+      "CreateSnapshotCopyGrant",
+      "DeleteResourcePolicy",
+      "ModifyClusterIamRoles",
+      "PutResourcePolicy",
+      "RevokeEndpointAccess"
+    ],
+    "s3": [
+      "AssociateAccessGrantsIdentityCenter",
+      "CreateAccessGrant",
+      "CreateAccessGrantsInstance",
+      "CreateAccessGrantsLocation",
+      "DeleteAccessGrant",
+      "DeleteAccessGrantsInstance",
+      "DeleteAccessGrantsLocation",
+      "DeleteAccessPointPolicy",
+      "DeleteAccessPointPolicyForObjectLambda",
+      "DeleteBucketPolicy",
+      "DissociateAccessGrantsIdentityCenter",
+      "PutAccessPointPolicy",
+      "PutAccessPointPolicyForObjectLambda",
+      "PutAccessPointPublicAccessBlock",
+      "PutBucketAcl",
+      "PutBucketOwnershipControls",
+      "PutBucketPolicy",
+      "PutBucketPublicAccessBlock",
+      "PutMultiRegionAccessPointPolicy",
+      "PutObjectAcl",
+      "UpdateAccessGrantsLocation"
+    ],
+    "s3-outposts": [
+      "DeleteAccessPointPolicy",
+      "DeleteBucketPolicy",
+      "PutAccessPointPolicy",
+      "PutBucketPolicy"
+    ],
+    "s3express": [
+      "DeleteAccessPointPolicy",
+      "DeleteAccessPointScope",
+      "DeleteBucketPolicy",
+      "PutAccessPointPolicy",
+      "PutAccessPointScope",
+      "PutBucketPolicy"
+    ],
+    "s3files": [
+      "DeleteFileSystemPolicy",
+      "PutFileSystemPolicy"
+    ],
+    "s3tables": [
+      "DeleteTableBucketPolicy",
+      "DeleteTablePolicy",
+      "PutTableBucketPolicy",
+      "PutTablePolicy"
+    ],
+    "s3vectors": [
+      "DeleteVectorBucketPolicy",
+      "PutVectorBucketPolicy"
+    ],
+    "sagemaker": [
+      "DeleteEndpointPolicy",
+      "PutEndpointPolicy"
+    ],
+    "secretsmanager": [
+      "DeleteResourcePolicy",
+      "PutResourcePolicy"
+    ],
+    "servicecatalog": [
+      "CreatePortfolioShare",
+      "DeletePortfolioShare",
+      "UpdatePortfolioShare"
+    ],
+    "signer": [
+      "AddProfilePermission",
+      "RemoveProfilePermission"
+    ],
+    "sms-voice": [
+      "DeleteResourcePolicy",
+      "PutResourcePolicy"
+    ],
+    "sns": [
+      "SetTopicAttributes"
+    ],
+    "sqs": [
+      "AddPermission",
+      "SetQueueAttributes"
+    ],
+    "ssm": [
+      "DeleteResourcePolicy",
+      "PutResourcePolicy"
+    ],
+    "ssm-contacts": [
+      "AssociateContact"
+    ],
+    "sso": [
+      "AttachCustomerManagedPolicyReferenceToPermissionSet",
+      "AttachManagedPolicyToPermissionSet",
+      "DeletePermissionsBoundaryFromPermissionSet",
+      "DetachCustomerManagedPolicyReferenceFromPermissionSet",
+      "DetachManagedPolicyFromPermissionSet",
+      "PutPermissionsBoundaryToPermissionSet",
+      "UpdatePermissionSet"
+    ],
+    "vpc-lattice": [
+      "AssociateViaAWSService",
+      "AssociateViaAWSService-EventsAndStates",
+      "CreateServiceNetworkVpcEndpointAssociation",
+      "DeleteAuthPolicy",
+      "PutAuthPolicy"
+    ],
+    "wafv2": [
+      "PutPermissionPolicy"
+    ],
+    "workspaces": [
+      "ModifySelfservicePermissions"
     ]
   }
 }

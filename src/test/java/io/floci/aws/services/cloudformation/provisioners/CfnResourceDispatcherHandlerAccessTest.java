@@ -44,6 +44,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<String> done = new ArrayList<>();
     private final List<StackEvent> events = new ArrayList<>();
+    private String type = TYPE;
     private boolean gone;
     private boolean failing;
     private boolean recovers;
@@ -85,7 +86,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     @Test
     void anUpdateFinishesWhatItsCreateDidNotThoughNothingChanged() {
         failing = true;
-        StackResource half = dispatcher(allowed(CREATE)).provision("Group", TYPE, mapper.readTree(PRIOR), engine(),
+        StackResource half = dispatcher(allowed(CREATE)).provision("Group", type, mapper.readTree(PRIOR), engine(),
                 REGION, ACCOUNT, "stack");
         assertEquals("CREATE_FAILED", half.getStatus());
         failing = false;
@@ -119,7 +120,7 @@ class CfnResourceDispatcherHandlerAccessTest {
                     throw new AwsException("ParameterNotFound", "There is no " + value, 400);
                 });
 
-        StackResource failed = dispatcher(allowed(UPDATE)).provision("Group", TYPE, mapper.readTree(read), engine,
+        StackResource failed = dispatcher(allowed(UPDATE)).provision("Group", type, mapper.readTree(read), engine,
                 REGION, ACCOUNT, "stack", "one", Map.of("Name", "one"), event -> { }, mapper.readTree(read));
 
         assertRefused(failed, "/gone");
@@ -146,6 +147,33 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertAllowed(update(allowed(UNTAG), TAGGED, PRIOR));
         assertAllowed(update(allowed(TAG), TAGGED, PRIOR));
         assertRefused(update(allowed(CREATE, UPDATE, DELETE), TAGGED, PRIOR), UNTAG);
+    }
+
+    /** Any action an update may take would do for the rest of it, which says nothing of who may give access. */
+    @Test
+    void aPropertyThatSaysWhoMayUseTheResourceNeedsItsOwnAction() {
+        type = "AWS::ECR::Repository";
+        String open = "{\"Name\": \"one\", \"RepositoryPolicyText\": {\"Statement\": []}}";
+        String other = "{\"Name\": \"one\", \"RepositoryPolicyText\": {\"Statement\": [{}]}}";
+        String give = "ecr:SetRepositoryPolicy";
+        String take = "ecr:DeleteRepositoryPolicy";
+        CfnResourceAccess harmless = allowed("ecr:PutImageTagMutability", "ecr:CreateRepository", "ecr:TagResource");
+
+        assertRefused(update(harmless, open), give);
+        assertRefused(update(harmless, open, PRIOR), take);
+        assertRefused(update(allowed(take), open), give);
+        assertRefused(update(allowed(take), open, other), give);
+        assertRefused(update(harmless, "{}", open), give);
+        assertEquals(List.of(), done);
+        assertAllowed(update(allowed(take), open, PRIOR));
+        StackResource given = update(allowed(give), open);
+        assertAllowed(given);
+        assertThrows(AwsException.class, () -> rollback(harmless, given));
+        rollback(allowed(give), given);
+
+        recovers = true;
+        assertRefused(update(harmless, open, open), give);
+        assertAllowed(update(allowed(give), open, open));
     }
 
     /** The table takes either tagging action for undoing a change of tags; a request needs its own. */
@@ -242,7 +270,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     }
 
     private StackResource create(CfnResourceAccess access) {
-        return dispatcher(access).provision("Group", TYPE, mapper.readTree(PRIOR), engine(), REGION, ACCOUNT, "stack");
+        return dispatcher(access).provision("Group", type, mapper.readTree(PRIOR), engine(), REGION, ACCOUNT, "stack");
     }
 
     private StackResource update(CfnResourceAccess access, String properties) {
@@ -250,12 +278,12 @@ class CfnResourceDispatcherHandlerAccessTest {
     }
 
     private StackResource update(CfnResourceAccess access, String prior, String properties) {
-        return dispatcher(access).provision("Group", TYPE, mapper.readTree(properties), engine(), REGION, ACCOUNT,
+        return dispatcher(access).provision("Group", type, mapper.readTree(properties), engine(), REGION, ACCOUNT,
                 "stack", "one", Map.of("Name", "one"), event -> { }, mapper.readTree(prior));
     }
 
     private StackResource again(CfnResourceAccess access, StackResource resource) {
-        return dispatcher(access).provision("Group", TYPE, mapper.readTree(PRIOR), engine(), REGION, ACCOUNT, "stack",
+        return dispatcher(access).provision("Group", type, mapper.readTree(PRIOR), engine(), REGION, ACCOUNT, "stack",
                 resource.getPhysicalId(), resource.getAttributes(), event -> { }, mapper.readTree(PRIOR));
     }
 
@@ -263,10 +291,10 @@ class CfnResourceDispatcherHandlerAccessTest {
         return dispatcher(access).rollbackUpdate(resource, REGION, events::add);
     }
 
-    private static StackResource resource(String physicalId) {
+    private StackResource resource(String physicalId) {
         StackResource resource = new StackResource();
         resource.setLogicalId("Group");
-        resource.setResourceType(TYPE);
+        resource.setResourceType(type);
         resource.setPhysicalId(physicalId);
         return resource;
     }
@@ -294,7 +322,7 @@ class CfnResourceDispatcherHandlerAccessTest {
         CfnResourceProvisioner groups = new CfnResourceProvisioner() {
             @Override
             public Set<String> resourceTypes() {
-                return Set.of(TYPE);
+                return Set.of(type);
             }
 
             @Override

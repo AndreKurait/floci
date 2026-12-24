@@ -190,6 +190,46 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> change(statement("Allow", "s3tables:TagResource"), Work.TAG));
     }
 
+    /** What says who may use the resource takes its own action when it is made too, unless the create gives it. */
+    @Test
+    void aCreateNeedsTheActionThatSaysWhoMayUseWhatItMakes() {
+        String vault = "AWS::Backup::BackupVault";
+        String create = statement("Allow", "backup:CreateBackupVault");
+        String name = "{\"BackupVaultName\": \"kept\", \"AccessPolicy\": ";
+        String arn = "arn:aws:backup:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":backup-vault:";
+        String put = "backup:PutBackupVaultAccessPolicy";
+
+        assertTrue(assertRefused(() -> create(create, vault, name + "{}}")).getMessage().contains(put));
+        assertRefused(() -> create(create + "," + on("Allow", put, arn + "other"), vault, name + "{}}"));
+        assertDoesNotThrow(() -> create(create + "," + on("Allow", put, arn + "kept"), vault, name + "{}}"));
+        assertDoesNotThrow(() -> create(create, vault, name + "\"\"}"));
+        assertDoesNotThrow(() -> create(statement("Allow", "kms:CreateKey"), "AWS::KMS::Key", "{\"KeyPolicy\": {}}"));
+    }
+
+    /** CreateBucket needs s3:PutBucketAcl for any canned ACL but the private one. */
+    @Test
+    void aBucketIsMadePrivateWithTheActionThatMakesItAlone() {
+        String bucket = "AWS::S3::Bucket";
+        String create = statement("Allow", "s3:CreateBucket");
+
+        assertDoesNotThrow(() -> create(create, bucket, "{\"AccessControl\": \"Private\"}"));
+        assertRefused(() -> create(create, bucket, "{\"AccessControl\": \"PublicRead\"}"));
+        assertDoesNotThrow(() -> create(create + "," + statement("Allow", "s3:PutBucketAcl"), bucket,
+                "{\"AccessControl\": \"PublicRead\"}"));
+    }
+
+    /** A cluster's policy is its namespace's, whose ID nobody knows before the cluster is there. */
+    @Test
+    void aPolicyKeptOnAnotherResourceThanTheOneMadeIsAskedForOnAny() {
+        String namespaces = "arn:aws:redshift:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":namespace:*";
+        String create = statement("Allow", "redshift:CreateCluster");
+        String cluster = "{\"ClusterIdentifier\": \"one\", \"NamespaceResourcePolicy\": {}}";
+
+        assertRefused(() -> create(create, "AWS::Redshift::Cluster", cluster));
+        assertDoesNotThrow(() -> create(create + "," + on("Allow", "redshift:PutResourcePolicy", namespaces),
+                "AWS::Redshift::Cluster", cluster));
+    }
+
     @Test
     void theActionThatOnlyTakesTagsAwayGivesNone() {
         assertDoesNotThrow(() -> change(statement("Allow", "s3tables:UntagResource"), Work.UNTAG));
