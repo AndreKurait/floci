@@ -1075,6 +1075,24 @@ def test_a_member_documented_as_stored_as_a_lowercase_string_fills_its_variable_
     assert r.validate(document) == ["lowercasedVariables names no ARN variables for svc:group"]
 
 
+def test_a_create_naming_none_of_its_resources_says_its_name_is_stored_in_lower_case(isolated, tmp_path):
+    formats = {"group": "arn:${Partition}:svc:${Region}:${Account}:group:${GroupName}",
+               "store": "arn:${Partition}:svc:${Region}:${Account}:store:${StoreName}"}
+    api = model({"CreateGroup": {"GroupName": "String"}, "DeleteGroup": {"GroupName": "String"},
+                 "DeleteStore": {"StoreName": "String"}})
+    api["shapes"]["CreateGroupIn"]["members"]["GroupName"]["documentation"] = (
+        "<p>The name of the group. This parameter is stored as a lowercase string.</p>")
+    operations = {"svc:CreateGroup": {"types": ["group"], "resources": []},
+                  "svc:DeleteGroup": {"types": ["group"], "resources": [
+                      {"type": "group", "fill": {"GroupName": "GroupName"}}]},
+                  "svc:DeleteStore": {"types": ["store"], "resources": [
+                      {"type": "store", "fill": {"StoreName": "StoreName"}}]}}
+    # A client sharing the namespace that says nothing of it hides nothing.
+    write_models(tmp_path, {"older": model({"CreateGroup": {"GroupName": "String"}}), "svc": api})
+    assert r.lowercased_variables(operations, {"svc": ["older", "svc"]}, tmp_path, {"svc": formats}) == {
+        "svc": {"group": ["GroupName"]}}
+
+
 def test_an_arn_member_a_raw_message_header_stands_in_for_names_the_header_and_the_member_holding_it(isolated,
                                                                                                     tmp_path):
     # SES's SendRawEmail documents SourceArn as one an X-header of the raw message stands in for, and RawMessage.Data

@@ -3107,7 +3107,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private DbInstance findLinkedInstance(String accountId, DbInstance from, String linkName) {
         if (AwsArnUtils.isArn(linkName)) {
             for (DbInstance candidate : instances.scan(k -> true)) {
-                if (linkName.equalsIgnoreCase(candidate.getDbInstanceArn())
+                if (linkName.equals(candidate.getDbInstanceArn())
                         && accountId.equals(accountIdFromArn(candidate.getDbInstanceArn()))) {
                     return findInstanceForScope(accountId, regionResolver.regionOf(candidate.getDbInstanceArn()),
                             candidate.getDbInstanceIdentifier());
@@ -4217,66 +4217,56 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * Resolves a tagging ResourceName to its backing resource.
      *
      * RDS tags can be attached to many resource types (DB instances, clusters, subnet groups, ...),
-     * each identified by an ARN of the form {@code arn:aws:rds:<region>:<account>:<type>:<id>}.
-     * A bare resource name (no ARN) is treated as a DB instance identifier for backwards compatibility.
+     * each identified by an ARN of the form {@code arn:aws:rds:<region>:<account>:<type>:<id>}. The ARN is
+     * the only name the call takes, and the one its access is checked on.
      */
     private TagHandle resolveTagHandle(String resourceName, String region) {
         return resolveTagHandle(resourceName, region, false);
     }
 
-    private TagHandle resolveTagHandle(String resourceName, String region, boolean storedOnly) {
-        if (resourceName == null || resourceName.isBlank()) {
+    private TagHandle resolveTagHandle(String targetArn, String region, boolean storedOnly) {
+        if (targetArn == null || targetArn.isBlank()) {
             throw new AwsException("InvalidParameterValue", "ResourceName is required.", 400);
         }
 
         String effectiveRegion = storedOnly ? region : effectiveRegion(region);
-        String type = RdsResourceType.DB_INSTANCE.kind();
-        String id = resourceName;
-        String arnAccountId = null;
-        if (AwsArnUtils.looksLikeArn(resourceName)) {
-            AwsArnUtils.Arn arn;
-            try {
-                arn = AwsArnUtils.parse(resourceName);
-                arnAccountId = arn.accountId();
-            } catch (IllegalArgumentException malformed) {
-                throw new AwsException("InvalidParameterValue", "Invalid resource name: " + resourceName, 400);
-            }
-            if (!"rds".equals(arn.service())) {
-                throw new AwsException("InvalidParameterValue", "Invalid resource name: " + resourceName, 400);
-            }
-            if (!regionResolver.partitionForRegion(effectiveRegion).equals(arn.partition())) {
-                throw new AwsException("InvalidParameterValue", "Invalid resource name: " + resourceName, 400);
-            }
-            boolean globalCluster = arn.resource().startsWith(RdsResourceType.GLOBAL_CLUSTER.prefix());
-            if (globalCluster && !arn.region().isEmpty()) {
-                // A global cluster's ARN names no Region; one that names one names no RDS resource (measured in
-                // us-east-1).
-                throw new AwsException("InvalidParameterValue",
-                        "The specified resource name does not match an RDS resource in this region.", 400);
-            }
-            // The Region-less ARN of a global cluster is read and tagged from any Region (measured on AWS).
-            if (!globalCluster && !effectiveRegion.equals(arn.region())) {
-                throw new AwsException("InvalidParameterValue",
-                        "ResourceName is not in region " + effectiveRegion + ": " + resourceName, 400);
-            }
-            if (!storedOnly && !Objects.equals(regionResolver.getAccountId(), arn.accountId())) {
-                throw new AwsException("InvalidParameterValue",
-                        "ResourceName is not in the current account: " + resourceName, 400);
-            }
-            String resource = arn.resource();
-            int sep = resource.indexOf(':');
-            if (sep < 0) {
-                // Real AWS requires the resource part of an RDS ARN to be <type>:<id>.
-                throw new AwsException("InvalidParameterValue", "Invalid resource name: " + resourceName, 400);
-            }
-            type = resource.substring(0, sep);
-            id = resource.substring(sep + 1);
+        AwsArnUtils.Arn arn;
+        try {
+            arn = AwsArnUtils.parse(targetArn);
+        } catch (IllegalArgumentException malformed) {
+            throw new AwsException("InvalidParameterValue", "Invalid resource name: " + targetArn, 400);
         }
-        // A bare (non-ARN) resource name is treated as a DB instance identifier for backwards compatibility.
+        if (!"rds".equals(arn.service())) {
+            throw new AwsException("InvalidParameterValue", "Invalid resource name: " + targetArn, 400);
+        }
+        if (!regionResolver.partitionForRegion(effectiveRegion).equals(arn.partition())) {
+            throw new AwsException("InvalidParameterValue", "Invalid resource name: " + targetArn, 400);
+        }
+        boolean globalCluster = arn.resource().startsWith(RdsResourceType.GLOBAL_CLUSTER.prefix());
+        if (globalCluster && !arn.region().isEmpty()) {
+            // A global cluster's ARN names no Region; one that names one names no RDS resource (measured in
+            // us-east-1).
+            throw new AwsException("InvalidParameterValue",
+                    "The specified resource name does not match an RDS resource in this region.", 400);
+        }
+        // The Region-less ARN of a global cluster is read and tagged from any Region (measured on AWS).
+        if (!globalCluster && !effectiveRegion.equals(arn.region())) {
+            throw new AwsException("InvalidParameterValue",
+                    "ResourceName is not in region " + effectiveRegion + ": " + targetArn, 400);
+        }
+        if (!storedOnly && !Objects.equals(regionResolver.getAccountId(), arn.accountId())) {
+            throw new AwsException("InvalidParameterValue",
+                    "ResourceName is not in the current account: " + targetArn, 400);
+        }
+        String resource = arn.resource();
+        int sep = resource.indexOf(':');
+        if (sep < 0) {
+            // Real AWS requires the resource part of an RDS ARN to be <type>:<id>.
+            throw new AwsException("InvalidParameterValue", "Invalid resource name: " + targetArn, 400);
+        }
+        String type = resource.substring(0, sep);
+        String resourceId = resource.substring(sep + 1);
 
-        String resourceId = id;
-        String targetArn = AwsArnUtils.isArn(resourceName) ? resourceName
-                : regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_INSTANCE.resource(resourceId));
         TagResourceResolver externalResolver = findTagResourceResolver(type);
         if (externalResolver != null) {
             Map<String, String> tags = externalResolver.readTags(targetArn, storedOnly);
@@ -4319,7 +4309,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 // A group an older build stored under a mixed-case name is renamed here, and written
                 // back under its stored name so no second record outlives its deletion.
                 // The group is looked up in the account its ARN names, not the caller's.
-                String groupAccountId = arnAccountId != null ? arnAccountId : currentAccountId();
+                String groupAccountId = arn.accountId();
                 // A stored-only read never migrates: it must leave the records as it found them.
                 DbSubnetGroup stored = storedOnly ? null : findSubnetGroupForScope(
                         groupAccountId, effectiveRegion, group.getDbSubnetGroupName());
@@ -4360,9 +4350,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             case DB_CLUSTER_ENDPOINT -> {
                 DbClusterEndpoint endpoint = readTagResource(clusterEndpoints, targetArn, resourceId,
                         DbClusterEndpoint::getDbClusterEndpointArn, clusterEndpointKey(effectiveRegion, resourceId))
-                        .orElseGet(() -> storedOnly ? null : requireClusterEndpoint(effectiveRegion, resourceId));
+                        .orElse(null);
                 if (endpoint == null) {
-                    yield null;
+                    if (storedOnly) {
+                        yield null;
+                    }
+                    throw clusterEndpointNotFound(resourceId);
                 }
                 yield new TagHandle(endpoint.getTags(), updated -> {
                     endpoint.setTags(updated);
@@ -4485,10 +4478,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 }, restored -> { });
             }
             case GLOBAL_CLUSTER -> {
-                String account = AwsArnUtils.isArn(resourceName) && !AwsArnUtils.parse(resourceName).accountId().isEmpty()
-                        ? AwsArnUtils.parse(resourceName).accountId() : currentAccountId();
+                String account = arn.accountId().isEmpty() ? currentAccountId() : arn.accountId();
                 GlobalCluster global = findGlobalCluster(account, resourceId);
-                if (global == null) {
+                if (global == null || !targetArn.equals(global.getGlobalClusterArn())) {
                     if (storedOnly) {
                         yield null;
                     }
@@ -4508,7 +4500,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     yield null;
                 }
                 throw new AwsException("InvalidParameterValue",
-                        "Tagging for resource type '" + type + "' is not yet implemented by Floci: " + resourceName, 400);
+                        "Tagging for resource type '" + type + "' is not yet implemented by Floci: " + targetArn, 400);
             }
         };
     }
@@ -4898,7 +4890,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         for (DbInstance instance : instances.scan(k -> true)) {
             boolean matchesFilter = filterId == null || filterId.isBlank()
                     || (AwsArnUtils.isArn(filterId)
-                    ? filterId.equalsIgnoreCase(instance.getDbInstanceArn())
+                    ? filterId.equals(instance.getDbInstanceArn())
                     : instance.getDbInstanceIdentifier().equalsIgnoreCase(filterId));
             if (matchesFilter
                     && hasRdsResourceIdentity(
@@ -7738,7 +7730,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         for (DbCluster cluster : clusters.scan(k -> true)) {
             boolean matchesFilter = filterId == null || filterId.isBlank()
                     || (AwsArnUtils.isArn(filterId)
-                    ? filterId.equalsIgnoreCase(cluster.getDbClusterArn())
+                    ? filterId.equals(cluster.getDbClusterArn())
                     : cluster.getDbClusterIdentifier().equalsIgnoreCase(filterId));
             if (matchesFilter
                     && hasRdsResourceIdentity(
@@ -8779,7 +8771,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     private DbCluster findClusterByArn(String accountId, String arn) {
         for (DbCluster candidate : clusters.scan(k -> true)) {
-            if (arn.equalsIgnoreCase(candidate.getDbClusterArn())
+            if (arn.equals(candidate.getDbClusterArn())
                     && accountId.equals(accountIdFromArn(candidate.getDbClusterArn()))) {
                 return findClusterForScope(accountId, regionResolver.regionOf(candidate.getDbClusterArn()),
                         candidate.getDbClusterIdentifier());
@@ -10343,7 +10335,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * spelled in another case is not found. Only the built-in default group has no stored record.
      */
     private DbSubnetGroup subnetGroupNamedByArn(String name, String region) {
-        if ("default".equalsIgnoreCase(name)) {
+        if ("default".equals(name)) {
             return getDbSubnetGroup(name, region);
         }
         throw new AwsException("DBSubnetGroupNotFoundFault", "DB subnet group '" + name + "' does not exist.", 404);
@@ -15473,8 +15465,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String id = endpointId.toLowerCase(Locale.ROOT);
         return clusterEndpoints.get(clusterEndpointKey(region, id))
-                .orElseThrow(() -> new AwsException("DBClusterEndpointNotFoundFault",
-                        "DB cluster endpoint " + id + " not found.", 400));
+                .orElseThrow(() -> clusterEndpointNotFound(id));
+    }
+
+    private static AwsException clusterEndpointNotFound(String id) {
+        return new AwsException("DBClusterEndpointNotFoundFault", "DB cluster endpoint " + id + " not found.", 400);
     }
 
     /** RDS identifier rules: a letter first, letters, digits and single hyphens, no trailing hyphen. */

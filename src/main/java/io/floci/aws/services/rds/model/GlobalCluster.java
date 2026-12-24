@@ -83,7 +83,7 @@ public class GlobalCluster {
 
     public Optional<GlobalClusterMember> findMember(String dbClusterArn) {
         return members.stream()
-                .filter(member -> member.getDbClusterArn().equalsIgnoreCase(dbClusterArn))
+                .filter(member -> member.getDbClusterArn().equals(dbClusterArn))
                 .findFirst();
     }
 }

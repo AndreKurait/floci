@@ -22,6 +22,7 @@ import software.amazon.awssdk.services.rds.model.RdsException;
 import software.amazon.awssdk.services.rds.model.Tag;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -472,6 +473,106 @@ class RdsResourceIamIntegrationTest {
             stop(credentials, name, snapshot).statusCode(200);
             assertEquals(1, root.describeDBSnapshots(r -> r.dbSnapshotIdentifier(snapshot)).dbSnapshots().size());
         }
+    }
+
+    @Test
+    void aTagCallNamesItsResourceByTheWholeArnOnly() {
+        String name = "iam-forms-" + UUID.randomUUID().toString().substring(0, 8);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            String instance = create(root, "db", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "db", name));
+            String cluster = create(root, "cluster", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "cluster", name));
+            String endpoint = root.createDBClusterEndpoint(r -> r.dbClusterIdentifier(name)
+                    .dbClusterEndpointIdentifier(name).endpointType("READER").tags(tag("Owner", "team-a")))
+                    .dbClusterEndpointArn();
+            deleteAfterwards(client -> client.deleteDBClusterEndpoint(r -> r.dbClusterEndpointIdentifier(name)));
+            String global = globalCluster(root, name);
+
+            try (RdsClient limited = deniedOn(instance, cluster, endpoint, global)) {
+                for (String own : List.of(instance, cluster, endpoint, global)) {
+                    tagCalls(limited, own).forEach(RdsResourceIamIntegrationTest::denied);
+                }
+                for (String form : List.of(name, name.toUpperCase(Locale.ROOT), "db:" + name, "cluster:" + name,
+                        "arn:aws:rds:us-east-1:" + ACCOUNT, instance.replaceFirst("^arn", "ARN"),
+                        instance.replaceFirst("^arn:aws:", "arn::"))) {
+                    tagCalls(limited, form).forEach(call -> refused("InvalidParameterValue", call));
+                }
+                tagCalls(limited, capitals(instance, name)).forEach(call -> refused("DBInstanceNotFound", call));
+                tagCalls(limited, capitals(cluster, name)).forEach(call -> refused("DBClusterNotFoundFault", call));
+                tagCalls(limited, capitals(endpoint, name))
+                        .forEach(call -> refused("DBClusterEndpointNotFoundFault", call));
+                tagCalls(limited, capitals(global, name)).forEach(call -> refused("GlobalClusterNotFoundFault", call));
+                tagCalls(limited, "arn:aws:rds:us-east-1:" + ACCOUNT + ":subgrp:DEFAULT")
+                        .forEach(call -> refused("DBSubnetGroupNotFoundFault", call));
+            }
+            for (String own : List.of(instance, cluster, endpoint, global)) {
+                assertEquals(List.of(tag("Owner", "team-a")),
+                        root.listTagsForResource(r -> r.resourceName(own)).tagList());
+            }
+        }
+    }
+
+    @Test
+    void aGlobalClusterIsCheckedAsTheOneItsNameFindsInAnyCase() {
+        String name = "iam-case-" + UUID.randomUUID().toString().substring(0, 8);
+        String capitals = name.toUpperCase(Locale.ROOT);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            String arn = globalCluster(root, name);
+            for (String spelling : List.of(name, capitals)) {
+                try (RdsClient limited = deniedOn(arn)) {
+                    denied(() -> limited.describeGlobalClusters(r -> r.globalClusterIdentifier(spelling)));
+                    denied(() -> limited.modifyGlobalCluster(r -> r.globalClusterIdentifier(spelling)
+                            .deletionProtection(true)));
+                    denied(() -> limited.deleteGlobalCluster(r -> r.globalClusterIdentifier(spelling)));
+                }
+            }
+            String user = "global-case-" + UUID.randomUUID();
+            EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                    RestAssured.port, auth(ACCOUNT, "iam"), user);
+            policy(user, """
+                    [{"Effect":"Allow","Action":"rds:DescribeGlobalClusters","Resource":"%s"}]
+                    """.formatted(arn));
+            try (RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                    credentials.secretAccessKey(), Region.US_EAST_1)) {
+                assertEquals(arn, limited.describeGlobalClusters(r -> r.globalClusterIdentifier(capitals))
+                        .globalClusters().getFirst().globalClusterArn());
+            }
+        }
+    }
+
+    /** A client of a user who may do everything in RDS but on the resources {@code arns} name. */
+    private RdsClient deniedOn(String... arns) {
+        String user = "rds-denied-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        policy(user, """
+                [{"Effect":"Allow","Action":"rds:*","Resource":"*"},
+                 {"Effect":"Deny","Action":"rds:*","Resource":["%s"]}]
+                """.formatted(String.join("\",\"", arns)));
+        return AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(), credentials.secretAccessKey(),
+                Region.US_EAST_1);
+    }
+
+    private String globalCluster(RdsClient root, String name) {
+        String arn = root.createGlobalCluster(r -> r.globalClusterIdentifier(name).engine("aurora-postgresql")
+                .tags(tag("Owner", "team-a"))).globalCluster().globalClusterArn();
+        deleteAfterwards(client -> client.deleteGlobalCluster(r -> r.globalClusterIdentifier(name)));
+        return arn;
+    }
+
+    private static List<Runnable> tagCalls(RdsClient client, String resourceName) {
+        return List.of(() -> client.listTagsForResource(r -> r.resourceName(resourceName)),
+                () -> client.addTagsToResource(r -> r.resourceName(resourceName).tags(tag("Owner", "team-b"))),
+                () -> client.removeTagsFromResource(r -> r.resourceName(resourceName).tagKeys("Owner")));
+    }
+
+    private static String capitals(String arn, String name) {
+        return arn.replace(name, name.toUpperCase(Locale.ROOT));
+    }
+
+    private static void refused(String code, Runnable call) {
+        assertEquals(code, assertThrows(RdsException.class, call::run).awsErrorDetails().errorCode());
     }
 
     /** Runs {@code removal} after the test, with a client of its own, the test's being closed by then. */

@@ -6843,6 +6843,13 @@ class RdsServiceTest {
         service.addTagsToResource(arn, Map.of("k", "v"));
 
         assertEquals(Map.of("k", "v"), service.listTagsForResource(arn));
+        String capitals = regionResolver.buildArn("rds", "us-east-1", "subgrp:DEFAULT");
+        for (Executable call : List.<Executable>of(() -> service.listTagsForResource(capitals),
+                () -> service.addTagsToResource(capitals, Map.of("k", "w")),
+                () -> service.removeTagsFromResource(capitals, List.of("k")))) {
+            assertEquals("DBSubnetGroupNotFoundFault", assertThrows(AwsException.class, call).getErrorCode());
+        }
+        assertEquals(Map.of("k", "v"), service.listTagsForResource(arn));
     }
 
     @Test

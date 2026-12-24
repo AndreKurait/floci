@@ -9011,13 +9011,17 @@ def with_subject_through(operation: str, resources: list[dict], members: dict[st
 
 def _member_documentation(models: dict[str, dict], operation: str, member: str) -> str | None:
     """The documentation of a top-level member of the operation's request, from the first client that has it."""
+    return next(_member_documentations(models, operation, member), None)
+
+
+def _member_documentations(models: dict[str, dict], operation: str, member: str) -> Iterator[str | None]:
+    """The documentation of a top-level member of the operation's request, from each client that has it."""
     for model in models.values():
         spec = model["operations"].get(operation)
         if spec and "input" in spec:
             found = model["shapes"][spec["input"]["shape"]].get("members", {}).get(member)
             if found:
-                return found.get("documentation")
-    return None
+                yield found.get("documentation")
 
 
 def pattern_words(pattern: str) -> set[str]:
@@ -10603,9 +10607,16 @@ def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list
     """The ARN variables of each type a member fills in lower case: those whose member's botocore documentation says
     the value "is stored as a lowercase string", as RDS's `CreateDBSubnetGroup` does of `DBSubnetGroupName`, or "is
     entirely lowercase", as Glue's `GetTable` does of `DatabaseName` and `Name`, so a request naming `PROD` names the
-    group stored as `prod`."""
+    group stored as `prod`. An operation on the type that gives none of its resources may be the one that says it of
+    the member, as `CreateGlobalCluster` alone does of `GlobalClusterIdentifier`."""
     found: dict[str, dict[str, set[str]]] = {}
     loaded: dict[str, dict[str, dict]] = {}
+    unread: dict[tuple[str, str], list[str]] = {}
+    for operation, entry in operations.items():
+        if not entry["resources"]:
+            namespace, name = operation.split(":", 1)
+            for kind in entry["types"]:
+                unread.setdefault((namespace, kind), []).append(name)
     for operation, entry in operations.items():
         namespace, name = operation.split(":", 1)
         for resource in entry["resources"]:
@@ -10615,9 +10626,10 @@ def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list
                     continue
                 if namespace not in loaded:
                     loaded[namespace] = load_models(data, set(namespaces[namespace]))
-                text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _member_documentation(
-                    loaded[namespace], name, member) or ""))
-                if LOWERCASED_RE.search(text):
+                texts = [text for documented in [name, *unread.get((namespace, resource["type"]), [])]
+                         for text in _member_documentations(loaded[namespace], documented, member)]
+                if any(LOWERCASED_RE.search(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text or "")))
+                       for text in texts):
                     found.setdefault(namespace, {}).setdefault(resource["type"], set()).add(variable)
     return {namespace: {kind: sorted(variables) for kind, variables in sorted(types.items())}
             for namespace, types in sorted(found.items())}

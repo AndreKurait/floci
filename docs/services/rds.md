@@ -233,8 +233,8 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `DescribeBlueGreenDeployments` | List blue/green deployments, by identifier and the `blue-green-deployment-identifier`, `blue-green-deployment-name`, `source` and `target` filters |
 | `SwitchoverBlueGreenDeployment` | Make the green instance production: it takes the blue name, ARN, endpoint and tags, and blue becomes `<name>-old1` |
 | `DeleteBlueGreenDeployment` | Delete a deployment, with `DeleteTarget` also deleting the green instance before switchover |
-| `AddTagsToResource` | Add tags to a DB resource |
-| `ListTagsForResource` | List tags for a DB resource |
+| `AddTagsToResource` | Add tags to a DB resource, named by its ARN as RDS gives it; a bare identifier is an `InvalidParameterValue` |
+| `ListTagsForResource` | List tags for a DB resource, named by its ARN |
 | `RemoveTagsFromResource` | Remove tags from a DB resource |
 <!-- floci:actions:end -->
 
