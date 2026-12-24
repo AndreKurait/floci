@@ -60,7 +60,8 @@ public class DynamoDbJsonHandler {
     }
 
     /** Serves a request of {@code caller}'s: its signer, or the role another service makes it as. */
-    public Response handle(String action, JsonNode request, String region, Caller caller) throws Exception {
+    public Response handle(String action, JsonNode input, String region, Caller caller) throws Exception {
+        JsonNode request = DynamoDbLoneSurrogates.replace(input);
         Scope scope = scope(region);
         if (CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action) && request != null) {
             DynamoDbTableNames.requireTableCallArn(JsonNodes.asText(request.path("TableName"), null),
@@ -82,7 +83,7 @@ public class DynamoDbJsonHandler {
     public Response handleLegacy(String action, JsonNode request, String region, String authorization)
             throws Exception {
         return toResponse(new DynamoDbLegacyProtocol(tableKeys.checking(operations, Caller.signer(authorization)),
-                scope(region)).execute(action, request));
+                scope(region)).execute(action, DynamoDbLoneSurrogates.replace(request)));
     }
 
     private Scope scope(String region) {
