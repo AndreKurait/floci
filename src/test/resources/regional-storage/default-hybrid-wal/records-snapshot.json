@@ -1,0 +1,17 @@
+{
+  "000000000000/lab-cd-1/first-2" : "first-2",
+  "000000000000/older" : "regionless-2",
+  "111111111111/lab-cd-1/item" : "other custom-2",
+  "000000000000/lab-cd-1/app/env" : "nested-2",
+  "000000000000/us-east-1/item" : "east-2",
+  "000000000000/us-west-2/item" : "west-2",
+  "000000000000/us-east-1/first-2" : "first-2",
+  "111111111111/us-east-1/item" : "other east-2",
+  "000000000000/lab-cd-1/app/env/version" : "deep-2",
+  "000000000000/both" : "older-2",
+  "000000000000/us-east-1/both" : "newer-2",
+  "000000000000/us-west-2/first-2" : "first-2",
+  "111111111111/us-west-2/item" : "other west-2",
+  "000000000000/older/path" : "regionless path-2",
+  "000000000000/lab-cd-1/item" : "custom-2"
+}

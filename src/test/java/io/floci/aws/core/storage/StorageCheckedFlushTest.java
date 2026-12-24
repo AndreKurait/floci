@@ -32,7 +32,7 @@ class StorageCheckedFlushTest {
     @Test
     void regionViewDelegatesCheckedPersistenceFailure() {
         StorageBackend<String, String> delegate = mock(StorageBackend.class);
-        RegionScopedStorage<String> view = new RegionScopedStorage<>(delegate, mock(RegionResolver.class));
+        RegionScopedStorage<String> view = RegionScopedStorage.versioned(delegate, mock(RegionResolver.class));
         UncheckedIOException failure = new UncheckedIOException(new IOException("disk unavailable"));
         doThrow(failure).when(delegate).flushOrThrow();
         assertSame(failure, assertThrows(UncheckedIOException.class, view::flushOrThrow));

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.VersionedRegionKeys;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
 import io.floci.aws.services.appconfig.model.Deployment;
@@ -17,6 +18,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.stubbing.Answer;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
@@ -86,16 +88,24 @@ class AppConfigServiceTest {
         AccountAwareStorageBackend<DeploymentStrategy> strategyStore = storage();
         Map<String, DeploymentStrategy> strategies = new HashMap<>();
         doAnswer(invocation -> {
-            strategies.put(invocation.getArgument(0, String.class), invocation.getArgument(1, DeploymentStrategy.class));
+            strategies.put(fixtureKey(invocation.getArgument(0, String.class)), invocation.getArgument(1, DeploymentStrategy.class));
             return null;
         }).when(strategyStore).put(anyString(), any(DeploymentStrategy.class));
         when(strategyStore.get(anyString()))
-                .thenAnswer(invocation -> Optional.ofNullable(strategies.get(invocation.getArgument(0, String.class))));
-        doAnswer(invocation -> strategies.remove(invocation.getArgument(0, String.class)))
+                .thenAnswer(invocation -> Optional.ofNullable(strategies.get(fixtureKey(invocation.getArgument(0, String.class)))));
+        doAnswer(invocation -> strategies.remove(fixtureKey(invocation.getArgument(0, String.class))))
                 .when(strategyStore).delete(anyString());
+        for (AccountAwareStorageBackend<?> backing : List.of(applicationStore, environmentStore, profileStore, versionStore)) {
+            when(backing.get(anyString())).thenAnswer(invocation -> {
+                String key = invocation.getArgument(0);
+                String prefix = VersionedRegionKeys.INSTANCE.prefix("us-east-1");
+                return key.startsWith(prefix) ? backing.get(key.substring(prefix.length())) : Optional.empty();
+            });
+        }
         when(activeConfigStore.keys()).thenReturn(Set.of());
         StorageFactory storageFactory = mock(StorageFactory.class);
-        doAnswer(invocation -> switch (invocation.getArgument(1, String.class)) {
+        // The deployments have a Region view of their own over a plain store; every other store is a regional one.
+        Answer<AccountAwareStorageBackend<?>> stores = invocation -> switch (invocation.getArgument(1, String.class)) {
             case "appconfig-applications.json" -> applicationStore;
             case "appconfig-environments.json" -> environmentStore;
             case "appconfig-profiles.json" -> profileStore;
@@ -104,7 +114,10 @@ class AppConfigServiceTest {
             case "appconfig-deployments.json" -> deploymentStore;
             case "appconfig-active-configs.json" -> activeConfigStore;
             default -> storage();
-        }).when(storageFactory).create(anyString(), anyString(), any(TypeReference.class));
+        };
+        doAnswer(stores).when(storageFactory).create(anyString(), anyString(), any(TypeReference.class));
+        doAnswer(stores).when(storageFactory).createRegional(anyString(), anyString(), any(TypeReference.class), any(),
+                anyString());
 
         Application application = new Application();
         application.setId("app");
@@ -203,7 +216,7 @@ class AppConfigServiceTest {
 
         assertEquals("orders-v2", updated.getName());
         assertEquals("Order processing", updated.getDescription());
-        verify(applicationStore).put("us-east-1/app", updated);
+        verify(applicationStore).put("9:us-east-1/app", updated);
     }
 
     @Test
@@ -303,8 +316,8 @@ class AppConfigServiceTest {
         // The same resource IDs exist in both regions, so rejection must come from token scope.
         Application app = applicationStore.get("app").orElseThrow();
         Environment env = environmentStore.get("env").orElseThrow();
-        when(applicationStore.get("us-west-2/app")).thenReturn(Optional.of(app));
-        when(environmentStore.get("us-west-2/env")).thenReturn(Optional.of(env));
+        when(applicationStore.get("9:us-west-2/app")).thenReturn(Optional.of(app));
+        when(environmentStore.get("9:us-west-2/env")).thenReturn(Optional.of(env));
         when(regions.getRegion()).thenReturn("us-west-2");
         AwsException regionError = assertThrows(AwsException.class,
                 () -> service.listDeployments("app", "env", 1, token));
@@ -524,13 +537,13 @@ class AppConfigServiceTest {
     @Test
     void deleteEnvironmentRemovesRuntimeState() {
         deploymentStore.put("app::env::1", deployment("app", "env", 1));
-        when(activeConfigStore.keys()).thenReturn(Set.of("env::profile"));
+        when(activeConfigStore.keys()).thenReturn(Set.of(fixtureKey("env::profile")));
 
         service.deleteEnvironment("app", "env");
 
         verify(deploymentStore).delete("app::env::1");
-        verify(activeConfigStore).delete("env::profile");
-        verify(environmentStore).delete("env");
+        verify(activeConfigStore).delete(fixtureKey("env::profile"));
+        verify(environmentStore).delete(fixtureKey("env"));
     }
 
     @Test
@@ -606,7 +619,7 @@ class AppConfigServiceTest {
         doAnswer(invocation -> {
             stored.set(null);
             return null;
-        }).when(environmentStore).delete("env");
+        }).when(environmentStore).delete(fixtureKey("env"));
 
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
@@ -662,5 +675,10 @@ class AppConfigServiceTest {
         deployment.setDeploymentStrategyId("AppConfig.AllAtOnce");
         deployment.setState("COMPLETE");
         return deployment;
+    }
+
+    private static String fixtureKey(String key) {
+        return VersionedRegionKeys.INSTANCE.scopeOf(key).isPresent() ? key
+                : VersionedRegionKeys.INSTANCE.prefix("us-east-1") + key;
     }
 }

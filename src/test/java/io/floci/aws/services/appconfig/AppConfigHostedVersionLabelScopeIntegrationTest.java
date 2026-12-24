@@ -3,6 +3,7 @@ package io.floci.aws.services.appconfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
@@ -72,10 +73,10 @@ class AppConfigHostedVersionLabelScopeIntegrationTest {
             RequestScopes.runAs(destination.account(), destination.region(), () -> {
                 assertScope(destination);
                 assertEquals(List.of(), service.listApplications());
-                new AppConfigStorage<Application>(factory, regions, "appconfig",
+                new RegionScopedStorage<Application>(factory, regions, "appconfig",
                         "appconfig-applications.json", new TypeReference<>() {})
                         .put(appId, selection.application());
-                new AppConfigStorage<ConfigurationProfile>(factory, regions, "appconfig",
+                new RegionScopedStorage<ConfigurationProfile>(factory, regions, "appconfig",
                         "appconfig-profiles.json", new TypeReference<>() {})
                         .put(profileId[0], selection.profile());
                 populate(selection);

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.VersionedRegionKeys;
 import io.floci.aws.services.appconfig.AppConfigAlarmMonitor;
 import io.floci.aws.services.appconfig.AppConfigS3Source;
 import io.floci.aws.services.appconfig.AppConfigService;
@@ -744,9 +745,10 @@ class AppConfigCfnProvisionerTest {
                 null);
         service.startDeployment(appId, env.getPhysicalId(), Map.of("ConfigurationProfileId", profile.getPhysicalId(),
                 "ConfigurationVersion", "1", "DeploymentStrategyId", "AppConfig.AllAtOnce"));
-        String prefix = REGION + "/" + appId + "::";
+        String prefix = VersionedRegionKeys.INSTANCE.prefix(REGION) + appId + "::";
+        String deployments = REGION + "/" + appId + "::";
         assertEquals(1, storage.create("appconfig", "appconfig-deployments.json",
-                new TypeReference<Map<String, Deployment>>() {}).scan(key -> key.startsWith(prefix)).size());
+                new TypeReference<Map<String, Deployment>>() {}).scan(key -> key.startsWith(deployments)).size());
         assertEquals(1, storage.create("appconfig", "appconfig-versions.json",
                 new TypeReference<Map<String, HostedConfigurationVersion>>() {})
                 .scan(key -> key.startsWith(prefix)).size());
@@ -758,7 +760,7 @@ class AppConfigCfnProvisionerTest {
         assertTrue(service.findEnvironment(env.getPhysicalId()).isEmpty());
         assertTrue(service.findConfigurationProfile(profile.getPhysicalId()).isEmpty());
         assertTrue(storage.create("appconfig", "appconfig-deployments.json",
-                new TypeReference<Map<String, Deployment>>() {}).scan(key -> key.startsWith(prefix)).isEmpty());
+                new TypeReference<Map<String, Deployment>>() {}).scan(key -> key.startsWith(deployments)).isEmpty());
         assertTrue(storage.create("appconfig", "appconfig-versions.json",
                 new TypeReference<Map<String, HostedConfigurationVersion>>() {})
                 .scan(key -> key.startsWith(prefix)).isEmpty());

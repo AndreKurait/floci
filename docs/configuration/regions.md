@@ -75,11 +75,13 @@ See [Storage Modes](./storage.md) for persistence and restart behavior.
 - **SSO OIDC:** registered clients, device authorizations, authorization codes and token sessions
   are not Region-scoped. Unsigned calls and the browser flow do not currently preserve a
   per-flow Region selector. Changing the SDK Region does not create an independent OIDC store.
-- **Custom Region labels:** with `FLOCI_PARTITIONS_ALLOW_UNKNOWN_REGIONS=true`, services using
-  the shared regional storage view can interpret an unrecognized Region prefix as an older
-  unprefixed key. Default-Region listings and all-Region worker attribution can then include
-  custom-Region state. Published Regions and labels admitted by a published Region pattern
-  do not have this particular ambiguity.
+- **Custom Region data from before versioned regional storage:** services using the shared
+  regional storage view now keep custom Region labels in explicit scopes. Records an older Floci
+  stored under a custom label cannot be told apart from default-Region keys, so they stay visible
+  in both places they were visible in before: in the custom Region, and in the default Region's
+  listings under a key that starts with the label. Map them with
+  `FLOCI_STORAGE_REGION_MIGRATION_FILE` to keep them in the custom Region alone; see
+  [Versioned regional datasets](./storage.md#versioned-regional-datasets).
 
 These are named limitations, not an exhaustive audit of every service and sub-resource.
 The [Service Matrix](../services/index.md) and each service guide describe the implemented

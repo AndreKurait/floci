@@ -10,6 +10,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackInstance;
@@ -132,9 +133,11 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 "cloudformation-stacksets.json", new TypeReference<Map<String, StackSet>>() {});
         this.instances = new RegionScopedStorage<>(storageFactory, regionResolver, "cloudformation",
                 "cloudformation-stackset-instances.json", new TypeReference<Map<String, StackInstance>>() {});
-        this.storedOperations = storageFactory.create("cloudformation", "cloudformation-stackset-operations.json",
-                new TypeReference<Map<String, StackSetOperation>>() {});
-        this.operations = new RegionScopedStorage<>(storedOperations, regionResolver);
+        this.storedOperations = storageFactory.createRegional("cloudformation",
+                "cloudformation-stackset-operations.json", new TypeReference<Map<String, StackSetOperation>>() {},
+                WriteProfile.DEFAULT, regionResolver.getDefaultRegion());
+        this.operations = new RegionScopedStorage<>(storageFactory, regionResolver, "cloudformation",
+                "cloudformation-stackset-operations.json", new TypeReference<Map<String, StackSetOperation>>() {});
         this.organizationsAccess = storageFactory.create("cloudformation", "cloudformation-organizations-access.json",
                 new TypeReference<Map<String, String>>() {});
         this.autoDeploymentTargets = new RegionScopedStorage<>(storageFactory, regionResolver, "cloudformation",

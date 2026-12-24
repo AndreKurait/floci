@@ -54,7 +54,10 @@ class AppConfigRegionIntegrationTest {
                     new Scope("111111111111", regions.getDefaultRegion()),
                     new Scope("111111111111", "us-west-2"),
                     new Scope("222222222222", regions.getDefaultRegion()),
-                    new Scope("111111111111", "cn-north-1"))) {
+                    new Scope("111111111111", "cn-north-1"),
+                    new Scope("111111111111", "lab-cd-1"),
+                    new Scope("111111111111", "lab-cd-2"),
+                    new Scope("222222222222", "lab-cd-1"))) {
                 applications.put(scope, RequestScopes.callAs(scope.account(), scope.region(),
                         () -> service.createApplication(Map.of("Name", name)).getId()));
             }
@@ -89,7 +92,8 @@ class AppConfigRegionIntegrationTest {
                 String configuration = regions.buildArn("appconfig", region, "application/" + app
                         + "/environment/" + env + "/configuration/" + profile);
                 assertEquals(List.of(configuration), arns.through("ConfigurationToken", token, region));
-                for (Scope scope : List.of(new Scope(account, "us-west-2"), new Scope("444455556666", region))) {
+                for (Scope scope : List.of(new Scope(account, "us-west-2"), new Scope(account, "lab-cd-1"),
+                        new Scope(account, "lab-cd-2"), new Scope("444455556666", region))) {
                     RequestScopes.runAs(scope.account(), scope.region(), () -> {
                         assertEquals("BadRequestException", assertThrows(AwsException.class,
                                 () -> arns.through("ConfigurationToken", token, scope.region())).getErrorCode());

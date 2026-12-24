@@ -1,0 +1,33 @@
+# records.json+0
+us-east-1 000000000000 us-east-1 lists {both=newer-2, first-1=first-1, first-2=first-2, item=east-2, lab-cd-1/app/env=nested-2, lab-cd-1/app/env/version=deep-2, lab-cd-1/first-2=first-2, lab-cd-1/item=custom-2, older=regionless-2, older/path=regionless path-2}
+us-east-1 000000000000 us-east-1 reads {before-accounts=regionless, both=newer-2, first-1=first-1, item=east-2, lab-cd-1/before-accounts=custom, lab-cd-1/item=custom-2, older=regionless-2, older/path=regionless path-2}
+us-east-1 000000000000 us-west-2 lists {first-1=first-1, first-2=first-2, item=west-2}
+us-east-1 000000000000 us-west-2 reads {before-accounts=west, first-1=first-1, item=west-2}
+us-east-1 000000000000 lab-cd-1 lists {app/env=nested-2, app/env/version=deep-2, first-2=first-2, item=custom-2}
+us-east-1 000000000000 lab-cd-1 reads {app/env=nested-2, before-accounts=custom, item=custom-2}
+us-east-1 000000000000 lab-cd-2 lists {}
+us-east-1 000000000000 lab-cd-2 reads {}
+us-east-1 111111111111 us-east-1 lists {item=other east-2, lab-cd-1/item=other custom-2}
+us-east-1 111111111111 us-east-1 reads {item=other east-2, lab-cd-1/item=other custom-2}
+us-east-1 111111111111 us-west-2 lists {item=other west-2}
+us-east-1 111111111111 us-west-2 reads {item=other west-2}
+us-east-1 111111111111 lab-cd-1 lists {item=other custom-2}
+us-east-1 111111111111 lab-cd-1 reads {item=other custom-2}
+us-east-1 111111111111 lab-cd-2 lists {}
+us-east-1 111111111111 lab-cd-2 reads {}
+lab-cd-1 000000000000 us-east-1 lists {both=newer-2, first-1=first-1, first-2=first-2, item=east-2}
+lab-cd-1 000000000000 us-east-1 reads {both=newer-2, first-1=first-1, item=east-2}
+lab-cd-1 000000000000 us-west-2 lists {first-1=first-1, first-2=first-2, item=west-2}
+lab-cd-1 000000000000 us-west-2 reads {before-accounts=west, first-1=first-1, item=west-2}
+lab-cd-1 000000000000 lab-cd-1 lists {app/env=nested-2, app/env/version=deep-2, both=older-2, first-2=first-2, item=custom-2, older=regionless-2, older/path=regionless path-2}
+lab-cd-1 000000000000 lab-cd-1 reads {app/env=nested-2, before-accounts=custom, both=older-2, item=custom-2, lab-cd-1/before-accounts=custom, lab-cd-1/item=custom-2, older=regionless-2, older/path=regionless path-2}
+lab-cd-1 000000000000 lab-cd-2 lists {}
+lab-cd-1 000000000000 lab-cd-2 reads {}
+lab-cd-1 111111111111 us-east-1 lists {item=other east-2}
+lab-cd-1 111111111111 us-east-1 reads {item=other east-2}
+lab-cd-1 111111111111 us-west-2 lists {item=other west-2}
+lab-cd-1 111111111111 us-west-2 reads {item=other west-2}
+lab-cd-1 111111111111 lab-cd-1 lists {item=other custom-2}
+lab-cd-1 111111111111 lab-cd-1 reads {item=other custom-2, lab-cd-1/item=other custom-2}
+lab-cd-1 111111111111 lab-cd-2 lists {}
+lab-cd-1 111111111111 lab-cd-2 reads {}

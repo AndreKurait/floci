@@ -3,6 +3,7 @@ package io.floci.aws.services.appconfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appconfig.AppConfigDataService.ConfigurationData;
 import io.floci.aws.services.appconfig.model.Application;
@@ -72,16 +73,16 @@ class AppConfigDeployedLabelScopeIntegrationTest {
             RequestScopes.runAs(destination.account(), destination.region(), () -> {
                 assertScope(destination);
                 assertEquals(List.of(), service.listApplications());
-                new AppConfigStorage<Application>(factory, regions, "appconfig",
+                new RegionScopedStorage<Application>(factory, regions, "appconfig",
                         "appconfig-applications.json", new TypeReference<>() {})
                         .put(selection.app().getId(), selection.app());
-                new AppConfigStorage<ConfigurationProfile>(factory, regions, "appconfig",
+                new RegionScopedStorage<ConfigurationProfile>(factory, regions, "appconfig",
                         "appconfig-profiles.json", new TypeReference<>() {})
                         .put(selection.profile().getId(), selection.profile());
-                new AppConfigStorage<Environment>(factory, regions, "appconfig",
+                new RegionScopedStorage<Environment>(factory, regions, "appconfig",
                         "appconfig-environments.json", new TypeReference<>() {})
                         .put(selection.environment().getId(), selection.environment());
-                new AppConfigStorage<DeploymentStrategy>(factory, regions, "appconfig",
+                new RegionScopedStorage<DeploymentStrategy>(factory, regions, "appconfig",
                         "appconfig-strategies.json", new TypeReference<>() {})
                         .put(selection.strategy().getId(), selection.strategy());
                 assertMissing(() -> service.validateConfiguration(

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.VersionedRegionKeys;
 import io.floci.aws.services.appconfig.AppConfigAlarmMonitor;
 import io.floci.aws.services.appconfig.AppConfigS3Source;
 import io.floci.aws.services.appconfig.AppConfigService;
@@ -101,8 +102,9 @@ class CloudFormationAppConfigLifecycleTest {
         StorageBackend<String, Deployment> deployments = store("appconfig-deployments.json", new TypeReference<>() {});
         StorageBackend<String, HostedConfigurationVersion> versions = store(
                 "appconfig-versions.json", new TypeReference<>() {});
-        String oldPrefix = REGION + "/" + oldApp + "::";
-        assertEquals(1, deployments.scan(key -> key.startsWith(oldPrefix)).size());
+        String oldPrefix = VersionedRegionKeys.INSTANCE.prefix(REGION) + oldApp + "::";
+        String oldDeployments = REGION + "/" + oldApp + "::";
+        assertEquals(1, deployments.scan(key -> key.startsWith(oldDeployments)).size());
         assertEquals(1, versions.scan(key -> key.startsWith(oldPrefix)).size());
 
         deploy("moved", "UPDATE", "{\"Resources\":{\"AppB\":{\"Type\":\"AWS::AppConfig::Application\","
@@ -114,7 +116,7 @@ class CloudFormationAppConfigLifecycleTest {
         assertTrue(appConfig.listApplications().stream().noneMatch(app -> app.getId().equals(oldApp)));
         assertTrue(appConfig.findEnvironment(oldEnv).isEmpty(), "the displaced environment is deleted");
         assertTrue(appConfig.findConfigurationProfile(oldProfile).isEmpty(), "the displaced profile is deleted");
-        assertTrue(deployments.scan(key -> key.startsWith(oldPrefix)).isEmpty(), "with its deployments");
+        assertTrue(deployments.scan(key -> key.startsWith(oldDeployments)).isEmpty(), "with its deployments");
         assertTrue(versions.scan(key -> key.startsWith(oldPrefix)).isEmpty(), "and its hosted configuration versions");
     }
 

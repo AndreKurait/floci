@@ -2,6 +2,7 @@ package io.floci.aws.services.appconfig;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.PersistentStorage;
+import io.floci.aws.core.storage.VersionedRegionKeys;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -43,7 +44,7 @@ class AppConfigNativeUpdateDiskFailureTest {
                         "GrowthFactor", 20, "DeploymentDurationInMinutes", 10, "FinalBakeTimeInMinutes", 2)).getId();
         Object response = environment ? service.getEnvironment(app, id) : service.getDeploymentStrategy(id);
         JsonNode before = snapshot(response);
-        String key = ACCOUNT + "/" + REGION + "/" + id;
+        String key = ACCOUNT + "/" + VersionedRegionKeys.INSTANCE.prefix(REGION) + id;
         Object original = disk.get(key).orElseThrow();
         assertEquals(before, snapshot(original));
         assertSame(original, disk.get(key).orElseThrow());

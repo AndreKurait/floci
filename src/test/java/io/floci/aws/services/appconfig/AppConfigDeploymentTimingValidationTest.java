@@ -3,6 +3,7 @@ package io.floci.aws.services.appconfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.services.appconfig.model.DeploymentStrategy;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
@@ -82,7 +83,7 @@ class AppConfigDeploymentTimingValidationTest {
         Map<String, Object> request = Map.of("ConfigurationProfileId", profile,
                 "ConfigurationVersion", "1", "DeploymentStrategyId", strategy.getId());
         service.startDeployment(app, env, request);
-        AppConfigStorage<DeploymentStrategy> strategies = new AppConfigStorage<>(
+        RegionScopedStorage<DeploymentStrategy> strategies = new RegionScopedStorage<>(
                 storage, regions, "appconfig", "appconfig-strategies.json", new TypeReference<>() {});
         DeploymentStrategy invalid = MAPPER.convertValue(strategy, DeploymentStrategy.class);
         invalid.setGrowthFactor(0f);

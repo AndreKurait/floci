@@ -1,8 +1,9 @@
 package io.floci.aws.services.servicecatalog;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.AwsRegionKeys;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.VersionedRegionKeys;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -64,9 +65,10 @@ class ServiceCatalogProvisionedProductArnIntegrationTest {
             String name = "legacy-arn-" + UUID.randomUUID().toString().substring(0, 8);
             String id = provision(client, name, false);
             String legacyArn = "arn:aws:servicecatalog:us-east-1:" + ACCOUNT + ":provisionedproduct/" + id;
-            AccountAwareStorageBackend<ObjectNode> products = storageFactory.create("servicecatalog",
-                    "servicecatalog-provisioned-products.json", new TypeReference<Map<String, ObjectNode>>() {});
-            String key = AwsRegionKeys.INSTANCE.prefix(REGION.id()) + id;
+            AccountAwareStorageBackend<ObjectNode> products = storageFactory.createRegional("servicecatalog",
+                    "servicecatalog-provisioned-products.json", new TypeReference<Map<String, ObjectNode>>() {},
+                    WriteProfile.DEFAULT, REGION.id());
+            String key = VersionedRegionKeys.INSTANCE.prefix(REGION.id()) + id;
             ObjectNode stored = products.getForAccount(ACCOUNT, key).orElseThrow().deepCopy();
             stored.put("Arn", legacyArn);
             products.putForAccount(ACCOUNT, key, stored);

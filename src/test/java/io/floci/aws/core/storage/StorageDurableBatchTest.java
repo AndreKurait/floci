@@ -93,7 +93,7 @@ class StorageDurableBatchTest {
     @Test
     void unsupportedRegionBatchDoesNotFallBackToNonAtomicWrites() {
         StorageBackend<String, String> delegate = mock(StorageBackend.class);
-        RegionScopedStorage<String> store = new RegionScopedStorage<>(delegate, mock(RegionResolver.class));
+        RegionScopedStorage<String> store = RegionScopedStorage.versioned(delegate, mock(RegionResolver.class));
         assertThrows(UnsupportedOperationException.class, () -> store.putAllDurably(Map.of("key", "value")));
         verifyNoInteractions(delegate);
     }
