@@ -13,6 +13,8 @@ import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.List;
@@ -260,6 +262,30 @@ class PreInitializedEnvironmentsTest {
         verify(launcher, times(1)).stop(any());
         pool.acquire(orders);
         verify(launcher, times(2)).launch(orders);
+    }
+
+    // Catches: a version that stays warm for good although the alias that calls named is gone.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void nothingStaysWarmForAnAliasOrAFunctionThatIsDeleted(boolean wholeFunction) {
+        start("orders:live");
+        LambdaFunction orders = function("orders");
+        ContainerHandle environment = environment("one");
+        when(launcher.launch(orders)).thenReturn(environment);
+        pool.deployed(orders, "live");
+        awaitWaiting(environment);
+        clock.advance(IDLE_TIMEOUT.multipliedBy(10));
+        pool.evictIdleContainers();
+        verify(launcher, never()).stop(any());
+
+        if (wholeFunction) {
+            pool.deleteFunction(orders);
+        } else {
+            pool.deleteQualifier(orders, "live");
+        }
+
+        pool.evictIdleContainers();
+        verify(launcher).stop(environment);
     }
 
     @Test
