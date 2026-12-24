@@ -2522,6 +2522,23 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void onlyAFailedLaunchHasAnInternalErrorAsItsReason() throws Exception {
+        LaunchHarness harness = launchHarness();
+        when(harness.builder.build()).thenThrow(new IllegalStateException("no address pool is left"));
+        Instance failed = leasedInstance("i-failed-launch");
+        Instance cancelled = leasedInstance("i-cancelled-launch");
+
+        harness.manager.launch(failed, "ubuntu:24.04", null, "us-west-2");
+        awaitUntil(() -> "terminated".equals(failed.getState().getName()), Duration.ofSeconds(2));
+        harness.manager.cancelLaunch(cancelled);
+
+        assertEquals("Server.InternalError", failed.getStateReasonCode());
+        assertEquals("Server.InternalError: Internal error on launch", failed.getStateReasonMessage());
+        assertNull(cancelled.getStateReasonCode());
+        assertNull(cancelled.getStateReasonMessage());
+    }
+
+    @Test
     void launchReturnsTheLeaseWhenTheLaunchThrows() throws Exception {
         LaunchHarness harness = launchHarness();
         when(harness.builder.build()).thenThrow(new IllegalStateException("daemon went away"));

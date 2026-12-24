@@ -213,6 +213,8 @@ public class Ec2ContainerManager {
     static final String LABEL_SERVICE = ContainerStorageHelper.SERVICE_LABEL;
     static final String SERVICE_VALUE = "ec2";
     static final String LABEL_RESOURCE_ID = ContainerStorageHelper.RESOURCE_ID_LABEL;
+    /** EC2's state reason for an instance that an internal error ended while it launched. */
+    private static final String LAUNCH_FAILED_CODE = "Server.InternalError";
     static final String LABEL_REGION = ContainerStorageHelper.REGION_LABEL;
 
     private static final int CONTAINER_BRIDGE_IP_ATTEMPTS = 30;
@@ -2430,6 +2432,11 @@ public class Ec2ContainerManager {
         FailedLaunchCleanup cleanup;
         boolean dueGpus = dueGpusForTeardown(instance);
         synchronized (instance) {
+            // Whoever cancels a launch has moved the instance on, so what is still pending here failed by itself.
+            if ("pending".equals(stateName(instance))) {
+                instance.setStateReasonCode(LAUNCH_FAILED_CODE);
+                instance.setStateReasonMessage(LAUNCH_FAILED_CODE + ": Internal error on launch");
+            }
             instance.setPublicIpAddress(null);
             instance.setPublicDnsName(null);
             cleanup = failedLaunchCleanups.get(instance.getInstanceId());
