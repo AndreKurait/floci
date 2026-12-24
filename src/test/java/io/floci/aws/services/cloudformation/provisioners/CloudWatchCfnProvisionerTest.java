@@ -474,4 +474,46 @@ class CloudWatchCfnProvisionerTest {
 
         verifyNoInteractions(metrics);
     }
+
+    @Test
+    void aCreateNamingAnAlarmThatExistsIsRefusedAndLeavesItAlone() {
+        CloudWatchMetricsService real = realMetrics();
+        deploy(real, BASE);
+
+        // Catches: a create that overwrites an alarm somebody else made, which the stack then deletes as its own.
+        AwsException refused = assertThrows(AwsException.class,
+                () -> deploy(real, BASE.replace("\"Threshold\":1", "\"Threshold\":9")));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("Resource of type 'AWS::CloudWatch::Alarm' with identifier 'tagged' already exists.",
+                refused.getMessage());
+        assertEquals(1.0, stored(real, "tagged").getThreshold());
+    }
+
+    @Test
+    void aMoveOntoAnAlarmThatExistsIsRefusedAndLeavesBothAlarms() {
+        CloudWatchMetricsService real = realMetrics();
+        StackResource moving = deploy(real, BASE.replace("tagged", "first"));
+        deploy(real, BASE.replace("tagged", "taken"));
+
+        // Catches: a rename that overwrites the alarm already holding the new name, which the rollback of the
+        // stack's update would then delete although the stack never created it.
+        AwsException refused = assertThrows(AwsException.class, () -> update(real, moving,
+                BASE.replace("tagged", "first"),
+                BASE.replace("tagged", "taken").replace("\"Threshold\":1", "\"Threshold\":9")));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals(1.0, stored(real, "taken").getThreshold());
+        assertEquals(1, real.describeAlarms(List.of("first"), null, REGION).size());
+    }
+
+    @Test
+    void anUpdateKeepingItsOwnAlarmNameStillRewritesThatAlarm() throws Exception {
+        CloudWatchMetricsService real = realMetrics();
+        StackResource r = deploy(real, BASE);
+
+        update(real, r, BASE, BASE.replace("\"Threshold\":1", "\"Threshold\":2"));
+
+        assertEquals(2.0, stored(real, "tagged").getThreshold());
+    }
 }

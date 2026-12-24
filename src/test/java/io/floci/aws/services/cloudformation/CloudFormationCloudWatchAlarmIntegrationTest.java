@@ -292,6 +292,134 @@ class CloudFormationCloudWatchAlarmIntegrationTest {
         }
     }
 
+    @Test
+    void aRenamedAlarmLeavesOnlyItsNewNameOnceTheUpdateCommits() {
+        String first = stackName + "-first";
+        String renamed = stackName + "-renamed";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            stacks.add(stackName);
+            CfnStackWaits.createStack(cfn, stackName, ROLLBACK_TEMPLATE.formatted(first, 10, "", ""),
+                    "CREATE_COMPLETE");
+
+            CfnStackWaits.updateStack(cfn, stackName, ROLLBACK_TEMPLATE.formatted(renamed, 10, "", ""),
+                    "UPDATE_COMPLETE");
+
+            // Catches: the old alarm staying behind after the rename, still evaluating its metric and still
+            // running its actions although the stack no longer holds it.
+            assertEquals(List.of(), alarmNames(cloudWatch, first));
+            assertEquals(List.of(renamed), alarmNames(cloudWatch, renamed));
+        }
+    }
+
+    @Test
+    void aRolledBackRenameDeletesTheNewAlarmAndKeepsTheOldOneAsItWas() {
+        String first = stackName + "-first";
+        String renamed = stackName + "-renamed";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            stacks.add(stackName);
+            CfnStackWaits.createStack(cfn, stackName, ROLLBACK_TEMPLATE.formatted(first, 10, "", ""),
+                    "CREATE_COMPLETE");
+
+            CfnStackWaits.updateStack(cfn, stackName, ROLLBACK_TEMPLATE.formatted(renamed, 20, "",
+                    CfnStackWaits.failingResourceAfter("Alarm")), "UPDATE_ROLLBACK_COMPLETE");
+
+            // Catches: the alarm the failed update made staying behind, or the old alarm being rewritten with
+            // the failed update's threshold.
+            assertEquals(List.of(), alarmNames(cloudWatch, renamed));
+            assertEquals(10.0, cloudWatch.describeAlarms(request -> request.alarmNames(first))
+                    .metricAlarms().getFirst().threshold());
+            assertEquals(first, cfn.describeStackResource(request -> request
+                    .stackName(stackName).logicalResourceId("Alarm")).stackResourceDetail().physicalResourceId());
+        }
+    }
+
+    @Test
+    void aRenamedAlarmUnderRetainKeepsItsOldName() {
+        String first = stackName + "-first";
+        String renamed = stackName + "-renamed";
+        String retaining = ROLLBACK_TEMPLATE.replace("\"Type\": \"AWS::CloudWatch::Alarm\",",
+                "\"Type\": \"AWS::CloudWatch::Alarm\", \"UpdateReplacePolicy\": \"Retain\",");
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            stacks.add(stackName);
+            CfnStackWaits.createStack(cfn, stackName, retaining.formatted(first, 10, "", ""), "CREATE_COMPLETE");
+
+            CfnStackWaits.updateStack(cfn, stackName, retaining.formatted(renamed, 10, "", ""), "UPDATE_COMPLETE");
+
+            // Catches: a cleanup that deletes the old alarm although UpdateReplacePolicy asks to retain what a
+            // replacement displaces.
+            assertEquals(List.of(first), alarmNames(cloudWatch, first));
+            cloudWatch.deleteAlarms(request -> request.alarmNames(first));
+        }
+    }
+
+    @Test
+    void aRenameOntoAnAlarmThatExistsIsRefusedAndTheRollbackLeavesBothAlarms() {
+        String first = stackName + "-first";
+        String taken = stackName + "-taken";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            putAlarm(cloudWatch, taken, 50.0);
+            try {
+                stacks.add(stackName);
+                CfnStackWaits.createStack(cfn, stackName, ROLLBACK_TEMPLATE.formatted(first, 10, "", ""),
+                        "CREATE_COMPLETE");
+
+                CfnStackWaits.updateStack(cfn, stackName, ROLLBACK_TEMPLATE.formatted(taken, 20, "", ""),
+                        "UPDATE_ROLLBACK_COMPLETE");
+
+                // Catches: a rename that overwrites an alarm somebody else made and a rollback that then deletes
+                // it as the stack's own.
+                String reason = CfnStackWaits.failedResourceReason(stackName, CFN_AUTH);
+                assertTrue(reason != null && reason.contains("already exists"), reason);
+                assertEquals(50.0, cloudWatch.describeAlarms(request -> request.alarmNames(taken))
+                        .metricAlarms().getFirst().threshold());
+                assertEquals(10.0, cloudWatch.describeAlarms(request -> request.alarmNames(first))
+                        .metricAlarms().getFirst().threshold());
+                assertEquals(first, cfn.describeStackResource(request -> request
+                        .stackName(stackName).logicalResourceId("Alarm")).stackResourceDetail().physicalResourceId());
+            } finally {
+                cloudWatch.deleteAlarms(request -> request.alarmNames(taken));
+            }
+        }
+    }
+
+    @Test
+    void aCreateNamingAnAlarmThatExistsIsRefusedAndTheAlarmSurvivesTheRollback() {
+        String taken = stackName + "-taken";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            putAlarm(cloudWatch, taken, 50.0);
+            try {
+                stacks.add(stackName);
+                CfnStackWaits.createStack(cfn, stackName, ROLLBACK_TEMPLATE.formatted(taken, 20, "", ""),
+                        "ROLLBACK_COMPLETE");
+
+                // Catches: a stack create that takes over an alarm that existed before it and removes it when the
+                // stack rolls back or is deleted.
+                String reason = CfnStackWaits.failedResourceReason(stackName, CFN_AUTH);
+                assertTrue(reason != null && reason.contains("already exists"), reason);
+                assertEquals(50.0, cloudWatch.describeAlarms(request -> request.alarmNames(taken))
+                        .metricAlarms().getFirst().threshold());
+            } finally {
+                cloudWatch.deleteAlarms(request -> request.alarmNames(taken));
+            }
+        }
+    }
+
+    private static void putAlarm(CloudWatchClient cloudWatch, String name, double threshold) {
+        cloudWatch.putMetricAlarm(request -> request.alarmName(name).namespace("AWS/EC2")
+                .metricName("CPUUtilization").statistic("Average").period(300).evaluationPeriods(2)
+                .comparisonOperator("GreaterThanThreshold").threshold(threshold));
+    }
+
+    private static List<String> alarmNames(CloudWatchClient cloudWatch, String name) {
+        return cloudWatch.describeAlarms(request -> request.alarmNames(name)).metricAlarms().stream()
+                .map(MetricAlarm::alarmName).toList();
+    }
+
     private static final String SETTINGS_TEMPLATE = """
             {"Resources": {
               "Alarm": {
