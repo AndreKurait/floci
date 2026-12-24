@@ -2099,19 +2099,122 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).deleteDbInstance("olddb", "us-east-1");
     }
 
-    @Test
-    void renamedDbInstanceDeletesItsPredecessorInTheStackRegion() {
+    /** An update in {@code region} that renames the instance {@code olddb} to {@code newdb}; it has not committed. */
+    private StackResource renameInstance(String region) {
         stubCreatedInstance("newdb");
-
-        StackResource r = provisionExisting("Db", "AWS::RDS::DBInstance", """
+        return provisionExisting("Db", "AWS::RDS::DBInstance", """
                 {"DBInstanceIdentifier":"newdb","Engine":"postgres","MasterUsername":"admin",
                  "MasterUserPassword":"secret"}
-                """, "eu-west-1", "olddb", Map.of("DBInstanceIdentifier", "olddb"));
+                """, region, "olddb", Map.of("DBInstanceIdentifier", "olddb"));
+    }
+
+    /** RdsService has the renamed instance's predecessor on file, with the resource id its snapshot is named for. */
+    private DbInstance stubPredecessorOnFile() {
+        DbInstance predecessor = dbInstance("olddb");
+        when(predecessor.getDbiResourceId()).thenReturn("db-ABCDEF0123456789ABCDEF01");
+        when(rdsService.getDbInstance("olddb", "us-east-1")).thenReturn(predecessor);
+        return predecessor;
+    }
+
+    @Test
+    void renamedDbInstanceKeepsItsPredecessorUntilTheUpdateCommitsAndDeletesItInTheStackRegion() {
+        StackResource r = renameInstance("eu-west-1");
 
         assertEquals("newdb", r.getPhysicalId());
+        verify(rdsService, never()).deleteDbInstance(any(), any());
+        verify(rdsService, never()).deleteDbInstance(any());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals("olddb", provisioner.updateCleanupPhysicalId(r));
+
+        assertTrue(provisioner.completeUpdate(r, "eu-west-1").complete());
+
         verify(rdsService).deleteDbInstance("olddb", "eu-west-1");
         verify(rdsService, never()).deleteDbInstance("olddb", "us-east-1");
         verify(rdsService, never()).deleteDbInstance("olddb");
+    }
+
+    @Test
+    void renamedDbInstanceIsRolledBackToItsPredecessorWithoutASnapshotOfTheNewOne() {
+        StackResource r = renameInstance("us-east-1");
+        r.setUpdateReplacePolicy("Snapshot");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("olddb", r.getPhysicalId());
+        assertEquals("olddb", r.getAttributes().get("DBInstanceIdentifier"));
+        verify(rdsService).deleteDbInstance("newdb", "us-east-1");
+        verify(rdsService, never()).deleteDbInstance(eq("olddb"), any());
+        verify(rdsService, never()).deleteDbInstance("olddb");
+        verify(rdsService, never()).createDbSnapshot(any(), any(), anyMap(), any());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void renamedDbInstanceUnderRetainIsKeptWhenTheUpdateCommits() {
+        StackResource r = renameInstance("us-east-1");
+        r.setUpdateReplacePolicy("Retain");
+
+        provisioner.completeUpdate(r, "us-east-1");
+
+        verify(rdsService, never()).deleteDbInstance(any(), any());
+        verify(rdsService, never()).deleteDbInstance(any());
+        verify(rdsService, never()).createDbSnapshot(any(), any(), anyMap(), any());
+    }
+
+    @Test
+    void renamedDbInstanceUnderSnapshotIsSnapshotBeforeItsPredecessorIsDeleted() {
+        stubPredecessorOnFile();
+        StackResource r = renameInstance("us-east-1");
+        r.setUpdateReplacePolicy("Snapshot");
+
+        assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        InOrder order = inOrder(rdsService);
+        order.verify(rdsService).createDbSnapshot("olddb-abcdef0123456789abcdef01", "olddb", Map.of(), "us-east-1");
+        order.verify(rdsService).deleteDbInstance("olddb", "us-east-1");
+    }
+
+    @Test
+    void aSnapshotThatCannotBeTakenKeepsTheRenamedInstanceOwedItsDelete() {
+        stubPredecessorOnFile();
+        doThrow(new AwsException("InvalidDBInstanceState", "Failed to create snapshot", 400))
+                .when(rdsService).createDbSnapshot(any(), eq("olddb"), anyMap(), any());
+        StackResource r = renameInstance("us-east-1");
+        r.setUpdateReplacePolicy("Snapshot");
+
+        UpdateCleanupResult cleanup = provisioner.completeUpdate(r, "us-east-1");
+
+        assertFalse(cleanup.complete());
+        assertEquals("olddb", cleanup.previousPhysicalId());
+        assertEquals(1, cleanup.attempts());
+        assertTrue(cleanup.failureReason().contains("Failed to create snapshot"));
+        verify(rdsService, never()).deleteDbInstance(any(), any());
+        assertEquals("olddb", provisioner.updateCleanupPhysicalId(r), "still owed");
+    }
+
+    @Test
+    void aSnapshotAnEarlierAttemptTookIsNotTakenAgain() {
+        stubPredecessorOnFile();
+        doThrow(new AwsException("DBSnapshotAlreadyExists", "DBSnapshot olddb-abcdef0123456789abcdef01 already exists.", 400))
+                .when(rdsService).createDbSnapshot(any(), eq("olddb"), anyMap(), any());
+        StackResource r = renameInstance("us-east-1");
+        r.setUpdateReplacePolicy("Snapshot");
+
+        assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        verify(rdsService).deleteDbInstance("olddb", "us-east-1");
+    }
+
+    @Test
+    void aRenamedClusterMemberUnderSnapshotHasNoSnapshotOfItsOwn() {
+        when(stubPredecessorOnFile().getDbClusterIdentifier()).thenReturn("cluster");
+        StackResource r = renameInstance("us-east-1");
+        r.setUpdateReplacePolicy("Snapshot");
+
+        assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        verify(rdsService, never()).createDbSnapshot(any(), any(), anyMap(), any());
+        verify(rdsService).deleteDbInstance("olddb", "us-east-1");
     }
 
     @Test

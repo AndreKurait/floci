@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.DBInstanceAutomatedBackup;
+import software.amazon.awssdk.services.rds.model.DBSnapshot;
 
 import java.util.Arrays;
 import java.util.List;
@@ -90,6 +91,50 @@ class CloudFormationRdsDbInstanceIntegrationTest {
         assertNotEquals(unencrypted, encrypted);
         assertTrue(instance(encrypted).storageEncrypted());
         assertEquals(List.of(encrypted), stackInstanceIds());
+    }
+
+    @Test
+    void aRenamedInstanceIsDeletedOnlyWhenTheUpdateCommitsAndComesBackWhenItFails() {
+        String old = stack.name() + "-old";
+        String renamed = stack.name() + "-new";
+        stack.create(renamedInstanceTemplate(old, null, false));
+        assertEquals(List.of(old), existing(old, renamed));
+
+        // A later resource fails the update: the new instance goes again and the old one was never touched.
+        stack.update(renamedInstanceTemplate(renamed, null, true), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(old), existing(old, renamed));
+
+        Stack committed = stack.update(renamedInstanceTemplate(renamed, null, false), "UPDATE_COMPLETE");
+        assertEquals(renamed, output(committed, "DbId"));
+        assertEquals(List.of(renamed), existing(old, renamed));
+    }
+
+    @Test
+    void aRenamedInstanceUnderRetainOutlivesTheUpdate() {
+        String old = stack.name() + "-old";
+        String renamed = stack.name() + "-new";
+        stack.create(renamedInstanceTemplate(old, "Retain", false));
+
+        stack.update(renamedInstanceTemplate(renamed, "Retain", false), "UPDATE_COMPLETE");
+
+        assertEquals(List.of(old, renamed), existing(old, renamed));
+        rds().deleteDBInstance(request -> request.dbInstanceIdentifier(old).skipFinalSnapshot(true));
+    }
+
+    @Test
+    void aRenamedInstanceUnderSnapshotLeavesASnapshotOfTheOldOne() {
+        String old = stack.name() + "-old";
+        String renamed = stack.name() + "-new";
+        stack.create(renamedInstanceTemplate(old, "Snapshot", false));
+
+        stack.update(renamedInstanceTemplate(renamed, "Snapshot", false), "UPDATE_COMPLETE");
+
+        assertEquals(List.of(renamed), existing(old, renamed));
+        List<String> snapshots = rds().describeDBSnapshots(request -> request.dbInstanceIdentifier(old)).dbSnapshots()
+                .stream().map(DBSnapshot::dbSnapshotIdentifier).toList();
+        assertEquals(1, snapshots.size());
+        assertTrue(snapshots.getFirst().startsWith(old + "-"), snapshots.getFirst());
+        rds().deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshots.getFirst()));
     }
 
     /** RDS cannot make a storage smaller, so a template that asks for it fails, and a rollback keeps the larger one. */
@@ -380,6 +425,28 @@ class CloudFormationRdsDbInstanceIntegrationTest {
                 }}
                 """.formatted(securityGroups("first"), groups, encrypted ? ", \"StorageEncrypted\": true" : "",
                 laterFails ? CfnStackWaits.failingResourceAfter("Db") : "");
+    }
+
+    /**
+     * A DB instance named {@code name}, with {@code policy} as its {@code UpdateReplacePolicy} unless that is null,
+     * and a resource that fails after it when {@code laterFails}.
+     */
+    private static String renamedInstanceTemplate(String name, String policy, boolean laterFails) {
+        return """
+                {"Resources": {
+                  "Db": {"Type": "AWS::RDS::DBInstance"%s, "Properties": {"DBInstanceIdentifier": "%s",
+                    "Engine": "postgres", "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20,
+                    "MasterUsername": "dbadmin", "MasterUserPassword": "password123"}}%s
+                }, "Outputs": {"DbId": {"Value": {"Ref": "Db"}}}}
+                """.formatted(policy == null ? "" : ", \"UpdateReplacePolicy\": \"" + policy + "\"", name,
+                laterFails ? CfnStackWaits.failingResourceAfter("Db") : "");
+    }
+
+    /** Those of {@code ids} that RDS still lists, in the order given. */
+    private List<String> existing(String... ids) {
+        List<String> listed = rds().describeDBInstances().dbInstances().stream()
+                .map(DBInstance::dbInstanceIdentifier).toList();
+        return Arrays.stream(ids).filter(listed::contains).toList();
     }
 
     private RdsClient rds() {

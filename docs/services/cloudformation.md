@@ -1925,6 +1925,12 @@ create-only.
   template said, and is replaced only by an update that changes the property. Its first update
   reads the previous value from the previous template, resolved with the parameters that deployment
   had, so a change made only through a parameter replaces it too.
+- A new `DBInstanceIdentifier` replaces the instance the same way: the new instance is created
+  under the new name and the old one is deleted once the update commits, never during it, or kept,
+  with the new one deleted, when the update rolls back. `UpdateReplacePolicy: Retain` keeps the old
+  instance. `UpdateReplacePolicy: Snapshot` takes a DB snapshot of it first, named after the instance and
+  its resource id, and a snapshot that cannot be taken keeps the instance, still owed its delete. A
+  cluster member has no data of its own, so it is deleted without one.
 
 ## ELBv2 target group targets
 
@@ -3251,13 +3257,13 @@ Deviations from AWS to be aware of:
   resource finishes, and is then deleted with the rest.
 
 - `Snapshot` deletes the resource without taking a snapshot; floci has no snapshot support for the
-  types AWS allows it on.
+  types AWS allows it on, except `UpdateReplacePolicy: Snapshot` on an `AWS::RDS::DBInstance`.
 - Every resource defaults to `Delete`. AWS instead defaults `AWS::RDS::DBCluster`, and
   `AWS::RDS::DBInstance` without a `DBClusterIdentifier`, to `Snapshot`.
 - Unrecognized values are treated as `Delete`.
 - `UpdateReplacePolicy` is honored only by the resource types that delete a displaced resource once
-  the update commits, such as an SSM parameter or a log stream; other types keep the displaced
-  resource, or delete it during the update, whatever the policy. The `RetainExceptOnCreate` request
+  the update commits, such as an SSM parameter, a log stream or an RDS DB instance; other types keep
+  the displaced resource, or delete it during the update, whatever the policy. The `RetainExceptOnCreate` request
   parameter of `CreateStack` / `UpdateStack` is not implemented.
 
 ## StackSets

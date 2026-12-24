@@ -291,7 +291,51 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // replacement: the records a rollback would have spent go here, or the next update's
         // rollback would put back the ones this update replaced.
         clearPriorRecords(resource);
-        return ReplacementCleanup.complete(resource, this::delete);
+        ReplacementCleanup.Deleter deleter = "Snapshot".equals(resource.getUpdateReplacePolicy())
+                ? this::deleteAfterSnapshot : this::delete;
+        return ReplacementCleanup.complete(resource, deleter);
+    }
+
+    /**
+     * {@code UpdateReplacePolicy: Snapshot}: a displaced DB instance is deleted only once its snapshot
+     * exists. A snapshot that cannot be taken keeps the instance owed its delete, for the engine's retries.
+     */
+    private void deleteAfterSnapshot(String resourceType, String physicalId, String region) {
+        if ("AWS::RDS::DBInstance".equals(resourceType)) {
+            snapshotDisplacedInstance(physicalId, region);
+        }
+        delete(resourceType, physicalId, region);
+    }
+
+    /**
+     * Takes the snapshot of an instance about to be deleted. It is named after the instance and its resource
+     * id, so that a retry after a failed delete finds its snapshot taken, and a later instance of the same
+     * name gets its own. A cluster member has no data of its own to snapshot, and one already gone has none left.
+     */
+    private void snapshotDisplacedInstance(String instanceId, String region) {
+        DbInstance instance;
+        try {
+            instance = rdsService.getDbInstance(instanceId, region);
+        } catch (AwsException notFound) {
+            if (!"DBInstanceNotFound".equals(notFound.getErrorCode())) {
+                throw notFound;
+            }
+            return;
+        }
+        if (blankToNull(instance.getDbClusterIdentifier()) != null) {
+            return;
+        }
+        String resourceId = instance.getDbiResourceId();
+        String snapshotId = instanceId + "-" + (resourceId == null ? "replaced"
+                : resourceId.replace("db-", "").toLowerCase(Locale.ROOT));
+        try {
+            rdsService.createDbSnapshot(snapshotId, instanceId, Map.of(), region);
+        } catch (AwsException failure) {
+            if (!"DBSnapshotAlreadyExists".equals(failure.getErrorCode())) {
+                throw failure;
+            }
+            LOG.debugv("Snapshot {0} of DB instance {1} is already taken", snapshotId, instanceId);
+        }
     }
 
     @Override
@@ -924,18 +968,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (networkType != null) {
             instance = rdsService.setInstanceNetworkType(region, id, networkType);
         }
-        // The roles go on before a renamed instance's predecessor is deleted, so a refused list
-        // deletes only the new instance and the stack still has the old one to roll back to. A
-        // replaced instance is kept until the update commits instead.
+        // A refused list deletes only the new instance: the one it replaces, whether the template
+        // renamed it or changed what only a new instance can have, stands until the update commits.
         instance = reconcileInstanceRoles(r, instance, roles, created, region);
         if (created && replication != null) {
             replicateNewInstanceBackups(instance, replication, region);
         }
         ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
-        if (created && !replacing) {
-            deleteRenamedResource(priorPhysicalId, id, oldId -> rdsService.deleteDbInstance(oldId, region),
-                    "DB instance");
-        }
         r.setPhysicalId(instance.getDbInstanceIdentifier());
         r.getAttributes().put("DBInstanceIdentifier", instance.getDbInstanceIdentifier());
         if (instance.getEndpoint() != null) {
@@ -981,9 +1020,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DB_INSTANCE_DELETE_BACKUPS.record(r, ctx, attributesBefore, deleteBackupsRecord);
         recordDeclaredTags(r, ctx, attributesBefore, declaredTags);
         recordTagUndo(r, tagUndo);
-        // A provision that left the resource with a new physical id for its StorageEncrypted replaced
-        // the instance: the displaced one is deleted once the update commits, or kept if it rolls back.
-        ReplacementCleanup.record(r, ctx, attributesBefore, replacing);
+        // A provision that left the resource with a new physical id, for a new DBInstanceIdentifier or
+        // a changed StorageEncrypted, replaced the instance: the displaced one is deleted once the update
+        // commits (UpdateReplacePolicy: Retain keeps it, Snapshot takes its snapshot first), or kept if
+        // it rolls back.
+        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private boolean namesSource(JsonNode props, CloudFormationTemplateEngine engine) {
