@@ -6,6 +6,7 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
@@ -51,6 +52,7 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -75,6 +77,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /** Materializes native IPv4 NAT and internet routes between isolated, managed public endpoints. */
@@ -139,6 +142,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     Executor others = task -> Thread.ofVirtual().name("vpc-routes").start(task);
     /** Instances whose helper is joining the transport network, which therefore stays. Used with the monitor held. */
     private int joiningInstances;
+    /** The calls of {@link #publishFrontendListeners(List)} that no pass has taken up yet. */
+    private final Queue<Publication> publications = new ConcurrentLinkedQueue<>();
     @Inject
     RelayLogs relayLogs;
 
@@ -725,15 +730,15 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         return new NativePublicAddress(address.address(), address.network(), device, transport,
                 address.separateTransport(), address.apiNetwork(),
                 address.apiNetwork().equals(address.network()) ? device : nativeDevice, nativeDevice,
-                address.addressNetwork(), attachments(inspection, address));
+                address.addressNetwork(), attachments(inspection.getNetworkSettings().getNetworks().values(), address));
     }
 
     /**
      * Docker's ids of the attachments that hold the public and the transport address. An attachment gets a new id each
      * time the container starts and each time it joins the network, and its interface may then have another name.
      */
-    private static List<String> attachments(InspectContainerResponse inspection, NativePublicAddress address) {
-        return inspection.getNetworkSettings().getNetworks().values().stream()
+    private static List<String> attachments(Collection<ContainerNetwork> networks, NativePublicAddress address) {
+        return networks.stream()
                 .filter(network -> address.network().equals(network.getNetworkID())
                         || address.addressNetwork().equals(network.getNetworkID()))
                 .map(network -> String.valueOf(network.getEndpointId())).sorted().toList();
@@ -871,21 +876,74 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
     }
 
-    /** Publishes for frontends that change together, in one pass, or in none when they publish all of it already. */
-    public void publishFrontendListeners(List<FrontendListeners> batch) {
-        long asked = System.nanoTime();
-        synchronized (this) {
-            StartTimes.since(StartTimes.Step.WAITING, asked);
-            publishTogether(batch);
+    /** A call of {@link #publishFrontendListeners(List)}. Its fields are guarded by the monitor. */
+    private static final class Publication {
+        final List<FrontendListeners> batch;
+        final Map<FrontendListeners, PublicAddress> addresses = new LinkedHashMap<>();
+        boolean ended;
+        RuntimeException failure;
+
+        Publication(List<FrontendListeners> batch) {
+            this.batch = List.copyOf(batch);
         }
     }
 
-    private void publishTogether(List<FrontendListeners> batch) {
+    /**
+     * Publishes for frontends that change together, in one pass, or in none when they publish all of it already. Calls
+     * that wait for a pass in progress share the next one: a pass writes to every namespace, so load balancers that
+     * start together would otherwise wait for a pass of each of the others.
+     */
+    public void publishFrontendListeners(List<FrontendListeners> batch) {
+        Publication own = new Publication(batch);
+        publications.add(own);
+        long asked = System.nanoTime();
+        synchronized (this) {
+            StartTimes.since(StartTimes.Step.WAITING, asked);
+            if (!own.ended) {
+                publishWaiting();
+            }
+            if (own.failure != null) {
+                throw own.failure;
+            }
+        }
+    }
+
+    /** Called with the monitor held. Each call has its own failure, and none of them another's. */
+    private void publishWaiting() {
+        List<Publication> changed = new ArrayList<>();
+        for (Publication next = publications.poll(); next != null; next = publications.poll()) {
+            next.ended = true;
+            try {
+                if (change(next)) {
+                    changed.add(next);
+                }
+            } catch (RuntimeException refused) {
+                next.failure = refused;
+            }
+        }
+        boolean routed = false;
+        for (Publication one : changed) {
+            try {
+                if (!routed) {
+                    // The first one's pass stands for all, unless it fails: then the next one's tries again.
+                    reconcile();
+                    routed = true;
+                }
+                one.addresses.values().forEach(address -> address.dnsTransport =
+                        address.externalTransport == null ? address.transport : address.externalTransport);
+            } catch (RuntimeException failure) {
+                one.failure = failure;
+            }
+        }
+    }
+
+    /** Changes what the call's frontends publish, for the next pass to write; false when nothing changes. */
+    private boolean change(Publication publication) {
         requireActive();
-        Map<FrontendListeners, PublicAddress> addresses = new LinkedHashMap<>();
-        batch.forEach(listeners -> addresses.put(listeners, publishingAddress(listeners)));
+        Map<FrontendListeners, PublicAddress> addresses = publication.addresses;
+        publication.batch.forEach(listeners -> addresses.put(listeners, publishingAddress(listeners)));
         if (settled() && addresses.entrySet().stream().allMatch(entry -> entry.getValue().publishes(entry.getKey()))) {
-            return;
+            return false;
         }
         // Every frontend is checked before any of them changes.
         Map<FrontendListeners, String> externalDevices = new HashMap<>();
@@ -897,9 +955,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             address.externalDevice = externalDevices.get(listeners);
             address.externalIpv6 = listeners.externalIpv6();
         });
-        reconcile();
-        addresses.values().forEach(address -> address.dnsTransport =
-                address.externalTransport == null ? address.transport : address.externalTransport);
+        // No longer settled, so that a call that changes nothing itself does not end before the pass for these.
+        lastPassFinished = false;
+        return true;
     }
 
     private PublicAddress publishingAddress(FrontendListeners listeners) {
@@ -1407,7 +1465,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         PassReads reads = new PassReads();
         List<Endpoint> looked = arrivalsOnly
                 ? activeEndpoints().stream().filter(endpoint -> endpoint.applied == null).toList() : activeEndpoints();
-        looked.forEach(this::validateNativePublicInterface);
+        validateNativePublicInterfaces(looked);
         for (Endpoint endpoint : looked) {
             String account = endpoint.identity.accountId();
             String region = endpoint.identity.region();
@@ -1428,14 +1486,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         boolean complete = configureNats(arrivalsOnly, reads);
         List<EndpointPolicy> policies = new ArrayList<>();
         Map<String, List<EndpointPolicy>> byHelper = new LinkedHashMap<>();
-        for (Endpoint endpoint : activeEndpoints()) {
-            EndpointPolicy policy = RequestScopes.callAs(endpoint.identity.accountId(), endpoint.identity.region(),
-                    () -> planEndpoint(endpoint, reads));
-            if (policy != null && arrivalsOnly && endpoint.applied != null) {
+        for (EndpointPolicy policy : planned(activeEndpoints(), reads)) {
+            if (arrivalsOnly && policy.endpoint().applied != null) {
                 complete = false;
-            } else if (policy != null) {
+            } else {
                 policies.add(policy);
-                byHelper.computeIfAbsent(endpoint.helper, ignored -> new ArrayList<>()).add(policy);
+                byHelper.computeIfAbsent(policy.endpoint().helper, ignored -> new ArrayList<>()).add(policy);
             }
         }
         for (EndpointPolicy policy : policies) {
@@ -1468,28 +1524,54 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         return complete;
     }
 
-    private void validateNativePublicInterface(Endpoint endpoint) {
-        NativePublicAddress address = endpoint.publicAddress;
-        if (address == null) {
+    /** The routes of {@code active} that were not written yet. Plans only read, so they are made side by side. */
+    private List<EndpointPolicy> planned(List<Endpoint> active, PassReads reads) {
+        EndpointPolicy[] plans = new EndpointPolicy[active.size()];
+        PolicyApplyBatch.run(IntStream.range(0, plans.length).<Runnable>mapToObj(index -> () -> {
+            Endpoint endpoint = active.get(index);
+            plans[index] = RequestScopes.callAs(endpoint.identity.accountId(), endpoint.identity.region(),
+                    () -> planEndpoint(endpoint, reads));
+        }).toList(), Runtime.getRuntime().availableProcessors());
+        return Arrays.stream(plans).filter(Objects::nonNull).toList();
+    }
+
+    /**
+     * Asks for all of them in one call that Docker answers from its records. An inspection waits for its container
+     * instead, and one that joins or leaves a network is locked until its turn among all others comes: the pass, and
+     * every namespace that waits for it, would wait with it.
+     */
+    private void validateNativePublicInterfaces(List<Endpoint> looked) {
+        List<Endpoint> instances = looked.stream().filter(endpoint -> endpoint.publicAddress != null).toList();
+        if (instances.isEmpty()) {
             return;
         }
-        InspectContainerResponse inspection = docker.inspectContainerCmd(endpoint.helper).exec();
-        if (namespaceStopped(inspection)) {
+        Map<String, Collection<ContainerNetwork>> running = new HashMap<>();
+        for (Container container : docker.listContainersCmd()
+                .withIdFilter(instances.stream().map(endpoint -> endpoint.helper).distinct().toList()).exec()) {
+            running.put(container.getId(), container.getNetworkSettings().getNetworks().values());
+        }
+        instances.forEach(endpoint -> validateNativePublicInterface(endpoint, running.get(endpoint.helper)));
+    }
+
+    /** {@code networks} are those of the namespace, null when it does not run. */
+    private void validateNativePublicInterface(Endpoint endpoint, Collection<ContainerNetwork> networks) {
+        NativePublicAddress address = endpoint.publicAddress;
+        if (networks == null) {
             throw new UnavailableNamespaceException();
         }
-        long matches = inspection.getNetworkSettings().getNetworks().values().stream()
+        long matches = networks.stream()
                 .filter(network -> address.address().equals(network.getIpAddress())
                         && address.addressNetwork().equals(network.getNetworkID()))
                 .count();
         if (matches != 1) {
             throw new InvalidPublicInterfaceException();
         }
-        if (address.transport() != null && !address.attachments().equals(attachments(inspection, address))) {
+        if (address.transport() != null && !address.attachments().equals(attachments(networks, address))) {
             // The namespace or the interface is a new one: what was written before is gone, and names may have changed.
             endpoint.applied = null;
             endpoint.gatewayDevice = null;
             endpoint.privateDevice = deviceFor(endpoint.helper, endpoint.identity.logicalAddress());
-            endpoint.publicAddress = withInterfaces(endpoint.helper, address, inspection);
+            endpoint.publicAddress = withInterfaces(endpoint.helper, address);
         }
     }
 
@@ -2424,14 +2506,15 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
      * a VPC's IPv6 blocks, and the members of a Docker network. The namespaces of a fleet share one transport network,
      * whose description lists every container on it, so reading it for each of them made a pass quadratic while it held
      * this monitor. A change made while a pass runs is left to the next one, as it already was for the namespaces
-     * planned before it.
+     * planned before it. The plans of a pass read it side by side.
      */
     private final class PassReads {
-        private final Map<String, Topology> topologies = new HashMap<>();
-        private final Map<String, List<String>> ipv6Routes = new HashMap<>();
-        private final Map<String, Map<String, Network.ContainerNetworkConfig>> members = new HashMap<>();
-        private final Map<String, Network> networks = new HashMap<>();
-        private final Map<String, VpcAwsApiBridge.NetworkEndpoint> awsApis = new HashMap<>();
+        private final Map<String, Topology> topologies = new ConcurrentHashMap<>();
+        private final Map<String, List<String>> ipv6Routes = new ConcurrentHashMap<>();
+        private final Map<String, Optional<Map<String, Network.ContainerNetworkConfig>>> members =
+                new ConcurrentHashMap<>();
+        private final Map<String, Network> networks = new ConcurrentHashMap<>();
+        private final Map<String, VpcAwsApiBridge.NetworkEndpoint> awsApis = new ConcurrentHashMap<>();
 
         /** The caller runs as {@code account} in {@code region}. */
         Topology topology(String account, String region) {
@@ -2457,17 +2540,16 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
         /** Null for a network that is gone, which leaves the namespaces that were on it, and no others, unrouted. */
         Map<String, Network.ContainerNetworkConfig> members(String network) {
-            // Not computeIfAbsent, which would ask again for a network Docker reports without members.
-            if (!members.containsKey(network)) {
-                Map<String, Network.ContainerNetworkConfig> found = null;
+            // An Optional, so that a network Docker reports without members is asked for once, too.
+            return members.computeIfAbsent(network, ignored -> {
                 try {
-                    found = docker.inspectNetworkCmd().withNetworkId(network).exec().getContainers();
+                    return Optional.ofNullable(
+                            docker.inspectNetworkCmd().withNetworkId(network).exec().getContainers());
                 } catch (NotFoundException gone) {
                     LOG.warnv("Docker network {0} of a VPC namespace is gone: {1}", network, gone.getMessage());
+                    return Optional.empty();
                 }
-                members.put(network, found);
-            }
-            return members.get(network);
+            }).orElse(null);
         }
     }
 

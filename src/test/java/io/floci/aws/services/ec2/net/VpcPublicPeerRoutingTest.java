@@ -7,6 +7,7 @@ import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
@@ -23,6 +24,7 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.ListedContainers;
 import io.floci.aws.services.ec2.SecurityGroupDnsFixture;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
@@ -52,6 +54,7 @@ import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -68,7 +71,7 @@ class VpcPublicPeerRoutingTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final VpcNetworkManager vpcs = mock(VpcNetworkManager.class);
-    private final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+    private final DockerClient docker = ListedContainers.of(mock(DockerClient.class, RETURNS_DEEP_STUBS));
     private final ContainerBuilder containers = mock(ContainerBuilder.class);
     private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
     private final ContainerReachableEndpoint endpoint = mock(ContainerReachableEndpoint.class);
@@ -166,6 +169,34 @@ class VpcPublicPeerRoutingTest {
         verify(docker, times(1)).execCreateCmd("aws-api");
         helpers.forEach(helper -> verify(docker, never()).execCreateCmd(helper));
         helpers.forEach(helper -> assertTrue(latest(helper).contains("dnat to 172.18.0.20:8443")));
+    }
+
+    /**
+     * Docker locks a container while it waits for its turn to join or leave a network, and an inspection waits for that
+     * lock. A pass that inspected the instances would wait with each, and what starts waits for a pass.
+     */
+    @Test
+    void aPassAsksForAllInstancesInOneCallAndInspectsNone() {
+        prepareSharedUpstream();
+        List<String> helpers = List.of("first", "second", "third");
+        for (String helper : helpers) {
+            admit(helper, 2 + helpers.indexOf(helper), true);
+        }
+        routes.addFirst(route("172.18.0.4/32", "igw", "blackhole"));
+        ListContainersCmd list = docker.listContainersCmd();
+        List<Container> running = list.withIdFilter(helpers).exec();
+        ListContainersCmd all = mock(ListContainersCmd.class);
+        when(all.exec()).thenReturn(running);
+        doReturn(all).when(list).withIdFilter(any());
+        for (String helper : helpers) {
+            doThrow(new AssertionError(helper + " waits for its turn at Docker, and the pass with it"))
+                    .when(docker).inspectContainerCmd(helper);
+        }
+
+        manager.reconcile();
+
+        verify(all).exec();
+        assertTrue(latest("first").contains("\n172.18.0.4 dev eth1 "), latest("first"));
     }
 
     /** A restart gives the container a new namespace, which has no rules and may name its interfaces otherwise. */
@@ -1132,6 +1163,83 @@ class VpcPublicPeerRoutingTest {
         manager.publishFrontendListeners(List.of(listeners("zone-a", 2, Set.of(443)), listeners("zone-b", 3, Set.of())));
         assertEquals(2, passes());
         assertFalse(latest("zone-b").contains("tcp dport { 443 }"));
+    }
+
+    /** A pass writes to every namespace: with one for each of them, the last of many load balancers waits for all. */
+    @Test
+    void callsThatWaitForAPassShareTheNextOne() throws Exception {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        frontend("zone-c", 4);
+        clearInvocations(ec2);
+
+        assertEquals(Map.of(), publishAtOnce(listeners("zone-a", 2, Set.of(443)), listeners("zone-b", 3, Set.of(443)),
+                listeners("zone-c", 4, Set.of(443))));
+
+        assertEquals(1, passes());
+        for (String helper : List.of("zone-a", "zone-b", "zone-c")) {
+            assertTrue(latest(helper).contains(" tcp dport { 443 }"), helper);
+            assertTrue(manager.publicFrontendTransport(ACCOUNT, REGION, helper).isPresent(), helper);
+        }
+    }
+
+    @Test
+    void aCallThatIsRefusedLeavesTheOthersOfItsPassPublished() throws Exception {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+
+        Map<String, RuntimeException> failures = publishAtOnce(listeners("zone-a", 9, Set.of(443)),
+                listeners("zone-b", 3, Set.of(443)));
+
+        assertEquals(Set.of("zone-a"), failures.keySet());
+        assertInstanceOf(IllegalArgumentException.class, failures.get("zone-a"));
+        assertFalse(latest("zone-a").contains(" tcp dport { 443 }"));
+        assertTrue(latest("zone-b").contains(" tcp dport { 443 }"));
+    }
+
+    @Test
+    void aPassThatFailsIsTriedAgainForTheNextCall() throws Exception {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        AtomicBoolean failed = new AtomicBoolean();
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenAnswer(invocation -> {
+            if (failed.compareAndSet(false, true)) {
+                throw new IllegalStateException("the topology could not be read");
+            }
+            return List.of(gateway);
+        });
+
+        Map<String, RuntimeException> failures = publishAtOnce(listeners("zone-a", 2, Set.of(443)),
+                listeners("zone-b", 3, Set.of(443)));
+
+        assertEquals(Set.of("zone-a"), failures.keySet());
+        assertTrue(latest("zone-b").contains(" tcp dport { 443 }"));
+        assertTrue(manager.publicFrontendTransport(ACCOUNT, REGION, "zone-b").isPresent());
+    }
+
+    /** Publishes each in a call of its own while all wait for the monitor in this order; failures by frontend. */
+    private Map<String, RuntimeException> publishAtOnce(VpcRoutingManager.FrontendListeners... each) throws Exception {
+        Map<String, RuntimeException> failures = new ConcurrentHashMap<>();
+        List<Thread> calls = new ArrayList<>();
+        synchronized (manager) {
+            for (VpcRoutingManager.FrontendListeners listeners : each) {
+                Thread call = Thread.ofPlatform().start(() -> {
+                    try {
+                        manager.publishFrontendListeners(List.of(listeners));
+                    } catch (RuntimeException failure) {
+                        failures.put(listeners.eni(), failure);
+                    }
+                });
+                calls.add(call);
+                while (call.getState() != Thread.State.BLOCKED) {
+                    Thread.sleep(5);
+                }
+            }
+        }
+        for (Thread call : calls) {
+            call.join(TimeUnit.SECONDS.toMillis(15));
+        }
+        return failures;
     }
 
     // Catches: a pass the shutdown ended or left out counted as finished, so that this one is left out too.
