@@ -755,14 +755,16 @@ class KinesisJsonHandlerTest {
         assertEquals("InvalidArgumentException", error.getErrorCode());
     }
 
+    /** IAM checks a request on the ARN it gives, and a consumer's is not its stream's. */
     @Test
-    void aConsumerArnNamesItsStream() {
+    void aConsumerArnNamesNoStream() {
         createStream("test-stream");
 
         ObjectNode req = MAPPER.createObjectNode();
         req.put("StreamARN", STREAM_ARN + "/consumer/reader:1700000000");
-        Response resp = handler.handle("DescribeStreamSummary", req, REGION);
-        assertThat(resp.getStatus(), is(200));
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("DescribeStreamSummary", req, REGION));
+        assertEquals("InvalidArgumentException", error.getErrorCode());
     }
 
     @Test
@@ -823,18 +825,6 @@ class KinesisJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("DescribeStream", req, REGION));
         assertEquals("InvalidArgumentException", ex.getErrorCode());
-    }
-
-    @Test
-    void consumerArnExtractsStreamNameNotConsumerName() {
-        createStream("my-stream");
-
-        ObjectNode req = MAPPER.createObjectNode();
-        req.put("StreamARN", "arn:aws:kinesis:us-east-1:123456789012:stream/my-stream/consumer/my-consumer");
-        Response resp = handler.handle("DescribeStream", req, REGION);
-        assertThat(resp.getStatus(), is(200));
-        assertEquals("my-stream",
-                responseEntity(resp).get("StreamDescription").get("StreamName").asString());
     }
 
     @Test

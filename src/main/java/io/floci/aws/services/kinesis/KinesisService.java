@@ -204,12 +204,12 @@ public class KinesisService implements ResourceProvider {
     }
 
     /**
-     * Whether {@code arn} names an account other than the caller's. A request serves the streams of the caller's own
-     * account only, so a stream of another account that IAM allowed the request on, through its resource policy, is
-     * not the one of the same name in the caller's account.
+     * Whether {@code arn} names an account other than the caller's or a Region other than the request's, or leaves one
+     * out. A request serves the streams of the caller's own account in its Region only, so a stream of another account
+     * that IAM allowed the request on, through its resource policy, is not the one of the same name in the caller's.
      */
-    boolean inAnotherAccount(AwsArnUtils.Arn arn) {
-        return !regionResolver.getAccountId().equals(arn.accountId());
+    boolean isElsewhere(AwsArnUtils.Arn arn, String region) {
+        return !regionResolver.getAccountId().equals(arn.accountId()) || !region.equals(arn.region());
     }
 
     public KinesisStream createStream(String streamName, int shardCount, String region) {

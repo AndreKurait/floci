@@ -146,6 +146,30 @@ class AlteredResourceArnIamIntegrationTest {
                         + glue.read("GetTags", named("ResourceArn", registry)));
     }
 
+    @Test
+    void aKinesisStreamAnswersToItsOwnArnAlone() {
+        JsonApi kinesis = new JsonApi(endpoint.getPort(), "kinesis", "Kinesis_20131202.");
+        String name = "altered-" + suffix();
+        kinesis.created("CreateStream", """
+                {"StreamName":"%s","ShardCount":1,"Tags":{"team":"blue"}}""".formatted(name), "StreamName");
+        cleanup.register(() -> kinesis.asRoot("DeleteStream", named("StreamName", name)));
+        String stream = "arn:aws:kinesis:" + REGION + ":" + ACCOUNT + ":stream/" + name;
+        List<Call> calls = List.of(
+                kinesis.call("DescribeStream", "{\"StreamARN\":\"%s\"}"),
+                kinesis.call("DescribeStreamSummary", "{\"StreamARN\":\"%s\"}"),
+                kinesis.call("ListShards", "{\"StreamARN\":\"%s\"}"),
+                kinesis.call("ListTagsForStream", "{\"StreamARN\":\"%s\"}"),
+                kinesis.call("AddTagsToStream", "{\"StreamARN\":\"%s\",\"Tags\":{\"team\":\"red\"}}"),
+                kinesis.call("RemoveTagsFromStream", "{\"StreamARN\":\"%s\",\"TagKeys\":[\"team\"]}"),
+                kinesis.call("IncreaseStreamRetentionPeriod", "{\"StreamARN\":\"%s\",\"RetentionPeriodHours\":48}"),
+                kinesis.call("DeleteStream", "{\"StreamARN\":\"%s\"}"));
+
+        assertAnswersToItsArnAlone("kinesis", stream, calls, () -> kinesis.read("ListTagsForStream",
+                named("StreamName", name)) + kinesis.asRoot("DescribeStreamSummary",
+                named("StreamName", name)).then().statusCode(200).extract()
+                .path("StreamDescriptionSummary.RetentionPeriodHours"));
+    }
+
     /** Makes each call with each altered ARN, as a user allowed all but on {@code arn}: all fail and change nothing. */
     private void assertAnswersToItsArnAlone(String service, String arn, List<Call> calls, Supplier<String> state) {
         String user = userDenied(service, arn);

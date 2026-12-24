@@ -152,10 +152,10 @@ public class KinesisJsonHandler {
         return operation.get();
     }
 
-    private String resolveStreamName(JsonNode request) {
+    private String resolveStreamName(JsonNode request, String region) {
         String streamArn = JsonNodes.asText(request.path("StreamARN"), null);
-        // Read first, whichever of the two names the stream: an ARN of another account names no stream here.
-        String arnName = streamArn == null ? null : parseStreamNameFromArn(streamArn);
+        // Read first, whichever of the two names the stream: an ARN of another account or Region names no stream here.
+        String arnName = streamArn == null ? null : parseStreamNameFromArn(streamArn, region);
         String streamName = JsonNodes.asText(request.path("StreamName"), null);
         if (streamName != null && !streamName.isBlank()) {
             return streamName;
@@ -170,10 +170,10 @@ public class KinesisJsonHandler {
 
     /**
      * The name of the stream {@code streamArn} names, or null when it is no stream ARN of this partition. A stream
-     * of another account is not found: a request serves the caller's own streams only, and the stream of that name in
-     * the caller's account is not the one IAM judged the request on.
+     * of another account or Region is not found: a request serves the caller's own streams in its Region only, and the
+     * stream of that name there is not the one IAM judged the request on.
      */
-    private String parseStreamNameFromArn(String streamArn) {
+    private String parseStreamNameFromArn(String streamArn, String region) {
         if (!AwsArnUtils.isArnFor(streamArn, "kinesis", STREAM)) {
             return null;
         }
@@ -181,13 +181,11 @@ public class KinesisJsonHandler {
         if (!service.inRegionPartition(arn)) {
             return null;
         }
-        if (service.inAnotherAccount(arn)) {
+        if (service.isElsewhere(arn, region)) {
             throw new AwsException("ResourceNotFoundException", "Stream " + streamArn + " not found", 400);
         }
-        String after = arn.resourceAfterType();
-        int slash = after.indexOf('/');
-        String name = slash >= 0 ? after.substring(0, slash) : after;
-        return name.isBlank() ? null : name;
+        String name = arn.resourceAfterType();
+        return name.isBlank() || name.indexOf('/') >= 0 ? null : name;
     }
 
     private Response handleCreateStream(JsonNode request, String region) {
@@ -229,7 +227,7 @@ public class KinesisJsonHandler {
         if (streamMode == null || streamMode.isBlank()) {
             throw new AwsException("InvalidArgumentException", "StreamModeDetails.StreamMode is required", 400);
         }
-        String streamName = extractStreamNameFromArn(streamArn);
+        String streamName = extractStreamNameFromArn(streamArn, region);
         service.updateStreamMode(streamName, streamMode, optionalInt(request, "WarmThroughputMiBps"), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -249,13 +247,13 @@ public class KinesisJsonHandler {
     private Response handleUpdateStreamRecordDistributionStrategy(JsonNode request, String region) {
         // StreamARN alone names the stream per the AWS API; StreamName is not valid.
         service.updateStreamRecordDistributionStrategy(
-                extractStreamNameFromArn(JsonNodes.asText(request.path("StreamARN"))),
+                extractStreamNameFromArn(JsonNodes.asText(request.path("StreamARN")), region),
                 recordDistributionStrategy(request), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUpdateStreamWarmThroughput(JsonNode request, String region) {
-        KinesisStream stream = service.updateStreamWarmThroughput(resolveStreamName(request),
+        KinesisStream stream = service.updateStreamWarmThroughput(resolveStreamName(request, region),
                 JsonNodes.intValue(request.path("WarmThroughputMiBps")), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("StreamARN", stream.getStreamArn());
@@ -276,13 +274,13 @@ public class KinesisJsonHandler {
         if (streamArn == null || streamArn.isBlank()) {
             throw new AwsException("InvalidArgumentException", "StreamARN is required", 400);
         }
-        service.updateMaxRecordSize(extractStreamNameFromArn(streamArn),
+        service.updateMaxRecordSize(extractStreamNameFromArn(streamArn, region),
                 JsonNodes.intValue(request.path("MaxRecordSizeInKiB")), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUpdateShardCount(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         String scalingType = JsonNodes.asText(request.path("ScalingType"), null);
         KinesisService.UpdateShardCountResult result =
                 service.updateShardCount(streamName, JsonNodes.intValue(request.path("TargetShardCount")), scalingType, region);
@@ -295,8 +293,8 @@ public class KinesisJsonHandler {
         return Response.ok(response).build();
     }
 
-    private String extractStreamNameFromArn(String streamArn) {
-        String name = parseStreamNameFromArn(streamArn);
+    private String extractStreamNameFromArn(String streamArn, String region) {
+        String name = parseStreamNameFromArn(streamArn, region);
         if (name == null) {
             throw new AwsException("InvalidArgumentException",
                     "StreamARN does not contain a valid stream name: " + streamArn, 400);
@@ -305,7 +303,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleDeleteStream(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         boolean enforceConsumerDeletion = JsonNodes.asBoolean(request.path("EnforceConsumerDeletion"), false);
         service.deleteStream(streamName, enforceConsumerDeletion, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -360,7 +358,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleDescribeStream(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         KinesisStream stream = service.describeStream(streamName, region);
         String exclusiveStartShardId = JsonNodes.asText(request.path("ExclusiveStartShardId"), null);
         int limit = request.hasNonNull("Limit")
@@ -408,7 +406,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleDescribeStreamSummary(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         KinesisStream stream = service.describeStream(streamName, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -519,7 +517,7 @@ public class KinesisJsonHandler {
         if (dryRun) {
             throw KinesisService.dryRunOperation("SubscribeToShard");
         }
-        String streamName = parseStreamNameFromArn(consumer.getStreamArn());
+        String streamName = parseStreamNameFromArn(consumer.getStreamArn(), region);
 
         String shardIterator = service.getShardIterator(streamName, shardId, startType, seqNumber, timestampMs, region);
 
@@ -589,13 +587,13 @@ public class KinesisJsonHandler {
     }
 
     private Response handleAddTagsToStream(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         service.addTagsToStream(streamName, parseTags(request), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleRemoveTagsFromStream(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         service.removeTagsFromStream(streamName, parseTagKeys(request.path("TagKeys")), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -609,7 +607,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleListTagsForStream(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         Map<String, String> tags = service.listTagsForStream(streamName, region);
         int limit = LIST_TAGS_MAX_PAGE_SIZE;
         if (request.hasNonNull("Limit")) {
@@ -672,7 +670,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleStartStreamEncryption(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         String type = JsonNodes.asText(request.path("EncryptionType"));
         String keyId = JsonNodes.asText(request.path("KeyId"));
         service.startStreamEncryption(streamName, type, keyId, region);
@@ -680,13 +678,13 @@ public class KinesisJsonHandler {
     }
 
     private Response handleStopStreamEncryption(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         service.stopStreamEncryption(streamName, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleSplitShard(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         String shardId = JsonNodes.asText(request.path("ShardToSplit"));
         String newStart = JsonNodes.asText(request.path("NewStartingHashKey"));
         service.splitShard(streamName, shardId, newStart, region);
@@ -694,7 +692,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleMergeShards(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         String shard1 = JsonNodes.asText(request.path("ShardToMerge"));
         String shard2 = JsonNodes.asText(request.path("AdjacentShardToMerge"));
         service.mergeShards(streamName, shard1, shard2, region);
@@ -742,7 +740,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handlePutRecord(JsonNode request, String region, boolean dryRun, Caller caller) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         JsonNode dataNode = request.path("Data");
         // The CBOR transports (the AWS SDK for Java's default for Kinesis) decode Data
         // as a binary node rather than base64 text, so both blob shapes are accepted.
@@ -774,7 +772,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handlePutRecords(JsonNode request, String region, boolean dryRun, Caller caller) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         KinesisStream stream = service.describeStream(streamName, region);
         JsonNode recordsNode = request.path("Records");
         service.validateRecordCount(recordsNode.size());
@@ -855,7 +853,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleGetShardIterator(JsonNode request, String region, boolean dryRun) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         String shardId = JsonNodes.asText(request.path("ShardId"));
         String type = JsonNodes.asText(request.path("ShardIteratorType"));
         String seq = request.has("StartingSequenceNumber") ? JsonNodes.asText(request.path("StartingSequenceNumber")) : null;
@@ -894,7 +892,7 @@ public class KinesisJsonHandler {
         Integer limit = request.has("Limit") ? JsonNodes.asInt(request.path("Limit"), 0) : null;
 
         String iteratorStreamArn = service.streamArnOfIterator(iterator, region);
-        requireStreamOfIterator(request, iterator);
+        requireStreamOfIterator(request, iterator, region);
         keyAuthorizer.require(caller, "GetRecords", iteratorStreamArn);
         // Reading changes nothing, so a dry run reads, refusing an invalid iterator as the call does, and answers
         // in place of the records.
@@ -940,14 +938,14 @@ public class KinesisJsonHandler {
     }
 
     private Response handleIncreaseStreamRetentionPeriod(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         int retentionPeriodHours = JsonNodes.asInt(request.path("RetentionPeriodHours"), 0);
         service.increaseStreamRetentionPeriod(streamName, retentionPeriodHours, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDecreaseStreamRetentionPeriod(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
         int retentionPeriodHours = JsonNodes.asInt(request.path("RetentionPeriodHours"), 0);
         service.decreaseStreamRetentionPeriod(streamName, retentionPeriodHours, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -957,8 +955,8 @@ public class KinesisJsonHandler {
         String nextToken = request.hasNonNull("NextToken") ? JsonNodes.asText(request.path("NextToken")) : null;
         PaginationToken token = nextToken == null ? null : decodeNextToken(nextToken);
         String resolvedStreamName = token == null
-                ? resolveStreamName(request)
-                : streamNameFromToken(request, token);
+                ? resolveStreamName(request, region)
+                : streamNameFromToken(request, token, region);
 
         KinesisStream stream = service.describeStream(resolvedStreamName, region);
 
@@ -1070,7 +1068,7 @@ public class KinesisJsonHandler {
      * {@code StreamARN} is tolerated when it names the same stream the token does, which keeps an
      * SDK that fills the ARN in for routing working, and rejected when it names a different one.
      */
-    private String streamNameFromToken(JsonNode request, PaginationToken token) {
+    private String streamNameFromToken(JsonNode request, PaginationToken token, String region) {
         if (token.scope().contains("|") || token.cursor().isEmpty()) {
             throw invalidNextToken();
         }
@@ -1079,7 +1077,7 @@ public class KinesisJsonHandler {
                     "StreamName cannot be specified together with NextToken.", 400);
         }
         if (request.hasNonNull("StreamARN")) {
-            String arnStreamName = parseStreamNameFromArn(JsonNodes.asText(request.path("StreamARN")));
+            String arnStreamName = parseStreamNameFromArn(JsonNodes.asText(request.path("StreamARN")), region);
             if (!token.scope().equals(arnStreamName)) {
                 throw new AwsException("InvalidArgumentException",
                         "The NextToken does not belong to the stream named by StreamARN.", 400);
@@ -1093,12 +1091,12 @@ public class KinesisJsonHandler {
      * {@code NextToken} names the stream the token belongs to: a request is judged on every stream it names, so one
      * that names another than the one it reads is refused.
      */
-    private void requireStreamOfIterator(JsonNode request, String iterator) {
+    private void requireStreamOfIterator(JsonNode request, String iterator, String region) {
         String streamArn = JsonNodes.asText(request.path("StreamARN"), null);
         if (streamArn == null || streamArn.isBlank()) {
             return;
         }
-        String arnStreamName = parseStreamNameFromArn(streamArn);
+        String arnStreamName = parseStreamNameFromArn(streamArn, region);
         if (arnStreamName == null || !arnStreamName.equals(KinesisCursors.streamOfShardIterator(iterator).orElse(null))) {
             throw new AwsException("InvalidArgumentException",
                     "The ShardIterator does not belong to the stream named by StreamARN.", 400);
@@ -1137,7 +1135,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleEnableEnhancedMonitoring(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
 
         List<String> metrics = new ArrayList<>();
         request.path("ShardLevelMetrics").forEach(m -> metrics.add(JsonNodes.asText(m)));
@@ -1156,7 +1154,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleDisableEnhancedMonitoring(JsonNode request, String region) {
-        String streamName = resolveStreamName(request);
+        String streamName = resolveStreamName(request, region);
 
         List<String> metrics = new ArrayList<>();
         request.path("ShardLevelMetrics").forEach(m -> metrics.add(JsonNodes.asText(m)));
