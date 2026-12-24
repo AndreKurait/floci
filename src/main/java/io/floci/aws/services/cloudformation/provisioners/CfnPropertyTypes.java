@@ -69,6 +69,11 @@ final class CfnPropertyTypes {
     private CfnPropertyTypes() {
     }
 
+    /** The vendored model: each resource type's properties shape, and the shapes below it. */
+    static RequestShapeModel model() {
+        return Holder.MODEL;
+    }
+
     /** The shape the resource schema of {@code resourceType} declares for its property {@code property}. */
     static String propertyShape(String resourceType, String property) {
         String properties = Holder.MODEL.operations().get(resourceType);

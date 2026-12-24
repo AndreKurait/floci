@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
+import io.floci.aws.services.cloudformation.provisioners.CfnPropertyCoercion;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -84,7 +85,10 @@ final class ComparedTemplate {
             for (String key : keys) {
                 JsonNode value = definition.get(key);
                 if (value != null) {
-                    compared.set(key, compared(value, false));
+                    JsonNode form = compared(value, false);
+                    // CloudFormation converts a property to its schema's type before it compares.
+                    compared.set(key, "Properties".equals(key)
+                            ? CfnPropertyCoercion.coerce(JsonNodes.asText(definition.path("Type"), ""), form) : form);
                 }
             }
             section.set(entry.getKey(), compared);
