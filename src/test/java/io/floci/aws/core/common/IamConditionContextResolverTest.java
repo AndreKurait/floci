@@ -2450,8 +2450,8 @@ class IamConditionContextResolverTest {
     /**
      * Every resource the request condition key table gives a key holding an ARN reads as the request resources table
      * reads one, of the type it names, as the type of another service it names, which that service finds, or as a type
-     * of the action's namespace and the place of the key's format holding its ID or the member holding its name; none
-     * is of an action whose request is read from a form or parameters alone.
+     * of the action's namespace and the place of the key's format holding its ID, the member holding its name or the
+     * members holding its ID or ARN; none is of an action whose request is read from a form or parameters alone.
      */
     @Test
     void everyResourceTheTableGivesAnArnKeyIsOneTheRequestResourcesTableReads() {
@@ -2463,12 +2463,14 @@ class IamConditionContextResolverTest {
                 String type = JsonNodes.asText(key.getValue().path("type"));
                 RequestResourceMembers.Resource resource = RequestConditionKeys.arnResource(action.getKey(),
                         key.getKey());
-                if (key.getValue().has("place") || key.getValue().has("name")) {
+                if (key.getValue().has("place") || key.getValue().has("name") || key.getValue().has("ids")) {
                     assertNull(resource);
                     String namespace = action.getKey().substring(0, action.getKey().indexOf(':'));
                     boolean nameAlone = key.getValue().has("name");
-                    assertEquals(new RequestConditionKeys.PlacedResource(namespace, type,
-                            JsonNodes.asText(key.getValue().path(nameAlone ? "name" : "place")), nameAlone),
+                    List<String> places = key.getValue().has("ids")
+                            ? RequestConditionKeys.members(action.getKey(), key.getKey())
+                            : List.of(JsonNodes.asText(key.getValue().path(nameAlone ? "name" : "place")));
+                    assertEquals(new RequestConditionKeys.PlacedResource(namespace, type, places, nameAlone),
                             RequestConditionKeys.placedResource(action.getKey(), key.getKey()));
                     placed++;
                     continue;
@@ -2489,7 +2491,7 @@ class IamConditionContextResolverTest {
         }
         assertEquals(53, read);
         assertEquals(11, found);
-        assertEquals(6, placed);
+        assertEquals(15, placed);
         assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(
                 "s3:CreateMultipartUpload", "s3:x-amz-server-side-encryption-aws-kms-key-id"));
         for (String action : List.of("ecs:CreateService", "ecs:UpdateService", "ecs:CreateTaskSet")) {

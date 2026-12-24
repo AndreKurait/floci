@@ -2625,6 +2625,59 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * {@code servicediscovery:NamespaceArn} holds the ARN of the namespace a CreateService is made in, which its
+     * request gives by its ID or its ARN, in its {@code NamespaceId} or else its {@code DnsConfig}, so an allow on one
+     * namespace takes no other, and a deny on it holds.
+     */
+    @Test
+    void aServicesNamespaceSuppliesItsArnToAConditionOnIt() {
+        String mine = cloudMapNamespace("res-ns-key-" + suffix());
+        String other = cloudMapNamespace("res-ns-key-" + suffix());
+        String arns = "arn:aws:servicediscovery:" + REGION + ":" + ACCOUNT + ":namespace/";
+        String given = "\"Condition\":{\"ArnEquals\":{\"servicediscovery:NamespaceArn\":\"" + arns + mine + "\"}}}";
+        User user = user("res-cloud-map-key");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"servicediscovery:CreateService\",\"Resource\":\"*\"," + given);
+        String created = createService(user, "\"NamespaceId\":\"" + mine + "\"").statusCode(200).extract()
+                .path("Service.Id");
+        cleanup.register(() -> adminJson("servicediscovery", "Route53AutoNaming_v20170314.DeleteService")
+                .body("{\"Id\":\"" + created + "\"}").post("/").then().statusCode(200));
+        refusedJson(createService(user, "\"NamespaceId\":\"" + other + "\""), "servicediscovery:CreateService");
+        refusedJson(createService(user, "\"NamespaceId\":\"" + other + "\",\"DnsConfig\":{\"NamespaceId\":\"" + mine
+                + "\",\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60}]}"), "servicediscovery:CreateService");
+
+        user.policy(allowOn("servicediscovery:CreateService", "*")
+                + ",{\"Effect\":\"Deny\",\"Action\":\"servicediscovery:CreateService\",\"Resource\":\"*\"," + given);
+        for (String namespace : List.of("\"NamespaceId\":\"" + mine + "\"", "\"NamespaceId\":\"" + arns + mine + "\"",
+                "\"DnsConfig\":{\"NamespaceId\":\"" + mine + "\",\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60}]}")) {
+            refusedJson(createService(user, namespace), "servicediscovery:CreateService");
+        }
+    }
+
+    /** {@code servicediscovery:ServiceArn} holds the ARN of the service an instance request gives by its ID. */
+    @Test
+    void anInstancesServiceSuppliesItsArnToAConditionOnIt() {
+        String namespaceId = cloudMapNamespace("res-ns-instances-" + suffix());
+        String mine = cloudMapService(namespaceId, "data");
+        String other = cloudMapService(namespaceId, "web");
+        User user = user("res-cloud-map-instances");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"servicediscovery:ListInstances\",\"Resource\":\"*\","
+                + "\"Condition\":{\"ArnEquals\":{\"servicediscovery:ServiceArn\":\"arn:aws:servicediscovery:" + REGION
+                + ":" + ACCOUNT + ":service/" + mine + "\"}}}");
+        listInstances(user, mine).statusCode(200);
+        refusedJson(listInstances(user, other), "servicediscovery:ListInstances");
+    }
+
+    private static ValidatableResponse createService(User user, String namespace) {
+        return user.json("servicediscovery", "Route53AutoNaming_v20170314.CreateService", "1.1")
+                .body("{\"Name\":\"res-svc-" + suffix() + "\"," + namespace + "}").post("/").then();
+    }
+
+    private static ValidatableResponse listInstances(User user, String serviceId) {
+        return user.json("servicediscovery", "Route53AutoNaming_v20170314.ListInstances", "1.1")
+                .body("{\"ServiceId\":\"" + serviceId + "\"}").post("/").then();
+    }
+
+    /**
      * An {@code aws:ResourceTag} condition reads the tags Cloud Map holds on the namespace or the service a request
      * names by its id, as a tag call or the create leaves them, so an allow on one team's tag lets the caller read that
      * team's namespace and service and not another's.

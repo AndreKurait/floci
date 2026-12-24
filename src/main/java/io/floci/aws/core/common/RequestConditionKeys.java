@@ -11,6 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -471,24 +472,36 @@ final class RequestConditionKeys {
 
     /**
      * The resource {@code action}'s {@code key}, whose value is an ARN and whose member is a format of members, is the
-     * ARN of, where the format's place {@link PlacedResource#place} gives it by its ID: the guardrail Bedrock's
+     * ARN of, where the format's place ({@link PlacedResource#places}) gives it by its ID: the guardrail Bedrock's
      * {@code bedrock:GuardrailIdentifier} holds the ARN of, ahead of its version, which a request names by its ID or
      * its ARN. So is a key whose one member gives the resource by its name alone ({@link PlacedResource#nameAlone}):
-     * the thing {@code iot:thingArn} holds the ARN of, by its {@code thingName}. Null when the table gives none.
+     * the thing {@code iot:thingArn} holds the ARN of, by its {@code thingName}. So is one whose members give the
+     * resource its request is checked on by its ID or its ARN, the first the request gives being the one its service
+     * reads: the namespace {@code servicediscovery:NamespaceArn} holds the ARN of, a CreateService's
+     * {@code NamespaceId} or else its {@code DnsConfig.NamespaceId}. Null when the table gives none.
      */
     static PlacedResource placedResource(String action, String key) {
         return ArnResources.PLACED.getOrDefault(action, Map.of()).get(key);
     }
 
     /**
-     * A resource of type {@code type} of {@code namespace}, the action's, whose ARN ends in the ID the place
-     * {@code place} of a key's format of members holds ({@link RequestResources#idArn}).
+     * A resource of type {@code type} of {@code namespace}, the action's, whose ARN ends in the ID that the first of
+     * {@code places} the request gives holds: a place of a key's format of members, or the key's members
+     * ({@link RequestResources#idArn}).
      */
-    record PlacedResource(String namespace, String type, String place, boolean nameAlone) {}
+    record PlacedResource(String namespace, String type, List<String> places, boolean nameAlone) {
+
+        /** The first of the places {@code values} reads a value from; null where the request gives none. */
+        String given(Function<String, List<String>> values) {
+            return places.stream().filter(place -> values.apply(place).stream().anyMatch(value -> !value.isBlank()))
+                    .findFirst().orElse(null);
+        }
+    }
 
     /**
      * The {@code arnKeyResources} section, read once, each entry as the request resources table reads a resource, as
-     * the type of another service it names, or as a type and the place of a format holding its ID.
+     * the type of another service it names, or as a type and the place of a format holding its ID or the members
+     * giving it.
      */
     private static final class ArnResources {
 
@@ -499,24 +512,29 @@ final class RequestConditionKeys {
 
         static {
             TABLE.path("arnKeyResources").properties().forEach(action -> action.getValue().properties().forEach(key -> {
-                if (!takesArns(key.getKey()) || members(action.getKey(), key.getKey()).size() != 1) {
+                JsonNode entry = key.getValue();
+                List<String> members = members(action.getKey(), key.getKey());
+                if (!takesArns(key.getKey()) || members.isEmpty() || members.size() != 1 && !entry.has("ids")) {
                     throw new IllegalStateException("The request condition key table gives " + key.getKey()
                             + " of " + action.getKey() + " a resource, no key holding an ARN read from one member");
                 }
-                JsonNode entry = key.getValue();
-                if (entry.has("place") || entry.has("name")) {
-                    boolean nameAlone = entry.has("name");
+                if (entry.has("place") || entry.has("name") || entry.has("ids")) {
+                    boolean placeOfFormat = entry.has("place");
+                    List<String> places = new ArrayList<>();
+                    if (entry.has("ids")) {
+                        entry.path("ids").forEach(member -> places.add(JsonNodes.asText(member)));
+                    } else {
+                        places.add(JsonNodes.asText(entry.path(placeOfFormat ? "place" : "name")));
+                    }
                     PlacedResource placed = new PlacedResource(action.getKey().substring(0,
-                            action.getKey().indexOf(':')), JsonNodes.asText(entry.path("type")),
-                            JsonNodes.asText(entry.path(nameAlone ? "name" : "place")), nameAlone);
-                    String member = members(action.getKey(), key.getKey()).getFirst();
+                            action.getKey().indexOf(':')), JsonNodes.asText(entry.path("type")), List.copyOf(places),
+                            entry.has("name"));
                     if (!RequestResourceMembers.table().formats().getOrDefault(placed.namespace(), Map.of())
-                            .containsKey(placed.type()) || !(nameAlone ? member.equals(placed.place())
-                            : member.contains("{" + placed.place() + "}"))) {
+                            .containsKey(placed.type()) || !(placeOfFormat
+                            ? members.getFirst().contains("{" + places.getFirst() + "}") : members.equals(places))) {
                         throw new IllegalStateException("The request condition key table gives " + key.getKey()
-                                + " of " + action.getKey() + " the resource type " + placed.type() + " in the place "
-                                + placed.place() + ", which the request resources table or the key's member does not "
-                                + "give");
+                                + " of " + action.getKey() + " the resource type " + placed.type() + " in "
+                                + places + ", which the request resources table or the key's members do not give");
                     }
                     PLACED.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>()).put(key.getKey(), placed);
                     return;

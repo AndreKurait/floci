@@ -155,6 +155,48 @@ class RequestChecksMemberConditionsTest {
         }
     }
 
+    /** A key holding the ARN of a type of resource holds the one its request gives by its name alone. */
+    @Test
+    void aModelsNameSuppliesItsArn() throws Exception {
+        assertContext("sagemaker:CreateTransformJob", """
+                {"TransformJobName":"score","ModelName":"churn"}""",
+                "sagemaker:ModelArn", List.of("arn:aws:sagemaker:us-east-1:000000000000:model/churn"));
+        assertContext("ses:CreateAddonInstance", """
+                {"AddonSubscriptionId":"as-1"}""", "ses:AddonSubscriptionArn",
+                List.of("arn:aws:ses:us-east-1:000000000000:addon-subscription/as-1"));
+    }
+
+    /** Cloud Map's instance requests give their service by its ID or its ARN, the one they are checked on. */
+    @Test
+    void aCloudMapServiceSuppliesItsArnByItsIdOrItsArn() throws Exception {
+        String arn = "arn:aws:servicediscovery:us-east-1:000000000000:service/srv-1";
+        for (String service : List.of("srv-1", arn)) {
+            assertContext("servicediscovery:RegisterInstance", """
+                    {"ServiceId":"%s","InstanceId":"one","Attributes":{"AWS_INSTANCE_IPV4":"10.0.0.1"}}"""
+                    .formatted(service), "servicediscovery:ServiceArn", List.of(arn));
+        }
+    }
+
+    /**
+     * A CreateService's namespace is its {@code NamespaceId}, and the one of its {@code DnsConfig} only where the
+     * request has no other, so the key never holds a namespace the service is not made in.
+     */
+    @Test
+    void aCloudMapServicesNamespaceSuppliesItsArnAsCloudMapReadsIt() throws Exception {
+        String arn = "arn:aws:servicediscovery:us-east-1:000000000000:namespace/ns-1";
+        for (String namespace : List.of(
+                "\"NamespaceId\":\"ns-1\"",
+                "\"NamespaceId\":\"" + arn + "\"",
+                "\"DnsConfig\":{\"NamespaceId\":\"ns-1\"}",
+                "\"NamespaceId\":null,\"DnsConfig\":{\"NamespaceId\":\"ns-1\"}",
+                "\"NamespaceId\":\"ns-1\",\"DnsConfig\":{\"NamespaceId\":\"ns-2\"}")) {
+            assertContext("servicediscovery:CreateService", "{\"Name\":\"orders\"," + namespace + "}",
+                    "servicediscovery:NamespaceArn", List.of(arn));
+        }
+        assertContext("servicediscovery:CreateService", "{\"Name\":\"orders\"}", "servicediscovery:NamespaceArn",
+                null);
+    }
+
     @Test
     void selectedTableNameMembersSupplyTheirConditionValues() throws Exception {
         assertContext("s3tables:GetTable", """

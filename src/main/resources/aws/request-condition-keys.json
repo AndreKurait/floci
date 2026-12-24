@@ -2601,6 +2601,9 @@
       "sagemaker:FileSystemType",
       "sagemaker:MaxRuntimeInSeconds"
     ],
+    "sagemaker:CreateTransformJob": [
+      "sagemaker:ModelArn"
+    ],
     "sagemaker:DescribePipeline": [
       "sagemaker:PipelineVersionAlias",
       "sagemaker:PipelineVersionId"
@@ -2742,6 +2745,12 @@
     "secretsmanager:ValidateResourcePolicy": [
       "secretsmanager:SecretId"
     ],
+    "servicediscovery:CreateService": [
+      "servicediscovery:NamespaceArn"
+    ],
+    "servicediscovery:DeregisterInstance": [
+      "servicediscovery:ServiceArn"
+    ],
     "servicediscovery:DiscoverInstances": [
       "servicediscovery:NamespaceName",
       "servicediscovery:ServiceName"
@@ -2749,6 +2758,21 @@
     "servicediscovery:DiscoverInstancesRevision": [
       "servicediscovery:NamespaceName",
       "servicediscovery:ServiceName"
+    ],
+    "servicediscovery:GetInstance": [
+      "servicediscovery:ServiceArn"
+    ],
+    "servicediscovery:GetInstancesHealthStatus": [
+      "servicediscovery:ServiceArn"
+    ],
+    "servicediscovery:ListInstances": [
+      "servicediscovery:ServiceArn"
+    ],
+    "servicediscovery:RegisterInstance": [
+      "servicediscovery:ServiceArn"
+    ],
+    "servicediscovery:UpdateInstanceCustomHealthStatus": [
+      "servicediscovery:ServiceArn"
     ],
     "ses:AssociateEmailIdentityCertificate": [
       "ses:ApiVersion",
@@ -2762,6 +2786,9 @@
     ],
     "ses:CloneReceiptRuleSet": [
       "ses:ApiVersion"
+    ],
+    "ses:CreateAddonInstance": [
+      "ses:AddonSubscriptionArn"
     ],
     "ses:CreateConfigurationSet": [
       "ses:ApiVersion"
@@ -5217,6 +5244,9 @@
     "sagemaker:ModelApprovalStatus": [
       "String"
     ],
+    "sagemaker:ModelArn": [
+      "ARN"
+    ],
     "sagemaker:PipelineVersionAlias": [
       "String"
     ],
@@ -5301,11 +5331,20 @@
     "secretsmanager:VersionStage": [
       "String"
     ],
+    "servicediscovery:NamespaceArn": [
+      "ARN"
+    ],
     "servicediscovery:NamespaceName": [
       "String"
     ],
+    "servicediscovery:ServiceArn": [
+      "ARN"
+    ],
     "servicediscovery:ServiceName": [
       "String"
+    ],
+    "ses:AddonSubscriptionArn": [
+      "ARN"
     ],
     "ses:ApiVersion": [
       "String"
@@ -10969,6 +11008,11 @@
         "StoppingCondition.MaxRuntimeInSeconds"
       ]
     },
+    "sagemaker:CreateTransformJob": {
+      "sagemaker:ModelArn": [
+        "ModelName"
+      ]
+    },
     "sagemaker:DescribePipeline": {
       "sagemaker:PipelineVersionAlias": [
         "PipelineVersionAlias"
@@ -11249,6 +11293,17 @@
         "SecretId"
       ]
     },
+    "servicediscovery:CreateService": {
+      "servicediscovery:NamespaceArn": [
+        "NamespaceId",
+        "DnsConfig.NamespaceId"
+      ]
+    },
+    "servicediscovery:DeregisterInstance": {
+      "servicediscovery:ServiceArn": [
+        "ServiceId"
+      ]
+    },
     "servicediscovery:DiscoverInstances": {
       "servicediscovery:NamespaceName": [
         "NamespaceName"
@@ -11265,9 +11320,39 @@
         "ServiceName"
       ]
     },
+    "servicediscovery:GetInstance": {
+      "servicediscovery:ServiceArn": [
+        "ServiceId"
+      ]
+    },
+    "servicediscovery:GetInstancesHealthStatus": {
+      "servicediscovery:ServiceArn": [
+        "ServiceId"
+      ]
+    },
+    "servicediscovery:ListInstances": {
+      "servicediscovery:ServiceArn": [
+        "ServiceId"
+      ]
+    },
+    "servicediscovery:RegisterInstance": {
+      "servicediscovery:ServiceArn": [
+        "ServiceId"
+      ]
+    },
+    "servicediscovery:UpdateInstanceCustomHealthStatus": {
+      "servicediscovery:ServiceArn": [
+        "ServiceId"
+      ]
+    },
     "ses:AssociateEmailIdentityCertificate": {
       "ses:FromAddress": [
         "FromAddress"
+      ]
+    },
+    "ses:CreateAddonInstance": {
+      "ses:AddonSubscriptionArn": [
+        "AddonSubscriptionId"
       ]
     },
     "ses:CreateIngressPoint": {
@@ -13884,6 +13969,9 @@
       "RemoteDebugConfig.EnableRemoteDebug": "EnableRemoteDebug",
       "StoppingCondition.MaxRuntimeInSeconds": "MaxRuntimeInSeconds"
     },
+    "sagemaker:CreateTransformJob": {
+      "ModelName": "ModelName"
+    },
     "sagemaker:DescribePipeline": {
       "PipelineVersionAlias": "PipelineVersionAlias",
       "PipelineVersionId": "PipelineVersionId"
@@ -14022,6 +14110,13 @@
     "secretsmanager:ValidateResourcePolicy": {
       "SecretId": "SecretIdType"
     },
+    "servicediscovery:CreateService": {
+      "DnsConfig.NamespaceId": "ResourceId",
+      "NamespaceId": "Arn"
+    },
+    "servicediscovery:DeregisterInstance": {
+      "ServiceId": "Arn"
+    },
     "servicediscovery:DiscoverInstances": {
       "NamespaceName": "NamespaceName",
       "ServiceName": "ServiceName"
@@ -14030,8 +14125,26 @@
       "NamespaceName": "NamespaceName",
       "ServiceName": "ServiceName"
     },
+    "servicediscovery:GetInstance": {
+      "ServiceId": "Arn"
+    },
+    "servicediscovery:GetInstancesHealthStatus": {
+      "ServiceId": "Arn"
+    },
+    "servicediscovery:ListInstances": {
+      "ServiceId": "Arn"
+    },
+    "servicediscovery:RegisterInstance": {
+      "ServiceId": "Arn"
+    },
+    "servicediscovery:UpdateInstanceCustomHealthStatus": {
+      "ServiceId": "Arn"
+    },
     "ses:AssociateEmailIdentityCertificate": {
       "FromAddress": "EmailAddress"
+    },
+    "ses:CreateAddonInstance": {
+      "AddonSubscriptionId": "AddonSubscriptionId"
     },
     "ses:CreateIngressPoint": {
       "RuleSetId": "RuleSetId",
@@ -16488,6 +16601,9 @@
       "RemoteDebugConfig.EnableRemoteDebug": "boolean",
       "StoppingCondition.MaxRuntimeInSeconds": "integer"
     },
+    "sagemaker:CreateTransformJob": {
+      "ModelName": "string"
+    },
     "sagemaker:DescribePipeline": {
       "PipelineVersionAlias": "string",
       "PipelineVersionId": "long"
@@ -16626,6 +16742,13 @@
     "secretsmanager:ValidateResourcePolicy": {
       "SecretId": "string"
     },
+    "servicediscovery:CreateService": {
+      "DnsConfig.NamespaceId": "string",
+      "NamespaceId": "string"
+    },
+    "servicediscovery:DeregisterInstance": {
+      "ServiceId": "string"
+    },
     "servicediscovery:DiscoverInstances": {
       "NamespaceName": "string",
       "ServiceName": "string"
@@ -16634,8 +16757,26 @@
       "NamespaceName": "string",
       "ServiceName": "string"
     },
+    "servicediscovery:GetInstance": {
+      "ServiceId": "string"
+    },
+    "servicediscovery:GetInstancesHealthStatus": {
+      "ServiceId": "string"
+    },
+    "servicediscovery:ListInstances": {
+      "ServiceId": "string"
+    },
+    "servicediscovery:RegisterInstance": {
+      "ServiceId": "string"
+    },
+    "servicediscovery:UpdateInstanceCustomHealthStatus": {
+      "ServiceId": "string"
+    },
     "ses:AssociateEmailIdentityCertificate": {
       "FromAddress": "string"
+    },
+    "ses:CreateAddonInstance": {
+      "AddonSubscriptionId": "string"
     },
     "ses:CreateIngressPoint": {
       "RuleSetId": "string",
@@ -17723,6 +17864,7 @@
     "sagemaker:CreateProcessingJob": "json",
     "sagemaker:CreateSpace": "json",
     "sagemaker:CreateTrainingJob": "json",
+    "sagemaker:CreateTransformJob": "json",
     "sagemaker:DescribePipeline": "json",
     "sagemaker:InvokeEndpoint": "rest-json",
     "sagemaker:ListPipelineExecutions": "json",
@@ -17758,9 +17900,17 @@
     "secretsmanager:UpdateSecret": "json",
     "secretsmanager:UpdateSecretVersionStage": "json",
     "secretsmanager:ValidateResourcePolicy": "json",
+    "servicediscovery:CreateService": "smithy-rpc-v2-cbor",
+    "servicediscovery:DeregisterInstance": "smithy-rpc-v2-cbor",
     "servicediscovery:DiscoverInstances": "smithy-rpc-v2-cbor",
     "servicediscovery:DiscoverInstancesRevision": "smithy-rpc-v2-cbor",
+    "servicediscovery:GetInstance": "smithy-rpc-v2-cbor",
+    "servicediscovery:GetInstancesHealthStatus": "smithy-rpc-v2-cbor",
+    "servicediscovery:ListInstances": "smithy-rpc-v2-cbor",
+    "servicediscovery:RegisterInstance": "smithy-rpc-v2-cbor",
+    "servicediscovery:UpdateInstanceCustomHealthStatus": "smithy-rpc-v2-cbor",
     "ses:AssociateEmailIdentityCertificate": "rest-json",
+    "ses:CreateAddonInstance": "smithy-rpc-v2-cbor",
     "ses:CreateIngressPoint": "smithy-rpc-v2-cbor",
     "ses:DisassociateEmailIdentityCertificate": "rest-json",
     "ses:ListExportJobs": "rest-json",
@@ -19464,6 +19614,12 @@
         "type": "key"
       }
     },
+    "sagemaker:CreateTransformJob": {
+      "sagemaker:ModelArn": {
+        "type": "model",
+        "name": "ModelName"
+      }
+    },
     "secretsmanager:AssociateCrossAccountReplica": {
       "secretsmanager:SecretId": {
         "type": "Secret",
@@ -19648,6 +19804,69 @@
         "fill": {
           "SecretId": "SecretId"
         }
+      }
+    },
+    "servicediscovery:CreateService": {
+      "servicediscovery:NamespaceArn": {
+        "type": "namespace",
+        "ids": [
+          "NamespaceId",
+          "DnsConfig.NamespaceId"
+        ]
+      }
+    },
+    "servicediscovery:DeregisterInstance": {
+      "servicediscovery:ServiceArn": {
+        "type": "service",
+        "ids": [
+          "ServiceId"
+        ]
+      }
+    },
+    "servicediscovery:GetInstance": {
+      "servicediscovery:ServiceArn": {
+        "type": "service",
+        "ids": [
+          "ServiceId"
+        ]
+      }
+    },
+    "servicediscovery:GetInstancesHealthStatus": {
+      "servicediscovery:ServiceArn": {
+        "type": "service",
+        "ids": [
+          "ServiceId"
+        ]
+      }
+    },
+    "servicediscovery:ListInstances": {
+      "servicediscovery:ServiceArn": {
+        "type": "service",
+        "ids": [
+          "ServiceId"
+        ]
+      }
+    },
+    "servicediscovery:RegisterInstance": {
+      "servicediscovery:ServiceArn": {
+        "type": "service",
+        "ids": [
+          "ServiceId"
+        ]
+      }
+    },
+    "servicediscovery:UpdateInstanceCustomHealthStatus": {
+      "servicediscovery:ServiceArn": {
+        "type": "service",
+        "ids": [
+          "ServiceId"
+        ]
+      }
+    },
+    "ses:CreateAddonInstance": {
+      "ses:AddonSubscriptionArn": {
+        "type": "addon-subscription",
+        "name": "AddonSubscriptionId"
       }
     },
     "ses:CreateIngressPoint": {

@@ -1197,15 +1197,15 @@ def test_a_key_named_as_the_arn_of_a_type_is_read_from_the_member_of_its_name(mo
         return found
 
     name = model("[a-zA-Z0-9:_-]+")
-    assert named_member("svc:CreateThing", "svc:clusterArn", {"svc": name}) is None
-    monkeypatch.setattr(r, "NAMED_ARN_KEY_NAMESPACES", ("svc",))
     assert named_member("svc:CreateThing", "svc:clusterArn", {"svc": name}) == ("svc", "clusterName")
     assert named_member("svc:CreateThing", "svc:TaskArn", {"svc": name}) is None
     # A type of two variables, which the name alone gives no ARN of.
     assert r.named_arn_type("svc", "svc:serviceArn") is None
     assert r.named_arn_type("svc", "other:clusterArn") is None
-    # A member that may give an ARN as well, or whose model does not say, is none of a name alone.
-    for pattern in ("[a-zA-Z0-9:/_-]+", None):
+    # A member that may give an ARN as well, or whose model does not say, is none of a name alone. Lambda's
+    # FunctionName spells out the partitions, Regions and accounts its ARNs have.
+    for pattern in ("[a-zA-Z0-9:/_-]+", None,
+                    r"(arn:(aws[a-zA-Z-]*)?:svc:[a-z]{2}-[a-z]+-\d{1}:\d{12}:cluster/)?[a-zA-Z0-9_-]+"):
         assert named_member("svc:CreateThing", "svc:clusterArn", {"svc": model(pattern)}) is None
     # A member of the key's own name is read in its place.
     assert named_member("svc:CreateThing", "svc:clusterArn", {"svc": model(
@@ -1218,6 +1218,63 @@ def test_a_key_named_as_the_arn_of_a_type_is_read_from_the_member_of_its_name(mo
         "svc:CreateThing": {"svc:clusterArn": {"type": "cluster", "name": "/clusterName"}}}
     with pytest.raises(ValueError, match="gives the key no ARN"):
         r.arn_key_resources(members, {"svc:clusterArn": ["String"]})
+
+
+def test_a_key_named_as_the_arn_of_the_resource_checked_is_read_from_the_members_giving_it(monkeypatch, tmp_path):
+    # A Cloud Map RegisterInstance is checked on the service its ServiceId gives by its ID or its ARN, and a
+    # CreateService on the namespace its NamespaceId gives, or else its DnsConfig.NamespaceId.
+    import regen_request_condition_keys as r
+    row = {"type": "template", "fill": {"TemplateId": "TemplateId"}, "apis": ["json/2014-11-13"]}
+    first = {**row, "unless": {"TemplateId": [None]}}
+    second = {**row, "fill": {"TemplateId": "Spec.TemplateId"}, "when": {"TemplateId": [None]}}
+    made = {"type": "service", "fill": {}, "made": True}
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {
+        "svc:One": {"resources": [row]}, "svc:Two": {"resources": [first, second, made]},
+        "svc:Partial": {"resources": [{**row, "partialArn": True}]},
+        "svc:Apart": {"resources": [row], "located": {"TemplateId": "{TemplateId}"}},
+        "svc:Either": {"resources": [row, {**row, "fill": {"TemplateId": "Other"}}]},
+        "svc:Unordered": {"resources": [first, {**second, "when": {"Other": [None]}}]},
+        "svc:Unlisted": {"resources": [made]}}))
+    key = "svc:TemplateArn"
+    assert r.resource_members("svc:One", key) == ["TemplateId"]
+    assert r.resource_members("svc:Two", key) == ["TemplateId", "Spec.TemplateId"]
+    # Read another way, from outside the body, from two members in no order, or not at all.
+    for action in ("Partial", "Apart", "Either", "Unordered", "Unlisted", "Missing"):
+        assert r.resource_members(f"svc:{action}", key) == []
+    assert r.resource_members("svc:One", "svc:serviceArn") == []
+
+    model = {"operations": {"One": {}}}
+    assert r.resource_member_paths("svc:One", key, {"svc": model}) == ("svc", ["TemplateId"])
+    assert r.resource_member_paths("svc:One", key, {"svc": model, "svcv2": model}) is None
+    assert r.resource_member_paths("svc:Two", key, {"svc": model}) is None
+
+    members = {"svc:One": {key: ["TemplateId"]}, "svc:Two": {key: ["TemplateId", "Spec.TemplateId"]}}
+    assert r.arn_key_resources(members, {key: ["ARN"]}) == {
+        "svc:One": {key: {"type": "template", "ids": ["TemplateId"]}},
+        "svc:Two": {key: {"type": "template", "ids": ["TemplateId", "Spec.TemplateId"]}}}
+    with pytest.raises(ValueError, match="gives the key no ARN"):
+        r.arn_key_resources(members, {key: ["String"]})
+
+
+def test_the_vendored_table_gives_cloud_map_requests_the_arn_of_their_namespace_or_service():
+    document = json.loads(OUTPUT.read_text())
+    given = {f"servicediscovery:{operation}": ("servicediscovery:ServiceArn", "service", ["ServiceId"])
+             for operation in ("DeregisterInstance", "GetInstance", "GetInstancesHealthStatus", "ListInstances",
+                               "RegisterInstance", "UpdateInstanceCustomHealthStatus")}
+    given["servicediscovery:CreateService"] = ("servicediscovery:NamespaceArn", "namespace",
+                                               ["NamespaceId", "DnsConfig.NamespaceId"])
+    for action, (key, type_, members) in given.items():
+        assert document["keyTypes"][key] == ["ARN"]
+        assert document["members"][action] == {key: members}
+        assert document["arnKeyResources"][action] == {key: {"type": type_, "ids": members}}
+
+
+def test_the_vendored_table_gives_the_arn_of_a_resource_given_by_its_name_alone():
+    document = json.loads(OUTPUT.read_text())
+    assert document["arnKeyResources"]["sagemaker:CreateTransformJob"] == {
+        "sagemaker:ModelArn": {"type": "model", "name": "ModelName"}}
+    assert document["arnKeyResources"]["ses:CreateAddonInstance"] == {
+        "ses:AddonSubscriptionArn": {"type": "addon-subscription", "name": "AddonSubscriptionId"}}
 
 
 def test_the_vendored_table_gives_a_thing_principals_requests_the_arn_of_their_thing():
@@ -2312,10 +2369,11 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     assert sorted({key for keys in resources.values() for key in keys}) == [
         "bedrock:GuardrailIdentifier", "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task",
         "ecs:task-definition", "emr-containers:JobTemplateArn", "iot:thingArn",
-        "s3:x-amz-server-side-encryption-aws-kms-key-id",
-        "secretsmanager:KmsKeyArn", "secretsmanager:SecretId", "ses:MailManagerRuleSetArn",
+        "s3:x-amz-server-side-encryption-aws-kms-key-id", "sagemaker:ModelArn",
+        "secretsmanager:KmsKeyArn", "secretsmanager:SecretId", "servicediscovery:NamespaceArn",
+        "servicediscovery:ServiceArn", "ses:AddonSubscriptionArn", "ses:MailManagerRuleSetArn",
         "ses:MailManagerTrafficPolicyArn"]
-    assert sum(len(keys) for keys in resources.values()) == 70
+    assert sum(len(keys) for keys in resources.values()) == 79
     # The rule set and traffic policy an ingress point request names by their IDs, as the guide pairs their keys.
     for action in ("ses:CreateIngressPoint", "ses:UpdateIngressPoint"):
         assert resources[action] == {

@@ -2302,9 +2302,10 @@ public class IamConditionContextResolver {
         if (placed == null) {
             return List.of();
         }
-        return placedValues(placed, values.apply(placed.place()), id -> RequestResources.idArn(placed.namespace(),
-                placed.type(), id, partition, region, accountId)).stream()
-                .filter(value -> !value.isBlank()).distinct().toList();
+        String place = placed.given(values);
+        return place == null ? List.of() : placedValues(placed, values.apply(place),
+                id -> RequestResources.idArn(placed.namespace(), placed.type(), id, partition, region, accountId))
+                .stream().filter(value -> !value.isBlank()).distinct().toList();
     }
 
     /**
@@ -2556,10 +2557,14 @@ public class IamConditionContextResolver {
                     String prefix = RequestConditionKeys.namePrefix(key);
                     // A format's place naming the resource by its ID holds the ARN of the resource of that ID: a
                     // guardrail Bedrock's request names by its ID, ahead of its version. So does a member giving
-                    // the resource by its name alone: the thing IoT's path names.
+                    // the resource by its name alone, the thing IoT's path names, or by its ID or its ARN, the first of
+                    // them its service reads: the namespace of a Cloud Map service.
                     RequestConditionKeys.PlacedResource placed = RequestConditionKeys.placedResource(action, key);
+                    if (placed != null && placed.places().size() > 1 && !member.equals(placed.given(values))) {
+                        continue;
+                    }
                     List<String> given = addressed(key, placed == null ? values.apply(member)
-                            : formattedValues(action, member, place -> !place.equals(placed.place())
+                            : formattedValues(action, member, place -> !placed.places().contains(place)
                                     ? values.apply(place)
                                     : placedValues(placed, values.apply(place),
                                             id -> valueArns.placed().apply(placed, id))));

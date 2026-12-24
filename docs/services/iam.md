@@ -5865,9 +5865,12 @@ floci populates:
   cannot join this way rather than leave its key without a value. A member giving the resource by its ID reads the
   same way where a vendored page names the resource (`emr-containers:JobTemplateArn`, below), and one naming another
   service's resource by its name where a vendored page names that service's resource type (`ecs:namespace` and
-  `secretsmanager:KmsKeyArn`, below). In IoT, a key named as the ARN of a resource type is read from the member giving
-  that resource's name: `iot:thingArn` from the `thingName` in the path of an `AttachThingPrincipal` or
-  `DetachThingPrincipal`.
+  `secretsmanager:KmsKeyArn`, below). A key named as the ARN of a resource type of its service is read from the member
+  giving that resource's name: `iot:thingArn` from the `thingName` in the path of an `AttachThingPrincipal` or
+  `DetachThingPrincipal`, `sagemaker:ModelArn` from a `CreateTransformJob`'s `ModelName`. Where the request is checked
+  on that resource itself, the key is read from the members giving it by its ID or its ARN:
+  `servicediscovery:ServiceArn` from a `RegisterInstance`'s `ServiceId`, and `servicediscovery:NamespaceArn` from a
+  `CreateService`'s `NamespaceId`, or its `DnsConfig.NamespaceId` where the request has no other.
   This is Floci's reading of the key's type and has not been verified against AWS.
   In CodeBuild, KMS and SageMaker, a key naming a path of members is read from the member at
   that path, from the top of the request: `codebuild:vpcConfig.vpcId` from a `CreateProject`'s `vpcConfig.vpcId`. A

@@ -21,9 +21,10 @@ it. Two readings say which, and where:
   variable's name (`kms:EncryptionContext:${EncryptionContextKey}`, `kms:EncryptionContext:AppName` for an
   encryption context pair `AppName`). A member in a header is read from it where it holds one value
   (`sagemaker:TargetModel`, InvokeEndpoint's `X-Amzn-SageMaker-Target-Model`). A key the reference types as a boolean
-  is read only from a boolean member. In a namespace `NAMED_ARN_KEY_NAMESPACES` grants, a key named as the ARN of a
-  resource type of the namespace, where no member is named as the key, is read from the member giving that resource's
-  name (`iot:thingArn`, the ARN of a thing, AttachThingPrincipal's `thingName`), and holds the ARN of that name
+  is read only from a boolean member. A key named as the ARN of a resource type of its namespace, where no member is
+  named as the key, is read from the member giving that resource's name alone (`iot:thingArn`, the ARN of a thing,
+  AttachThingPrincipal's `thingName`), or from those the request resources table fills that type from for the action
+  (`servicediscovery:ServiceArn`, RegisterInstance's `ServiceId`), and holds the ARN of the resource they give
   (`arnKeyResources`). A key several members are named as, none is, one is in the URI, or one is in a
   map of headers a prefix names, is not read this way, nor one IAM's or DynamoDB's own condition key table gives for
   the action (`regen_iam_condition_keys.py`, `regen_dynamodb_condition_keys.py`). An operation botocore does not
@@ -790,18 +791,10 @@ HEADER_TYPES = {"string", "boolean", "integer", "long"}
 # DescribeJobExecution and UpdateJobExecution carry their `jobId`, which its page gives `iot:JobId` as ("Filters access
 # by jobId for iotjobsdata:DescribeJobExecution and iotjobsdata:UpdateJobExecution APIs"), in theirs
 # (`/things/{thingName}/jobs/{jobId}`), and IoT's AttachThingPrincipal and DetachThingPrincipal carry the `thingName`
-# `iot:thingArn` is read from (`NAMED_ARN_KEY_NAMESPACES`) in theirs (`/things/{thingName}/principals`). Granted for
+# `iot:thingArn` is read from (`named_arn_type`) in theirs (`/things/{thingName}/principals`). Granted for
 # each namespace whose path members a key is read from, by the namespace of the action taking the key; another's are
 # not read.
 PATH_MEMBER_NAMESPACES = ("eks", "iot", "iotjobsdata", "s3tables")
-# The namespaces whose keys named as the ARN of a resource type of the namespace, the type followed by `Arn`, letter
-# case aside, are read from the top-level member named as the one variable of that type's ARN, where the request has no
-# member named as the key (`named_arn_type`). Granted for IoT: the Service Reference gives `iot:thingArn`, an ARN, on
-# AttachThingPrincipal and DetachThingPrincipal, which its Service Authorization Reference page gives as "Filters
-# access by the ARN of an IoT Thing", and a thing's ARN as `arn:${Partition}:iot:${Region}:${Account}:thing/${ThingName}`,
-# and both requests give the thing by its `thingName`. A member whose botocore pattern takes an ARN of the type too, or
-# which has none, is not read, as the name alone gives the ARN (`_name_alone`).
-NAMED_ARN_KEY_NAMESPACES = ("iot",)
 # The namespaces whose hyphenated keys are read from the member spelled as the key is without its hyphens, letter case
 # aside. Granted for ECS: the Service Authorization Reference gives `ecs:task-definition` ("Filters access by the ARN
 # of the task definition that is specified in the request"), `ecs:enable-execute-command`, `ecs:propagate-tags` and
@@ -876,7 +869,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
             | parameter_candidates(namespace, action, resource_keys)
         for key in candidates:
             member = named_member(name, key, models or {}, listed(types.get(key.lower())))
-            if member is None and shaped_members(name, key, models or {}) is not None:
+            if member is None and (shaped_members(name, key, models or {}) is not None
+                                   or resource_member_paths(name, key, models or {}) is not None):
                 keys.add(key)
             if member is not None and (not types.get(key.lower()) or not types[key.lower()] <= BOOLEAN_KEY_TYPES
                                        or named_type(name, member, models or {}) == "boolean"):
@@ -1191,8 +1185,9 @@ def named_member(action: str, key: str, models: dict[str, dict], listed_key: boo
     is named as the key too. A part of an operation
     whose request has no member of the name, but one of its shape for each part (`part_holds`), reads its own side's
     in its place (`part_member`): `kms:ReEncryptFrom`'s `kms:EncryptionContext:${EncryptionContextKey}`, from
-    ReEncrypt's `SourceEncryptionContext`. A key named as the ARN of a type of its namespace is read from the member
-    giving that resource's name, where no member is named as the key (`named_arn_type`)."""
+    ReEncrypt's `SourceEncryptionContext`. A key named as the ARN of a type of its namespace is read from the top-level
+    member giving that resource's name, where no member is named as the key (`named_arn_type`, `_name_alone`), a member
+    taking an ARN too being read where the action's own resources say so (`resource_members`)."""
     namespace, local = key.split(":", 1)
     named_arn = named_arn_type(action.split(":", 1)[0], key)
     path_labels = action.split(":", 1)[0] in PATH_MEMBER_NAMESPACES
@@ -1235,27 +1230,71 @@ def named_member(action: str, key: str, models: dict[str, dict], listed_key: boo
     return clients[path], path
 
 
+@functools.cache
+def _request_resources(table: Path) -> dict:
+    """The request resources table at `table`, read once for the keys of every action (`named_arn_type`)."""
+    return json.loads(table.read_text(encoding="utf-8"))
+
+
 def named_arn_type(namespace: str, key: str) -> dict[str, str] | None:
-    """The resource type `key` is named as the ARN of, in a namespace `NAMED_ARN_KEY_NAMESPACES` grants: the `type` of
-    the namespace whose name followed by `Arn` the key's is, letter case aside, with its `arn` and the one `variable`
-    of it (`iot:thingArn`, `thing` and its `ThingName`). None for a key not named so, or as a type of several
-    variables."""
-    if namespace not in NAMED_ARN_KEY_NAMESPACES or not key.startswith(f"{namespace}:"):
+    """The resource type `key` is named as the ARN of: the `type` of the namespace whose name followed by `Arn` the
+    key's is, letter case and hyphens aside, with its `arn` and the one `variable` of it (`iot:thingArn`, `thing` and
+    its `ThingName`; `ses:AddonSubscriptionArn`, `addon-subscription` and its `AddonSubscriptionId`). None for a key not
+    named so, or as a type of several variables."""
+    if not key.startswith(f"{namespace}:"):
         return None
     named = key.split(":", 1)[1].lower()
-    formats = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"].get(namespace, {})
-    for name, arn_format in formats.items():
+    for name, arn_format in _request_resources(REQUEST_RESOURCES)["arnFormats"].get(namespace, {}).items():
         variables = _own_variables(arn_format)
-        if named == f"{name}arn".lower() and len(variables) == 1:
+        if named == f"{name.replace('-', '')}arn".lower() and len(variables) == 1:
             return {"type": name, "variable": variables[0], "arn": arn_format}
     return None
 
 
+def resource_members(action: str, key: str) -> list[str]:
+    """The members giving, by its ID or its ARN, the resource a key named as the ARN of a type of its namespace
+    (`named_arn_type`) holds the ARN of, where the action is checked on that resource as its request names it: those
+    the request resources table fills the type's one variable from in the action's own resources, in the order the
+    service reads them. One the table reads alone (`servicediscovery:ServiceArn`, RegisterInstance's `ServiceId`), or
+    one with the member read where the request gives none of the first (`servicediscovery:NamespaceArn`, CreateService's
+    `NamespaceId`, else its `DnsConfig.NamespaceId`). None for a resource the table reads another way, as Lambda's
+    function by a partial ARN, or from outside the body."""
+    named = named_arn_type(action.split(":", 1)[0], key)
+    if named is None:
+        return []
+    entry = _request_resources(REQUEST_RESOURCES)["operations"].get(action, {})
+    rows = [resource for resource in entry.get("resources", [])
+            if resource.get("type") == named["type"] and resource.get("fill")]
+    if any(set(row) - {"type", "fill", "apis", "when", "unless"} or set(row["fill"]) != {named["variable"]}
+           or set(row["fill"].values()) & set(entry.get("located", {})) for row in rows):
+        return []
+    read = [(row["fill"][named["variable"]], row.get("unless"), row.get("when")) for row in rows]
+    if [conditions for _, *conditions in read] == [[None, None]]:
+        return [read[0][0]]
+    if len(read) == 2 and [conditions for _, *conditions in read] == [[{read[0][0]: [None]}, None],
+                                                                      [None, {read[0][0]: [None]}]]:
+        return [read[0][0], read[1][0]]
+    return []
+
+
+def resource_member_paths(action: str, key: str, models: dict[str, dict]) -> tuple[str, list[str]] | None:
+    """The botocore client whose model has the action's operation and the members of its request a key is read from as
+    the resource the request is checked on (`resource_members`); None for none, or for an operation of several
+    clients."""
+    members = resource_members(action, key)
+    clients = [client for client, model in sorted(models.items()) if action.split(":", 1)[1] in model["operations"]]
+    return (clients[0], members) if members and len(clients) == 1 else None
+
+
 def _name_alone(spec: dict, arn_format: str) -> bool:
     """Whether a member of the botocore shape `spec` gives a resource by its name alone: a string whose pattern takes
-    no ARN of the format."""
-    arn = ARN_VARIABLE_RE.sub("a", arn_format)
-    return spec.get("type") == "string" and "pattern" in spec and re.fullmatch(spec["pattern"], arn) is None
+    no ARN of the format, one of a Region and an account AWS has among them, as a pattern may spell those out (Lambda's
+    `FunctionName`, a function's name or its ARN)."""
+    placed = {"Partition": "aws", "Region": "us-east-1", "Account": "123456789012"}
+    arns = (ARN_VARIABLE_RE.sub("a", arn_format),
+            ARN_VARIABLE_RE.sub(lambda variable: placed.get(variable.group(1), "a"), arn_format))
+    return spec.get("type") == "string" and "pattern" in spec \
+        and not any(re.fullmatch(spec["pattern"], arn) for arn in arns)
 
 
 def shaped_members(action: str, key: str, models: dict[str, dict]) -> tuple[str, list[str]] | None:
@@ -1990,9 +2029,11 @@ def validate(document: dict) -> list[str]:
     arn_resources = document.get("arnKeyResources", {})
     if not isinstance(arn_resources, dict) or any(
             not isinstance(keys, dict) or any(
-                len(members.get(action, {}).get(key) or []) != 1 or not isinstance(resource, dict)
-                or not isinstance(resource.get("type"), str)
-                or len({"fill", "name", "namespace", "place"} & set(resource)) != 1
+                not isinstance(resource, dict) or not isinstance(resource.get("type"), str)
+                or len({"fill", "ids", "name", "namespace", "place"} & set(resource)) != 1
+                or "ids" not in resource and len(members.get(action, {}).get(key) or []) != 1
+                or "ids" in resource and (set(resource) != {"ids", "type"} or not resource["ids"]
+                                          or resource["ids"] != members.get(action, {}).get(key))
                 or "fill" in resource and (not isinstance(resource["fill"], dict) or not resource["fill"])
                 or "namespace" in resource and (set(resource) != {"namespace", "type"}
                                                 or not isinstance(resource["namespace"], str))
@@ -2003,7 +2044,8 @@ def validate(document: dict) -> list[str]:
                 for key, resource in keys.items())
             for action, keys in arn_resources.items()):
         problems.append("arnKeyResources is not the resource of a type and its fill, another service's type, or a type "
-                        "and the place of its ID or the member of its name, each key read from one member is the ARN of")
+                        "and the place of its ID, the member of its name or the members of its ID or ARN, that each "
+                        "key read from those members is the ARN of")
     elif arn_resources.get("ecs:RunTask", {}).get("ecs:cluster") != {"type": "cluster",
                                                                     "fill": {"ClusterName": "cluster"}} \
             or arn_resources.get("secretsmanager:GetSecretValue", {}).get("secretsmanager:SecretId") != {
@@ -2029,6 +2071,10 @@ def validate(document: dict) -> list[str]:
              for operation in ("AttachThingPrincipal", "DetachThingPrincipal")):
         problems.append("iot:AttachThingPrincipal and DetachThingPrincipal do not give iot:thingArn the ARN of the "
                         "thing their path names")
+    elif arn_resources.get("servicediscovery:CreateService", {}).get("servicediscovery:NamespaceArn") != {
+            "type": "namespace", "ids": ["NamespaceId", "DnsConfig.NamespaceId"]}:
+        problems.append("servicediscovery:CreateService does not give servicediscovery:NamespaceArn the ARN of the "
+                        "namespace its NamespaceId gives, or else its DnsConfig's")
     return problems
 
 
@@ -2507,7 +2553,9 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
     resource fills the variables of, gives it that type as its service finds it by what the member gives
     (`_own_type_resource`). A key named as the ARN of a type of its namespace and read from the member giving that
     resource's name (`named_arn_type`) gives the type and that member (`name`), whose value is a name whatever it looks
-    like. A member
+    like; one read from the members giving the resource its request is checked on by its ID or its ARN
+    (`resource_members`) gives the type and those members (`ids`), the first the request gives being the one read. A
+    member
     the action's resources name two
     resources by, or name one by in a way this reading does not read, or another than a page gives, and a page's type
     whose ARN the request resources table gives otherwise or with more than one variable, fail the run rather than
@@ -2525,15 +2573,18 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
         namespace = action.split(":", 1)[0]
         for key, paths in keys.items():
             named = named_arn_type(namespace, key)
-            if named is not None and [path.lstrip("/?^").lower() for path in paths] == [named["variable"].lower()]:
+            page = SERVICES.get(namespace, NO_SERVICE)["resources"].get(key)
+            ids = bool(paths) and resource_members(action, key) == paths
+            if named is not None and page is None and (
+                    ids or [path.lstrip("/?^").lower() for path in paths] == [named["variable"].lower()]):
                 if key not in arn_keys:
                     raise ValueError(f"{action} reads {key} from {paths[0]} as the ARN of {named['type']}, and the "
                                      f"Service Reference gives the key no ARN")
-                found.setdefault(action, {})[key] = {"type": named["type"], "name": paths[0]}
+                found.setdefault(action, {})[key] = {"type": named["type"], **({"ids": paths} if ids
+                                                                               else {"name": paths[0]})}
                 continue
             if key not in arn_keys or len(paths) != 1:
                 continue
-            page = SERVICES.get(namespace, NO_SERVICE)["resources"].get(key)
             if page is not None and page.get("namespace", namespace) != namespace:
                 found.setdefault(action, {})[key] = _found_resource(
                     action, key, paths[0], formats.get(page["namespace"], {}),
@@ -2891,7 +2942,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                 _read_in(protocols, read_apis, action, model, [path])
                 continue
             member = named_member(action, key, models, listed((key_types or {}).get(key)))
-            found = (member[0], [member[1]]) if member is not None else shaped_members(action, key, models)
+            found = (member[0], [member[1]]) if member is not None else shaped_members(action, key, models) \
+                or resource_member_paths(action, key, models)
             if found is None and (key in service["request"] or key in service["stored"]):
                 # A key a page gives for other operations, which this request names no member of, is not read here.
                 continue
