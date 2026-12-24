@@ -70,6 +70,11 @@ Each of those operations is read for its tags, the keys of the tags it removes, 
   request's tags: Elastic Beanstalk's `UpdateTagsForResource` has both, adding its `TagsToAdd` and removing its
   `TagsToRemove`. A list of structures each holding nothing but its key gives that member as `key`: Elastic Load
   Balancing's 2012-06-01 `RemoveTags` sends `Tags.member.N.Key`.
+- `checkedAs`: the actions an operation reading both is checked as in place of its own, where the Service
+  Authorization Reference says its own grants nothing and names them: `UpdateTagsForResource` "Doesn't grant
+  permission to update tags. To grant permission to add tags [...], remove tags, and to update tag values, specify
+  elasticbeanstalk:AddTags and elasticbeanstalk:RemoveTags" (`tools/aws/sources/service-authorization-tagging-actions.json`).
+  Floci checks `tags` with the tags the request adds and `tagKeys` with the keys of those it removes.
 - `notRead`: the model has no tag member nor list of tag keys, the model lacks the operation, or its tags are nested deeper than this file
   reads (`RequestSpotFleet`'s are in its `SpotFleetRequestConfig`). An unreadable protocol or opaque payload gets its
   reason from the model as well.
@@ -156,6 +161,7 @@ import fetch_s3_access_points
 import fetch_s3_object_tag_keys
 import fetch_s3tables_tag_keys
 import fetch_tag_member_descriptions
+import http_fetch
 from regen_iam_authorized_actions import fetch_references
 from regen_iam_request_resources import API_RE, apis_of
 from regen_iam_passed_roles import (BODY_LOCATIONS, MEMBER_PATH_RE, NAMESPACE_RE, OPERATION_RE, _shown, load_models,
@@ -170,6 +176,15 @@ from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
+
+# An explicitly bounded REST addition must not enable unrelated creation operations on regeneration.
+PARTIAL_NAMESPACES = {
+    "appconfig": [
+        "CreateApplication", "CreateConfigurationProfile", "CreateDeploymentStrategy", "CreateEnvironment",
+        "CreateExperimentDefinition", "CreateExtension", "CreateExtensionAssociation", "StartDeployment",
+        "StartExperimentRun", "TagResource", "UntagResource",
+    ],
+}
 
 # Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with why.
 # `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that the file neither reads nor names here,
@@ -285,6 +300,13 @@ TAG_MEMBER_DESCRIPTIONS = fetch_tag_member_descriptions.OUTPUT
 # reference lists no tagging action for CreateBucket. An operation the reference lists none for needs the actions of its
 # own namespace the sentence names (`with_stated_tagging`), and Floci checks them.
 STATED_TAGGING_NAMESPACES = ("s3",)
+# The Service Authorization Reference's descriptions of the tagging actions, which
+# tools/aws/fetch_service_authorization_tagging.py copies unchanged. One of an action that grants nothing names the
+# actions that grant what its operation does instead (`checked_as`).
+TAGGING_ACTIONS = REPO_ROOT / "tools/aws/sources/service-authorization-tagging-actions.json"
+CHECKED_AS_RE = re.compile(r"^Doesn't grant permission to update tags\. To grant permission to add tags [^,.]*, remove "
+                           r"tags, and to update tag values, specify (?P<tags>[a-z0-9-]+:Add[A-Za-z]+) and "
+                           r"(?P<tagKeys>[a-z0-9-]+:Remove[A-Za-z]+)$")
 # The names request members go by in the Query protocol, for each client Floci serves over Query whose pinned model no
 # longer speaks it, from the last botocore release whose model does: tools/aws/fetch_query_member_names.py copies them.
 QUERY_NAMES = fetch_query_member_names.OUTPUT
@@ -937,6 +959,16 @@ def tagged_through(operation: str, models: dict[str, dict], listed: Callable[[st
             for (action, through), (apis, clients) in sorted(found.items())]
 
 
+def checked_as(operation: str) -> dict[str, str] | None:
+    """The actions the Service Authorization Reference says grant what the operation does where its own action grants
+    nothing: `tags` adding tags and `tagKeys` removing them. None for an operation its own action grants."""
+    for action in json.loads(TAGGING_ACTIONS.read_text(encoding="utf-8"))["actions"]:
+        named = CHECKED_AS_RE.match(action["description"]) if action["action"] == operation else None
+        if named:
+            return named.groupdict()
+    return None
+
+
 def entry_for(operation: str, upstream: dict, models: dict[str, dict],
               listed: Callable[[str], set[str]] | None = None) -> dict:
     """What the file says for one operation, from its tagging actions, the models of its namespace, and the actions
@@ -1017,8 +1049,15 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
             head["tagging"] = either
             head["anyTagging"] = True
     through = tagged_through(operation, models, listed) if listed is not None else []
+    if tag_keys and checked_as(operation):
+        head["checkedAs"] = checked_as(operation)
     return {**head, **({"taggedThrough": through} if through else {}),
             "tags": [members[path] for path in sorted(members)], **({"tagKeys": tag_keys} if tag_keys else {})}
+
+
+def in_partial_scope(operation: str, partial: dict[str, list[str]]) -> bool:
+    namespace, name = operation.split(":", 1)
+    return namespace not in partial or name in partial[namespace]
 
 
 def key_lists(operation: str, models: dict[str, dict]) -> list[dict]:
@@ -1316,7 +1355,9 @@ def covered_operations(documents: list[dict], data: Path) -> tuple[dict[str, dic
     upstream = with_shared_keys(with_stated_tagging(with_rest_operations(
         tag_on_create_operations(documents), documents, rest_operations(data, rest_scopes(data), NAMESPACES),
         rest_scopes(data)), documents), documents)
-    covered = {operation: value for operation, value in upstream.items() if namespace_of(operation) in NAMESPACES}
+    partial = {namespace: names for namespace, names in PARTIAL_NAMESPACES.items() if namespace in NAMESPACES}
+    covered = {operation: value for operation, value in upstream.items()
+               if namespace_of(operation) in NAMESPACES and in_partial_scope(operation, partial)}
     namespaces: dict[str, list[str]] = {}
     for namespace in sorted(NAMESPACES):
         namespaces[namespace] = sorted({client for operation, value in covered.items()
@@ -1396,6 +1437,7 @@ def query_name_problems(namespaces: dict[str, list[str]], data: Path) -> list[st
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
     upstream, covered, namespaces = covered_operations(documents, data)
+    partial = {namespace: names for namespace, names in PARTIAL_NAMESPACES.items() if namespace in NAMESPACES}
     _check_overrides(covered)
     _check_scoped(covered)
     keyed = request_tag_key_problems(documents, covered) + stated_tagging_problems(documents, upstream)
@@ -1422,7 +1464,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     elsewhere = sorted({namespace_of(operation) for operation in upstream} - set(NAMESPACES))
     typed = {namespace_of(operation) for operation, entry in operations.items()
              for member in entry.get("tags", []) if "resourceType" in member}
-    return {
+    document = {
         "_source": {
             "generator": "tools/aws/regen_iam_tag_on_create.py",
             "reference": provenance,
@@ -1437,6 +1479,9 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "resourceArns": resource_arns(documents, typed),
         "operations": operations,
     }
+    if partial:
+        document["partialNamespaces"] = partial
+    return document
 
 
 def stale_namespaces(document: dict) -> list[str]:
@@ -1452,6 +1497,7 @@ def _check_scoped(covered: dict[str, dict]) -> None:
              f"which the reference does not list for it"
              for entry in _descriptions().get("scopedTagging", [])
              if namespace_of(entry["operation"]) in NAMESPACES
+             and in_partial_scope(entry["operation"], PARTIAL_NAMESPACES)
              and entry["action"] not in covered.get(entry["operation"], {}).get("tagging", [])]
     if stale:
         raise ValueError("; ".join(stale))
@@ -1476,6 +1522,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "resourceArns"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
+    if "partialNamespaces" in document:
+        lines.append(f'  "partialNamespaces": {json.dumps(document["partialNamespaces"])},')
     lines.append('  "operations": {')
     operations = list(document["operations"].items())
     for index, (operation, entry) in enumerate(operations):
@@ -1538,6 +1586,20 @@ def validate(document: dict) -> list[str]:
         problems.append("namespaces is not sorted")
     if list(operations) != sorted(operations):
         problems.append("operations is not sorted")
+    partial = document.get("partialNamespaces", {})
+    if not isinstance(partial, dict):
+        problems.append("partialNamespaces must be an object")
+        partial = {}
+    for namespace, names in partial.items():
+        if (namespace not in namespaces or not isinstance(names, list) or not names
+                or not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", name) for name in names)
+                or len(set(names)) != len(names)):
+            problems.append(f"partialNamespaces has invalid operation names for {namespace!r}")
+            continue
+        permitted = {namespace + ":" + name for name in names}
+        present = {operation for operation in operations if namespace_of(operation) == namespace}
+        if permitted != present:
+            problems.append(f"partialNamespaces does not exactly match the operations read for {namespace}")
     arns = document.get("resourceArns", {})
     if not isinstance(arns, dict) or not all(
             namespace in namespaces and isinstance(types, dict) and types and all(
@@ -1574,11 +1636,13 @@ def validate(document: dict) -> list[str]:
                             f"for tagging actions it checks")
             continue
         if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "requestTagNames", "anyResource",
-                          "anyTagging", "onOperation", "taggedThrough", "sharedKeys", *kinds}
+                          "anyTagging", "onOperation", "taggedThrough", "sharedKeys", "checkedAs", *kinds}
                 or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True
                 or entry.get("anyResource", True) is not True or entry.get("anyTagging", True) is not True):
             problems.append(f"{operation} carries an unknown field")
             continue
+        if entry.get("checkedAs") != (checked_as(operation) if {"tags", "tagKeys"} <= set(kinds) else None):
+            problems.append(f"{operation} is checked as {entry.get('checkedAs')!r}, not as {TAGGING_ACTIONS.name} says")
         if "requestTagNames" in entry:
             names = entry["requestTagNames"]
             pair = isinstance(names, dict) and set(names) == {"tag", "keys"} and all(
@@ -1837,7 +1901,9 @@ def verify_against(vendored: dict, upstream: dict[str, dict], arns: dict[str, di
                 untrue.append(f"AWS no longer lists {through['action']} for {operation} and for "
                               f"{through['operation']}")
     added = sorted(operation for operation in upstream
-                   if namespace_of(operation) in vendored["namespaces"] and operation not in vendored["operations"])
+                   if namespace_of(operation) in vendored["namespaces"]
+                   and in_partial_scope(operation, vendored.get("partialNamespaces", {}))
+                   and operation not in vendored["operations"])
     return untrue, added
 
 
@@ -1928,4 +1994,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))
