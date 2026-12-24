@@ -28,6 +28,7 @@ import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryServi
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePolicyService;
 import io.floci.aws.services.budgets.BudgetsJsonHandler;
 import io.floci.aws.services.budgets.BudgetsService;
+import io.floci.aws.services.ce.CostAnomalyService;
 import io.floci.aws.services.cloudformation.provisioners.AccessAnalyzerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaCfnProvisioner;
@@ -91,6 +92,7 @@ import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserCfnP
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserToGroupAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ConfigServiceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CostAnomalyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CustomResourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DlmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DocDbCfnProvisioner;
@@ -195,6 +197,7 @@ import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelem
 import io.floci.aws.services.cloudformation.provisioners.OpenSearchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsDbClusterEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyCfnProvisioner;
@@ -335,6 +338,7 @@ import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.pipes.PipesService;
+import io.floci.aws.services.ram.RamService;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
@@ -690,6 +694,9 @@ final class CfnProvisionerFixture {
             discovered.add(new MskCfnProvisioner(mock(MskService.class), mock(MskScramSecretsService.class),
                     mock(CfnResourceAccess.class)));
             discovered.add(new DlmCfnProvisioner(mock(DlmService.class)));
+            discovered.add(new RamCfnProvisioner(mock(RamService.class),
+                    new RegionResolver("us-east-1", "000000000000"), mock(CfnResourceAccess.class)));
+            discovered.add(new CostAnomalyCfnProvisioner(mock(CostAnomalyService.class)));
             discovered.add(new XrayCfnProvisioner(mock(XrayService.class)));
             discovered.add(new AccessAnalyzerCfnProvisioner(mock(AccessAnalyzerService.class)));
             discovered.add(new AmazonMqCfnProvisioner(mock(AmazonMqService.class),

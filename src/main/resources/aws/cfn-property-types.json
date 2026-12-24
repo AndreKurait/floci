@@ -20,6 +20,8 @@
     "AWS::Backup::ReportPlan": "AWS::Backup::ReportPlan",
     "AWS::Budgets::Budget": "AWS::Budgets::Budget",
     "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
+    "AWS::CE::AnomalyMonitor": "AWS::CE::AnomalyMonitor",
+    "AWS::CE::AnomalySubscription": "AWS::CE::AnomalySubscription",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
     "AWS::CodeArtifact::Domain": "AWS::CodeArtifact::Domain",
@@ -98,6 +100,9 @@
     "AWS::Neptune::DBSubnetGroup": "AWS::Neptune::DBSubnetGroup",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
     "AWS::OpenSearchService::Domain": "AWS::OpenSearchService::Domain",
+    "AWS::RAM::PrincipalAssociation": "AWS::RAM::PrincipalAssociation",
+    "AWS::RAM::ResourceAssociation": "AWS::RAM::ResourceAssociation",
+    "AWS::RAM::ResourceShare": "AWS::RAM::ResourceShare",
     "AWS::Route53Resolver::ResolverDNSSECConfig": "AWS::Route53Resolver::ResolverDNSSECConfig",
     "AWS::Route53Resolver::ResolverEndpoint": "AWS::Route53Resolver::ResolverEndpoint",
     "AWS::Route53Resolver::ResolverRule": "AWS::Route53Resolver::ResolverRule",
@@ -1875,6 +1880,168 @@
         "Type",
         "Address"
       ]
+    },
+    "AWS::CE::AnomalyMonitor": {
+      "type": "structure",
+      "members": {
+        "MonitorArn": "AWS::CE::AnomalyMonitor/Arn",
+        "MonitorType": "String",
+        "MonitorName": "AWS::CE::AnomalyMonitor.MonitorName",
+        "CreationDate": "AWS::CE::AnomalyMonitor.CreationDate",
+        "LastEvaluatedDate": "AWS::CE::AnomalyMonitor.LastEvaluatedDate",
+        "LastUpdatedDate": "AWS::CE::AnomalyMonitor.LastUpdatedDate",
+        "MonitorDimension": "String",
+        "MonitorSpecification": "String",
+        "DimensionalValueCount": "Integer",
+        "ResourceTags": "AWS::CE::AnomalyMonitor.ResourceTags"
+      },
+      "required": [
+        "MonitorName",
+        "MonitorType"
+      ]
+    },
+    "AWS::CE::AnomalyMonitor.CreationDate": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 40,
+      "pattern": "(\\d{4}-\\d{2}-\\d{2})(T\\d{2}:\\d{2}:\\d{2}Z)?"
+    },
+    "AWS::CE::AnomalyMonitor.LastEvaluatedDate": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 40,
+      "pattern": "(\\d{4}-\\d{2}-\\d{2})(T\\d{2}:\\d{2}:\\d{2}Z)?|(NOT_EVALUATED_YET)"
+    },
+    "AWS::CE::AnomalyMonitor.LastUpdatedDate": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 40,
+      "pattern": "(\\d{4}-\\d{2}-\\d{2})(T\\d{2}:\\d{2}:\\d{2}Z)?"
+    },
+    "AWS::CE::AnomalyMonitor.MonitorName": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "[\\S\\s]*"
+    },
+    "AWS::CE::AnomalyMonitor.ResourceTags": {
+      "type": "list",
+      "member": "AWS::CE::AnomalyMonitor/ResourceTag",
+      "minItems": 0,
+      "maxItems": 200
+    },
+    "AWS::CE::AnomalyMonitor/Arn": {
+      "type": "string",
+      "pattern": "^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+$"
+    },
+    "AWS::CE::AnomalyMonitor/ResourceTag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::CE::AnomalyMonitor/ResourceTag.Key",
+        "Value": "AWS::CE::AnomalyMonitor/ResourceTag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::CE::AnomalyMonitor/ResourceTag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:).*$"
+    },
+    "AWS::CE::AnomalyMonitor/ResourceTag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::CE::AnomalySubscription": {
+      "type": "structure",
+      "members": {
+        "SubscriptionArn": "AWS::CE::AnomalySubscription/Arn",
+        "SubscriptionName": "AWS::CE::AnomalySubscription.SubscriptionName",
+        "AccountId": "AWS::CE::AnomalySubscription.AccountId",
+        "MonitorArnList": "AWS::CE::AnomalySubscription.MonitorArnList",
+        "Subscribers": "AWS::CE::AnomalySubscription.Subscribers",
+        "Threshold": "Double",
+        "ThresholdExpression": "String",
+        "Frequency": "String",
+        "ResourceTags": "AWS::CE::AnomalySubscription.ResourceTags"
+      },
+      "required": [
+        "MonitorArnList",
+        "Subscribers",
+        "Frequency",
+        "SubscriptionName"
+      ]
+    },
+    "AWS::CE::AnomalySubscription.AccountId": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
+    "AWS::CE::AnomalySubscription.MonitorArnList": {
+      "type": "list",
+      "member": "AWS::CE::AnomalySubscription/Arn"
+    },
+    "AWS::CE::AnomalySubscription.ResourceTags": {
+      "type": "list",
+      "member": "AWS::CE::AnomalySubscription/ResourceTag",
+      "minItems": 0,
+      "maxItems": 200
+    },
+    "AWS::CE::AnomalySubscription.Subscribers": {
+      "type": "list",
+      "member": "AWS::CE::AnomalySubscription/Subscriber"
+    },
+    "AWS::CE::AnomalySubscription.SubscriptionName": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "[\\S\\s]*"
+    },
+    "AWS::CE::AnomalySubscription/Arn": {
+      "type": "string",
+      "pattern": "^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+$"
+    },
+    "AWS::CE::AnomalySubscription/ResourceTag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::CE::AnomalySubscription/ResourceTag.Key",
+        "Value": "AWS::CE::AnomalySubscription/ResourceTag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::CE::AnomalySubscription/ResourceTag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:).*$"
+    },
+    "AWS::CE::AnomalySubscription/ResourceTag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::CE::AnomalySubscription/Subscriber": {
+      "type": "structure",
+      "members": {
+        "Address": "AWS::CE::AnomalySubscription/Subscriber.Address",
+        "Status": "String",
+        "Type": "String"
+      },
+      "required": [
+        "Address",
+        "Type"
+      ]
+    },
+    "AWS::CE::AnomalySubscription/Subscriber.Address": {
+      "type": "string",
+      "pattern": "(^[a-zA-Z0-9.!#$%&'*+=?^_\u2018{|}~-]+@[a-zA-Z0-9_-]+(\\.[a-zA-Z0-9_-]+)+$)|(^arn:(aws[a-zA-Z-]*):sns:[a-zA-Z0-9-]+:[0-9]{12}:[a-zA-Z0-9_-]+(\\.fifo)?$)"
     },
     "AWS::CloudWatch::OTelEnrichment": {
       "type": "structure",
@@ -11987,6 +12154,133 @@
       "members": {
         "AvailabilityZoneCount": "Integer"
       }
+    },
+    "AWS::RAM::PrincipalAssociation": {
+      "type": "structure",
+      "members": {
+        "ResourceShareArn": "String",
+        "Principal": "String",
+        "AssociationType": "String",
+        "Status": "String",
+        "CreationTime": "String",
+        "LastUpdatedTime": "String",
+        "External": "Boolean"
+      },
+      "required": [
+        "ResourceShareArn",
+        "Principal"
+      ]
+    },
+    "AWS::RAM::ResourceAssociation": {
+      "type": "structure",
+      "members": {
+        "ResourceShareArn": "String",
+        "ResourceArn": "String",
+        "AssociationType": "String",
+        "Status": "String",
+        "CreationTime": "String",
+        "LastUpdatedTime": "String",
+        "External": "Boolean"
+      },
+      "required": [
+        "ResourceShareArn",
+        "ResourceArn"
+      ]
+    },
+    "AWS::RAM::ResourceShare": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "ResourceShareConfiguration": "AWS::RAM::ResourceShare/ResourceShareConfiguration",
+        "PermissionArns": "AWS::RAM::ResourceShare.PermissionArns",
+        "Principals": "AWS::RAM::ResourceShare.Principals",
+        "LastUpdatedTime": "String",
+        "PermissionTemplateParameters": "AWS::RAM::ResourceShare.PermissionTemplateParameters",
+        "Sources": "AWS::RAM::ResourceShare.Sources",
+        "Name": "String",
+        "CreationTime": "String",
+        "OwningAccountId": "String",
+        "FeatureSet": "String",
+        "AllowExternalPrincipals": "Boolean",
+        "Arn": "String",
+        "ResourceArns": "AWS::RAM::ResourceShare.ResourceArns",
+        "Tags": "AWS::RAM::ResourceShare.Tags"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::RAM::ResourceShare.PermissionArns": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::RAM::ResourceShare.PermissionTemplateParameters": {
+      "type": "list",
+      "member": "AWS::RAM::ResourceShare/PermissionArnTemplateParameters"
+    },
+    "AWS::RAM::ResourceShare.Principals": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::RAM::ResourceShare.ResourceArns": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::RAM::ResourceShare.Sources": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::RAM::ResourceShare.Tags": {
+      "type": "list",
+      "member": "AWS::RAM::ResourceShare/Tag",
+      "uniqueItems": true
+    },
+    "AWS::RAM::ResourceShare/PermissionArnTemplateParameters": {
+      "type": "structure",
+      "members": {
+        "PermissionArn": "String",
+        "PermissionTemplateParameters": "AWS::RAM::ResourceShare/PermissionArnTemplateParameters.PermissionTemplateParameters"
+      },
+      "required": [
+        "PermissionArn"
+      ]
+    },
+    "AWS::RAM::ResourceShare/PermissionArnTemplateParameters.PermissionTemplateParameters": {
+      "type": "list",
+      "member": "AWS::RAM::ResourceShare/PermissionTemplateParameter"
+    },
+    "AWS::RAM::ResourceShare/PermissionTemplateParameter": {
+      "type": "structure",
+      "members": {
+        "Values": "AWS::RAM::ResourceShare/PermissionTemplateParameter.Values",
+        "Name": "String"
+      },
+      "required": [
+        "Name",
+        "Values"
+      ]
+    },
+    "AWS::RAM::ResourceShare/PermissionTemplateParameter.Values": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::RAM::ResourceShare/ResourceShareConfiguration": {
+      "type": "structure",
+      "members": {
+        "ExclusiveAccountAccess": "Boolean",
+        "RetainSharingOnAccountLeaveOrganization": "Boolean"
+      }
+    },
+    "AWS::RAM::ResourceShare/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
     },
     "AWS::Route53Resolver::ResolverDNSSECConfig": {
       "type": "structure",

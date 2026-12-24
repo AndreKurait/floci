@@ -1,0 +1,146 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.ram.RamClient;
+import software.amazon.awssdk.services.ram.model.ResourceOwner;
+import software.amazon.awssdk.services.ram.model.ResourceShare;
+import software.amazon.awssdk.services.ram.model.ResourceShareAssociation;
+import software.amazon.awssdk.services.ram.model.ResourceShareAssociationType;
+
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static io.floci.aws.testing.CfnStackWaits.output;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** {@code AWS::RAM::ResourceShare} and the associations of a resource and of a principal with it. */
+@QuarkusTest
+class CloudFormationRamIntegrationTest {
+
+    private static final String SUBNET = "arn:aws:ec2:us-east-1:000000000000:subnet/subnet-";
+    private static final String KEPT = """
+            {"Resources": {"Kept": {"Type": "AWS::SQS::Queue"}}}""";
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-ram");
+
+    private RamClient ram;
+
+    @BeforeEach
+    void connect() {
+        ram = stack.client(RamClient.builder());
+    }
+
+    @AfterEach
+    void disconnect() {
+        ram.close();
+    }
+
+    @Test
+    void aShareAndItsAssociationsFollowTheTemplate() {
+        Stack created = stack.create(template("old", listed("111111111111", "one"), "333333333333", ""));
+        String share = output(created, "Share");
+        assertEquals(share, output(created, "Arn"));
+        assertEquals(share + "|" + SUBNET + "own", output(created, "Resource"));
+        assertEquals(share + "|333333333333", output(created, "Principal"));
+        assertEquals("ACTIVE", output(created, "Status"));
+        assertShare(share, "old", true, Set.of("111111111111", "333333333333"), Set.of("one", "own"));
+
+        stack.update(template("new", listed("222222222222", "two"), "444444444444",
+                CfnStackWaits.failingResourceAfter("Principal")), "UPDATE_ROLLBACK_COMPLETE");
+        assertShare(share, "old", true, Set.of("111111111111", "333333333333"), Set.of("one", "own"));
+
+        Stack updated = stack.update(template("new", listed("222222222222", "two"), "444444444444", ""),
+                "UPDATE_COMPLETE");
+        assertEquals(share + "|444444444444", output(updated, "Principal"));
+        assertShare(share, "new", false, Set.of("222222222222", "444444444444"), Set.of("two", "own"));
+
+        stack.update(template("new", "", "444444444444", ""), "UPDATE_COMPLETE");
+        assertShare(share, "new", false, Set.of("444444444444"), Set.of("own"));
+
+        stack.update(KEPT, "UPDATE_COMPLETE");
+        assertEquals("DELETED", held(share).statusAsString());
+    }
+
+    @Test
+    void whatTheShareHasAlreadyIsNotTakenOver() {
+        String share = ram.createResourceShare(r -> r.name(stack.name()).principals("111111111111"))
+                .resourceShare().resourceShareArn();
+        stack.create(KEPT);
+        stack.update("""
+                {"Resources": {"Principal": {"Type": "AWS::RAM::PrincipalAssociation", "Properties": {
+                   "ResourceShareArn": "%s", "Principal": "111111111111"}}}}""".formatted(share),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString("already exists"));
+        assertEquals(Set.of("111111111111"), associated(share, ResourceShareAssociationType.PRINCIPAL));
+        ram.deleteResourceShare(r -> r.resourceShareArn(share));
+    }
+
+    /** Floci has no permissions of an account, so a share that needs one would allow more than its template says. */
+    @Test
+    void aPermissionOfAnAccountFails() {
+        stack.create(KEPT);
+        stack.update("""
+                {"Resources": {"Share": {"Type": "AWS::RAM::ResourceShare", "Properties": {
+                   "Name": "%s", "PermissionArns": ["arn:aws:ram:us-east-1:000000000000:permission/read"]}}}}"""
+                .formatted(stack.name()), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString("permission/read does not exist"));
+        assertTrue(ram.getResourceShares(r -> r.resourceOwner(ResourceOwner.SELF).name(stack.name()))
+                .resourceShares().isEmpty());
+    }
+
+    private void assertShare(String arn, String stage, boolean external, Set<String> principals,
+                             Set<String> subnets) {
+        ResourceShare share = held(arn);
+        assertEquals(stack.name() + "-" + stage, share.name());
+        assertEquals(external, share.allowExternalPrincipals());
+        assertTrue(share.tags().stream().anyMatch(tag -> "stage".equals(tag.key()) && stage.equals(tag.value())));
+        assertEquals(principals, associated(arn, ResourceShareAssociationType.PRINCIPAL));
+        assertEquals(subnets.stream().map(SUBNET::concat).collect(Collectors.toSet()),
+                associated(arn, ResourceShareAssociationType.RESOURCE));
+    }
+
+    private ResourceShare held(String arn) {
+        return ram.getResourceShares(r -> r.resourceOwner(ResourceOwner.SELF).resourceShareArns(arn))
+                .resourceShares().getFirst();
+    }
+
+    private Set<String> associated(String arn, ResourceShareAssociationType type) {
+        return ram.getResourceShareAssociations(r -> r.associationType(type).resourceShareArns(arn))
+                .resourceShareAssociations().stream().map(ResourceShareAssociation::associatedEntity)
+                .collect(Collectors.toSet());
+    }
+
+    private static String listed(String principal, String subnet) {
+        return """
+                "Principals": ["%s"], "ResourceArns": ["%s"],""".formatted(principal, SUBNET + subnet);
+    }
+
+    private String template(String stage, String listed, String principal, String more) {
+        String external = "old".equals(stage) ? "" : "\"AllowExternalPrincipals\": false,";
+        return """
+                {"Resources": {
+                  "Share": {"Type": "AWS::RAM::ResourceShare", "Properties": {"Name": "%1$s-%2$s", %3$s %4$s
+                    "PermissionArns": ["arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet"],
+                    "Tags": [{"Key": "stage", "Value": "%2$s"}]}},
+                  "Resource": {"Type": "AWS::RAM::ResourceAssociation", "Properties": {
+                    "ResourceShareArn": {"Ref": "Share"}, "ResourceArn": "%5$sown"}},
+                  "Principal": {"Type": "AWS::RAM::PrincipalAssociation", "DependsOn": "Resource", "Properties": {
+                    "ResourceShareArn": {"Fn::GetAtt": ["Share", "Arn"]}, "Principal": "%6$s"}}%7$s},
+                 "Outputs": {
+                   "Share": {"Value": {"Ref": "Share"}}, "Arn": {"Value": {"Fn::GetAtt": ["Share", "Arn"]}},
+                   "Resource": {"Value": {"Ref": "Resource"}}, "Principal": {"Value": {"Ref": "Principal"}},
+                   "Status": {"Value": {"Fn::GetAtt": ["Share", "Status"]}}}}
+                """.formatted(stack.name(), stage, external, listed, SUBNET, principal, more);
+    }
+}

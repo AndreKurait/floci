@@ -72,6 +72,8 @@ AWS::BedrockAgentCore::RuntimeEndpoint	own
 AWS::Budgets::Budget	own
 AWS::Budgets::BudgetsAction	own
 AWS::CDK::Metadata	none:an update changes nothing
+AWS::CE::AnomalyMonitor	own
+AWS::CE::AnomalySubscription	own
 AWS::CertificateManager::Certificate	replay
 AWS::CloudFormation::CustomResource	own
 AWS::CloudFormation::StackSet	own
@@ -320,6 +322,9 @@ AWS::Organizations::OrganizationalUnit	none:the update cannot clear every proper
 AWS::Organizations::Policy	none:the update cannot clear every property
 AWS::Organizations::ResourcePolicy	none:the update cannot clear every property
 AWS::Pipes::Pipe	own
+AWS::RAM::PrincipalAssociation	own
+AWS::RAM::ResourceAssociation	own
+AWS::RAM::ResourceShare	own
 AWS::RDS::DBCluster	own
 AWS::RDS::DBClusterEndpoint	own
 AWS::RDS::DBClusterParameterGroup	own

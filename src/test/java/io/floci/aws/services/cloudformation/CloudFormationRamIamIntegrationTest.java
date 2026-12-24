@@ -1,0 +1,137 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
+import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+import software.amazon.awssdk.services.ram.RamClient;
+import software.amazon.awssdk.services.ram.model.ResourceOwner;
+import software.amazon.awssdk.services.ram.model.ResourceShareAssociation;
+import software.amazon.awssdk.services.ram.model.ResourceShareAssociationType;
+
+import java.util.Arrays;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** With IAM enforcement on, a stack shares the account's resources only for who may share them directly. */
+@QuarkusTest
+@TestProfile(IamEnforcedServiceSettingsProfile.class)
+class CloudFormationRamIamIntegrationTest {
+
+    private static final String CREATE = "ram:CreateResourceShare";
+    private static final String UPDATE = "ram:UpdateResourceShare";
+    private static final String DELETE = "ram:DeleteResourceShare";
+    private static final String ASSOCIATE = "ram:AssociateResourceShare";
+    private static final String DISASSOCIATE = "ram:DisassociateResourceShare";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Test
+    void eachChangeOfASharesUsersNeedsThePermissionOfTheDirectCall() {
+        String iam = auth(ACCOUNT, "iam");
+        String user = uniqueName("cfn-");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
+        try (RamClient ram = AwsTestClients.create(RamClient.builder(), ACCOUNT, Region.US_EAST_1);
+                CloudFormationClient owner =
+                        AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+                CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
+                        credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String arn = ram.createResourceShare(r -> r.name(user)).resourceShare().resourceShareArn();
+            String joins = """
+                    {"Resources": {"Joins": {"Type": "AWS::RAM::PrincipalAssociation", "Properties": {
+                      "ResourceShareArn": "%s", "Principal": "111111111111"}}}}""".formatted(arn);
+            allow(iam, user, DISASSOCIATE);
+            assertRefused(owner, caller, joins, ASSOCIATE);
+            assertEquals(Set.of(), principals(ram, arn));
+            allow(iam, user, ASSOCIATE);
+            String stack = uniqueName("joins-");
+            CfnStackWaits.createStack(caller, stack, joins, "CREATE_COMPLETE");
+            assertEquals(Set.of("111111111111"), principals(ram, arn));
+            caller.deleteStack(request -> request.stackName(stack));
+            CfnStackWaits.awaitStatus(owner, stack, "DELETE_FAILED");
+            assertEquals(Set.of("111111111111"), principals(ram, arn));
+            allow(iam, user, DISASSOCIATE);
+            CfnStackWaits.deleteStack(caller, stack);
+            assertEquals(Set.of(), principals(ram, arn));
+
+            allow(iam, user, ASSOCIATE, DISASSOCIATE, UPDATE, DELETE);
+            String name = uniqueName("share-");
+            assertRefused(owner, caller, share(name, "111111111111"), CREATE);
+            assertTrue(ram.getResourceShares(r -> r.resourceOwner(ResourceOwner.SELF).name(name)).resourceShares()
+                    .isEmpty());
+            allow(iam, user, CREATE);
+            String shares = uniqueName("shares-");
+            CfnStackWaits.createStack(caller, shares, share(name, "111111111111"), "CREATE_COMPLETE");
+            String made = ram.getResourceShares(r -> r.resourceOwner(ResourceOwner.SELF).name(name)).resourceShares()
+                    .getFirst().resourceShareArn();
+            String changed = share(name + "-new", "222222222222");
+            for (String missing : Set.of(UPDATE, ASSOCIATE, DISASSOCIATE)) {
+                allow(iam, user, Stream.of(UPDATE, ASSOCIATE, DISASSOCIATE).filter(action -> !action.equals(missing))
+                        .toArray(String[]::new));
+                CfnStackWaits.updateStack(caller, shares, changed, "UPDATE_ROLLBACK_COMPLETE");
+                assertReason(owner, shares, missing);
+                assertEquals(Set.of("111111111111"), principals(ram, made));
+            }
+            allow(iam, user, UPDATE, ASSOCIATE, DISASSOCIATE);
+            CfnStackWaits.updateStack(caller, shares, changed, "UPDATE_COMPLETE");
+            assertEquals(Set.of("222222222222"), principals(ram, made));
+            caller.deleteStack(request -> request.stackName(shares));
+            CfnStackWaits.awaitStatus(owner, shares, "DELETE_FAILED");
+            allow(iam, user, DELETE);
+            CfnStackWaits.deleteStack(caller, shares);
+        }
+    }
+
+    private static String share(String name, String principal) {
+        return """
+                {"Resources": {"Share": {"Type": "AWS::RAM::ResourceShare", "Properties": {
+                  "Name": "%s", "Principals": ["%s"]}}}}""".formatted(name, principal);
+    }
+
+    private static void assertRefused(CloudFormationClient owner, CloudFormationClient caller, String template,
+                                      String action) {
+        String stack = uniqueName("refused-");
+        CfnStackWaits.createStack(caller, stack, template, "ROLLBACK_COMPLETE");
+        assertReason(owner, stack, action);
+        CfnStackWaits.deleteStack(owner, stack);
+    }
+
+    private static Set<String> principals(RamClient ram, String share) {
+        return ram.getResourceShareAssociations(r -> r.associationType(ResourceShareAssociationType.PRINCIPAL)
+                .resourceShareArns(share)).resourceShareAssociations().stream()
+                .map(ResourceShareAssociation::associatedEntity).collect(Collectors.toSet());
+    }
+
+    private static void allow(String iam, String user, String... actions) {
+        EnforcementFixtures.putUserPolicy(RestAssured.port, iam, user, "stacks",
+                policyOf(Stream.concat(Stream.of("cloudformation:*"), Arrays.stream(actions))
+                        .map(action -> statement("Allow", action, "*")).collect(Collectors.joining(","))));
+    }
+
+    private static void assertReason(CloudFormationClient stacks, String stack, String action) {
+        String reasons = stacks.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .map(StackEvent::resourceStatusReason).filter(Objects::nonNull).collect(Collectors.joining("\n"));
+        assertTrue(reasons.contains(action), reasons);
+    }
+}

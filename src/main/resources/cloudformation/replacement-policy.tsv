@@ -72,6 +72,8 @@ AWS::BedrockAgentCore::RuntimeEndpoint	provisioner
 AWS::Budgets::Budget	engine
 AWS::Budgets::BudgetsAction	engine
 AWS::CDK::Metadata	unchecked:not read yet
+AWS::CE::AnomalyMonitor	engine
+AWS::CE::AnomalySubscription	engine
 AWS::CertificateManager::Certificate	engine
 AWS::CloudFormation::CustomResource	own:The provider receives a Delete request with the displaced physical id and its properties.
 AWS::CloudFormation::StackSet	own:The replacement is recorded before stack instances are created, which can still fail.
@@ -320,6 +322,9 @@ AWS::Organizations::OrganizationalUnit	unchecked:not read yet
 AWS::Organizations::Policy	unchecked:not read yet
 AWS::Organizations::ResourcePolicy	unchecked:not read yet
 AWS::Pipes::Pipe	own:The pipe rename record tracks the prior pipe, region and cleanup attempts.
+AWS::RAM::PrincipalAssociation	engine
+AWS::RAM::ResourceAssociation	engine
+AWS::RAM::ResourceShare	engine
 AWS::RDS::DBCluster	provisioner
 AWS::RDS::DBClusterEndpoint	engine
 AWS::RDS::DBClusterParameterGroup	inline:Provision deletes the previous cluster parameter group on rename.

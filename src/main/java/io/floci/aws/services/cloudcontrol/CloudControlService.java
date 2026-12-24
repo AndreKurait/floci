@@ -270,7 +270,8 @@ public class CloudControlService {
     private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of("AWS::Athena::PreparedStatement",
             "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization", "AWS::Glue::Partition",
             "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Member",
-            "AWS::Logs::AccountPolicy", "AWS::S3Tables::Namespace");
+            "AWS::Logs::AccountPolicy", "AWS::RAM::PrincipalAssociation", "AWS::RAM::ResourceAssociation",
+            "AWS::S3Tables::Namespace");
 
     private static String createdKey(String accountId, String region, String typeName, String identifier) {
         return accountId + "|" + region + "|" + typeName + "|" + identifier;
@@ -716,6 +717,9 @@ public class CloudControlService {
             case "AWS::AccessAnalyzer::Analyzer" -> "Arn";
             case "AWS::DLM::LifecyclePolicy" -> "PolicyId";
             case "AWS::XRay::SamplingRule" -> "RuleARN";
+            case "AWS::RAM::ResourceShare" -> "Arn";
+            case "AWS::CE::AnomalyMonitor" -> "MonitorArn";
+            case "AWS::CE::AnomalySubscription" -> "SubscriptionArn";
             default -> "Id";
         };
     }

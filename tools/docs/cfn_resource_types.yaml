@@ -25,6 +25,7 @@ order:
   - AWS::IAM
   - AWS::AccessAnalyzer
   - AWS::Organizations
+  - AWS::RAM
   - AWS::SSO
   - AWS::SSM
   - AWS::KMS
@@ -87,6 +88,7 @@ order:
   - AWS::WAFv2
   - AWS::Config
   - AWS::Budgets
+  - AWS::CE
   - AWS::Bedrock
   - AWS::BedrockAgentCore
   - AWS::CloudFormation
@@ -214,6 +216,8 @@ service_labels:
   AWS::DLM: Data Lifecycle Manager
   AWS::XRay: X-Ray
   AWS::AccessAnalyzer: IAM Access Analyzer
+  AWS::RAM: Resource Access Manager
+  AWS::CE: Cost Explorer
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -256,6 +260,11 @@ notes:
   AWS::AccessAnalyzer::Analyzer: '`Ref` returns the ARN; a Region has one analyzer of an `ACCOUNT` type, so a second one fails; an update leaves a configuration that the template drops'
   AWS::DLM::LifecyclePolicy: '`Ref` returns the ID; an update leaves a setting that the template drops, and another `DefaultPolicy` changes nothing; no snapshots or AMIs are made'
   AWS::XRay::SamplingRule: '`Ref` returns the ARN; `Version` is 1 when the template leaves it out; another `RuleName` replaces the rule; `SamplingRateBoost` is ignored'
+  AWS::CE::AnomalyMonitor: '`Ref` returns the ARN; an account has one monitor for its services; no anomalies are found'
+  AWS::CE::AnomalySubscription: '`Ref` returns the ARN; `Threshold` or `ThresholdExpression` is needed; no alerts are sent'
+  AWS::RAM::PrincipalAssociation: '`Ref` returns `<share ARN>|<principal>`; a principal that the share has already fails, and one outside the organization has to accept the invitation'
+  AWS::RAM::ResourceAssociation: '`Ref` returns `<share ARN>|<resource ARN>`; a resource that the share has already fails'
+  AWS::RAM::ResourceShare: '`Ref` returns the ARN; `AllowExternalPrincipals` is true when the template leaves it out; an update takes away the principals and resources that the template no longer lists; a permission of an account fails the share, and managed permissions are not looked at'
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region

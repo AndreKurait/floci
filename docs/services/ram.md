@@ -59,6 +59,26 @@ aws --endpoint-url http://localhost:4566 ram accept-resource-share-invitation \
   --resource-share-invitation-arn arn:aws:ram:us-east-1:000000000000:resource-share-invitation/...
 ```
 
+## CloudFormation
+
+A stack makes [`AWS::RAM::ResourceShare`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ram-resourceshare.html),
+[`AWS::RAM::ResourceAssociation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ram-resourceassociation.html) and
+[`AWS::RAM::PrincipalAssociation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ram-principalassociation.html).
+
+- `AllowExternalPrincipals` is true when the template leaves it out, the default AWS documents.
+- An update changes the share where it is. Principals and resources that the template listed and no longer lists are
+  taken off the share before new ones are added; those that association resources or API calls added stay. A failed
+  update puts back what the share had.
+- An association that the share has already fails with "already exists", so a stack never removes one it did not make.
+- `PermissionArns` takes AWS's managed permissions, which change nothing: the share has RAM's default permission. A
+  permission of an account fails the share, because Floci has none and the share would allow more than the template says.
+- With IAM enforcement on, the stack's role, or who runs the stack operation, needs `ram:CreateResourceShare`,
+  `UpdateResourceShare`, `DeleteResourceShare`, `AssociateResourceShare` and `DisassociateResourceShare` for these
+  changes, as in the direct calls.
+- A principal outside the organization still has to accept the invitation; the stack does not wait for it.
+- `Sources`, `PermissionTemplateParameters` and `ResourceShareConfiguration` are ignored. `AWS::RAM::Permission`,
+  `AWS::RAM::PermissionAssociation` and `AWS::RAM::SourceAssociation` stay stubs.
+
 ## Current Scope
 
 - Visibility is simplified: `OTHER-ACCOUNTS` shows every non-owned share regardless of

@@ -150,6 +150,8 @@ AWS::Organizations::Organization
 AWS::Organizations::OrganizationalUnit
 AWS::Organizations::Policy
 AWS::Organizations::ResourcePolicy
+AWS::RAM::PrincipalAssociation
+AWS::RAM::ResourceAssociation
 AWS::RDS::DBCluster
 AWS::RDS::DBClusterEndpoint
 AWS::RDS::DBClusterParameterGroup

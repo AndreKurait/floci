@@ -184,6 +184,9 @@ AWS::OpenSearchService::Domain	LogPublishingOptions	accepted and ignored
 AWS::OpenSearchService::Domain	SkipShardMigrationWait	accepted and ignored
 AWS::OpenSearchService::Domain	SnapshotOptions	accepted and ignored
 AWS::OpenSearchService::Domain	UseCase	accepted and ignored
+AWS::RAM::ResourceShare	PermissionTemplateParameters	accepted and ignored: Floci has no permission templates
+AWS::RAM::ResourceShare	ResourceShareConfiguration	accepted and ignored: Floci keeps no share of an account that leaves its organization
+AWS::RAM::ResourceShare	Sources	accepted and ignored: Floci shares nothing with service principals
 AWS::RDS::DBCluster	DBInstanceParameterGroupName	accepted and ignored
 AWS::RDS::DBCluster	Domain	accepted and ignored
 AWS::RDS::DBCluster	DomainIAMRoleName	accepted and ignored

@@ -72,6 +72,8 @@ AWS::BedrockAgentCore::RuntimeEndpoint	BedrockAgentCoreCfnProvisioner
 AWS::Budgets::Budget	BudgetsCfnProvisioner
 AWS::Budgets::BudgetsAction	BudgetsCfnProvisioner
 AWS::CDK::Metadata	CdkMetadataCfnProvisioner
+AWS::CE::AnomalyMonitor	CostAnomalyCfnProvisioner
+AWS::CE::AnomalySubscription	CostAnomalyCfnProvisioner
 AWS::CertificateManager::Certificate	AcmCfnProvisioner
 AWS::CloudFormation::CustomResource	CustomResourceCfnProvisioner
 AWS::CloudFormation::StackSet	StackSetCfnProvisioner
@@ -320,6 +322,9 @@ AWS::Organizations::OrganizationalUnit	OrganizationsCfnProvisioner
 AWS::Organizations::Policy	OrganizationsCfnProvisioner
 AWS::Organizations::ResourcePolicy	OrganizationsCfnProvisioner
 AWS::Pipes::Pipe	PipesCfnProvisioner
+AWS::RAM::PrincipalAssociation	RamCfnProvisioner
+AWS::RAM::ResourceAssociation	RamCfnProvisioner
+AWS::RAM::ResourceShare	RamCfnProvisioner
 AWS::RDS::DBCluster	RdsCfnProvisioner
 AWS::RDS::DBClusterEndpoint	RdsDbClusterEndpointCfnProvisioner
 AWS::RDS::DBClusterParameterGroup	RdsCfnProvisioner

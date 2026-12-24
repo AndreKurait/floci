@@ -84,6 +84,14 @@ aws ce create-anomaly-subscription --endpoint-url http://localhost:4566 \
   --anomaly-subscription "{\"SubscriptionName\":\"daily-alerts\",\"Frequency\":\"DAILY\",\"MonitorArnList\":[\"$MONITOR_ARN\"],\"Subscribers\":[{\"Address\":\"alerts@example.com\",\"Type\":\"EMAIL\"}],\"ThresholdExpression\":{\"Dimensions\":{\"Key\":\"ANOMALY_TOTAL_IMPACT_ABSOLUTE\",\"Values\":[\"100\"],\"MatchOptions\":[\"GREATER_THAN_OR_EQUAL\"]}}}"
 ```
 
+### CloudFormation
+
+A stack makes [`AWS::CE::AnomalyMonitor`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ce-anomalymonitor.html) and
+[`AWS::CE::AnomalySubscription`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ce-anomalysubscription.html). `MonitorSpecification` and
+`ThresholdExpression` are JSON text, as AWS has them. A monitor's name and every setting of a subscription change in
+place, and a failed update puts them back; anything else replaces the monitor. The API's limits count for a stack, too:
+an account has one monitor for its services. `AWS::CE::CostCategory` stays a stub.
+
 ## Cost synthesis model
 
 Each Floci service that wants to participate in cost reporting ships a

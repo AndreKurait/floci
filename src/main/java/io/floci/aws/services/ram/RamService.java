@@ -694,6 +694,13 @@ public class RamService implements StoredResourceArns {
         return List.copyOf(byType.values());
     }
 
+    /** Whether {@code arn} names a permission that AWS manages, not one that an account made. */
+    public static boolean isManagedPermission(String arn) {
+        return AwsArnUtils.isArnFor(arn, "ram")
+                && MANAGED_PERMISSION_OWNER.equals(AwsArnUtils.parse(arn).accountId())
+                && AwsArnUtils.parse(arn).resource().startsWith(RamResourceType.PERMISSION.prefix());
+    }
+
     private static boolean isResourceShareArn(String arn) {
         if (!isValidArn(arn)) {
             return false;

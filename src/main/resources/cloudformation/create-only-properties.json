@@ -309,6 +309,15 @@
     "ActionType",
     "BudgetName"
   ],
+  "AWS::CE::AnomalyMonitor": [
+    "MonitorDimension",
+    "MonitorSpecification",
+    "MonitorType",
+    "ResourceTags"
+  ],
+  "AWS::CE::AnomalySubscription": [
+    "ResourceTags"
+  ],
   "AWS::CertificateManager::Certificate": [
     "SubjectAlternativeNames",
     "DomainValidationOptions",
@@ -1501,6 +1510,17 @@
     "SourceParameters/SelfManagedKafkaParameters/StartingPosition",
     "SourceParameters/SelfManagedKafkaParameters/AdditionalBootstrapServers",
     "SourceParameters/SelfManagedKafkaParameters/ConsumerGroupID"
+  ],
+  "AWS::RAM::PrincipalAssociation": [
+    "Principal",
+    "ResourceShareArn"
+  ],
+  "AWS::RAM::ResourceAssociation": [
+    "ResourceArn",
+    "ResourceShareArn"
+  ],
+  "AWS::RAM::ResourceShare": [
+    "ResourceShareConfiguration/RetainSharingOnAccountLeaveOrganization"
   ],
   "AWS::RDS::DBCluster": [
     "ClusterScalabilityType",
