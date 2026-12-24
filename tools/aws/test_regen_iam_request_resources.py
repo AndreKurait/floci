@@ -10948,6 +10948,28 @@ def test_a_delete_acts_on_all_that_what_it_deletes_holds_where_its_action_requir
                     "userdefinedfunction": {"DatabaseName": "Name"}}
 
 
+def test_a_create_acts_on_what_it_copies_and_makes_the_other_type_its_action_requires():
+    arn = "arn:${Partition}:svc:${Region}:${Account}:"
+    formats = {kind: arn + kind + "/${Id}" for kind in ("profile", "own-profile", "model", "thing")}
+    shapes = {"In": {"type": "structure", "members": {"name": {"shape": "Name"}, "source": {"shape": "Source"}}},
+              "Source": {"type": "structure", "members": {"copyFrom": {"shape": "Copied"}}}, "Name": {"type": "string"},
+              "Copied": {"type": "string", "pattern": "arn:aws(-cn)?:svc:[a-z0-9-]*:[0-9]*:(profile|model)/[a-z0-9]+"}}
+    models = {"svc": {"operations": {name: {"input": {"shape": "In"}} for name in ("CreateProfile", "GetProfile")},
+                      "shapes": shapes}}
+    named = [{"type": "profile", "fill": {}}]
+
+    def acts_on(operation: str, *required: str) -> list[dict]:
+        return r.with_required_source(named, f"svc:{operation}", formats, set(required), models)
+
+    assert acts_on("CreateProfile", "own-profile", "profile", "model") == [
+        {"types": ["model", "profile"], "arn": "source.copyFrom"}, {"type": "own-profile", "fill": {}, "made": True}]
+    # Of what its action does not require the source is none, and a request that makes nothing copies nothing.
+    assert acts_on("CreateProfile", "own-profile") == acts_on("GetProfile", "profile", "model") == named
+    # A value that may be a name too is not read as an ARN alone.
+    shapes["Copied"]["pattern"] = "[a-z]+|" + shapes["Copied"]["pattern"]
+    assert acts_on("CreateProfile", "profile", "model") == named
+
+
 def test_the_vendored_table_checks_an_agentcore_provider_and_identity_on_what_keeps_it():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     for kind, container in (("ApiKeyCredentialProvider", "token-vault"), ("Oauth2CredentialProvider", "token-vault"),

@@ -6470,6 +6470,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
                                     uri_labels(models, operation.split(":", 1)[1]))
     resources = with_required_container(resources, formats, required)
     resources = with_required_held(resources, operation, formats, required)
+    resources = with_required_source(resources, operation, formats, required, models)
     resources = with_single_values(resources, known_formats, single_values(models))
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
     # instance's volumes whatever snapshot a mapping names.
@@ -7687,6 +7688,37 @@ def with_required_held(resources: list[dict], operation: str, formats: dict[str,
         if holder is not None:
             added.append(dict(holder, type=kind))
     return resources + added
+
+
+def with_required_source(resources: list[dict], operation: str, formats: dict[str, str], required: set[str],
+                         models: dict[str, dict]) -> list[dict]:
+    """The resources, or, for a create given what it makes its resource from by an ARN inside its request whose
+    botocore pattern spells types the vendored Service Authorization Reference marks its action as requiring, that ARN
+    as one of them and each other required type no row names as what it makes. Bedrock's CreateInferenceProfile copies
+    from a `foundation-model` or an `inference-profile`, by `modelSource.copyFrom`, and makes an
+    `application-inference-profile`; its name alone says it makes an `inference-profile`, which AWS defines."""
+    name = operation.split(":", 1)[1]
+    if not CREATING_RE.match(name):
+        return resources
+    sources = []
+    for model in models.values():
+        spec, shapes = model["operations"].get(name), model["shapes"]
+        if spec is None or "input" not in spec:
+            continue
+        for member, ref in shapes[spec["input"]["shape"]].get("members", {}).items():
+            for field, nested in shapes[ref["shape"]].get("members", {}).items():
+                pattern = shapes[nested["shape"]].get("pattern")
+                kinds = sorted(kind for kind in required & set(formats) if only_arn(pattern) and re.search(
+                    rf"[:(|]{re.escape(_resource(formats[kind]).split('$')[0].rstrip('/'))}[)|/]", pattern))
+                source = {"types": kinds, "arn": f"{member}.{field}"}
+                if kinds and source not in sources:
+                    sources.append(source)
+    given = {kind for source in sources for kind in source["types"]}
+    if not given or any(source["arn"] == resource.get("arn") for source in sources for resource in resources):
+        return resources
+    kept = [resource for resource in resources if resource.get("type") not in given or resource.get("fill")]
+    named = {kind for resource in kept for kind in _kinds(resource)} | given
+    return sources + kept + [{"type": kind, "fill": {}, "made": True} for kind in sorted(required - named)]
 
 
 # A list of structures documented as defining things of a type a launch attaches: a fleet override's

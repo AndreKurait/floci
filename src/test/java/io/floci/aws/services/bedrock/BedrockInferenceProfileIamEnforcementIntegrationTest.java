@@ -94,6 +94,24 @@ class BedrockInferenceProfileIamEnforcementIntegrationTest {
         }
     }
 
+    /** Creating an application inference profile takes a grant on what it copies and one on the profiles it makes. */
+    @Test
+    void aProfileIsMadeOnlyFromTheModelTheCallerMayUse() {
+        String made = "arn:aws:bedrock:us-east-1:" + ACCOUNT + ":application-inference-profile/*";
+        String allowed = SYSTEM_PROFILE_ARN + ALLOWED_SYSTEM;
+        try (BedrockClient root = AwsTestClients.create(BedrockClient.builder(), ACCOUNT, Region.US_EAST_1);
+                BedrockClient user = userWith(allowCreateOn(MODEL_ARN, allowed, made));
+                BedrockClient noneMade = userWith(allowCreateOn(MODEL_ARN, SYSTEM_PROFILE_ARN + "*"))) {
+            for (String source : new String[]{MODEL_ARN, allowed}) {
+                String arn = create(user, source);
+                root.deleteInferenceProfile(r -> r.inferenceProfileIdentifier(arn));
+            }
+            assertRefusedOn("CreateInferenceProfile", SYSTEM_PROFILE_ARN + DENIED_SYSTEM,
+                    () -> create(user, SYSTEM_PROFILE_ARN + DENIED_SYSTEM));
+            assertRefusedOn("CreateInferenceProfile", made, () -> create(noneMade, MODEL_ARN));
+        }
+    }
+
     @Test
     void anArnOfAProfileFlociHoldsNoneOfIsCheckedAsGiven() {
         // Another Region's profile, which the us-east-1 lookup refuses, is still the resource the request names.
@@ -128,18 +146,33 @@ class BedrockInferenceProfileIamEnforcementIntegrationTest {
                   {"Effect":"Deny","Action":"bedrock:GetInferenceProfile","Resource":"%s"}]}""".formatted(resource);
     }
 
+    private static String allowCreateOn(String... resources) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:CreateInferenceProfile","Resource":["%s"]}]}"""
+                .formatted(String.join("\",\"", resources));
+    }
+
     private static void assertRefusedOn(String resource, Executable call) {
+        assertRefusedOn("GetInferenceProfile", resource, call);
+    }
+
+    private static void assertRefusedOn(String operation, String resource, Executable call) {
         BedrockException error = assertThrows(BedrockException.class, call);
         assertEquals("AccessDeniedException", error.awsErrorDetails().errorCode());
         assertTrue(error.awsErrorDetails().errorMessage().contains(
-                "is not authorized to perform: bedrock:GetInferenceProfile on resource: " + resource),
+                "is not authorized to perform: bedrock:" + operation + " on resource: " + resource),
                 error.awsErrorDetails().errorMessage());
     }
 
     /** A new application inference profile of the model, by its ARN. */
     private static String create(BedrockClient client) {
+        return create(client, MODEL_ARN);
+    }
+
+    private static String create(BedrockClient client, String source) {
         return client.createInferenceProfile(r -> r.inferenceProfileName("iam-profile-" + UUID.randomUUID())
-                .modelSource(InferenceProfileModelSource.builder().copyFrom(MODEL_ARN).build())).inferenceProfileArn();
+                .modelSource(InferenceProfileModelSource.builder().copyFrom(source).build())).inferenceProfileArn();
     }
 
     private static String idOf(String arn) {
