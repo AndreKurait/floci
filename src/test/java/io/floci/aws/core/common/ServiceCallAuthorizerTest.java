@@ -8,6 +8,7 @@ import io.floci.aws.services.lambda.LambdaLayerPolicyService;
 import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3ObjectActions;
+import io.floci.aws.testutil.LogCapture;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -241,10 +242,14 @@ class ServiceCallAuthorizerTest {
     void aBucketPolicyGrantingTheElbAccountAdmitsItOnly() {
         bucketPolicy("{\"AWS\":\"" + ELB_ACCOUNT + "\"}");
 
+        assertEquals(List.of(), LogCapture.formattedFromThisThread(ServiceCallAuthorizer.class, () -> {
+            assertEquals(Decision.DENY, authorizer.decide("logdelivery.elasticloadbalancing", "s3:PutObject", LOG_KEY,
+                    LOAD_BALANCER, OWNER, Map.of()));
+            assertEquals(Decision.DENY, authorizer.authorizeAccount("arn:aws:iam::033677994240:root", "s3:PutObject",
+                    LOG_KEY, LOAD_BALANCER, OWNER));
+        }), "another principal may still be let in");
         assertEquals(Decision.ALLOW,
                 authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
-        assertEquals(Decision.DENY, authorizer.authorizeAccount("arn:aws:iam::033677994240:root", "s3:PutObject",
-                LOG_KEY, LOAD_BALANCER, OWNER));
         assertEquals(Decision.DENY,
                 authorizer.authorize("logdelivery.elasticloadbalancing", "s3:PutObject", LOG_KEY, LOAD_BALANCER,
                         OWNER));
