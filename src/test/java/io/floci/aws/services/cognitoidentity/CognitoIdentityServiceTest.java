@@ -340,6 +340,27 @@ class CognitoIdentityServiceTest {
         assertTrue(service.getId(poolId, Map.of("oidc.example.com", live), REGION).matches(IDENTITY_ID));
     }
 
+    // The keys of an OpenID Connect provider are not read, so the issuer is all that ties its token to the provider.
+    @Test
+    void getIdRefusesALoginThatNamesNoIssuerWhateverTheProviderOrItsSignature() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("oidc and user pool");
+        spec.setOpenIdConnectProviderArns(List.of("arn:aws:iam::" + ACCOUNT + ":oidc-provider/oidc.example.com"));
+        spec.setCognitoIdentityProviders(new ArrayList<>(List.of(provider(NORTH, false))));
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        String header = Base64Url.encode("{\"alg\":\"RS256\"}");
+        String named = header + "." + Base64Url.encode("{\"iss\":\"https://oidc.example.com\",\"sub\":\"ivy\","
+                + "\"aud\":\"web\"}") + ".c2ln";
+        String unnamed = header + "." + Base64Url.encode("{\"sub\":\"ivy\",\"aud\":\"web\"}") + ".c2ln";
+        String userPoolUnnamed = token("{\"sub\":\"ivy\",\"aud\":\"app-client\",\"token_use\":\"id\"}");
+
+        assertTrue(service.getId(poolId, Map.of("oidc.example.com", named), REGION).matches(IDENTITY_ID));
+        assertRefused("NotAuthorizedException", "Invalid login token. Issuer doesn't match providerName",
+                () -> service.getId(poolId, Map.of("oidc.example.com", unnamed), REGION));
+        assertRefused("NotAuthorizedException", "Invalid login token. Couldn't verify signed token.",
+                () -> service.getId(poolId, Map.of(NORTH, userPoolUnnamed), REGION));
+    }
+
     @Test
     void getIdRefusesALoginOfAProviderThePoolIsNotConfiguredWith() {
         IdentityPool bare = pool(true);

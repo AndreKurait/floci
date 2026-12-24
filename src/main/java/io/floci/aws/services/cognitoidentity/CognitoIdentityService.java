@@ -451,9 +451,9 @@ public class CognitoIdentityService implements StoredResourceArns {
     /**
      * A login of a provider that issues OpenID Connect identity tokens, any user pool or one of the pool's OpenID
      * Connect providers, must be one, issued by that provider, and not expired. The issuer is read first, from the
-     * claims alone: a token naming another issuer is refused for that whatever else is wrong with it. A user pool's
-     * token must carry the signature of the user pool that issued it, and an {@code aud}, which an access token does
-     * not carry.
+     * claims alone: a token naming another issuer is refused for that whatever else is wrong with it, and so is an
+     * OpenID Connect provider's token naming none, as nothing else ties it to the provider. A user pool's token must
+     * carry the signature of the user pool that issued it, and an {@code aud}, which an access token does not carry.
      */
     private void refusePresentedToken(IdentityPool pool, String provider, String token) {
         Optional<String> userPoolId = namedUserPoolId(provider);
@@ -462,11 +462,11 @@ public class CognitoIdentityService implements StoredResourceArns {
         }
         JsonNode claims = readableClaims(token);
         String issuer = claims == null ? null : JsonNodes.asText(claims.path("iss"), null);
-        if (issuer != null) {
+        if (issuer != null || (claims != null && userPoolId.isEmpty())) {
             // A Floci user pool signs its tokens with its own issuer, the one a client reads its keys from.
-            boolean sameIssuer = userPoolId.isPresent()
+            boolean sameIssuer = issuer != null && (userPoolId.isPresent()
                     ? issuer.equals(userPools.getIssuer(userPoolId.get()))
-                    : withoutScheme(issuer).equals(provider);
+                    : withoutScheme(issuer).equals(provider));
             if (!sameIssuer) {
                 throw new AwsException("NotAuthorizedException",
                         "Invalid login token. Issuer doesn't match providerName", 400);
