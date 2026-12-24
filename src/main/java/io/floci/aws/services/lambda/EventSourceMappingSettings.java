@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.lambda.model.ProvisionedPollerConfig;
 import io.floci.aws.services.lambda.model.ScalingConfig;
 
@@ -177,8 +178,11 @@ final class EventSourceMappingSettings {
         }
     }
 
-    /** The one queue an Amazon MQ mapping consumes, or {@code null} when the request names none. */
-    static List<String> queues(Map<String, Object> request, String eventSourceArn) {
+    /**
+     * The {@code Queues} of a request, at most one, or {@code null} when it has none. AWS's evaluation suite records
+     * the refusal of two before the function is looked up (https://github.com/aws/aws-emulator-evaluation-suite).
+     */
+    static List<String> requestedQueues(Map<String, Object> request) {
         Object requested = request.get("Queues");
         if (requested == null) {
             return null;
@@ -186,16 +190,28 @@ final class EventSourceMappingSettings {
         if (!(requested instanceof List<?> list) || !list.stream().allMatch(String.class::isInstance)) {
             throw new AwsException("SerializationException", "Queues must be a list of strings or null", 400);
         }
+        if (list.size() > 1) {
+            throw SmithyValidationErrors.validationException("Value '" + list + "' at 'queues' failed to satisfy "
+                    + "constraint: Member must have length less than or equal to 1");
+        }
+        return list.stream().map(String.class::cast).toList();
+    }
+
+    /** The one queue of {@link #requestedQueues} an Amazon MQ mapping consumes, or {@code null} for none. */
+    static List<String> queues(List<String> requested, String eventSourceArn) {
+        if (requested == null) {
+            return null;
+        }
         if (!isBroker(eventSourceArn)) {
             throw invalid("Queues is only supported for Amazon MQ event source mappings");
         }
-        if (list.size() != 1) {
+        if (requested.isEmpty()) {
             throw invalid("Queues must hold exactly one queue");
         }
-        String queue = (String) list.getFirst();
+        String queue = requested.getFirst();
         LambdaService.validateNonEmpty(queue, "queues.member", false);
         LambdaService.validateMaxLength(queue, "queues.member", MAX_QUEUE_NAME_LENGTH);
-        return List.of(queue);
+        return requested;
     }
 
     static String text(Map<String, Object> structure, String member, String path) {

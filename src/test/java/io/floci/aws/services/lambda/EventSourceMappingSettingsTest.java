@@ -171,7 +171,6 @@ class EventSourceMappingSettingsTest {
         assertNull(queues(BROKER, "null"));
         assertNull(queues(QUEUE, "null"));
 
-        assertRefused("Queues must hold exactly one queue", () -> queues(BROKER, "['a','b']"));
         assertRefused("Queues must hold exactly one queue", () -> queues(BROKER, "[]"));
         assertRefused("Queues is only supported for Amazon MQ event source mappings", () -> queues(MSK, "['a']"));
     }
@@ -188,7 +187,8 @@ class EventSourceMappingSettingsTest {
     }
 
     private static List<String> queues(String source, String queues) {
-        return EventSourceMappingSettings.queues(request("Queues", queues), source);
+        return EventSourceMappingSettings.queues(
+                EventSourceMappingSettings.requestedQueues(request("Queues", queues)), source);
     }
 
     // ─────────── Helpers ───────────

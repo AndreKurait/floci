@@ -3633,6 +3633,19 @@ class LambdaServiceTest {
     }
 
     @Test
+    void createEventSourceMapping_twoQueues_isRejectedBeforeTheFunctionIsLookedUp() {
+        Map<String, Object> request = Map.of("FunctionName", "no-such-fn",
+                "EventSourceArn", "arn:aws:mq:us-east-1:000000000000:broker:shop:b-1234",
+                "Queues", List.of("testQueue", "testQueue2"));
+
+        AwsException error = assertThrows(AwsException.class, () -> service.createEventSourceMapping(REGION, request));
+
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("1 validation error detected: Value '[testQueue, testQueue2]' at 'queues' failed to satisfy "
+                + "constraint: Member must have length less than or equal to 1", error.getMessage());
+    }
+
+    @Test
     void updateEventSourceMapping_unknownSourceAccessType_isRejectedAndLeavesTheMappingUnchanged() {
         service.createFunction(REGION, baseRequest("kafka-update-type-fn"));
         List<Map<String, Object>> access = List.of(Map.of("Type", "SASL_SCRAM_512_AUTH", "URI",

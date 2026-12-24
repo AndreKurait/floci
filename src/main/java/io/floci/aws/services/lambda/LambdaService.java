@@ -2397,6 +2397,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (request.get("SourceAccessConfigurations") instanceof List<?> sourceAccess) {
             validateSourceAccess(sourceAccess);
         }
+        List<String> requestedQueues = EventSourceMappingSettings.requestedQueues(request);
 
         String eventSourceArn;
         String resolvedRegion;
@@ -2502,7 +2503,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         KafkaEventSourceSettings.requireProvisionedForSchemas(kafkaConfig, provisionedPollers);
         KafkaEventSourceSettings.requireSupportedInMode(request, kafkaConfig);
         Map<String, String> documentDb = EventSourceMappingSettings.createdDocumentDb(request, eventSourceArn);
-        List<String> queues = EventSourceMappingSettings.queues(request, eventSourceArn);
+        List<String> queues = EventSourceMappingSettings.queues(requestedQueues, eventSourceArn);
 
         Boolean bisectBatchOnFunctionError = request.get("BisectBatchOnFunctionError") instanceof Boolean b
                 ? b
@@ -3247,7 +3248,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             changes.add(m -> m.setDocumentDbConfig(documentDb));
         }
         // UpdateEventSourceMapping has no Queues, but CloudFormation gives a change of it "No interruption", as of Topics.
-        List<String> queues = EventSourceMappingSettings.queues(request, esm.getEventSourceArn());
+        List<String> queues = EventSourceMappingSettings.queues(
+                EventSourceMappingSettings.requestedQueues(request), esm.getEventSourceArn());
         if (queues != null) {
             changes.add(m -> m.setQueues(queues));
         }

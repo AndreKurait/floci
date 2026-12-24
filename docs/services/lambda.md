@@ -2410,7 +2410,8 @@ The responses hold a `ConsumptionMode` only when one was given; it is `Stream` o
 An [Amazon MQ](https://docs.aws.amazon.com/lambda/latest/dg/services-mq-params.html) mapping has the ARN of a
 broker that exists as `EventSourceArn`, and may have `SourceAccessConfigurations`.
 `Queues` holds the name of exactly one queue, of up to 1,000 characters. It is not required, as AWS's
-parameter table says.
+parameter table says. Two are refused before the function is looked up, with the `ValidationException` that
+[AWS answers](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/lambda/rmq-traj-mapping-request-shape-mistakes.json).
 
 ### DocumentDBEventSourceConfig (Amazon DocumentDB only)
 
