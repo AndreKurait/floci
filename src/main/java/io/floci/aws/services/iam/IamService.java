@@ -7824,6 +7824,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 expiration, policy, originAccountId);
         session.setRoleSessionName(sessionName);
         session.setAssumedRoleId(assumedRoleId);
+        // Cognito had it from AssumeRoleWithWebIdentity, so it verifies as every session of an assumed role does.
+        session.setAssumeRoleIssued(true);
         session.setCognitoIdentityClaims(claims);
         session.setCarriedKeys(Map.of(IamConditionContextResolver.FEDERATED_PROVIDER_KEY,
                 ServicePrincipals.of("cognito-identity")));

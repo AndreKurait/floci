@@ -137,6 +137,21 @@ class IssuedSessionVerifierTest {
     }
 
     @Test
+    void verifiesTheSessionThatAnIdentityPoolGivesItsUser() throws Exception {
+        sessions.delete(KEY);
+        iam.registerCognitoIdentitySession(ACCOUNT, KEY, "dummy-secret", "dummy-token", role.getArn(),
+                NOW.plusSeconds(3600), "{\"Statement\": []}", ACCOUNT, "CognitoIdentityCredentials",
+                role.getRoleId() + ":CognitoIdentityCredentials", Map.of("aud", List.of("us-gov-west-1:pool")));
+
+        Identity identity = verifier.verify(proof());
+
+        assertEquals("ASSUMED_ROLE", identity.kind());
+        assertTrue(identity.principalArn().endsWith(":assumed-role/worker/CognitoIdentityCredentials"));
+        assertTrue(identity.sessionPolicyPresent());
+        assertEquals(1, verifier.current(KEY).size());
+    }
+
+    @Test
     void verifiesTheSessionOfAJobsRoleForAsLongAsTheJobHasIt() throws Exception {
         issueToAJob();
         assertThrows(RuntimeException.class, () -> verifier.verify(proof()), "a function's session is not one");
