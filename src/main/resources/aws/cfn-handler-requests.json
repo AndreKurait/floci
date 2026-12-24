@@ -3251,6 +3251,13 @@
               "TargetGroupARNs[]": "TargetGroupARNs",
               "AutoScalingGroupName": "AutoScalingGroupName"
             },
+            "conditions": {
+              "LaunchConfigurationName": "LaunchConfigurationName",
+              "LoadBalancerNames[]": "LoadBalancerNames",
+              "MaxSize": "MaxSize",
+              "MinSize": "MinSize",
+              "TargetGroupARNs[]": "TargetGroupARNs"
+            },
             "requestTags": true
           }
         ],
@@ -3620,6 +3627,11 @@
             "call": "autoscaling:CreateLaunchConfiguration",
             "members": {
               "LaunchConfigurationName": "LaunchConfigurationName"
+            },
+            "conditions": {
+              "ImageId": "ImageId",
+              "InstanceType": "InstanceType",
+              "SpotPrice": "SpotPrice"
             }
           }
         ],
@@ -3717,6 +3729,10 @@
             "call": "autoscaling:PutScheduledUpdateGroupAction",
             "members": {
               "AutoScalingGroupName": "AutoScalingGroupName"
+            },
+            "conditions": {
+              "MaxSize": "MaxSize",
+              "MinSize": "MinSize"
             }
           }
         ],

@@ -83,6 +83,39 @@
     "appsync:CreateGraphqlApi": [
       "appsync:Visibility"
     ],
+    "autoscaling:AttachLoadBalancerTargetGroups": [
+      "autoscaling:TargetGroupARNs"
+    ],
+    "autoscaling:AttachLoadBalancers": [
+      "autoscaling:LoadBalancerNames"
+    ],
+    "autoscaling:CreateAutoScalingGroup": [
+      "autoscaling:LaunchConfigurationName",
+      "autoscaling:LoadBalancerNames",
+      "autoscaling:MaxSize",
+      "autoscaling:MinSize",
+      "autoscaling:TargetGroupARNs"
+    ],
+    "autoscaling:CreateLaunchConfiguration": [
+      "autoscaling:ImageId",
+      "autoscaling:InstanceType",
+      "autoscaling:SpotPrice"
+    ],
+    "autoscaling:DetachLoadBalancerTargetGroups": [
+      "autoscaling:TargetGroupARNs"
+    ],
+    "autoscaling:DetachLoadBalancers": [
+      "autoscaling:LoadBalancerNames"
+    ],
+    "autoscaling:PutScheduledUpdateGroupAction": [
+      "autoscaling:MaxSize",
+      "autoscaling:MinSize"
+    ],
+    "autoscaling:UpdateAutoScalingGroup": [
+      "autoscaling:LaunchConfigurationName",
+      "autoscaling:MaxSize",
+      "autoscaling:MinSize"
+    ],
     "aws-marketplace:ListAgreementCancellationRequests": [
       "aws-marketplace:AgreementType",
       "aws-marketplace:PartyType"
@@ -3765,6 +3798,30 @@
     "appsync:Visibility": [
       "String"
     ],
+    "autoscaling:ImageId": [
+      "String"
+    ],
+    "autoscaling:InstanceType": [
+      "String"
+    ],
+    "autoscaling:LaunchConfigurationName": [
+      "String"
+    ],
+    "autoscaling:LoadBalancerNames": [
+      "ArrayOfString"
+    ],
+    "autoscaling:MaxSize": [
+      "Numeric"
+    ],
+    "autoscaling:MinSize": [
+      "Numeric"
+    ],
+    "autoscaling:SpotPrice": [
+      "Numeric"
+    ],
+    "autoscaling:TargetGroupARNs": [
+      "ArrayOfARN"
+    ],
     "aws-marketplace:AgreementType": [
       "ArrayOfString"
     ],
@@ -6797,6 +6854,73 @@
     "appsync:CreateGraphqlApi": {
       "appsync:Visibility": [
         "visibility"
+      ]
+    },
+    "autoscaling:AttachLoadBalancerTargetGroups": {
+      "autoscaling:TargetGroupARNs": [
+        "TargetGroupARNs.member.*"
+      ]
+    },
+    "autoscaling:AttachLoadBalancers": {
+      "autoscaling:LoadBalancerNames": [
+        "LoadBalancerNames.member.*"
+      ]
+    },
+    "autoscaling:CreateAutoScalingGroup": {
+      "autoscaling:LaunchConfigurationName": [
+        "LaunchConfigurationName"
+      ],
+      "autoscaling:LoadBalancerNames": [
+        "LoadBalancerNames.member.*"
+      ],
+      "autoscaling:MaxSize": [
+        "MaxSize"
+      ],
+      "autoscaling:MinSize": [
+        "MinSize"
+      ],
+      "autoscaling:TargetGroupARNs": [
+        "TargetGroupARNs.member.*"
+      ]
+    },
+    "autoscaling:CreateLaunchConfiguration": {
+      "autoscaling:ImageId": [
+        "ImageId"
+      ],
+      "autoscaling:InstanceType": [
+        "InstanceType"
+      ],
+      "autoscaling:SpotPrice": [
+        "SpotPrice"
+      ]
+    },
+    "autoscaling:DetachLoadBalancerTargetGroups": {
+      "autoscaling:TargetGroupARNs": [
+        "TargetGroupARNs.member.*"
+      ]
+    },
+    "autoscaling:DetachLoadBalancers": {
+      "autoscaling:LoadBalancerNames": [
+        "LoadBalancerNames.member.*"
+      ]
+    },
+    "autoscaling:PutScheduledUpdateGroupAction": {
+      "autoscaling:MaxSize": [
+        "MaxSize"
+      ],
+      "autoscaling:MinSize": [
+        "MinSize"
+      ]
+    },
+    "autoscaling:UpdateAutoScalingGroup": {
+      "autoscaling:LaunchConfigurationName": [
+        "LaunchConfigurationName"
+      ],
+      "autoscaling:MaxSize": [
+        "MaxSize"
+      ],
+      "autoscaling:MinSize": [
+        "MinSize"
       ]
     },
     "aws-marketplace:ListAgreementCancellationRequests": {
@@ -12711,6 +12835,39 @@
     "appsync:CreateGraphqlApi": {
       "visibility": "GraphQLApiVisibility"
     },
+    "autoscaling:AttachLoadBalancerTargetGroups": {
+      "TargetGroupARNs.member.*": "XmlStringMaxLen511"
+    },
+    "autoscaling:AttachLoadBalancers": {
+      "LoadBalancerNames.member.*": "XmlStringMaxLen255"
+    },
+    "autoscaling:CreateAutoScalingGroup": {
+      "LaunchConfigurationName": "XmlStringMaxLen255",
+      "LoadBalancerNames.member.*": "XmlStringMaxLen255",
+      "MaxSize": "AutoScalingGroupMaxSize",
+      "MinSize": "AutoScalingGroupMinSize",
+      "TargetGroupARNs.member.*": "XmlStringMaxLen511"
+    },
+    "autoscaling:CreateLaunchConfiguration": {
+      "ImageId": "XmlStringMaxLen255",
+      "InstanceType": "XmlStringMaxLen255",
+      "SpotPrice": "SpotPrice"
+    },
+    "autoscaling:DetachLoadBalancerTargetGroups": {
+      "TargetGroupARNs.member.*": "XmlStringMaxLen511"
+    },
+    "autoscaling:DetachLoadBalancers": {
+      "LoadBalancerNames.member.*": "XmlStringMaxLen255"
+    },
+    "autoscaling:PutScheduledUpdateGroupAction": {
+      "MaxSize": "AutoScalingGroupMaxSize",
+      "MinSize": "AutoScalingGroupMinSize"
+    },
+    "autoscaling:UpdateAutoScalingGroup": {
+      "LaunchConfigurationName": "XmlStringMaxLen255",
+      "MaxSize": "AutoScalingGroupMaxSize",
+      "MinSize": "AutoScalingGroupMinSize"
+    },
     "aws-marketplace:ListAgreementCancellationRequests": {
       "agreementType": "AgreementType",
       "partyType": "PartyType"
@@ -15432,6 +15589,39 @@
     "appsync:CreateGraphqlApi": {
       "visibility": "string"
     },
+    "autoscaling:AttachLoadBalancerTargetGroups": {
+      "TargetGroupARNs.member.*": "string"
+    },
+    "autoscaling:AttachLoadBalancers": {
+      "LoadBalancerNames.member.*": "string"
+    },
+    "autoscaling:CreateAutoScalingGroup": {
+      "LaunchConfigurationName": "string",
+      "LoadBalancerNames.member.*": "string",
+      "MaxSize": "integer",
+      "MinSize": "integer",
+      "TargetGroupARNs.member.*": "string"
+    },
+    "autoscaling:CreateLaunchConfiguration": {
+      "ImageId": "string",
+      "InstanceType": "string",
+      "SpotPrice": "string"
+    },
+    "autoscaling:DetachLoadBalancerTargetGroups": {
+      "TargetGroupARNs.member.*": "string"
+    },
+    "autoscaling:DetachLoadBalancers": {
+      "LoadBalancerNames.member.*": "string"
+    },
+    "autoscaling:PutScheduledUpdateGroupAction": {
+      "MaxSize": "integer",
+      "MinSize": "integer"
+    },
+    "autoscaling:UpdateAutoScalingGroup": {
+      "LaunchConfigurationName": "string",
+      "MaxSize": "integer",
+      "MinSize": "integer"
+    },
     "aws-marketplace:ListAgreementCancellationRequests": {
       "agreementType": "string",
       "partyType": "string"
@@ -18112,6 +18302,22 @@
       "?ResourceType": "ResourceType",
       "?TeamNames": "TeamNames.*"
     },
+    "autoscaling:AttachLoadBalancerTargetGroups": {
+      "TargetGroupARNs.member.*": "TargetGroupARNs.*"
+    },
+    "autoscaling:AttachLoadBalancers": {
+      "LoadBalancerNames.member.*": "LoadBalancerNames.*"
+    },
+    "autoscaling:CreateAutoScalingGroup": {
+      "LoadBalancerNames.member.*": "LoadBalancerNames.*",
+      "TargetGroupARNs.member.*": "TargetGroupARNs.*"
+    },
+    "autoscaling:DetachLoadBalancerTargetGroups": {
+      "TargetGroupARNs.member.*": "TargetGroupARNs.*"
+    },
+    "autoscaling:DetachLoadBalancers": {
+      "LoadBalancerNames.member.*": "LoadBalancerNames.*"
+    },
     "bedrock-agentcore:CreateEvent": {
       "extractionConfig.namespaceVariables.*()": "extractionConfig.namespaceVariables"
     },
@@ -18581,6 +18787,14 @@
     "apigateway:UpdateDomainName": "rest-json",
     "apigateway:UpdateRoute": "rest-json",
     "appsync:CreateGraphqlApi": "rest-json",
+    "autoscaling:AttachLoadBalancerTargetGroups": "query",
+    "autoscaling:AttachLoadBalancers": "query",
+    "autoscaling:CreateAutoScalingGroup": "query",
+    "autoscaling:CreateLaunchConfiguration": "query",
+    "autoscaling:DetachLoadBalancerTargetGroups": "query",
+    "autoscaling:DetachLoadBalancers": "query",
+    "autoscaling:PutScheduledUpdateGroupAction": "query",
+    "autoscaling:UpdateAutoScalingGroup": "query",
     "aws-marketplace:ListAgreementCancellationRequests": "smithy-rpc-v2-cbor",
     "aws-marketplace:ListAgreementCharges": "smithy-rpc-v2-cbor",
     "aws-marketplace:ListAgreementPaymentRequests": "smithy-rpc-v2-cbor",
