@@ -8,7 +8,7 @@ import java.util.Map;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** The Region views the regional storage tests share; {@code us-east-1} is always the default Region. */
+/** The Region views the regional storage tests share; {@code us-east-1} is the default Region unless a test names one. */
 final class RegionalStores {
 
     private RegionalStores() {
@@ -16,9 +16,13 @@ final class RegionalStores {
 
     /** A resolver whose request is in {@code region}. */
     static RegionResolver resolver(String region) {
+        return resolver(region, "us-east-1");
+    }
+
+    static RegionResolver resolver(String region, String defaultRegion) {
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getRegion()).thenReturn(region);
-        when(resolver.getDefaultRegion()).thenReturn("us-east-1");
+        when(resolver.getDefaultRegion()).thenReturn(defaultRegion);
         return resolver;
     }
 

@@ -7,7 +7,9 @@ import io.floci.aws.testing.StorageFactories;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageWorkers;
 import io.floci.core.storage.WalDialect;
 import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
@@ -18,8 +20,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -64,7 +68,7 @@ class RegionalStorageMigrationTest {
             assertEquals(Set.of("item", "us-east-1/with/slash"), first.keys());
             assertTrue(store(factory, "lab-cd-3").isEmpty());
             assertEquals(Optional.of("other-account"), east.readInAccount("111111111111", "us-east-1", "lab-cd-1/item"));
-            assertEquals(Optional.empty(), east.readInAccount("111111111111", "lab-cd-1", "item"));
+            assertEquals(Optional.of("other-account"), east.readInAccount("111111111111", "lab-cd-1", "item"));
             assertEquals(Set.of(
                     new RegionScopedStorage.RegionEntry<>("us-east-1", "old/path", "legacy"),
                     new RegionScopedStorage.RegionEntry<>("us-east-1", "item", "east"),
@@ -101,7 +105,7 @@ class RegionalStorageMigrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"persistent", "hybrid", "wal"})
-    void importsPreAccountDataWithoutGuessingMarkerLookingOrCustomKeys(String mode) throws IOException {
+    void importsPreAccountDataAndKeepsMarkerLookingAndCustomKeysWhereTheyWereFound(String mode) throws IOException {
         PersistentStorage<String, String> legacy = new PersistentStorage<>(directory.resolve(FILE), TYPE);
         legacy.putAll(Map.of("oldest", "pre-account", "9:us-east-1/looks", "marker-looking",
                 "lab-cd-1/item", "ambiguous", "shared", "unscoped-shadow", ACCOUNT + "/shared", "account-shadow",
@@ -114,7 +118,7 @@ class RegionalStorageMigrationTest {
             assertEquals(Optional.of("marker-looking"), east.get("9:us-east-1/looks"));
             assertEquals(Optional.of("ambiguous"), east.get("lab-cd-1/item"));
             assertEquals(Optional.of("scoped-wins"), east.get("shared"));
-            assertTrue(store(factory, "lab-cd-1").get("item").isEmpty());
+            assertEquals(Optional.of("ambiguous"), store(factory, "lab-cd-1").get("item"));
             assertEquals(Optional.of("pre-account"), east.readInAccount(ACCOUNT, "us-east-1", "oldest"));
             assertTrue(east.readInAccount("111111111111", "us-east-1", "oldest").isEmpty());
         } finally {
@@ -494,16 +498,22 @@ class RegionalStorageMigrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"persistent,false", "hybrid,false", "wal,false", "persistent,true", "hybrid,true", "wal,true"})
-    void importsColdLegacySnapshotsAndUncompactedJournalsWithoutChangingThem(String mode, boolean appendProfile)
-            throws IOException {
+    @CsvSource({"persistent,false,true", "hybrid,false,true", "wal,false,true", "persistent,true,true", "hybrid,true,true",
+            "wal,true,true", "persistent,false,false", "hybrid,false,false", "wal,false,false", "persistent,true,false",
+            "hybrid,true,false", "wal,true,false"})
+    void importsColdLegacySnapshotsAndUncompactedJournalsWithoutChangingThem(String mode, boolean appendProfile,
+            boolean coreJournal) throws IOException {
         Path producer = directory.resolve("producer");
         String snapshotName = appendProfile ? FILE : FILE.replace(".json", "-snapshot.json");
         String journalName = FILE.replace(".json", ".wal");
         byte[] snapshot;
         byte[] journal;
-        WalStorage<String, String> old = new WalStorage<>(producer.resolve(snapshotName), producer.resolve(journalName),
-                TYPE, 3_600_000, WalDialect.AWS_CBOR);
+        // The journal floci-core writes, or the one this build's own stores write.
+        StorageBackend<String, String> old = coreJournal
+                ? new WalStorage<>(producer.resolve(snapshotName), producer.resolve(journalName), TYPE, 3_600_000,
+                        WalDialect.AWS_CBOR)
+                : new io.floci.aws.core.storage.WalStorage<>(producer.resolve(snapshotName),
+                        producer.resolve(journalName), TYPE, 3_600_000);
         try {
             old.load();
             old.put("deleted", "must-not-return");
@@ -515,7 +525,7 @@ class RegionalStorageMigrationTest {
             snapshot = Files.readAllBytes(producer.resolve(snapshotName));
             journal = Files.readAllBytes(producer.resolve(journalName));
         } finally {
-            old.shutdown();
+            ((StorageWorkers) old).stopWorkers();
         }
         Path sourceSnapshot = directory.resolve(snapshotName);
         Path sourceJournal = directory.resolve(journalName);
@@ -531,13 +541,99 @@ class RegionalStorageMigrationTest {
             assertEquals(Optional.of("ambiguous"), east.get("lab-cd-1/item"));
             assertTrue(east.get("deleted").isEmpty());
             assertEquals(Optional.of("journal-only"), west.get("item"));
-            assertTrue(store(factory, "lab-cd-1").get("item").isEmpty());
+            assertEquals(Optional.of("ambiguous"), new RegionScopedStorage<>(factory,
+                    RegionalStores.resolver("lab-cd-1"), "appconfig", FILE, TYPE, profile).get("item"));
             assertEquals(Optional.of("other-account"), east.readInAccount("111111111111", "us-east-1", "lab-cd-1/item"));
         } finally {
             factory.shutdownAll();
         }
         assertArrayEquals(snapshot, Files.readAllBytes(sourceSnapshot));
         assertArrayEquals(journal, Files.readAllBytes(sourceJournal));
+    }
+
+    /** A mode change leaves its predecessor's files beside the live ones, whatever their times. */
+    @ParameterizedTest
+    @CsvSource({"persistent,wal", "hybrid,wal", "wal,persistent", "wal,hybrid"})
+    void aStoreIsImportedFromTheFilesItsModeReadsNotFromNewerOnesOfAnother(String live, String other)
+            throws IOException {
+        record(live, "live", WriteProfile.DEFAULT);
+        record(other, "other-mode", WriteProfile.DEFAULT);
+        StorageFactory factory = StorageFactories.open(directory, live, ACCOUNT);
+        try {
+            assertEquals(Optional.of("live"), store(factory, "us-west-2").get("item"));
+        } finally {
+            factory.shutdownAll();
+        }
+    }
+
+    /** Its live files are the plain file and the journal; the snapshot is what wal mode left before. */
+    @Test
+    void anAppendHeavyStoreIsImportedFromItsPlainFileThoughAWalSnapshotIsThere() throws IOException {
+        record("wal", "wal-snapshot", WriteProfile.APPEND_HEAVY);
+        Files.deleteIfExists(directory.resolve(FILE.replace(".json", ".wal")));
+        record("persistent", "live", WriteProfile.APPEND_HEAVY);
+        StorageFactory first = StorageFactories.open(directory, "persistent", ACCOUNT);
+        try {
+            // Journaled after the snapshot of the plain file.
+            first.create("appconfig", FILE, TYPE, WriteProfile.APPEND_HEAVY).put("us-west-2/journaled", "journal");
+            first.releaseDataDirectory();
+        } finally {
+            first.shutdownAll();
+        }
+        assertTrue(Files.exists(directory.resolve(FILE.replace(".json", "-snapshot.json"))));
+        StorageFactory factory = StorageFactories.open(directory, "persistent", ACCOUNT);
+        try {
+            RegionScopedStorage<String> west = new RegionScopedStorage<>(factory, RegionalStores.resolver("us-west-2"),
+                    "appconfig", FILE, TYPE, WriteProfile.APPEND_HEAVY);
+            assertEquals(Optional.of("live"), west.get("item"));
+            assertEquals(Optional.of("journal"), west.get("journaled"));
+        } finally {
+            factory.shutdownAll();
+        }
+    }
+
+    /** Another Floci may own the directory once it is released, so nothing of this one writes there any more. */
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void releasingTheDataDirectoryStopsTheRegionalWriters(String mode) throws IOException {
+        StorageFactory factory = StorageFactories.open(directory, mode, ACCOUNT);
+        RegionScopedStorage<String> east = store(factory, "us-east-1");
+        east.put("item", "written");
+        east.checkpoint();
+        Map<Path, String> before = files(dataset());
+        factory.releaseDataDirectory();
+        try {
+            east.put("late", "after-release");
+        } catch (RuntimeException refused) {
+            // Refused or kept in memory, as each backend does; what counts is the files.
+        }
+        try {
+            east.flush();
+        } catch (RuntimeException refused) {
+            // As above.
+        }
+        factory.shutdownAll();
+        assertEquals(before, files(dataset()));
+    }
+
+    private static Map<Path, String> files(Path root) throws IOException {
+        Map<Path, String> contents = new HashMap<>();
+        try (Stream<Path> paths = Files.walk(root)) {
+            for (Path path : paths.filter(Files::isRegularFile).toList()) {
+                contents.put(path, new String(Files.readAllBytes(path), StandardCharsets.ISO_8859_1));
+            }
+        }
+        return contents;
+    }
+
+    /** Stores {@code us-west-2}'s {@code item} as a version before this layout did in {@code mode}. */
+    private void record(String mode, String value, WriteProfile profile) {
+        StorageFactory factory = StorageFactories.open(directory, mode, ACCOUNT);
+        try {
+            factory.create("appconfig", FILE, TYPE, profile).put("us-west-2/item", value);
+        } finally {
+            factory.shutdownAll();
+        }
     }
 
     private Path dataset() {

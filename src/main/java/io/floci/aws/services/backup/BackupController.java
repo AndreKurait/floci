@@ -297,12 +297,10 @@ public class BackupController {
         String region = regionResolver.resolveRegion(headers);
         JsonNode req = objectMapper.readTree(body);
         JsonNode planNode = req.path("BackupPlan");
-        String planName = JsonNodes.asText(planNode.path("BackupPlanName"));
-        List<BackupRule> rules = readRules(planNode.path("Rules"));
-        String creatorRequestId = textOrNull(req, "CreatorRequestId");
+        BackupPlan definition = readPlan(planNode, JsonNodes.asText(planNode.path("BackupPlanName")));
+        definition.setTags(readStringMap(req, "BackupPlanTags"));
 
-        BackupPlan plan = service.createBackupPlan(planName, rules, creatorRequestId,
-                readStringMap(req, "BackupPlanTags"), region);
+        BackupPlan plan = service.createBackupPlan(definition, region);
 
         ObjectNode out = objectMapper.createObjectNode();
         out.put("BackupPlanId", plan.getBackupPlanId());
@@ -324,6 +322,8 @@ public class BackupController {
         ObjectNode planBody = out.putObject("BackupPlan");
         planBody.put("BackupPlanName", plan.getBackupPlanName());
         planBody.set("Rules", objectMapper.valueToTree(plan.getRules()));
+        putIfHeld(planBody, "AdvancedBackupSettings", plan.getAdvancedBackupSettings());
+        putIfHeld(planBody, "ScanSettings", plan.getScanSettings());
         return Response.ok(out).build();
     }
 
@@ -333,9 +333,8 @@ public class BackupController {
         JsonNode req = objectMapper.readTree(body);
         JsonNode planNode = req.path("BackupPlan");
         String planName = planNode.has("BackupPlanName") ? JsonNodes.asText(planNode.path("BackupPlanName")) : null;
-        List<BackupRule> rules = readRules(planNode.path("Rules"));
 
-        BackupPlan plan = service.updateBackupPlan(planId, planName, rules);
+        BackupPlan plan = service.updateBackupPlan(planId, readPlan(planNode, planName));
 
         ObjectNode out = objectMapper.createObjectNode();
         out.put("BackupPlanId", plan.getBackupPlanId());
@@ -393,14 +392,16 @@ public class BackupController {
                                            String body) throws IOException {
         JsonNode req = objectMapper.readTree(body);
         JsonNode selNode = req.path("BackupSelection");
-        String selectionName    = JsonNodes.asText(selNode.path("SelectionName"));
-        String iamRoleArn       = JsonNodes.asText(selNode.path("IamRoleArn"));
-        List<String> resources  = readStringList(selNode.path("Resources"));
-        List<String> notResources = readStringList(selNode.path("NotResources"));
-        String creatorRequestId = textOrNull(req, "CreatorRequestId");
+        BackupSelection definition = new BackupSelection();
+        definition.setSelectionName(JsonNodes.asText(selNode.path("SelectionName")));
+        definition.setIamRoleArn(JsonNodes.asText(selNode.path("IamRoleArn")));
+        definition.setResources(readStringList(selNode.path("Resources")));
+        definition.setNotResources(readStringList(selNode.path("NotResources")));
+        definition.setListOfTags(selNode.get("ListOfTags"));
+        definition.setConditions(selNode.get("Conditions"));
+        definition.setCreatorRequestId(textOrNull(req, "CreatorRequestId"));
 
-        BackupSelection sel = service.createBackupSelection(planId, selectionName, iamRoleArn,
-                resources, notResources, creatorRequestId);
+        BackupSelection sel = service.createBackupSelection(planId, definition);
 
         ObjectNode out = objectMapper.createObjectNode();
         out.put("SelectionId", sel.getSelectionId());
@@ -423,6 +424,8 @@ public class BackupController {
         selBody.put("IamRoleArn", sel.getIamRoleArn());
         selBody.set("Resources", objectMapper.valueToTree(sel.getResources()));
         selBody.set("NotResources", objectMapper.valueToTree(sel.getNotResources()));
+        putIfHeld(selBody, "ListOfTags", sel.getListOfTags());
+        putIfHeld(selBody, "Conditions", sel.getConditions());
         return Response.ok(out).build();
     }
 
@@ -922,6 +925,21 @@ public class BackupController {
         }
         node.forEach(n -> result.add(JsonNodes.asText(n)));
         return result;
+    }
+
+    private BackupPlan readPlan(JsonNode planNode, String name) throws IOException {
+        BackupPlan plan = new BackupPlan();
+        plan.setBackupPlanName(name);
+        plan.setRules(readRules(planNode.path("Rules")));
+        plan.setAdvancedBackupSettings(planNode.get("AdvancedBackupSettings"));
+        plan.setScanSettings(planNode.get("ScanSettings"));
+        return plan;
+    }
+
+    private static void putIfHeld(ObjectNode body, String member, JsonNode held) {
+        if (held != null && !held.isNull()) {
+            body.set(member, held);
+        }
     }
 
     private List<BackupRule> readRules(JsonNode rulesNode) throws IOException {

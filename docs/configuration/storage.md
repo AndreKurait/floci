@@ -48,20 +48,26 @@ Most stores under `persistent` mode are rewritten in full on every change, which
 current after every call but makes the cost of one write grow with the size of the store.
 Append-heavy stores are journaled instead: a change is appended to a `.wal` file next to the
 store, and the store's JSON file is rewritten from memory on the `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS`
-cadence and at shutdown, and only when something changed. Today this applies to CloudWatch Logs
+cadence, as soon as the journal is larger than both 64 MB and four times the JSON file, and at shutdown, and only
+when something changed. Today this applies to CloudWatch Logs
 events (`cwlogs-events.json` with `cwlogs-events.wal`), CloudWatch metric datapoints
-(`cwmetrics.json` with `cwmetrics.wal`), which services such as SQS publish every minute, and the
+(`cwmetrics.json` with `cwmetrics.wal`), which services such as SQS publish every minute, the
 S3 object index (`s3-objects.json` with `s3-objects.wal`), which holds the metadata of every
-object in every bucket. After a clean shutdown the JSON file holds every entry; while Floci runs it can be up to
-one compaction interval behind, and the journal is replayed on the next start. An existing
-`cwlogs-events.json`, `cwmetrics.json` or `s3-objects.json` from an older version is picked up as the first snapshot
-without any migration.
+object in every bucket, and CloudFormation stacks (`cloudformation-stacks.json` with
+`cloudformation-stacks.wal`), each written before and after every resource an operation makes. After a clean
+shutdown the JSON file holds every entry; while Floci runs it can be up to one compaction interval behind, and the
+journal is replayed on the next start. Stop Floci cleanly before you go back to a version that keeps one of these
+stores in its JSON file alone: that version does not read the journal a kill leaves behind. An existing
+`cwlogs-events.json`, `cwmetrics.json`, `s3-objects.json` or `cloudformation-stacks.json` from an older version is
+picked up as the first snapshot without any migration.
 
 ## WAL recovery archives
 
 When a checkpoint or background compaction recovers pending removals after a failed WAL append, it can preserve the uncertain journal as a sibling `<name>.wal.recovery-<id>` file. These diagnostic archives are not replay inputs and can contain old or deleted values. Treat them like the original stored data and include them in your retention and secure cleanup procedures.
 
 This also applies to the journaled stores under `persistent` mode described above.
+
+This build's journaled stores, in `wal` mode and under `persistent` mode, use their own journal writer, which does not create these archives yet.
 
 ## Versioned regional datasets
 
@@ -77,12 +83,23 @@ old backup value. An interrupted import without a ready receipt is retried from 
 input. A ready receipt with missing or invalid data fails to open instead of silently restoring
 older state. Memory mode performs the same ownership conversion in memory without disk metadata.
 
-Published Region prefixes retain their previous interpretation. Other legacy keys belong to
-the default Region, even when their first path segment resembles a custom Region. For example,
-`lab-cd-1/item` stays a default-Region logical key unless explicitly mapped. Its original format
-cannot distinguish that key from an old custom-Region record named `item`.
+The import reads the files the store's current mode uses. Files another mode left are read only when
+the current mode has none, or when they are a journal of the same file that is not older than it. A copy
+of a data directory therefore has to keep the times of its files, as `cp -a` does.
 
-To recover known custom-Region ownership, set `FLOCI_STORAGE_REGION_MIGRATION_FILE` to a JSON file
+Published Region prefixes, and the prefix of the configured default Region, retain their previous
+interpretation. Other legacy keys belong to the default Region, even when their first path segment
+resembles a custom Region. For example, `lab-cd-1/item` stays a default-Region logical key unless
+explicitly mapped. Its original format cannot distinguish that key from an old custom-Region record
+named `item`, so the Region `lab-cd-1` still finds the record too, as `item`. It is one record: a
+write or a deletion of `item` in `lab-cd-1` replaces or removes it. Records written since the import
+are visible in their own Region only.
+
+The default Region at the first import is recorded in the receipt. Records without a Region stay in
+that Region when the configured default changes later. Records without an account go to the default account
+configured at the first import (`FLOCI_DEFAULT_ACCOUNT_ID`), and stay in it too.
+
+To give such records to their custom Region alone, set `FLOCI_STORAGE_REGION_MIGRATION_FILE` to a JSON file
 (`floci.storage.region-migration-file` in YAML):
 
 ```json
@@ -115,8 +132,11 @@ generations `ready.json` does not name, such as the staging copy of a failed imp
 generation a later mapping import replaced, so at most one extra generation exists while an
 import runs. Retain the entire
 versioned directory when backing up data. Do not delete a readiness receipt to force another
-import: newer writes exist only in the versioned dataset. Older binaries do not read this layout;
-keep a pre-upgrade backup for any downgrade. Existing backend write, deletion and atomic-batch
+import: newer writes exist only in the versioned dataset. An older Floci does not know this
+layout: started on an upgraded data directory, it shows the records as they were at the upgrade and
+gives no error, and what it changes there is not seen after upgrading again. The upgrade logs
+`Imported <file> into the regional layout` for each file this applies to. Keep a pre-upgrade backup
+for any downgrade. Existing backend write, deletion and atomic-batch
 semantics continue to apply after migration.
 
 ## Per-Service Override
@@ -329,6 +349,20 @@ FLOCI_STORAGE_HOST_PERSISTENT_PATH=/absolute/host/path/data
     `FLOCI_STORAGE_HOST_PERSISTENT_PATH` must be an absolute path (starting with `/`). Volume
     names and relative paths are not supported and will be silently ignored, falling back to
     named-volume mode.
+
+### SQS writes during emulator reset
+
+Emulator reset stops admission of new SQS mutations and wakes long polls before clearing
+storage. It drains complete admitted operations, including queue metadata, message and
+FIFO deduplication writes. New mutations receive `ServiceUnavailable` (HTTP 503) while
+reset is in progress. If an operation cannot drain within five seconds, reset fails before
+its storage wipe and admission resumes. This is local emulator lifecycle behavior, not an
+AWS SQS API operation.
+
+If reset recovery cannot read the remaining persistent SQS stores, admission resumes but
+an admitted operation must retry the complete message and FIFO state reload before it
+can mutate state. A failed retry propagates its storage error without running that
+operation; recovery succeeds automatically once those stores can be read again.
 
 ### WAL write failures
 

@@ -77,12 +77,11 @@ See [Storage Modes](./storage.md) for persistence and restart behavior.
   per-flow Region selector. Changing the SDK Region does not create an independent OIDC store.
 - **Custom Region data from before versioned regional storage:** services using the shared
   regional storage view now keep custom Region labels in explicit scopes. Records an older Floci
-  stored under a custom label cannot be told apart from default-Region keys, so the upgrade
-  assigns them to the default Region. Map known custom-Region records with
-  `FLOCI_STORAGE_REGION_MIGRATION_FILE`; see
+  stored under a custom label cannot be told apart from default-Region keys, so they stay visible
+  in both places they were visible in before: in the custom Region, and in the default Region's
+  listings under a key that starts with the label. Map them with
+  `FLOCI_STORAGE_REGION_MIGRATION_FILE` to keep them in the custom Region alone; see
   [Versioned regional datasets](./storage.md#versioned-regional-datasets).
-- **SQS targets in EventBridge and Pipes:** those delivery paths still pass the caller's Region
-  to SQS. Cross-Region target routing is not complete.
 
 These are named limitations, not an exhaustive audit of every service and sub-resource.
 The [Service Matrix](../services/index.md) and each service guide describe the implemented

@@ -456,7 +456,7 @@ Configuration set event destinations are stored as configuration. An `SnsDestina
 
 A configuration set's `MessageSecurityOptions`, set with `CreateConfigurationSet` or the partial update [`UpdateConfigurationSet`](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_UpdateConfigurationSet.html) and read back by `GetConfigurationSet`, is stored as configuration only: Floci never adds an S/MIME signature to a message. Where the API reference is silent, Floci follows what real SES answered (probed 2026-10-04): an empty `SigningScheme` resets the set to `DefaultScheme`, a request naming both union members stores `SmimeScheme`, and an `SmimeScheme` without a `SignatureFormat` stores `DETACHED`.
 
-Floci publishes SES events to `SnsDestination`, `KinesisFirehoseDestination`, `EventBridgeDestination`, and `CloudWatchDestination`. `PinpointDestination` logs a warning and skips. The published payload follows the [AWS SES SNS notification format](https://docs.aws.amazon.com/ses/latest/dg/event-publishing-retrieving-sns-contents.html) with an outer `eventType` plus `mail` and event-type-specific blocks. Events fire whenever a configuration set has at least one event destination matching the event type — disable per-destination via `EventDestination.Enabled=false`, or remove the destination entirely.
+Floci publishes SES events to `SnsDestination`, `KinesisFirehoseDestination`, `EventBridgeDestination`, and `CloudWatchDestination`. `PinpointDestination` logs a warning and skips. An `EventBridgeDestination` whose `EventBusArn` is a bus of another account or Region gets no event, and Floci logs a warning. The published payload follows the [AWS SES SNS notification format](https://docs.aws.amazon.com/ses/latest/dg/event-publishing-retrieving-sns-contents.html) with an outer `eventType` plus `mail` and event-type-specific blocks. Events fire whenever a configuration set has at least one event destination matching the event type — disable per-destination via `EventDestination.Enabled=false`, or remove the destination entirely.
 
 Floci recognises the AWS [mailbox simulator addresses](https://docs.aws.amazon.com/ses/latest/dg/send-an-email-from-console.html#send-email-simulator) for deterministic event-type emission:
 
@@ -488,7 +488,7 @@ A `TenantName` on `SendEmail`/`SendBulkEmail` makes the send tenant-scoped. Ever
 
 `PutTenantSuppressionAttributes` sets a tenant's `SuppressedReasons`/`SuppressionScope` pair on AWS's own singular `/v2/email/tenant/suppression` route. The pair is all-or-nothing: both members set the block (an empty reason list is valid), half a pair is rejected, and a bare `TenantName` clears it. A `TenantName` on the suppression-list operations (body member on put, query parameter on get/delete/list) routes them to the tenant's own list — separate from the account list, independent of `SuppressionScope`, cascaded away by `DeleteTenant`, and with a non-idempotent delete.
 
-Every tenant is a [reputation entity](https://docs.aws.amazon.com/ses/latest/dg/tenants.html#configuring-reputation-policies) of type `RESOURCE`, referenced by its full ARN (`tenant/<name>/<id>`). As on SES, the `tenant/<id>` form shown in the AWS CLI examples names no entity. Floci keeps no reputation findings, so `ReputationImpact` is always `NONE` (a value the SDK enums do not list, as on SES) and `AwsSesManagedStatus` is always null: the customer-managed status set by `UpdateReputationEntityCustomerManagedStatus` is the `SendingStatusAggregate`, which `GetTenant` reports as the tenant's `SendingStatus` and the `ListTenants` `SENDING_STATUS` filter matches at once, where the SES filter catches up after several seconds. A new tenant has the Standard policy, and nothing pauses a tenant automatically. `UpdateReputationEntityPolicy` accepts the `standard`, `strict` and `none` SES-managed policy ARNs and stores the one given; as on SES, their partition and region are not checked. Every error is a 400 `BadRequestException`, an unknown entity included, matching real SES (probed 2026-10-23). `ListReputationEntities` lists entities by ARN, takes one `Filter` key at a time and binds its token to that filter; without a `PageSize` it serves up to 1000, since no default could be measured.
+Every tenant is a [reputation entity](https://docs.aws.amazon.com/ses/latest/dg/tenants.html#configuring-reputation-policies) of type `RESOURCE`, referenced by its full ARN (`tenant/<name>/<id>`). As on SES, the `tenant/<id>` form shown in the AWS CLI examples names no entity. Floci keeps no reputation findings, so `ReputationImpact` is always `NONE` (a value the SDK enums do not list, as on SES) and `AwsSesManagedStatus` is always null: the customer-managed status set by `UpdateReputationEntityCustomerManagedStatus` is the `SendingStatusAggregate`, which `GetTenant` reports as the tenant's `SendingStatus` and the `ListTenants` `SENDING_STATUS` filter matches at once, where the SES filter catches up after several seconds. A new tenant has the Standard policy, and nothing pauses a tenant automatically. `UpdateReputationEntityPolicy` accepts the `standard`, `strict` and `none` SES-managed policy ARNs and stores the one given; as on SES, their partition and region are not checked. Every error is a 400 `BadRequestException`, an unknown entity included, matching real SES (probed 2026-10-23). `ListReputationEntities` lists entities by ARN, takes one `Filter` key at a time and binds its token to that filter; without a `PageSize` it serves up to 1000, since no default could be measured. IAM decides a request on an entity on that ARN, and `UpdateReputationEntityPolicy` also on the policy's ([actions of SES v2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_sesv2.html)).
 
 Suppression list entries are stored per region with `Reason` ∈ {`BOUNCE`, `COMPLAINT`}. At send time, a recipient is suppressed when it appears on the suppression list AND its stored `Reason` is contained in the **effective** `SuppressedReasons` for the send. The effective list is the configuration set's `SuppressionOptions.SuppressedReasons` (set via `PutConfigurationSetSuppressionOptions`) when present — an **empty list is preserved as an explicit "no suppression filtering for this configuration set"** — otherwise it falls back to the account-level `AccountSuppressionAttributes.SuppressedReasons` (set via `PutAccountSuppressionAttributes`, default `[BOUNCE, COMPLAINT]`). Following the AWS V2 contract, there is no dedicated `GetConfigurationSetSuppressionOptions` action; once set, the block is read back through `GetConfigurationSet`'s response (the field is omitted when the configuration set has no override).
 
@@ -572,6 +572,27 @@ An empty body is read as an object without members. A body that is not a JSON ob
 
 The body shapes are vendored in `src/main/resources/aws/sesv2-request-shapes.json`, generated by `tools/aws/regen_sesv2_shapes.py` from the botocore release pinned in `tools/aws/requirements.txt`.
 
+### CloudFormation contact lists
+
+A stack makes the account's contact list with
+[`AWS::SES::ContactList`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-contactlist.html).
+It fails when the account has one in the Region, as `CreateContactList` does. An update removes a `Description` or
+`Topics` that the template drops, as `UpdateContactList` does, and a deleted stack takes the contacts with the list.
+
+### CloudFormation tenants, pools, verification templates, filters and VDM
+
+- [`AWS::SES::Tenant`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-tenant.html) makes a tenant with its suppression attributes, its reputation policy and the
+  resources of `ResourceAssociations`. An update takes away only associations that the template named before, and a
+  tenant without `SuppressionAttributes` uses the account's suppression list. A `ReputationEntity` that the template
+  drops stays.
+- [`AWS::SES::DedicatedIpPool`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-dedicatedippool.html) goes from `STANDARD` to `MANAGED` where it is. The way back
+  fails, as in the API; only a failed update puts `STANDARD` back.
+- [`AWS::SES::CustomVerificationEmailTemplate`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-customverificationemailtemplate.html) needs a verified
+  `FromEmailAddress`, as the API does.
+- [`AWS::SES::ReceiptFilter`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-receiptfilter.html) is replaced by every change; another filter of the same name fails.
+- [`AWS::SES::VdmAttributes`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-vdmattributes.html) turns on the Virtual Deliverability Manager of the account in the
+  Region, over the settings it has. A create that fails puts those back, and a deleted stack turns it off.
+
 ### CloudFormation receipt rules
 
 `AWS::SES::ReceiptRule` provisions a rule in an existing SES receipt rule set. Create the rule set
@@ -598,7 +619,9 @@ route botocore's model gives its operation, a v1 request by its `Action`. Each i
 the generated table of request resources reads from the request, as for every namespace that table reads:
 an identity by its name (`identity/<name>`), a configuration set, a template or a contact list by theirs,
 an ARN member by the ARN it holds; an operation naming none of the types its action acts on is checked on
-`*`. A create that carries tags also needs `ses:TagResource`, and an event destination or a receipt rule
+`*`. `BatchGetMetricData` is checked on the identity, in whatever case the query writes its name, and the
+configuration set of each query's `Dimensions`, and on `*` too when one of its queries has neither;
+`ListRecommendations` is checked on the identity its `RESOURCE_ARN` filter names. A create that carries tags also needs `ses:TagResource`, and an event destination or a receipt rule
 that names a role `iam:PassRole` for it. A v2 `SendEmail` is authorized as `ses:SendEmail` whatever its
 content: `ses:SendRawEmail` is a v1 action. v1 and v2 share the operation in that table, and a request is read
 for its own API's members alone: a v1 `SendEmail` names its identity by its `SourceArn`, a v2 one by its
@@ -618,11 +641,23 @@ its place; a raw send's `FromArn` and its `X-SES-FROM-ARN` header cover the `Fro
 `Source` is checked on the `Source`'s identity whatever identity its `FromArn` names. An ARN that names no SES
 identity names none, so such a send is checked on its From address's identity too. A v2 `SendEmail` that names
 no `FromEmailAddressIdentityArn` is checked on the identity of the address its `FromEmailAddress` sends from, as a
-measurement on AWS, published as the file its probe wrote, refused one on `identity/<FromEmailAddress>`; a v2 raw send
-giving no `FromEmailAddress`, and a v2 `SendBulkEmail` naming no identity ARN, are checked on `*`, as no AWS source
-gives the identity they are checked on. A send naming no `ConfigurationSetName`, a v2 `SendEmail` or any v1 send, is
-also checked on the configuration set the identity it is sent from (the one it is checked on above) uses by default,
-the address's own, else its domain's, the one the send then uses: the developer guide's
+measurement on AWS, published as the file its probe wrote, refused one on `identity/<FromEmailAddress>`. Two v2 sends
+are checked on `*` still, so a statement scoped to one identity does not reach them, because no AWS page or Service
+Reference entry gives the identity they are checked on:
+
+- A v2 raw `SendEmail` giving no `FromEmailAddress`. The measurement is of a simple send. The API reference gives
+  `FromEmailAddress` as "the "From" address for the email", and `RawMessage` asks only that "all of the required
+  header fields" be present. The developer guide's raw send through v2 gives `FromEmailAddress` beside the raw
+  message. So no source says the message's `From` header names the identity the send is checked on.
+- A v2 `SendBulkEmail` naming no identity ARN. The Service Reference gives it only `ses:ApiVersion`,
+  `ses:MultiRegionEndpointId` and `ses:TenantName`, none of the address keys. The guide's table of those keys lists
+  `SendEmail`, `SendRawEmail` and `SendBounce` for `ses:FromAddress`. So no source gives its `FromEmailAddress` as
+  the address it is checked on, though a `FromEmailAddressIdentityArn` naming an identity is read and judged as for
+  `SendEmail`.
+
+A send naming no `ConfigurationSetName`, a v2 `SendEmail` or any v1 send, is also checked on the configuration set
+the identity it is sent from (the one it is checked on above) uses by default, the address's own, else its
+domain's, the one the send then uses: the developer guide's
 [transactional email page](https://docs.aws.amazon.com/ses/latest/dg/getting-started-transactional.html) grants such a
 send on that set "because SES checks permission for it on every send", its
 [page on configuration sets](https://docs.aws.amazon.com/ses/latest/dg/managing-configuration-sets.html) says a default
@@ -650,7 +685,9 @@ lets it, is not checked on the default, which SES
 ["only defaults to ... when no other set is specified at the time of sending"](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html);
 a v2 raw send giving no `FromEmailAddress` is checked on no default either, its identity being the one no AWS source
 gives, and so is a v2 `SendBulkEmail`, the identity it is sent from being one the table does not read (it is checked
-on `*`, above), so it is checked on the set it names alone. A v1 send carries the developer guide's sending condition keys, each read
+on `*`, above), so it is checked on the set it names alone.
+
+A v1 send carries the developer guide's sending condition keys, each read
 from its request as the AWS emulator reads it: `ses:FromAddress`, the bare address of its `Source`, read as
 the send reads the address it sends from, so an address in a comment after the mailbox is not it;
 `ses:FromDisplayName`, the display name in front of it; `ses:Recipients`, every address its destinations name

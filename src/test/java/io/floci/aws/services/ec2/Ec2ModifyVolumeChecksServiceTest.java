@@ -26,7 +26,7 @@ class Ec2ModifyVolumeChecksServiceTest {
     private final Ec2Service service = mockModeService();
     private final Ec2QueryHandler handler = queryHandler(service);
 
-    /** Each refusal AWS gave a 1 GiB gp3 volume (3000 IOPS, 125 MiB/s), a dry run and the real call alike. */
+    /** Each refusal AWS gave a 1 GiB gp3 volume (3000 IOPS, 125 MiB/s). Its dry run checks none of them. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "0     |          |       |      | InvalidParameterValue | New size cannot be smaller than existing size",
@@ -58,10 +58,9 @@ class Ec2ModifyVolumeChecksServiceTest {
     void aChangeAwsRefusesIsRefused(String size, String volumeType, String iops, String throughput,
                                     String code, String message) {
         String volume = gp3Volume();
-        for (String dryRun : List.of("true", "false")) {
-            assertError(send(handler, "ModifyVolume", params(volume, size, volumeType, iops, throughput, dryRun)),
-                    code, message);
-        }
+        assertDryRunOperation(send(handler, "ModifyVolume", params(volume, size, volumeType, iops, throughput, "true")));
+        assertError(send(handler, "ModifyVolume", params(volume, size, volumeType, iops, throughput, "false")),
+                code, message);
         String described = ok(handler, "DescribeVolumes", "VolumeId.1", volume);
         assertEquals("gp3", XmlParser.extractFirst(described, "volumeType", null), described);
         assertEquals("1", XmlParser.extractFirst(described, "size", null), described);
@@ -78,7 +77,7 @@ class Ec2ModifyVolumeChecksServiceTest {
             "10  |          | 5000 | 500 | gp3      | 5000 | 500",
             "125 | st1      |      |     | st1      |      |",
             "4   | io1      | 200  |     | io1      | 200  |",
-            "    | gp2      |      |     | gp2      |      |",
+            "    | gp2      |      |     | gp2      | 100  |",
             "    | gp3a     |      |     | gp3a     | 3000 | 125",
             "    |          | 100  |     | gp3      | 3000 | 125",
             "    |          |      | 0   | gp3      | 3000 | 125",

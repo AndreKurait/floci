@@ -27,7 +27,8 @@ import java.util.Optional;
  * <p>Implemented by the service that owns such resources or whose requests name them (EventBridge, for its
  * connections and API destinations; Application Auto Scaling, for its scalable targets and their tags; Redshift
  * Data, for the Redshift Serverless workgroups it runs statements on and the targets of its sessions; Payment
- * Cryptography, for the key an alias names and the tags of a key; KMS, for the key an id, an alias or an
+ * Cryptography, for the key an alias names, the tags of a key and the approval team associated with a protected
+ * operation; KMS, for the key an id, an alias or an
  * ARN names, the key an alias points at, a grant is on or a ciphertext was encrypted under, and the tags of a key;
  * EMR, for the clusters of its instance groups and a
  * tag call's resource and the tags of a cluster or a session; IAM, for the user, group, role, instance profile or
@@ -44,8 +45,9 @@ import java.util.Optional;
  * or a change set; S3 Tables, for the table a request names by its table bucket, namespace and name, and the tags of a
  * table bucket or a table; Lambda, for the layer version a layer version ARN selects, the image of a MicroVM and the
  * execution of a callback, and the tags of a function, an event source mapping, a web function, a MicroVM image or a
- * network connector; Glue, for the tags of a resource it tags; Step Functions, for the tags of a state machine, its
- * versions and executions, and an activity; CodeBuild, for the project a build belongs to and the tags of a project or
+ * network connector; Glue, for the lower case a database, a table or a function is stored in and the tags of a
+ * resource it tags; Step Functions, for the tags of a state machine, its
+ * versions and executions, and an activity; Simple Workflow, for the domain a task's token is in; CodeBuild, for the project a build belongs to and the tags of a project or
  * a report group; Athena, for the workgroup and the data catalog a request naming none uses, the workgroup a query
  * execution or a named query runs in, and the tags of a workgroup or a data catalog; Redshift Serverless, for the
  * tags of a namespace, a workgroup or a snapshot; DynamoDB, for the tags of a table and its indexes; ECR, for the
@@ -53,7 +55,8 @@ import java.util.Optional;
  * and the tags of a cluster, a snapshot, a parameter group, a subnet group, a snapshot copy grant, a snapshot
  * schedule, an event subscription or an integration; SSM, for the parameter a legacy ARN names, the document of
  * another account an association runs and the tags of a parameter, a document or an association; CloudFront, for the
- * key value store a name names and the tags of any resource it tags; Batch, for the job definition revision a reference
+ * key value store, distribution tenant or connection group a name names, the tenant a domain and the group a routing
+ * endpoint is of, and the tags of any resource it tags; Batch, for the job definition revision a reference
  * resolves to and the tags of a compute environment, a job queue, a job definition or a job; AppSync, for the tags of a
  * GraphQL API or a custom domain name; Backup, for the tags of a backup vault or a backup plan; ECS, for the revision a
  * task definition reference resolves to, its default cluster and the tags of a cluster, a task definition, a service, a capacity
@@ -85,7 +88,8 @@ import java.util.Optional;
  * name names, whose id it minted, and the tags of an event integration or a data integration; AWS IoT, for the tags
  * of a policy, a topic rule, an authorizer, a domain configuration, a package or a package version, and the domain
  * configuration a name names, whose id it minted; AWS Marketplace, for the tags of a catalog entity, a change set or
- * a deployment parameter); looked up lazily
+ * a deployment parameter; Service Catalog, for the product a name or a provisioning artifact's id names, the portfolio
+ * or product a tag option is associated with, and the tags of either); looked up lazily
  * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *
@@ -108,6 +112,15 @@ public interface StoredResourceArns {
     Optional<String> find(String type, List<String> names, String region);
 
     /**
+     * A named resource whose owner depends on the operation's own resolution rules, such as a built-in
+     * command document. Empty when ordinary name lookup applies. This does not select the resource types
+     * an operation authorizes, which remain the generated table's responsibility.
+     */
+    default Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
+        return Optional.empty();
+    }
+
+    /**
      * The resource resolved by an ARN in its own account and Region, without substituting the caller's
      * coordinates (a layer version), or as the service's handler reads the ARN where it reads it first as the
      * caller's (a secret a full or partial ARN names, in the ARN's Region, before one another account holds under
@@ -116,6 +129,33 @@ public interface StoredResourceArns {
      */
     default Optional<String> resolveStoredArn(String arn) {
         return Optional.empty();
+    }
+
+    /**
+     * The ARN with the name in it spelled as the service stores it, for a service that finds a resource by any
+     * spelling of its name (Glue's databases, tables and functions, in lower case); empty when the ARN is as given.
+     * Unlike {@link #resolveStoredArn}, it says nothing about whose resource the ARN names, so one of another account
+     * is still checked as the caller's of that name too.
+     */
+    default Optional<String> spelled(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * The names of every resource of the type the service lists in the Region, for an operation whose answer is those
+     * of them the caller's policies allow ({@code oneOf} in the table: Elastic Beanstalk's solution stacks).
+     */
+    default List<String> listed(String type, String region) {
+        return List.of();
+    }
+
+    /**
+     * Resolves names filling an ARN's variables, including compound identities such as an AppConfig profile
+     * under its application. Single-variable resources retain the existing name lookup.
+     */
+    default Optional<String> findByVariables(String type, Map<String, String> variables, String region) {
+        return variables.size() == 1
+                ? find(type, List.of(variables.values().iterator().next()), region) : Optional.empty();
     }
 
     /**
@@ -280,9 +320,32 @@ public interface StoredResourceArns {
      * resource-tag keys the table gives the ARN's type take as their values ({@code aws:ResourceTag/<key>}); empty
      * when the service holds no such resource or keeps no tags on it. Read on every request checked on such an ARN,
      * so it reads the one resource the ARN names and leaves the resource as it is (a secret's last-accessed date).
+     * {@link IamConditionContextResolver} calls it as the account and in the Region the ARN names, so a reader that
+     * follows the request's scope (account-aware storage, {@link RegionResolver#getAccountId()}) answers for the
+     * resource's own account when the request is another's.
      */
     default Map<String, String> storedTags(String arn) {
         return Map.of();
+    }
+
+    /**
+     * The members of the service's requests that name a resource without the authorization table saying so, each with a
+     * member of the table naming the same kind: a name either gives is read in the letter case it is stored in.
+     */
+    default Map<String, String> namedAlike() {
+        return Map.of();
+    }
+
+    /**
+     * Whether the service holds the resource stored under {@code arn}, in the account and Region the ARN names, tagged
+     * or not; empty when it cannot tell. Only an exact "no" lets the tags the Resource Groups Tagging API's store keeps
+     * ({@link TaggingStoreTags}) stand for the resource's own, so an ARN the service does not read, of a type it keeps
+     * no record of or in a form it does not know, is one it cannot tell of. By default it holds the resource where it
+     * keeps a record of it ({@link #heldRecord}) or tags on it, and cannot tell otherwise: a service that keeps neither
+     * for a resource it holds untagged looks the same as one without the resource.
+     */
+    default Optional<Boolean> holds(String arn) {
+        return heldRecord(arn).isPresent() || !storedTags(arn).isEmpty() ? Optional.of(true) : Optional.empty();
     }
 
     /**
@@ -413,6 +476,17 @@ public interface StoredResourceArns {
     }
 
     /**
+     * Whether the caller's account, {@code accountId}, owns what a request for {@code action} acts on although its ARN,
+     * {@code arn}, names another account (its subscription to another account's topic, whose ARN is the topic's with an
+     * ID), so the caller's own policies decide the request, a policy of the resource, which the account the ARN names
+     * holds, being another account's: its Deny refuses and its Allow grants nothing; false when the account the ARN
+     * names owns it, or nothing is held under the ARN.
+     */
+    default boolean ownedByCaller(String action, String arn, String accountId) {
+        return false;
+    }
+
+    /**
      * Resolves an explicit {@code find} selector. An empty list indicates an incomplete selector, which a service
      * may reject before IAM evaluation. This is distinct from an ordinary name filling an ARN's variables:
      * callback tokens require validation, but state-machine names do not name callback tokens.
@@ -428,5 +502,16 @@ public interface StoredResourceArns {
      */
     default Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
         return findByMembers(type, names, region);
+    }
+
+    /**
+     * As {@link #findByMembers(String, List, List, String)}, as the request-resources reader asks: in
+     * {@code accountId}, the caller's account the request is checked in, and told whether the resource is one the
+     * request makes ({@code made}, a create naming its new resource), which a service whose names are not unique
+     * where it finds them may then leave open.
+     */
+    default Optional<String> findByMembers(String type, List<String> members, List<String> names, String region,
+                                           String accountId, boolean made) {
+        return findByMembers(type, members, names, region);
     }
 }

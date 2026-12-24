@@ -186,7 +186,7 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         assertEquals("gp2", gp2.getString("DescribeVolumesResponse.volumeSet.item.volumeType"));
         assertEquals("12", gp2.getString("DescribeVolumesResponse.volumeSet.item.size"));
         assertEquals("true", gp2.getString("DescribeVolumesResponse.volumeSet.item.encrypted"));
-        assertEquals("", gp2.getString("DescribeVolumesResponse.volumeSet.item.iops"));
+        assertEquals("100", gp2.getString("DescribeVolumesResponse.volumeSet.item.iops"));
         assertEquals("", gp2.getString("DescribeVolumesResponse.volumeSet.item.throughput"));
     }
 
@@ -395,6 +395,33 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         assertEquals(iops, volume.getString("DescribeVolumesResponse.volumeSet.item.iops"));
         assertEquals(throughput != null ? throughput : "",
                 volume.getString("DescribeVolumesResponse.volumeSet.item.throughput"));
+    }
+
+    /** A launch refuses an Adaptive volume CreateVolume would refuse, rather than keep what was asked. */
+    @ParameterizedTest(name = "{0} {1} {2}")
+    @CsvSource(nullValues = "-", value = {
+        "io2a, -,     -,    InvalidParameterCombination",
+        "io2a, 10001, -,    InvalidParameterValue",
+        "gp3a, 5001,  -,    InvalidParameterValue",
+        "gp3a, 3000,  751,  InvalidParameterValue",
+    })
+    void aLaunchRefusesAnAdaptiveVolumeCreateVolumeRefuses(String volumeType, String iops, String throughput,
+                                                           String code) {
+        String account = account();
+        List<String> params = new ArrayList<>(List.of(
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdf",
+                "BlockDeviceMapping.1.Ebs.VolumeSize", "10",
+                "BlockDeviceMapping.1.Ebs.VolumeType", volumeType));
+        if (iops != null) {
+            params.addAll(List.of("BlockDeviceMapping.1.Ebs.Iops", iops));
+        }
+        if (throughput != null) {
+            params.addAll(List.of("BlockDeviceMapping.1.Ebs.Throughput", throughput));
+        }
+
+        refused(account, "ami-0abcdef1234567890", params.toArray(String[]::new))
+                .body("Response.Errors.Error.Code", equalTo(code));
+        assertNothingLaunched(account);
     }
 
     /**

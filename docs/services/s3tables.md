@@ -11,9 +11,9 @@ S3 Tables requests are signed as `s3tables` and use REST JSON routes such as
 
 ## Scope
 
-Floci stores table buckets, namespaces, tables, policies, maintenance and metrics
-configurations, and metadata locations. Each table has its own warehouse bucket,
-named like the ones AWS creates (`<id>--table-s3`), which
+This service stores table-bucket, namespace, table, policy, maintenance
+configuration, bucket metrics configuration, and metadata-location state, and gives every table a warehouse:
+a bucket of its own, named like the ones AWS creates (`<id>--table-s3`), which
 `GetTable` and `GetTableMetadataLocation` report as `warehouseLocation`. An
 Iceberg client such as Spark's `S3TablesCatalog` writes the table's data and
 metadata files there through Floci's S3 and commits each new metadata file
@@ -56,6 +56,7 @@ after a restart too.
 | Area | Operations |
 |---|---|
 | Table buckets | CreateTableBucket, GetTableBucket, ListTableBuckets, DeleteTableBucket |
+| Storage classes | GetTableBucketStorageClass, PutTableBucketStorageClass, GetTableStorageClass |
 | Bucket encryption | PutTableBucketEncryption, GetTableBucketEncryption, DeleteTableBucketEncryption |
 | Bucket policy | PutTableBucketPolicy, GetTableBucketPolicy, DeleteTableBucketPolicy |
 | Bucket storage class | GetTableBucketStorageClass |
@@ -110,13 +111,23 @@ keeps the encryption it was created with.
 configuration, as AWS applies the bucket's default encryption to new tables.
 A missing table or namespace returns `NotFoundException`.
 
-`PutTableBucketMetricsConfiguration` enables metrics configuration on a table
-bucket. `GetTableBucketMetricsConfiguration` returns its ARN and the fixed ID
-`EntireBucket`. A new bucket starts with metrics disabled. After
-`DeleteTableBucketMetricsConfiguration`, reads return `NotFoundException` until
-you enable the configuration again. Snapshots store the setting only for enabled
-buckets. Before downgrading Floci, delete active metrics configurations and
-stop Floci cleanly so the file-backed stores flush the updated records.
+Storage classes support `STANDARD` (the default) and `INTELLIGENT_TIERING`.
+`PutTableBucketStorageClass` changes the default for new tables. Each table
+retains the class selected at creation, either its explicit configuration or
+the bucket's default at that time. Bucket settings and table classes survive
+restarts in persistent storage modes. These settings are metadata; Floci does
+not move table data between storage tiers.
+
+Bucket metrics configuration is disabled by default. `PutTableBucketMetricsConfiguration`
+enables it, and `GetTableBucketMetricsConfiguration` returns the bucket ARN and the
+fixed configuration ID `EntireBucket`. Repeated puts preserve that configuration.
+Deleting a configuration is idempotent; subsequent reads return `NotFoundException`
+until it is enabled again. This state uses the bucket's configured storage mode
+and is removed with the bucket. The three metrics APIs authorize their individual
+IAM actions against the exact table-bucket ARN.
+
+Snapshots store the metrics setting only for enabled buckets. Before downgrading Floci,
+delete active metrics configurations and stop Floci cleanly so file-backed stores flush the updated records.
 
 ## Iceberg REST endpoint
 
@@ -141,6 +152,20 @@ The operations served are `GetConfig`, `ListNamespaces`, `CreateNamespace`, `Loa
 Under IAM enforcement, each route is checked as the first S3 Tables action the S3 User Guide lists for its operation, on the table bucket its `{prefix}` (or `GetConfig`'s `warehouse`) names, or on the table its path names (for `RenameTable`, its body's `source`), and each of its requests needs the actions the guide lists after it too: `LoadTable` also needs `s3tables:GetTableData`, and `CreateTable` and `UpdateTable` `s3tables:PutTableData`, `CreateTable`'s on the table it creates. The `s3tables:namespace` and `s3tables:tableName` condition keys take the namespace and the table from the path (for `RenameTable`, from its body's `source`), never from a query parameter the caller adds. A request IAM refuses returns HTTP 403 in the Iceberg REST error model. Floci uses the type `AccessDeniedException` and omits the AWS-specific error header. AWS uses the type `forbidden` and sends an `x-amzn-ErrorType` header with an `IrcForbiddenResponse` value.
 
 Not yet: other accounts' table buckets are not served.
+
+## CloudFormation
+
+A stack makes `AWS::S3Tables::TableBucket`, `Namespace`, `Table`, `TablePolicy` and `TableBucketPolicy`. `Ref` is the
+name of a table and, for a policy, the ARN of the table or table bucket it belongs to.
+
+- [A changed `TableName` or `Namespace`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3tables-table.html)
+  renames the table, which keeps its ARN and its data.
+- A table that drops `Compaction` or `SnapshotManagement` keeps the settings it has.
+- A table bucket's `UnreferencedFileRemoval` is put as its `icebergUnreferencedFileRemoval` maintenance configuration,
+  once, when the bucket is made or when the template changes it. A bucket that drops it keeps the configuration it has.
+- A policy fails when its table or table bucket already has one, so a stack does not overwrite a policy made outside it.
+- With IAM enforcement on, the stack's caller needs the `s3tables` permissions of the calls that the stack makes for
+  these three types, such as `s3tables:PutTablePolicy`.
 
 ## Example
 

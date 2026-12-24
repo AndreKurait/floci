@@ -14,7 +14,7 @@ import java.util.Optional;
  * What IAM asks SES of the resources a request names: the tags it keeps on an identity, a configuration set, a
  * template, a contact list, a custom verification email template, a dedicated IP pool or a tenant, which the
  * request-resources table's resource-tag keys for those types take as their values ({@code aws:ResourceTag/<key>}),
- * and the configuration set a send naming none uses.
+ * the configuration set a send naming none uses, and the identity a metric query's name means.
  */
 @ApplicationScoped
 public class SesStoredResourceArns implements StoredResourceArns {
@@ -37,7 +37,17 @@ public class SesStoredResourceArns implements StoredResourceArns {
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        return "tenant".equals(type) && names.size() == 1 ? ses.tenantArn(names.getFirst(), region) : Optional.empty();
+        return SesResourceType.TENANT.stem().equals(type) && names.size() == 1 ? ses.tenantArn(names.getFirst(), region) : Optional.empty();
+    }
+
+    /**
+     * The identity a metric query's name reads the sends of, whatever case it is written in
+     * ({@link SesService#metricIdentityArn}). Any other call acts on the identity of exactly the name, or makes one.
+     */
+    @Override
+    public Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
+        return "ses:BatchGetMetricData".equals(operation) && SesResourceType.IDENTITY.stem().equals(type)
+                ? Optional.of(ses.metricIdentityArn(name, region)) : Optional.empty();
     }
 
     /**

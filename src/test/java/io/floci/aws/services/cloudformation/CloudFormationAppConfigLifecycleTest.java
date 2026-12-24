@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.VersionedRegionKeys;
+import io.floci.aws.services.appconfig.AppConfigAlarmMonitor;
+import io.floci.aws.services.appconfig.AppConfigS3Source;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.Deployment;
@@ -15,6 +17,7 @@ import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.StorageBackend;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
@@ -32,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
@@ -53,12 +57,24 @@ class CloudFormationAppConfigLifecycleTest {
     private CloudFormationService cfn;
     private int changeSets;
 
+    @AfterEach
+    void close() {
+        if (cfn != null) {
+            cfn.stop();
+        }
+        if (storage != null) {
+            storage.shutdownAll();
+        }
+    }
+
     @BeforeEach
     void setUp() {
         storage = new InMemoryStorageFactory(ACCOUNT);
-        appConfig = spy(new AppConfigService(storage, new RegionResolver(REGION, ACCOUNT)));
+        appConfig = spy(new AppConfigService(storage, new RegionResolver("us-east-1", ACCOUNT), mock(AppConfigAlarmMonitor.class),
+                mock(AppConfigS3Source.class)));
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
-                new CloudFormationResourceRegistry(List.of(new AppConfigCfnProvisioner(appConfig))), null, null);
+                new CloudFormationResourceRegistry(List.of(new AppConfigCfnProvisioner(appConfig))), null, null,
+                CfnResourceAccesses.unchecked());
         cfn = CloudFormationServiceFixture.create(dispatcher);
     }
 
@@ -87,7 +103,8 @@ class CloudFormationAppConfigLifecycleTest {
         StorageBackend<String, HostedConfigurationVersion> versions = store(
                 "appconfig-versions.json", new TypeReference<>() {});
         String oldPrefix = VersionedRegionKeys.INSTANCE.prefix(REGION) + oldApp + "::";
-        assertEquals(1, deployments.scan(key -> key.startsWith(oldPrefix)).size());
+        String oldDeployments = REGION + "/" + oldApp + "::";
+        assertEquals(1, deployments.scan(key -> key.startsWith(oldDeployments)).size());
         assertEquals(1, versions.scan(key -> key.startsWith(oldPrefix)).size());
 
         deploy("moved", "UPDATE", "{\"Resources\":{\"AppB\":{\"Type\":\"AWS::AppConfig::Application\","
@@ -99,7 +116,7 @@ class CloudFormationAppConfigLifecycleTest {
         assertTrue(appConfig.listApplications().stream().noneMatch(app -> app.getId().equals(oldApp)));
         assertTrue(appConfig.findEnvironment(oldEnv).isEmpty(), "the displaced environment is deleted");
         assertTrue(appConfig.findConfigurationProfile(oldProfile).isEmpty(), "the displaced profile is deleted");
-        assertTrue(deployments.scan(key -> key.startsWith(oldPrefix)).isEmpty(), "with its deployments");
+        assertTrue(deployments.scan(key -> key.startsWith(oldDeployments)).isEmpty(), "with its deployments");
         assertTrue(versions.scan(key -> key.startsWith(oldPrefix)).isEmpty(), "and its hosted configuration versions");
     }
 

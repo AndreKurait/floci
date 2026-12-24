@@ -10,8 +10,8 @@ the `/properties/` prefix stripped:
 
 Types are sorted, each list keeps the order the schema gives it, and an empty list means the schema has
 no create-only property (the class treats an empty entry as authoritative, not as a missing one). A type
-with no schema in the archive has no entry and is declared in SCHEMALESS, which is the set
-`regen_cfn_schema_surface.py` holds; any other inventory type without a schema fails the run by name.
+declared in SCHEMALESS, which is the set `regen_cfn_schema_surface.py` holds, has no entry even when the
+archive carries a schema for it; any other inventory type without a schema fails the run by name.
 
 `conditional-create-only-properties.json` keeps conditional pointers separately for provisioners
 that implement their replacement semantics. Other conditional schema pointers do not automatically
@@ -39,10 +39,10 @@ import http.client
 import io
 import json
 import sys
-import urllib.request
 import zipfile
 from pathlib import Path
 
+import http_fetch
 from regen_cfn_schema_surface import SCHEMALESS, file_name, inventory_types
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -56,9 +56,11 @@ POINTER_PREFIX = "/properties/"
 # Conditional pointers require resource-specific replacement semantics, so only the types whose
 # provisioner replaces on them are listed: None takes every conditional pointer of the type, a set
 # only those paths. SES replaces a destination when its name changes; RDS replaces a DB cluster
-# when its AvailabilityZones change, but not on its other conditional properties.
+# when its AvailabilityZones change, but not on its other conditional properties. Route 53 Resolver
+# replaces a rule for another domain name, which UpdateResolverRule does not take.
 CONDITIONAL_REPLACEMENT_TYPES: dict[str, set[str] | None] = {
     "AWS::RDS::DBCluster": {"AvailabilityZones"},
+    "AWS::Route53Resolver::ResolverRule": None,
     "AWS::SES::ConfigurationSetEventDestination": None,
 }
 
@@ -100,8 +102,7 @@ def fetch_schemas(resource_types: list[str], source_dir: Path | None) -> tuple[d
             if path.exists():
                 schemas[resource_type] = json.loads(path.read_text(encoding="utf-8"))
         return schemas, f"--source-dir {source_dir}"
-    with urllib.request.urlopen(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        archive = zipfile.ZipFile(io.BytesIO(response.read()))
+    archive = zipfile.ZipFile(io.BytesIO(http_fetch.get(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS)))
     names = set(archive.namelist())
     for resource_type in resource_types:
         if file_name(resource_type) in names:
@@ -168,6 +169,9 @@ def main(argv: list[str] | None = None) -> int:
         # The gate could not run, which CI has to tell apart from having found a difference.
         print(f"error: could not read the CloudFormation resource schemas ({e})", file=sys.stderr)
         return 2
+    # A declared schemaless type is skipped even when the archive carries a schema for it, so the output does not
+    # depend on whether AWS publishes one that day (it did for AWS::CDK::Metadata on 2026-12-16 only).
+    schemas = {t: schema for t, schema in schemas.items() if t not in SCHEMALESS}
     schemaless = [t for t in resource_types if t not in schemas]
     undeclared = [t for t in schemaless if t not in SCHEMALESS]
     if undeclared:
@@ -200,4 +204,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

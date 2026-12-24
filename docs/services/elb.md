@@ -4,9 +4,63 @@
 
 Floci supports Application Load Balancers (ALB) and Network Load Balancers (NLB) through the ELBv2 management API. The control plane is AWS SDK / CLI / Terraform compatible. HTTP, HTTPS, and TCP listeners can forward to registered instance and IP targets using the target's reachable local address.
 
+Shutdown retires this emulator's ALB backend network helpers before shared VPC
+routing stops. Stored load balancers and their network interfaces remain available
+for runtime restoration on restart. Reset also retires those helpers; a failed
+removal stays visible and does not prevent cleanup of the other owned helpers.
+Startup restores the persisted VPC and subnet address plans before reconnecting
+the load balancers and starting dependent ECS tasks.
+
+### DNS names
+
+By default a load balancer's `DNSName` is `<name>-<id>.elb.<FLOCI_HOSTNAME>`, which resolves to Floci
+under the emulator's own DNS suffix. With `FLOCI_SERVICES_ELBV2_DNS_NAME_STRATEGY=aws` a new load
+balancer gets the form AWS documents instead, for clients that check it:
+
+| Type | `DNSName` |
+|---|---|
+| Application, internet-facing | `<name>-<digits>.<region>.elb.<dns-suffix>` |
+| Application, internal | `internal-<name>-<digits>.<region>.elb.<dns-suffix>` |
+| Network or Gateway | `<name>-<id>.elb.<region>.<dns-suffix>`, where `<id>` is the id in the ARN |
+
+`<dns-suffix>` is the region's partition suffix, for example `amazonaws.com` or `amazonaws.com.cn`.
+Floci's DNS answers such a name, and the same name with `dualstack.` in front, with the address the
+default form resolves to. That answer comes ahead of `FLOCI_DNS_SPOOF_AWS_ENDPOINTS`, which would
+otherwise give it the AWS API address. A name in those zones (`<region>.elb.<dns-suffix>` and
+`elb.<region>.<dns-suffix>`) that no load balancer has gets NXDOMAIN, as on AWS, rather than being spoofed or
+forwarded upstream; names outside them resolve as before. A client that uses another resolver needs those zones
+forwarded to Floci's DNS. Listener selection by DNS
+name and Route 53 aliases work the same with either form. A load balancer keeps the name it was
+created with when the setting changes.
+
+### Route 53 aliases
+
+A public Route 53 `A` alias to an existing Application Load Balancer resolves to
+Floci's listener address. The target DNS name and canonical hosted-zone ID must
+both match the stored load balancer. DNS lookup finds the owner across accounts
+without changing account-scoped management reads. Target names accept DNS casing,
+a trailing dot, and the `dualstack.` prefix.
+
+The IPv4 listener currently supplies no IPv6 address. Network and Gateway Load
+Balancer aliases, health-evaluated aliases, and advanced routing policies remain
+unsupported. Unknown, deleted, ambiguous, or mismatched targets cannot resolve
+through a suffix match or upstream DNS fallback.
+
 > Classic (v1) Elastic Load Balancing is a **different API** served from the same endpoint host —
 > see [ELB Classic (v1)](elb-classic.md). Requests are routed by their `Version` parameter:
 > `2015-12-01` here, `2012-06-01` there.
+
+## DNS alias targets
+
+The embedded DNS alias resolver identifies ALBs by their stored DNS name across
+accounts and requires the target's canonical hosted-zone ID. Names are case
+insensitive and may include a trailing dot or the `dualstack.` prefix. Ambiguous
+owners, mismatched hosted zones and unsupported target types are refused.
+
+A valid A target uses the bound emulator address with a 60-second TTL. An
+internet-facing ALB uses the caller VPC's public API transport when native public
+HTTPS routing is enabled on port 443. An unavailable address produces no data;
+the resolver does not synthesize an IPv6 address.
 
 ## Supported Actions
 
@@ -14,12 +68,13 @@ Floci supports Application Load Balancers (ALB) and Network Load Balancers (NLB)
 
 | Action | Description |
 |--------|-------------|
-| CreateLoadBalancer | Creates an ALB or NLB in active state with persisted attributes and tags. |
+| CreateLoadBalancer | Creates an ALB or NLB with persisted attributes and tags. It answers `provisioning`, as AWS does. The load balancer is `active` right after, or once its nodes run in its VPC. |
 | DescribeLoadBalancers | Lists or returns stored load balancers. |
-| DeleteLoadBalancer | Deletes a load balancer and stops its listener sockets. |
+| DeleteLoadBalancer | Deletes a load balancer and stops its listener sockets. It does not wait until the load balancer's network interfaces are gone. |
 | ModifyLoadBalancerAttributes | Updates persisted load balancer attributes. |
 | DescribeLoadBalancerAttributes | Returns attributes stored for a load balancer. |
 | DescribeCapacityReservation | Returns the stored capacity reservation fields for a load balancer. |
+| DescribeProvisionedCapacity | Legacy capacity view for an application load balancer without a reservation. |
 | SetSecurityGroups | Replaces the security groups associated with a load balancer. |
 | SetSubnets | Replaces the subnets associated with a load balancer. |
 | SetIpAddressType | Updates the IP address type stored for a load balancer. |
@@ -45,12 +100,47 @@ Floci supports Application Load Balancers (ALB) and Network Load Balancers (NLB)
 
 ### Listeners
 
+Standalone ALB HTTP and HTTPS listeners use the API listener's configured
+`quarkus.http.proxy` forwarding policy. With proxy address forwarding enabled,
+the same Quarkus parser and trusted-proxy checks determine the client address
+appended to `X-Forwarded-For`. Configure `trusted-proxies` explicitly and have the
+upstream proxy replace caller-supplied forwarding headers with its actual peer.
+The original Host, request target and listener scheme still determine routing
+and backend requests; forwarded authority and prefix values do not replace them.
+Resource listeners do not authenticate client certificates. When the API proxy
+policy requires a trusted client certificate, these listeners retain the socket
+peer identity and ignore forwarding claims. This does not change TLS certificates
+or the ALB's append/preserve/remove attribute. Shared-port TLS routing retains its existing listener selection rules.
+
+A Network Load Balancer's TLS listener is served on the load balancer's own frontends, as an interface endpoint of a
+PrivateLink endpoint service backed by the load balancer reaches it: TLS ends at the listener with its default
+certificate and the decrypted stream is forwarded to a target. It takes no port of Floci's own address. While the load
+balancer has frontends, an internet-facing one's TLS listener on `FLOCI_TLS_HTTPS_PORT` (`443` by default) is also reached
+there by server name, as any client reaches it on AWS: the load balancer's DNS name, a Route 53 alias of it, or a name its
+certificate covers. An internal load balancer's names stay inside its VPC.
+The load balancer's security groups are not evaluated on that port, as they are not for an HTTPS listener there: a client
+that can reach Floci's HTTPS port reaches the listener. Its frontends enforce them.
+
+A target of a Network Load Balancer sees the load balancer's address as the peer of its connections, also where AWS
+preserves the client's. With the attribute `proxy_protocol_v2.enabled` on its target group each connection begins with a
+proxy protocol header, version 2, that has the client's address and port and those of the listener, as on AWS. On a health
+check it has none. The header does not name a VPC endpoint that the client came through.
+
 HTTPS listeners require a default certificate. Supply one when creating a listener or changing an HTTP listener to HTTPS; an omitted certificate list on an existing HTTPS listener keeps its default.
 
 Listener responses carry the listener's default certificate in `Certificates`, and omit the
 member when the listener has none. The certificate list `AddListenerCertificates` builds is
 read through `DescribeListenerCertificates` rather than through a listener response, as the
 reference describes.
+
+With Floci TLS enabled, an ALB HTTPS listener on the AWS HTTPS proxy port
+(normally `443`) shares that socket with AWS API callbacks. TLS SNI must uniquely
+identify a listener by its load-balancer DNS name, host rules or certificate
+hostnames. The selected ALB serves its own certificate and configured actions;
+unmatched names and clients without SNI continue to the API backend. The public
+Floci API port and non-HTTPS proxy-port collisions remain reserved. See
+[TLS shared-port routing](../configuration/tls.md) for limits.
+
 
 Creating an HTTPS or TLS listener without `SslPolicy` selects `ELBSecurityPolicy-2016-08`,
 matching AWS's default for API, CLI and CloudFormation creation. An explicit policy
@@ -104,6 +194,11 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 
 ## Behavior Notes
 
+- `CreateLoadBalancer` retries with the same name, type, scheme, IP address type, subnets,
+  security groups and tags return the existing load balancer without resetting its listeners
+  or attributes. Omitted defaults and reordered subnet, security-group and tag collections
+  describe the same configuration. A name used with different settings returns
+  `DuplicateLoadBalancerName`.
 - `DescribeLoadBalancers`, `DescribeTargetGroups`, `DescribeListeners` and `DescribeRules` split
   results by `PageSize` (1 to 400) and resume from `Marker`, answering a `NextMarker` while more
   remain. Without `PageSize` they return every match. `DescribeAccountLimits` and
@@ -119,35 +214,74 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   preserve the configured success-code matcher, and do not follow redirects.
 - One health-check deadline covers connection, TLS handshake and response headers.
   Partial bytes do not renew it. Expiry closes the probe and counts toward `Target.Timeout`.
-- Health probes connect directly without JVM proxy settings. A timed-out lookup keeps
+- Health probes ignore JVM proxy settings and use the ALB's managed backend transport
+  when native VPC networking is enabled. A timed-out lookup keeps
   its target and shared worker slot until the underlying work actually exits. This bounds
   background work even when name resolution ignores interruption.
 - Backend TLS uses the runtime's supported protocols and ciphers. Floci does not reproduce
   AWS ALB's backend security-policy selection from the frontend listener policy.
-- ALB listeners share the emulator's network address, unless load balancers have
-  [addresses in a VPC](#addresses-in-a-vpc). Stored subnet and security-group
-  associations do not create a load-balancer VPC network boundary or enforce frontend
-  ingress and backend egress rules. These listeners cannot yet reproduce NAT allowlisting failures.
+- With native VPC networking and security-group enforcement enabled, each ALB subnet has a
+  service-held ENI and protected namespace. HTTP/HTTPS requests, WebSocket handshakes, and
+  health checks originate from those private addresses using the ALB's security groups.
+  Target ingress can reference the ALB security group; ALB egress and VPC routes still apply.
+  A missing backend namespace fails the connection instead of using the emulator's network.
+  `SetSecurityGroups` updates these ENIs, `SetSubnets` reconciles them, and deletion removes
+  their helpers before releasing their addresses. `CreateLoadBalancer` answers once the ENIs are
+  there. The load balancer is `provisioning` until their namespaces run, and takes listeners
+  meanwhile; if they cannot run it is `failed` and can be deleted, or the same request tries again.
+  CloudFormation waits until it is `active`. `DeleteLoadBalancer` answers first, too: the load
+  balancer and its listeners are gone then, and its ENIs some seconds later. Until they are, they
+  keep their subnets and security groups in use, as on AWS. A release that fails is tried again,
+  also after a restart. Saved ENI identities support restoration.
+  The ENIs of all subnets connect at once, up to eight at a time, and leave at once, as those of an
+  interface endpoint do. None accepts a connection before the security-group rules and routes of
+  all of them are in place, and when one fails to connect, none of the new ones stays. Floci logs
+  `Started 3 network interfaces of ...` with the seconds spent on Docker, on waiting for other
+  resources, on security-group policies and on routes.
+- The managed backend transport uses the stock Dante SOCKS5 server in the network helper.
+  Only the emulator's control address may connect to that listener. Its return-route exception
+  matches replies to that connection; target traffic follows the normal VPC rules.
+  Custom network-helper images must include `sockd`, supplied by Alpine's `dante-server` package.
+- Unless native frontends or [addresses in a VPC](#addresses-in-a-vpc) are enabled, ALB frontend listeners
+  share the emulator's network address. This backend transport
+  does not enforce frontend security-group ingress or provide a native public ALB address.
+  NLB TCP listeners retain their existing transport. Native ALB backend networking currently
+  follows the native VPC implementation's IPv4 boundary.
 - TCP listeners relay bytes bidirectionally without parsing HTTP or terminating TLS. TLS passthrough requires a TCP listener, with certificates configured at the target, not at the listener. Targets are selected per connection using round-robin among healthy targets, falling back to registered targets when none are healthy. The default TCP idle timeout is 350 seconds, configurable via the `tcp.idle_timeout.seconds` listener attribute (60 to 6000 seconds).
-- TCP listeners require a dedicated local port on Floci's address. Floci shares its address across load balancers, so a second listener on an in-use TCP port registers successfully and logs a warning, but serves no traffic there until the listener holding the port is deleted or moved, and ports reserved by Floci remain unavailable. With [addresses in a VPC](#addresses-in-a-vpc), every TCP listener is also served at its load balancer's own addresses, where neither limit applies. For TLS termination, use an NLB TLS listener at a VPC node address.
-- Floci's address serves HTTP, HTTPS and TCP listeners only. An NLB `TLS` listener takes no port on Floci's address. A `UDP`, `TCP_UDP`, `QUIC`, `TCP_QUIC` or `GENEVE` listener is registered and described as usual but serves no traffic, on Floci's address or at its load balancer's own addresses, and takes no port. For example, an NLB `TLS:443` listener and an ALB `HTTPS:443` listener can coexist, and the ALB serves the port. Changing a TCP listener to TLS releases its port.
+- TCP listeners require a dedicated local port on Floci's address. Floci shares its address across load balancers, so a second listener on an in-use TCP port registers successfully and logs a warning, but serves no traffic there until the listener holding the port is deleted or moved, and ports reserved by Floci remain unavailable. With [addresses in a VPC](#addresses-in-a-vpc), every TCP listener is also served at its load balancer's own addresses, where neither limit applies. For TLS termination, use an NLB TLS listener at its load balancer's [addresses in a VPC](#addresses-in-a-vpc) or its frontends.
+- A TCP listener never takes a port away from another load balancer's HTTP or HTTPS listener. Those are selected by their load balancer's name and the port, as on AWS, where each load balancer has its own addresses: an HTTP listener by `Host` through the emulator's endpoint (a request to Floci's port whose `Host` names the load balancer and the listener port), and an HTTPS listener on the TLS proxy's port (`floci.tls.https-port`) by SNI. On any other port the TCP listener keeps the local socket, so a client that connects to that port directly reaches the TCP listener.
+- Floci's address serves HTTP, HTTPS and TCP listeners only. An NLB `TLS` listener takes no port there: its load balancer's own addresses and frontends serve it. A `UDP`, `TCP_UDP`, `QUIC`, `TCP_QUIC` or `GENEVE` listener is registered and described as usual but serves no traffic, on Floci's address or at its load balancer's own addresses, and takes no port. For example, an NLB `TLS:443` listener and an ALB `HTTPS:443` listener can coexist, and the ALB serves the port. Changing a TCP listener to TLS releases its port.
 - An asynchronous socket-bind failure retains the admitted listeners and retries while they
   remain configured. Retry delays grow from 100 milliseconds to five seconds; a successful
   bind resets the delay. Deleting the last listener or stopping Floci cancels its retry.
   An external process holding the port must still release it before Floci can serve traffic.
 - HTTPS listeners terminate TLS using the configured ACM or IAM server certificates, with SNI certificate selection. When several load balancers share one local HTTPS port, clients must send SNI to identify the certificate they need; a connection without SNI cannot identify a particular load balancer before the TLS handshake.
-- With TLS enabled, Floci's TLS proxy holds `floci.tls.https-port` (443 by default) for AWS API calls and CloudFormation `cfn-response` callbacks. While an HTTPS listener is on that port, the proxy reads the ClientHello's SNI without terminating TLS; otherwise it hands each connection to Floci on its first bytes. Floci's own endpoint names, including `localhost.floci.io` and configured API and callback hosts, take precedence over ALB claims. This includes the exact hostname in `floci.services.iot.endpoint-address` regardless of its configured port or DNS suffix. Under Floci's endpoint DNS suffixes, the proxy routes to an ALB only for its generated DNS name. For other names it also accepts an ALB certificate hostname or a hostname declared by a `host-header` rule. Connections without SNI and unclaimed names go to Floci.
+- With TLS enabled, Floci's TLS proxy holds `floci.tls.https-port` (443 by default) for AWS API calls and CloudFormation `cfn-response` callbacks. While an HTTPS listener is on that port, the proxy reads the ClientHello's SNI without terminating TLS; otherwise it hands each connection to Floci on its first bytes. Floci's own endpoint names, including `localhost.floci.io` and configured API and callback hosts, take precedence over ALB claims. This includes the exact hostname in `floci.services.iot.endpoint-address` regardless of its configured port or DNS suffix. Under Floci's endpoint DNS suffixes, the proxy routes to an ALB only for its generated DNS name, or, with `FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true`, for a public Route 53 alias or CNAME of it under an AWS suffix that is not itself an AWS endpoint's name, such as `app.us-east-1.example.amazonaws.com`. For other names it also accepts an ALB certificate hostname or a hostname declared by a `host-header` rule. Connections without SNI and unclaimed names go to Floci.
 - The proxy can assemble the first TLS record across TCP segments. A ClientHello split across multiple TLS records goes to Floci. A proxied connection stays with the listener selected from its ClientHello, even if that listener loses the SNI claim or the TLS session exposes no requested SNI after resumption. Requests on the connection return `502` if the selected listener is removed and the connection remains open. A resumed handshake whose ClientHello omits SNI goes to Floci at the proxy.
 - Targets behind an ALB on the AWS-HTTPS port see the client's address in `X-Forwarded-For`, not the proxy's. HTTP and TCP listeners on that port serve no traffic. Set `floci.tls.https-port=0` to give them the port.
 - ACM certificates must be issued before attaching them. Reimporting an attached ACM certificate refreshes subsequent full TLS handshakes; existing connections keep their negotiated certificate. Reload does not invalidate TLS session caches: a resumed session can retain its previously authenticated certificate after replacement or removal until the session expires or is invalidated. ACM deletion and revocation are refused while a listener still references the certificate.
 - Certificate replacement keeps the previous key material available to new handshakes while the replacement loads. A failed reload leaves the previous certificate active.
 - Unusable saved listeners are retained for correction and logged individually so other saved listeners can start.
-- HTTP or HTTPS listeners sharing a local port must use the same protocol. Requests select a load balancer by its DNS name, a hostname declared by its rules, or a certificate hostname; ambiguous hostnames return 502. TCP never serves a port alongside either protocol; see the TCP note above.
+- HTTP or HTTPS listeners sharing a local port must use the same protocol. Requests select a load balancer by its DNS name, a public Route 53 alias, a hostname declared by its rules, or a certificate hostname; ambiguous hostnames return 502. TCP never serves a port alongside either protocol; see the TCP note above.
 - Load balancer, target group, listener, rule, and tag state is persisted through Floci storage and rebuilt on service startup.
-- Load balancers are created in `active` state.
+- Load balancers return `active` after their required backend namespaces are ready.
+  Native ALBs remain `provisioning` during preparation. Failed preparation attempts clean up
+  their owned resources; a cleanup failure retains the failed balancer and ENI identities for deletion.
 - `CreateLoadBalancer` is idempotent, as AWS documents it: repeating the call with the same name, type, scheme, IP address type, subnets, security groups and tags returns the existing load balancer, and changing any of them returns `DuplicateLoadBalancerName` with the message `A load balancer with the same name '<name>' exists, but with different settings`.
 - `CreateLoadBalancer` takes `Subnets` or `SubnetMappings`; specifying both is rejected with `ValidationError`. Application Load Balancers use the regional zone policy described below: by default, two distinct ordinary AZs are required in every region. Empty subnet requests remain invalid. Requests below the minimum return `ValidationError`: `At least two subnets in two different Availability Zones must be specified` (or `At least one subnet must be specified` when single-zone operation is enabled). Subnet-count checks precede lookup, and rejected requests create no load balancer. CloudFormation uses the same service validation; an update that keeps the balancer and omits subnets preserves its current subnets.
 - `SetSubnets` uses the same regional policy for `Subnets` and `SubnetMappings`. Specifying both, an empty request, or a request below the effective AZ minimum is rejected before mutation. Repeated zones return `InvalidConfigurationRequest`: `A load balancer cannot be attached to multiple subnets in the same Availability Zone`. With no subnets, NLB and GWLB return `ValidationError`: `At least one subnet must be specified`. AWS does not document the one-subnet ALB update error; Floci uses the create error and order. Each selected subnet must belong to the load balancer's VPC. Network Load Balancers may use one subnet. The AWS requirement that a Gateway Load Balancer retain every existing subnet is not currently enforced.
+- `DescribeProvisionedCapacity` is a Floci Query extension, using version `2015-12-01`
+  and one `LoadBalancerArn`. Its `ProvisionedCapacity` has `MinimumLBCapacityUnits=0`,
+  `Status=disabled` and `DecreasesRemaining=4`; `LastModifiedTime` is absent.
+  Capacity is never reserved, so no daily decreases are consumed. Load balancer
+  startup or health does not imply a pending capacity reservation. Per-account
+  capacity quota overrides and reservation mutations are not implemented.
+  The action rejects invalid scope and other types, and hides deleted or inaccessible
+  load balancers. With IAM enforcement enabled, its policy action is
+  `elasticloadbalancing:DescribeProvisionedCapacity`, scoped to the named load balancer.
+  The public AWS ELBv2 endpoint rejected this action with `InvalidAction` in a live
+  comparison using an ordinary account; it is not in the public SDK model. The public
+  `DescribeCapacityReservation` action remains separate.
 - EC2 refuses deletion of subnets and VPCs still referenced by load balancers with `DependencyViolation`. These account- and region-scoped dependencies follow persisted load balancer state; changing subnets or deleting the load balancer releases its old references. A CloudFormation update that names other subnets in `Subnets` or `SubnetMappings` moves the load balancer the way `SetSubnets` does, and a rolled-back update moves it back. An independent target group does not prevent subnet or VPC deletion.
 - HTTP listener sockets are preserved when listener actions change and are restarted only when socket-level settings such as port change.
 - Gateway listeners require `Protocol` and `Port` to be omitted on create and modify. Their control-plane response reports `GENEVE` without a port. CloudFormation preserves omitted gateway listener settings on create and update; other load balancer types retain their existing `HTTP` and port 80 defaults.
@@ -164,14 +298,51 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   value caps the scheduled probe interval without changing settings returned by
   the API, probe timeouts, or healthy and unhealthy thresholds. This local
   extension deliberately accelerates health transitions and does not reproduce
-  AWS wall-clock timing. When ELBv2 is enabled, negative values are rejected during startup,
+  AWS wall-clock timing. A target that is still `initial` becomes `unhealthy` only
+  after the time the target group's own interval and unhealthy threshold ask for, so
+  the first check that passes still admits an Application Load Balancer's target that
+  is slow to start. An ECS service likewise replaces a task for its failing target
+  only after the time the target group's own interval and unhealthy threshold ask for
+  (see [ECS](ecs.md)). The setting also holds for [Classic load balancers](elb-classic.md),
+  for each instance until that is in service. When ELBv2 is enabled, negative values are rejected during startup,
   before persisted listeners or health checks are restored, including on an empty store.
 - `HealthCheckProtocol` defaults to `HTTP` for `HTTP` and `HTTPS` target groups and for target type `alb`, and to `TCP` for every other protocol, as for Network and Gateway Load Balancers. A health check uses `HTTP`, `HTTPS` or `TCP`. `TCP` is refused for `HTTP` and `HTTPS` target groups and for target type `alb`. `GENEVE`, `TLS`, `UDP`, `TCP_UDP`, `QUIC` and `TCP_QUIC` are refused for every target group. Each refusal is a `ValidationError` naming the protocols the target group takes, such as `Health check protocol 'TCP' must be one of 'HTTP, HTTPS'`, from `CreateTargetGroup` and `ModifyTargetGroup` alike, and changes nothing.
 - A `TCP` check has no `HealthCheckPath` or `Matcher`. Naming either for one, the default `TCP` check included, is refused with `InvalidConfigurationRequest` (`Health check paths are not supported for TCP health checks`, and the same for matchers). Moving a `TCP` check to `HTTP` or `HTTPS` takes both, or `ModifyTargetGroup` answers `ValidationError` `Path and return code are required for layer 7 health checks.`. Moving a check to `TCP` drops its path and matcher.
+
+- For faster local readiness tests, set
+  `floci.services.elbv2.max-health-check-interval-millis`, for example `100`.
+  Zero, the default, preserves each target group's requested interval. A positive
+  value caps the interval between probes without changing the settings returned
+  by the API. Real HTTP probes, their timeouts, healthy and unhealthy thresholds,
+  and the bounded probe queue still apply; one target never has overlapping probes.
+  This deliberately accelerates local health transitions and does not reproduce
+  AWS wall-clock timing. A target that is still `initial` becomes `unhealthy` only
+  after the time its group's own interval and unhealthy threshold ask for.
+  Negative values are rejected during startup. Registration
+  probes start a target's cadence; an earlier group timer tick does not advance its
+  health threshold. Probe ownership survives deregistration until the worker exits.
+- `CreateTargetGroup` and `ModifyTargetGroup` validate `HealthCheckIntervalSeconds`
+  against the AWS range of 5 to 300 before changing stored settings or active timers.
+  An omitted interval preserves the target group's existing value on updates.
+
 - For a target group with `ProtocolVersion: GRPC`, ELBv2 stores and returns `Matcher.GrpcCode`, which defaults to `12`. This is management API support. The current health checker and request forwarder still speak HTTP/1.1.
 - Each `CreateListener` automatically creates an immutable default rule (`priority=default`, `isDefault=true`). This rule cannot be deleted; use `ModifyListener` to change its action.
 - `PathPatternConfig.RegexValues` supports regex conditions in `CreateRule`, `ModifyRule`, `DescribeRules`, and CloudFormation `ListenerRule`. Each expression is 1 to 128 characters; a condition accepts either glob `Values` or `RegexValues`. Rules containing path regexes allow at most three match evaluations per condition and five across the rule. Expressions match the whole request path, excluding its query string, and multiple expressions are ORed. Matching uses RE2/J with bounded, linear-time execution. Lookarounds, backreferences, atomic groups, possessive quantifiers, recursion, subroutines, and Unicode character classes are rejected. Escaped or quoted literal text remains valid. Existing `Values` glob matching is unchanged.
+- A `source-ip` condition matches when one of its blocks holds the client's address, the one Floci adds to `X-Forwarded-For`.
+  A client on the Docker host that connects to a published port has the Docker network's gateway as its address, and so has
+  every client on Docker Desktop. With [addresses in a VPC](#addresses-in-a-vpc), it is the client that connects to the load
+  balancer's node. Only when Floci runs natively on a Docker Desktop host does the node's relay hide that client. There the
+  condition matches every request with `0.0.0.0/0`, as the relay's clients are on IPv4, and none with any other block: a rule
+  that allows a range doesn't apply, and one that blocks a range doesn't either.
+- `CreateRule` and `ModifyRule` refuse a condition whose `Field` is missing or isn't one of Elastic Load Balancing's with
+  `ValidationError`. A rule stored with one by an earlier version matches no request.
+- They also refuse a value that AWS doesn't take: a `source-ip` block without a prefix length, a host name without a dot, a
+  method that isn't in capitals, the header name `Host`, a value that is too long, and `Values` for a field other than
+  `host-header` and `path-pattern`. Floci doesn't check the characters of a path pattern.
 - Mixed glob and regex values, invalid regex syntax, and excess per-rule match values return AWS's `ValidationError` messages. The syntax error does not echo the submitted pattern.
+- A rule with an action Floci doesn't carry out, such as `jwt-validation`, or with two sign-in actions answers `401`, and its other actions don't run. A TCP or TLS listener closes the connection.
+- A rule with an `authenticate-oidc` or `authenticate-cognito` action signs the caller in before its other actions run. It needs an HTTPS listener: an HTTP listener answers `401`, and a rule whose settings can't be used for a sign-in, such as a user pool of an account other than the load balancer's or an ARN that isn't the pool's own, answers `500`. `OnUnauthenticatedRequest` `deny` answers `401`, or redirects like `authenticate` when the request's cookie shows a session of this rule that has ended, `allow` forwards the request with no identity, and `authenticate` (the default) answers `302` to the authorization endpoint, which for `authenticate-cognito` is the pool's own, served by Floci's Cognito. The redirect carries `response_type=code`, the client id, `redirect_uri` `https://<Host>/oauth2/idpresponse`, the action's `Scope` (default `openid`), a one-use `state`, and a nonce in the `AWSALBAuthNonce` cookie. The `state` carries the open sign-in, sealed with a key Floci makes at startup, for 15 minutes, so any number of sign-ins can be open at once. A request whose address is too long for it is answered `507`. A listener with an authenticating rule answers `GET /oauth2/idpresponse` itself: it takes the `state` once, requires the nonce cookie and the same `Host`, redeems the code at the provider's token endpoint (Floci's own Cognito token code for `authenticate-cognito`), reads the user's claims and starts a session, then redirects to the original path and query with an `AWSELBAuthSessionCookie-0` cookie (`Secure`, `HttpOnly`). The cookie lasts 7 days, the session `SessionTimeout` (default 7 days). A cookie is honored only by the rule that made it, and only while that action's settings are unchanged. A rule with `allow` starts no sign-in, and one with `deny` only for a user whose session of that rule has ended, so any other request to them counts as unauthenticated, also after a sign-in at another rule. An authenticating rule drops the `x-amzn-oidc-*` headers a client sends, and forwards `x-amzn-oidc-identity`, `x-amzn-oidc-accesstoken` and `x-amzn-oidc-data` (an ES256 token signed with a key Floci makes at startup, with the load balancer's ARN as `signer`) for a signed-in caller. A code the provider rejects or a provider Floci can't reach gives no session: the callback answers `401` or `500`, and nothing is forwarded. Once the user's access token has ended, the next request renews it and the claims with the refresh token, within `SessionTimeout`. When the provider refuses, can't be reached or gave no refresh token, the session ends and `OnUnauthenticatedRequest` decides the request. AWS keeps a session without a refresh token until `SessionTimeout`. A provider whose token answer has no `expires_in` gives no session. For `authenticate-cognito`, a disabled user isn't renewed. Sessions are held in memory and end when Floci restarts. Floci doesn't serve a public key for `x-amzn-oidc-data`, or split a cookie over `-1`, `-2` shards.
+- With IAM enforcement on, `CreateListener`, `ModifyListener`, `CreateRule` and `ModifyRule` also need `cognito-idp:DescribeUserPoolClient` on each user pool their `authenticate-cognito` actions name. The Application Load Balancers guide says: "To enable a user to configure a load balancer to use Amazon Cognito to authenticate users, you must grant the user permission to call the `cognito-idp:DescribeUserPoolClient` action."
 - Rule priorities are unique per listener: `CreateRule` and `SetRulePriorities` only reject a priority held by another rule on the same listener. `SetRulePriorities` is atomic: all priority assignments are validated before any change is committed.
 - `DeleteTargetGroup` is rejected with `ResourceInUse` while the target group is referenced by any listener or rule.
 - HTTPS and TLS certificate ARNs must refer to existing IAM server certificates or ACM certificates. `CreateListener`, `ModifyListener` and `AddListenerCertificates` reject a blank or unknown ARN with `CertificateNotFound`. When `ModifyListener` changes the protocol to HTTPS or TLS, it checks any inherited certificate ARNs too. HTTPS and TLS listeners also need a default certificate: `CreateListener` and `ModifyListener` reject an absent or empty effective certificate list with `InvalidConfigurationRequest`. A referenced IAM server certificate cannot be deleted: `DeleteServerCertificate` returns `DeleteConflict` until the certificate is removed from the listener. Writes recording a new IAM certificate reference hold IAM's certificate lock, so the certificate cannot be deleted between the check and the write. A refused change preserves the listener's previous port, protocol, policy and certificates.
@@ -206,7 +377,15 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   [ALB Host header rules](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html#host-header-preservation);
   the backend address is never substituted for the client authority.
 - `routing.http.xff_header_processing.mode` (default `append`) controls `X-Forwarded-For` for HTTP, WebSocket and Lambda targets. `append` adds the client address to any value the client sent, `preserve` forwards the client's header unchanged, and `remove` drops it. `routing.http.xff_client_port.enabled` (default `false`) adds the client port as `ip:port` or `[ipv6]:port`, in `append` mode only. `ModifyLoadBalancerAttributes` answers `InvalidConfigurationRequest` for any other value of either attribute.
-- `X-Forwarded-Proto` and `X-Forwarded-Port` are always set from the client's connection to the listener, replacing any value the client sent.
+- ALB HTTP and HTTPS listeners use the same `quarkus.http.proxy.*` forwarding policy as
+  the shared API endpoint, including HTTPS listeners sharing the TLS proxy. With forwarding
+  enabled and `trusted-proxies` configured, an admitted proxy's accepted `Forwarded` client
+  address is the address appended to `X-Forwarded-For`; untrusted headers cannot replace
+  the connection's client address.
+- With Floci running natively on Linux and bound to loopback, the client address of a container that connects
+  through Floci's bridge gateway relay is the container's, in `X-Forwarded-For` and in the access logs.
+- `X-Forwarded-Proto` uses the effective client connection after configured proxy handling.
+  `X-Forwarded-Port` uses the original listener port. Both replace any value the client sent.
 - `RegisterTargets` rejects link-local and cloud instance-metadata addresses (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`) with `InvalidTarget`, and the load balancer and its health checks refuse to connect to them. Loopback and private addresses stay reachable so a load balancer can front a neighbouring container.
 - Requests forwarded to a target carry `X-Amzn-Trace-Id`. A request without the header gets a new `Root` field, a request with a `Root` field gets a new `Self` field, and an existing `Self` field is updated. Other fields are kept. Above 7 KB of request headers the header is rewritten to a new `Root` field. Floci does not send these traces to X-Ray.
 
@@ -214,14 +393,15 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 
 An accepted NLB, listener, or target-group declaration confirms control-plane storage.
 It does not establish that the declared transport is implemented. ELBv2 supports local
-HTTP, HTTPS, and TCP listener sockets. NLB TLS listeners require dedicated VPC addresses.
+HTTP, HTTPS, and TCP listener sockets. NLB TLS listeners require addresses in a VPC or the
+load balancer's frontends.
 
 | Declared listener protocol | Local forwarding behavior | Target types and transport |
 |---|---|---|
 | `HTTP` | Parses and forwards HTTP requests; supports WebSocket upgrades. | `instance` resolves an EC2 private address; `ip` uses the registered address. The target-group protocol selects HTTP or HTTPS to the backend. `lambda` invokes the registered function with an ALB event. |
 | `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. | Same targets and backend protocol selection as HTTP. |
 | `TCP` | Relays bytes bidirectionally without HTTP parsing or TLS termination (enabling TLS pass-through to the target). Requires a dedicated local port on Floci's address. | `instance` resolves an EC2 private address; `ip` uses the registered address. Selected round-robin per connection. |
-| `TLS` | An NLB terminates TLS only at its [addresses in a VPC](#addresses-in-a-vpc), using the listener's ACM or IAM certificate. | Decrypted bytes go to `instance` or `ip` targets: as plain bytes in a TCP target group, over a new TLS connection in a TLS target group, whose target certificates are not validated. |
+| `TLS` | An NLB terminates TLS with its listener's ACM or IAM certificate at its [addresses in a VPC](#addresses-in-a-vpc) or, with security groups enforced, on its protected frontends. | Decrypted bytes go to `instance` or `ip` targets in a TCP target group. To a TLS target group the load balancer opens a TLS connection of its own and does not check the target's certificate. A Route 53 alias for the protected frontend returns its own address only after the listener is ready. |
 | `UDP`, `TCP_UDP` | Stored declarations do not create UDP sockets or UDP forwarding. | Datagram targets are unsupported. |
 | Gateway `GENEVE` | Portless control-plane metadata only. | No GENEVE packet forwarding. |
 
@@ -248,13 +428,65 @@ state gets no requests until its first health check passes. When no target is
 and those in a group with health checks disabled, so a successful request alone does
 not prove that a health check passed.
 
+### Lambda targets
+
+A load balancer invokes the function a `lambda` target group holds synchronously, with an ALB event. With
+[IAM enforcement](iam.md) on, the function's policy has to let `elasticloadbalancing.amazonaws.com` invoke it,
+where a condition may name the target group in `aws:SourceArn` and its account in `aws:SourceAccount`, as
+[AWS documents](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html#prepare-lambda-function).
+Without that the function is not invoked: the client gets a 502, and the access log entry has the
+[reason](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html#error-reason-codes)
+`LambdaAccessDenied`. `RegisterTargets` accepts the function either way. A target group's own function is asked
+for each request, so a permission taken away counts from the next one.
+
 ### Security groups and PrivateLink
 
 Load-balancer security-group IDs are stored and returned by `CreateLoadBalancer`,
 `DescribeLoadBalancers`, and `SetSecurityGroups`. The ELBv2 proxy and health checker do
 not evaluate security-group ingress or egress rules, target security-group references,
-network ACLs, or VPC/subnet routing. An `internal` scheme does not create a private
-network boundary on the host. These declarations do not isolate reachable targets.
+network ACLs, or VPC/subnet routing to targets. An `internal` load balancer refuses
+workloads in VPCs that don't reach its own ([who reaches a resource in a
+VPC](ec2.md#who-reaches-a-resource-in-a-vpc)), but not this host or workloads in no VPC.
+These declarations do not isolate reachable targets.
+The ALB backend path above is the exception for application load balancers.
+
+With `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true` and Docker-backed VPC networks, a
+Network Load Balancer has a node in each of its subnets, with or without security groups. The health
+checks of its `ip` and `instance` targets come from the nodes' private addresses, and with VPC routing and
+TLS on the clients' connections do too, so a target's rule that admits the load balancer's subnets or one of its
+security groups admits them, as on AWS. A load balancer without security groups has nodes without
+any and filters nothing. A target sees the node's address, also where AWS preserves the client's.
+
+Without VPC routing or TLS, and for a target of another type, Floci dials the target from its own container
+address. A target ingress rule that
+references a security group of a network load balancer in the target's VPC then also accepts
+Floci's address on the Docker network it shares with the target (the target's VPC network
+where Floci joined it, otherwise Floci's main network), on that rule's protocol and ports.
+On AWS the NLB's nodes are in that group. A target that admits neither the group nor a CIDR
+containing that address still refuses the traffic, and its health check reports
+`Target.Timeout`. With isolated VPC address spaces, Floci dials a protected NLB target of the
+target group's VPC at its address on Floci's main network, because its private address lives
+only inside its namespace. NLB traffic never reaches a protected endpoint of another VPC or
+account, any protected endpoint from a target group without a VPC, or a host name registered
+as an ip target, and never a protected target whose ingress does not admit the traffic's port
+from that load balancer's own groups (or from Floci's address by CIDR), so a second NLB in the
+VPC does not reach a target that admits only the first: the health check fails and the
+connection is closed. This is decided by the
+listener or load balancer the traffic is for, so a target group shared with an ALB keeps
+these checks for the NLB's traffic. Application load balancer traffic gets none of this. Creating or deleting a network load balancer,
+`SetSecurityGroups` and `SetSubnets` update the targets' rules.
+
+Limits of the NLB rule:
+
+- Every network load balancer shares Floci's address on a network. Such a rule therefore
+  also admits other traffic Floci sends to that port from that address, from any account,
+  including Floci's own HTTP integrations (SNS, EventBridge API destinations, API Gateway)
+  and an ALB that has no managed VPC interfaces (native VPC networking off).
+- With isolated address spaces, a rule that admits only the VPC CIDR still refuses the
+  traffic.
+- The NLB's own ingress and egress rules are not applied.
+- Floci running outside a container admits nothing this way: it reaches containers from a
+  Docker gateway that every host process shares.
 
 `EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic` is not handled by
 `SetSecurityGroups`, is not returned as an enforcement setting, and does not filter
@@ -267,6 +499,23 @@ No allowed/denied traffic checks are claimed for these unimplemented controls.
 Use host firewalls, Docker network isolation, and published-port restrictions to
 control access to the emulator. Test AWS security-group and PrivateLink enforcement
 against AWS when that behavior is part of the application contract.
+
+## CloudWatch metrics
+
+Once a minute Floci publishes how many targets of each target group are healthy and unhealthy, for every load balancer
+that uses the group:
+
+| Namespace | Metrics | Dimensions | Unit |
+|---|---|---|---|
+| `AWS/ApplicationELB`, `AWS/NetworkELB`, `AWS/GatewayELB` | `HealthyHostCount`, `UnHealthyHostCount` | `LoadBalancer`, `TargetGroup` | `Count` |
+
+- The dimensions are the final portions of the ARNs, such as `net/my-load-balancer/50dc6c495c0c9188` and
+  `targetgroup/my-targets/73e2d6bc24d8a067`.
+- As on AWS, a group without registered targets publishes nothing. Neither does one of Lambda functions or of load
+  balancers. A target in the state `initial` counts for neither metric.
+- In mock mode no target is checked, so nothing is published. `FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED=false`
+  switches the metrics off.
+- The metrics by Availability Zone and those of requests, connections and bytes are not published.
 
 ## Access Logs
 
@@ -286,7 +535,11 @@ When the attributes change, the load balancer writes `ELBAccessLogTestFile` to
 and the attributes stay as they were; a stack rolls back. The bucket must exist and must not use
 SSE-KMS as its default encryption. With IAM enforcement on, its bucket policy must also let
 `logdelivery.elasticloadbalancing.amazonaws.com`, or in a Region available before August 2022 that
-Region's Elastic Load Balancing account, call `s3:PutObject` on the log keys. With
+Region's Elastic Load Balancing account, call `s3:PutObject` on the log keys. The policy may ask for the
+canned ACL `bucket-owner-full-control` in `s3:x-amz-acl`. For a Network Load Balancer it may let
+`delivery.logs.amazonaws.com` in, with the account in `aws:SourceAccount` and
+`arn:aws:logs:[region]:[account-id]:*` in `aws:SourceArn`, as in
+[its guide](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/enable-access-logs.html). With
 `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED=false` the attributes are stored without the test file
 and nothing is delivered.
 
@@ -310,8 +563,8 @@ Differences from AWS:
 - The processing times measure Floci's own proxy, and the node address is the load balancer's
   [address in a VPC](#addresses-in-a-vpc) when it has one, else the address the request reached. A
   load balancer with addresses in several subnets logs every request under its first node's
-  address, in that node's file, and its client field holds the relay's address, as
-  `X-Forwarded-For` does.
+  address, in that node's file. Its client field holds the same address as `X-Forwarded-For`, which
+  is the relay's when Floci runs natively on a Docker Desktop host.
 - A request Floci cannot parse as HTTP, or whose client disconnects before the response, leaves
   no entry. AWS logs both, the second with status 460.
 - The `classification` and `classification_reason` fields, the transform fields and the HTTP/2
@@ -395,6 +648,7 @@ aws elbv2 delete-target-group \
 | Environment variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ELBV2_ENABLED` | `true` | Enable or disable the ELBv2 service |
+| `FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish `HealthyHostCount` and `UnHealthyHostCount` of the target groups that a load balancer uses to CloudWatch once a minute. See [CloudWatch metrics](#cloudwatch-metrics). |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend connections for ordinary HTTP forwarding. Set to `false` to open a fresh connection per request. |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP/1.x connections in the pool, in seconds. Non-negative; `0` disables expiry. A target's `Keep-Alive: timeout=...` overrides this value. |
 | `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [Addresses in a VPC](#addresses-in-a-vpc). |
@@ -432,6 +686,25 @@ including a POST whose body the target consumed before closing.
 
 Listener sockets bind on the Floci host. Expose any listener ports you need in Docker Compose when Floci itself runs in a container, similar to RDS and ElastiCache proxy ports.
 
+They listen no wider than Floci's own API. With `QUARKUS_HTTP_HOST` on a wildcard, as in the Docker images,
+they listen on every address. Otherwise they listen on `127.0.0.1`, the API's host and the
+`docker0` bridge address, where the containers Floci starts reach them, so another machine does not
+reach a load balancer Floci runs on loopback. `FLOCI_SERVICES_ELBV2_LISTENER_BIND_ADDRESS` names one
+address instead; outside loopback it needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`.
+
+The shared HTTP API endpoint also forwards requests whose Host names an existing load balancer
+or a public Route 53 alias/CNAME chain to one. An explicit Host port selects that listener;
+otherwise HTTP selects port 80 and HTTPS selects port 443. This supports an external TLS
+front door forwarding to the HTTP listener. Only HTTP listeners participate in shared-endpoint
+dispatch; HTTPS and TCP listeners retain their dedicated transports. An explicit port zero does
+not select the default listener. The shared endpoint does not use the single-listener
+fallback for unrelated hosts, so ordinary AWS API requests retain their existing handlers.
+Configured API hostnames and emulator DNS suffixes also retain ordinary API handling when
+a public alias uses the same name. Dedicated listener ports continue to resolve those aliases.
+After selecting a listener, target groups and load-balancer attributes are read in that
+listener's owning account. Unsigned data requests therefore work for load balancers created
+outside the emulator's default account.
+
 ### Two load balancers on the same port
 
 In AWS each load balancer has its own DNS name and addresses, so two of them can both listen on
@@ -442,26 +715,40 @@ on port 80 is correct for AWS and stays accepted here, but the request has to na
 
 A listener is chosen in this order:
 
-1. The Host header equals a load balancer's own DNS name (`{name}-{id}.elb.localhost.floci.io`).
-2. Exactly one listener on the port has a rule whose `host-header` condition matches the Host
+1. The Host header equals a load balancer's own DNS name (`{name}-{id}.elb.localhost.floci.io`, or the
+   AWS form; see [DNS names](#dns-names)).
+2. A public Route 53 A/AAAA alias or CNAME chain resolves the Host to a load balancer on the port.
+   A and AAAA aliases can coexist when they identify the same target. Alias target hosted-zone
+   IDs, with or without `/hostedzone/`, must match that load balancer's canonical zone.
+   Fully qualified targets and the `dualstack.` DNS prefix are supported.
+   Broken chains, conflicting answers, delegated names, and aliases to a removed or different
+   load balancer cannot fall back to another listener.
+3. Exactly one listener on the port has a rule whose `host-header` condition matches the Host
    header. This uses the same matching as the rule evaluation that follows, so it is
-   case-insensitive, ignores the port, and applies AWS's wildcards: `*` matches 0 or more
+   case-insensitive, ignores the port and final dot, and applies AWS's wildcards: `*` matches 0 or more
    characters and `?` matches exactly 1, which means `*.example.com` claims `test.example.com`
    but not `example.com`. `HostHeaderConfig.RegexValues` is not supported, by rule evaluation or
    by selection, so a load balancer that names itself only through a regex cannot be selected
    this way.
-3. Only one listener is on the port, in which case it answers any Host header.
+4. Exactly one listener has a certificate hostname matching the Host header.
+5. Only one listener is on the port, in which case it answers any Host header.
 
 If none of those resolve, and in particular when two load balancers declare the same hostname or
 neither declares any, the request answers `502 No listener for host`. Floci logs a warning naming
 both load balancers the first time a second one takes a port, because the targets behind them stay
 healthy and nothing else reports the collision.
 
-Giving each load balancer a `host-header` rule for the hostname it serves is usually enough, and it
-is the same configuration AWS needs. Moving one load balancer to a different listener port also
-works, at the cost of a Floci-only difference from the deployed template. With
-[addresses in a VPC](#addresses-in-a-vpc), clients in the VPC reach each load balancer at its own
-addresses, where none of this is needed.
+Public Route 53 records select their actual load balancer before its rules run. Rule evaluation
+still sees the original Host and request path. For names without such records, distinct
+`host-header` rules or distinct listener ports can disambiguate the shared local socket.
+
+### Target health scheduling
+
+ELBv2 probes independent targets concurrently, with up to 32 probes running and one
+outstanding probe per target. Repeated target registration preserves probe cadence.
+Changing the health interval reschedules monitoring, and late results from old
+registrations or settings cannot change current health. Configured healthy and
+unhealthy thresholds still apply to real HTTP results.
 
 ## Addresses in a VPC
 
@@ -494,11 +781,12 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
   that node's address. A public hosted zone's Route 53 alias record that points at the load
   balancer resolves to them too, a Network Load Balancer's included, when the alias's name is
-  outside Floci's own suffixes; under them, the alias gets Floci's answer, as
-  [Route 53](route53.md#public-authoritative-dns) describes, and the nodes are reached through the
-  load balancer's own DNS name. The answers live 60 seconds, as "The DNS entry also specifies the
-  time-to-live (TTL) of 60 seconds" (Elastic Load Balancing User Guide). The addresses are private
-  IPv4 addresses whatever the `Scheme` and `IpAddressType`. A load balancer without listeners has
+  outside Floci's own suffixes, or under an AWS suffix at a name no AWS endpoint has; any other
+  alias under them gets Floci's answer, as [Route 53](route53.md#public-authoritative-dns)
+  describes, and the nodes are reached through the load balancer's own DNS name. The answers live
+  60 seconds, as "The DNS entry also specifies the time-to-live (TTL) of 60 seconds" (Elastic Load
+  Balancing User Guide). The addresses are private IPv4 addresses whatever the `Scheme` and
+  `IpAddressType`. A load balancer without listeners has
   its addresses all the same, and refuses connections at them.
 - A restart of Floci serves each node again at the address it had. While a relay holds an address,
   `DeleteSubnet` and `DeleteVpc` refuse to remove its subnet and VPC. Deleting the load balancer
@@ -509,8 +797,19 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   load balancer's relays at the same addresses, which ends the connections open through them on its
   other listeners.
 - A relay is on the VPC's network and on Floci's Docker network (`FLOCI_DOCKER_NETWORK`,
-  else Floci's own), and reaches Floci there. Floci sees the relay as the client, so an Application
-  Load Balancer's `X-Forwarded-For` carries the relay's address rather than the client's.
+  else Floci's own), and reaches Floci there. It begins each connection with a PROXY protocol
+  preface that names the client, so an Application Load Balancer's `X-Forwarded-For`, access logs and
+  `source-ip` conditions see the address the client has in the VPC. A listener's own socket takes a
+  connection only from the relays that forward to it: for each one Floci asks Docker which running
+  container holds the peer's address, and closes it when that is any other container, so nothing
+  else can name a client. Containers of other VPCs may be on Floci's Docker network too, so the socket
+  also closes the connection of a client whose address is on that network, or that dialled the relay
+  at another address than the node's in the VPC. It closes every connection while Docker tells no
+  subnet for that network. Relays that an earlier version left are replaced when Floci starts.
+- When Floci runs natively on a Docker Desktop host, every container and every process of the host
+  reaches the socket from the same loopback address, so a relay can't be told from the others. There
+  the relay sends no preface, and Floci sees the relay as the client. A container of another VPC that
+  is on Floci's Docker network then still reaches the load balancer, at the relay's address there.
 - A relay gets the routes of its subnet's route table, as an EC2 instance does (with
   `FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, on by default), and again whenever a route or an
   association of its VPC changes, or a peering connection's or a transit gateway's router does. A
@@ -526,8 +825,31 @@ on Floci's address, as described above.
 The setting needs Docker-backed VPC networks (`FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED`, on by
 default) and does nothing in mock mode. The relays run EC2's socat image
 (`FLOCI_SERVICES_EC2_SOCAT_IMAGE`). A Gateway Load Balancer gets no addresses, as its GENEVE
-listeners carry no traffic. A load balancer's security groups do not filter traffic to its
-addresses.
+listeners carry no traffic. Outside the protected native ALB frontend mode, a load balancer's
+security groups do not filter traffic to these relay addresses.
+
+When protected native ALB frontends are enabled, Application Load Balancers use those existing
+frontends instead of creating a second, unfiltered relay path. Base names, zone-specific names and
+Route 53 aliases keep the original caller VPC when selecting their answers. Network Load Balancers
+continue to use their node relays. Switching an ALB to the protected path revokes its dedicated relay
+sockets and retires its previous node relays without deleting the configured listeners.
+
+An internal Network Load Balancer has protected frontends too. For a client in the load balancer's own VPC, its name
+and a Route 53 alias of it answer the private addresses of those frontends once every listener is ready there, and its
+security groups, if it has any, decide who connects. Until then both answer no address there: while the load balancer is
+`provisioning` or `failed`, while it has no TCP or TLS listener, and as long as it has a listener on port 1080, which
+the frontends use themselves. For any other client its name still answers Floci's address, and an alias of it is
+refused.
+
+The name of one node of a load balancer with protected frontends, `<zone>.<name>`, answers the clients that get the nodes'
+addresses from the load balancer's name with that node's address alone, or with none while it does not serve.
+
+A client in a VPC whose network namespace has none of the VPC's routes, such as a `bridge` mode ECS task, cannot reach
+those private addresses. A load balancer's own name answers it as it answers a client outside any VPC.
+
+The sockets that receive node-relay connections bind Floci's address on the relay's control network,
+or the inspected Docker bridge gateway when Floci runs natively on Linux. They do not bind every
+host interface. A Desktop host uses loopback for its host-gateway proxy.
 
 ## Application Load Balancer zone policy
 
@@ -559,3 +881,33 @@ These explicit overrides intentionally change local compatibility; they do not
 change the AWS API shape or require a separate Floci process for each region.
 
 CloudFormation rollback can restore a saved legacy ALB subnet list with repeated Availability Zones. This internal snapshot path still checks subnet existence, the zone minimum, and VPC membership; new API and stack-update requests continue to reject repeated zones.
+
+### Account-specific single-zone ALBs
+
+`floci.services.elbv2.single-zone-alb-accounts`
+(`FLOCI_SERVICES_ELBV2_SINGLE_ZONE_ALB_ACCOUNTS`) retains the account allowlist for
+local single-zone deployments. It accepts comma-separated 12-digit account IDs;
+spaces and empty entries are ignored, and malformed IDs fail startup.
+
+An explicit regional rule takes precedence, including `aws` to restore that
+region's AWS default. Otherwise a listed account permits one zone, followed by
+the global rule and AWS defaults. Unlisted accounts keep the global or regional
+behavior. Both `CreateLoadBalancer` and `SetSubnets`, including CloudFormation,
+apply the rule. An account grant permits one subnet but keeps the original
+Application Load Balancer error when no subnet is named. Explicit global and
+regional single-zone rules retain their one-subnet error. Network and Gateway
+Load Balancers are unchanged.
+
+Classic VPC frontend ownership is stored in `elb-classic-frontends.json` through the
+ELB storage backend. An allocation intent precedes interface creation; internal
+interface metadata allows recovery if the interface identity was not yet recorded.
+Cleanup retains ownership until dependent resources and the interface are removed.
+Memory mode does not retain this journal across process exit, and hybrid mode keeps
+its configured asynchronous flush semantics. Keep the ELB and EC2 persistent data
+together when restoring a deployment. Process-crash and packet recovery require
+separate runtime qualification.
+
+Path-pattern `RegexValues` use a linear-time regex engine for admission and full-path matching.
+Lookarounds, backreferences, atomic groups, possessive quantifiers, recursion, subroutines,
+and Unicode character classes are rejected. Escaped or quoted literal text remains valid.
+Existing `Values` glob matching is unchanged.

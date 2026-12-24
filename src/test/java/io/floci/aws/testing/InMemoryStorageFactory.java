@@ -11,6 +11,7 @@ import tools.jackson.core.type.TypeReference;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Test {@link StorageFactory} that hands out in-memory stores so a service can be constructed
@@ -50,6 +51,11 @@ public final class InMemoryStorageFactory extends StorageFactory {
         stores.put(fileName, store instanceof AccountAwareStorageBackend<V> scoped
                 ? scoped : new AccountAwareStorageBackend<>(store, requestContexts, accountId));
         return this;
+    }
+
+    /** The file names of the stores registered or created so far. */
+    public Set<String> files() {
+        return Set.copyOf(stores.keySet());
     }
 
     /** Empties every store, as the state reset does. */

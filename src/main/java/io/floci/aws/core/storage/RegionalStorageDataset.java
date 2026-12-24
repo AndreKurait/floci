@@ -2,11 +2,10 @@ package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
-import io.floci.core.storage.HybridStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageFiles;
-import io.floci.core.storage.WalStorage;
+import io.floci.core.storage.StorageWorkers;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.inject.Instance;
 import org.jboss.logging.Logger;
@@ -31,7 +30,7 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /** Factory-owned v2 dataset; a generation is exposed only after its durable receipt is published. */
-final class RegionalStorageDataset<V> extends AccountAwareStorageBackend<V> {
+final class RegionalStorageDataset<V> extends AccountAwareStorageBackend<V> implements StorageWorkerLifecycle {
 
     private static final Logger LOG = Logger.getLogger(RegionalStorageDataset.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -167,6 +166,11 @@ final class RegionalStorageDataset<V> extends AccountAwareStorageBackend<V> {
                     }
                     LOG.infov("Published regional storage generation {0} in {1}: {2} record(s), {3} mapping(s) applied",
                             plan.next().generation(), directory, contents.size(), plan.pending().size());
+                    if (plan.previous() == null && !contents.isEmpty()) {
+                        LOG.infov("Imported {0} into the regional layout and left its old files unchanged. An older Floci "
+                                + "reads only those and shows nothing stored from now on",
+                                StorageFactory.regionalFile(directory));
+                    }
                 }
             }
             // A malformed framed key must never be treated as a legacy/default entry.
@@ -179,7 +183,7 @@ final class RegionalStorageDataset<V> extends AccountAwareStorageBackend<V> {
             loaded = true;
         } catch (RuntimeException failure) {
             try {
-                close();
+                shutdown();
             } catch (RuntimeException stopping) {
                 failure.addSuppressed(stopping);
             }
@@ -194,7 +198,7 @@ final class RegionalStorageDataset<V> extends AccountAwareStorageBackend<V> {
             String key;
             int priority;
             if (plan.previous() == null) {
-                region = AwsRegionKeys.INSTANCE.scopeOf(entry.key()).orElse(null);
+                region = storedRegion(entry.key(), plan.next().defaultRegion());
                 priority = region == null ? 0 : 1;
                 key = region == null ? entry.key() : entry.key().substring(AwsRegionKeys.INSTANCE.prefix(region).length());
                 region = region == null ? plan.next().defaultRegion() : region;
@@ -212,6 +216,22 @@ final class RegionalStorageDataset<V> extends AccountAwareStorageBackend<V> {
         Map<Key, V> result = new LinkedHashMap<>();
         selected.forEach((key, value) -> result.put(key, value.value()));
         return result;
+    }
+
+    /**
+     * The Region a legacy key starts with, null for a key without one. The default Region's own prefix counts whether
+     * or not a partition publishes it: a deployment whose default Region is a custom label stored its records so.
+     * Any other unknown label stays part of a default-Region key, which {@link RegionScopedStorage} also reads in the
+     * Region the label names.
+     */
+    private static String storedRegion(String key, String defaultRegion) {
+        return AwsRegionKeys.INSTANCE.scopeOf(key).orElseGet(() ->
+                key.startsWith(AwsRegionKeys.INSTANCE.prefix(defaultRegion)) ? defaultRegion : null);
+    }
+
+    /** The default Region at the first import, whose scope holds the legacy keys that named no known Region. */
+    String importRegion() {
+        return plan.next().defaultRegion();
     }
 
     private static <T> void moveMappings(Map<Key, T> contents, List<Mapping> mappings) {
@@ -325,11 +345,21 @@ final class RegionalStorageDataset<V> extends AccountAwareStorageBackend<V> {
         }
     }
 
-    void close() {
-        if (raw instanceof WalStorage<?, ?> wal) {
-            wal.shutdown();
-        } else if (raw instanceof HybridStorage<?, ?> hybrid) {
-            hybrid.shutdown();
+    /** Stops the generation's writer without a final write: the data directory may have another owner next. */
+    @Override
+    public boolean stopWorkers() {
+        return !(raw instanceof StorageWorkers workers) || workers.stopWorkers();
+    }
+
+    @Override
+    public boolean workersStopped() {
+        return !(raw instanceof StorageWorkers workers) || workers.workersStopped();
+    }
+
+    @Override
+    public void shutdown() {
+        if (raw instanceof StorageWorkerLifecycle lifecycle) {
+            lifecycle.shutdown();
         }
     }
 }

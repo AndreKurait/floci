@@ -462,6 +462,22 @@ class GlueServiceTest {
     }
 
     @Test
+    void theRegistryAndSchemaATableTakesItsColumnsFromAreNamedHoweverItRefersToThem() {
+        schemaRegistryService.createRegistry("r1", null, null, REGION);
+        schemaRegistryService.createSchema(new RegistryId("r1", null),
+                "users", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION);
+        String version = schemaRegistryService.getSchemaVersion(new SchemaId("r1", "users", null), null, null, true,
+                REGION).getSchemaVersionId();
+        List<String> sources = List.of("arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":registry/r1",
+                "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":schema/r1/users");
+
+        assertEquals(sources, glueService.schemaReferenceArns(tableReferencing("r1", "users", null, null)));
+        assertEquals(sources, glueService.schemaReferenceArns(tableReferencing("other", "name", null, version)));
+        assertEquals(List.of(), glueService.schemaReferenceArns(tableReferencing("r1", "deleted", null, null)));
+        assertEquals(List.of(), glueService.schemaReferenceArns(new Table()));
+    }
+
+    @Test
     void getTableWithValidSchemaReferenceReturnsDerivedColumns() {
         schemaRegistryService.createRegistry("r1", null, null, REGION);
         schemaRegistryService.createSchema(new RegistryId("r1", null),
@@ -684,6 +700,8 @@ class GlueServiceTest {
         assertTrue(tableStore.scan(k -> true).isEmpty());
         assertTrue(partitionStore.scan(k -> true).isEmpty());
     }
+
+    
 
     @Test
     void createPartitionRefusesValuesThatAlreadyExist() {
@@ -1751,6 +1769,26 @@ class GlueServiceTest {
         assertTrue(glueService.getCrawlers().isEmpty());
     }
 
+    /** Both names hold what they were given, a colon too, so the table {@code zz:t} of db1 is not {@code t} of db1:zz. */
+    @Test
+    void aNameWithAColonNamesNoTableOrFunctionOfAnotherDatabase() {
+        glueService.createDatabase(new Database("db1:zz"));
+        glueService.createTable("db1", namedTable("zz:t"));
+        glueService.createTable("db1:zz", namedTable("own"));
+        UserDefinedFunction function = new UserDefinedFunction();
+        function.setFunctionName("zz:f");
+        glueService.createUserDefinedFunction("db1", function);
+
+        assertThrows(AwsException.class, () -> glueService.getTable("db1:zz", "t"));
+        assertThrows(AwsException.class, () -> glueService.deleteTable("db1:zz", "t"));
+        assertThrows(AwsException.class, () -> glueService.updateTable("db1:zz", namedTable("t"), null, true));
+        assertEquals(1, glueService.batchDeleteTables("db1:zz", List.of("t")).size());
+        assertThrows(AwsException.class, () -> glueService.deleteUserDefinedFunction("db1:zz", "f"));
+        assertEquals(List.of("zz:t"), glueService.getTables("db1").stream().map(Table::getName).toList());
+        assertEquals(List.of("own"), glueService.getTables("db1:zz").stream().map(Table::getName).toList());
+        assertEquals("zz:f", glueService.getUserDefinedFunction("db1", "zz:f").getFunctionName());
+    }
+
     @Test
     void resourceTaggingWorksForJobsAndCrawlers() {
         Job job = createValidJob("tagged-job");
@@ -1827,6 +1865,32 @@ class GlueServiceTest {
 
         assertEquals(Map.of(), glueService.storedTags(tableArn));
         assertEquals(Map.of(), glueService.storedTags(functionArn));
+    }
+
+    @Test
+    void anArnSpellingALowerCaseNameAnotherWayTagsTheStoredResource() {
+        String glue = "arn:aws:glue:" + REGION + ":000000000000:";
+        createTaggedTableAndFunction(glue + "table/DB1/Tagged", glue + "userDefinedFunction/Db1/TAGGED_FN");
+
+        assertEquals(Map.of("team", "data"), glueService.storedTags(glue + "table/db1/tagged"));
+        assertEquals(Map.of("team", "data"), glueService.getTags(glue + "userDefinedFunction/db1/tagged_fn", REGION));
+        assertEquals(Map.of("team", "data"), glueService.getTags(glue + "table/db1/TAGGED", REGION));
+        glueService.untagResource(glue + "table/Db1/tagged", List.of("team"), REGION);
+        assertEquals(Map.of(), glueService.storedTags(glue + "table/db1/tagged"));
+    }
+
+    @Test
+    void aStoredArnLowersOnlyTheNamesGlueStoresInLowerCase() {
+        String glue = "arn:aws:glue:us-east-1:111122223333:";
+        assertEquals(glue + "database/sales", GlueService.storedArn(glue + "database/Sales"));
+        assertEquals(glue + "table/sales/orders", GlueService.storedArn(glue + "table/Sales/ORDERS"));
+        assertEquals(glue + "userDefinedFunction/sales/mask",
+                GlueService.storedArn(glue + "userDefinedFunction/Sales/Mask"));
+        for (String other : List.of(glue + "job/Nightly", glue + "crawler/Daily", glue + "registry/Events",
+                glue + "schema/Events/Order", glue + "catalog", "arn:aws:athena:us-east-1:111122223333:database/Sales",
+                "Sales")) {
+            assertEquals(other, GlueService.storedArn(other));
+        }
     }
 
     private void createTaggedTableAndFunction(String tableArn, String functionArn) {
