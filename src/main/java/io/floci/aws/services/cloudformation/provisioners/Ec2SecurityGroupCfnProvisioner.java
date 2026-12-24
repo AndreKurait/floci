@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
@@ -86,7 +85,6 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
         Ec2Tags.validatedTags(desiredTags);
-        CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
         String groupName = ctx.resolveOptional(props, "GroupName");
         if (groupName == null || groupName.isBlank()) {
@@ -142,7 +140,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         String groupId = sg.getGroupId();
         CfnRollback.guarded(r, ctx, !reused, () -> delete(SECURITY_GROUP, groupId, region), () -> undoInPlace(r), () -> {
             UnaryOperator<String> peerGroupId = peerGroupIdResolver(region);
-            RulePlan ingress = planRules(props, "SecurityGroupIngress", sg.getIpPermissions(), engine, peerGroupId,
+            RulePlan ingress = planRules(props, "SecurityGroupIngress", sg.getIpPermissions(), ctx, peerGroupId,
                     r.getAttributes().get(INGRESS_RULES_ATTR), rule -> false);
             List<IpPermission> implicitEgress = reconciled == null && initialEgressDescription == null
                     && declaredEgress != null
@@ -152,7 +150,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             boolean firstEgress = reused && declaredEgress != null && declaredEgress.isArray() && !declaredEgress.isEmpty()
                     && ctx.priorProperties() != null && !ctx.previouslyDeclared("SecurityGroupEgress");
             RulePlan egress = planRules(props, "SecurityGroupEgress",
-                    implicitEgress.isEmpty() ? sg.getIpPermissionsEgress() : List.of(), engine, peerGroupId,
+                    implicitEgress.isEmpty() ? sg.getIpPermissionsEgress() : List.of(), ctx, peerGroupId,
                     r.getAttributes().get(EGRESS_RULES_ATTR),
                     rule -> firstEgress && isDefaultEgress(rule));
             if (!reused) {
@@ -321,12 +319,12 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
      * description gets the declared one.
      */
     private static RulePlan planRules(JsonNode props, String property, List<IpPermission> existing,
-                                      CloudFormationTemplateEngine engine, UnaryOperator<String> peerGroupId,
+                                      ProvisionContext ctx, UnaryOperator<String> peerGroupId,
                                       String storedKeys, Predicate<IpPermission> alsoRevoked) {
         List<IpPermission> declared = new ArrayList<>();
         if (props != null && props.has(property)) {
             for (JsonNode rule : props.get(property)) {
-                declared.add(Ec2SecurityGroupRuleCfnProvisioner.toIpPermission(rule, engine));
+                declared.add(Ec2SecurityGroupRuleCfnProvisioner.toIpPermission(rule, ctx));
             }
         }
         Set<String> declaredKeys = new LinkedHashSet<>();
