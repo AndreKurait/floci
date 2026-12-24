@@ -129,7 +129,8 @@ a new token to a new one.
 which none is the identity's (`NotAuthorizedException`). The session has the pool's authenticated
 role. The role's trust policy finds in `cognito-identity.amazonaws.com:amr` the values
 `authenticated`, the user pool's provider name, and that name with `:CognitoSignIn:` and the user's
-`sub`. An anonymous call finds the user pool in the account of the identity pool.
+`sub`. An anonymous call finds the user pool in the account of the identity pool, or else in the account that
+has it.
 
 Developer token signing finishes before the identity or its new login links are published.
 Both retained developer APIs resolve the same identity. Deleting an identity removes its login
