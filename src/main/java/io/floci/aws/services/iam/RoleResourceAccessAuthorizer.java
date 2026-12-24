@@ -182,7 +182,7 @@ public class RoleResourceAccessAuthorizer {
         return Optional.empty();
     }
 
-    /** The checks of the action the request gives, on any resource of the operation's type where it names none. */
+    /** The checks of the action the request gives, on any resource of the decided action's type where it names none. */
     private List<RequestChecks.Check> neededChecks(Needed needed, SentRequest request, String partition,
                                                    String region, String accountId) {
         if (needed.on() != null) {
@@ -198,10 +198,11 @@ public class RoleResourceAccessAuthorizer {
         if (checks.isEmpty() || needed.tags() != null && checks.size() > 1) {
             checks = List.of(new RequestChecks.Check(needed.decided(), ANY_RESOURCE, Map.of()));
         }
-        if (operation == null || needed.tags() != null) {
+        String asked = needed.tags() == null ? operation : needed.tags();
+        if (asked == null) {
             return checks;
         }
-        String any = anyOf(operation, partition, region, accountId);
+        String any = anyOf(asked, partition, region, accountId);
         return checks.stream().map(check -> !ANY_RESOURCE.equals(check.resource()) ? check
                 : new RequestChecks.Check(check.action(), any, check.context(), check.part())).toList();
     }

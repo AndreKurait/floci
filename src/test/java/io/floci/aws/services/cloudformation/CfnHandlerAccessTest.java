@@ -356,6 +356,9 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(create + "," + modify, "AWS::EC2::Subnet", subnet.formatted("true")));
         assertDoesNotThrow(() -> create(create, "AWS::EC2::Subnet", subnet.formatted("false")));
         assertRefused(() -> create(modify, "AWS::EC2::Subnet", subnet.formatted("true")));
+        assertRefused(() -> create(statement("Allow", "*") + "," + on("Deny", "ec2:ModifySubnetAttribute",
+                "arn:aws:ec2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":subnet/*"), "AWS::EC2::Subnet",
+                subnet.formatted("true")));
     }
 
     /** An endpoint takes several lists, each of which names what the caller needs permission for. */
