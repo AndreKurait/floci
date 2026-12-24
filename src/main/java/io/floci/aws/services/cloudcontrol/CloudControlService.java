@@ -768,6 +768,9 @@ public class CloudControlService {
             case "AWS::GlobalAccelerator::Accelerator" -> "AcceleratorArn";
             case "AWS::GlobalAccelerator::EndpointGroup" -> "EndpointGroupArn";
             case "AWS::GlobalAccelerator::Listener" -> "ListenerArn";
+            case "AWS::NetworkFirewall::Firewall", "AWS::NetworkFirewall::LoggingConfiguration" -> "FirewallArn";
+            case "AWS::NetworkFirewall::FirewallPolicy" -> "FirewallPolicyArn";
+            case "AWS::NetworkFirewall::RuleGroup" -> "RuleGroupArn";
             default -> "Id";
         };
     }

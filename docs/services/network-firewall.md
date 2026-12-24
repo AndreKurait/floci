@@ -68,8 +68,21 @@ mints, and its required `ResourceArn`, because an ARN naming no taggable resourc
 `InvalidRequestException` and one naming nothing Floci keeps with `ResourceNotFoundException`. A
 cursor within the modeled lengths that this listing did not mint is `InvalidRequestException`.
 
-## Limitations
+## CloudFormation
 
-- **`AssociateFirewallPolicy` does not validate `FirewallPolicyChangeProtection`.**
-  AWS rejects the call when the firewall has policy-change protection enabled; Floci
-  applies the new `FirewallPolicyArn` unconditionally.
+A stack creates, updates and deletes
+[`AWS::NetworkFirewall::Firewall`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-networkfirewall-firewall.html),
+[`LoggingConfiguration`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-networkfirewall-loggingconfiguration.html),
+[`FirewallPolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-networkfirewall-firewallpolicy.html) and
+[`RuleGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-networkfirewall-rulegroup.html).
+
+- `DeleteProtection`, `SubnetChangeProtection` and `FirewallPolicyChangeProtection` are on unless the template sets
+  them to `false`. A firewall with `DeleteProtection` on stays when its stack is deleted, which ends in
+  `DELETE_FAILED`.
+- An update first turns off the protections that the template takes away and last turns on those it adds. It fails if
+  it changes the policy, subnets or Availability Zones of a firewall that keeps the protection against that.
+- An update that drops `Description` removes it from a firewall and leaves it on a policy or rule group.
+- A `TransitGatewayId` can't change, as no operation changes it.
+- A logging configuration for a firewall that has one already is refused.
+- The properties of proxy mode firewalls are ignored. `AWS::NetworkFirewall::TLSInspectionConfiguration` and
+  `VpcEndpointAssociation` are stubs.

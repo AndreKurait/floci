@@ -176,6 +176,11 @@ AWS::Neptune::DBCluster	RestoreToTime	accepted and ignored: Floci does not resto
 AWS::Neptune::DBCluster	RestoreType	accepted and ignored: Floci does not restore Neptune clusters to a point in time
 AWS::Neptune::DBCluster	UseLatestRestorableTime	accepted and ignored: Floci does not restore Neptune clusters to a point in time
 AWS::Neptune::DBInstance	AllowMajorVersionUpgrade	accepted and ignored
+AWS::NetworkFirewall::Firewall	DeleteAssociatedNatGateways	accepted and ignored: Floci has no proxy mode firewalls
+AWS::NetworkFirewall::Firewall	NatGatewayCreateMappings	accepted and ignored: Floci has no proxy mode firewalls
+AWS::NetworkFirewall::Firewall	ProxySettings	accepted and ignored: Floci has no proxy mode firewalls
+AWS::NetworkFirewall::Firewall	TransparentFilteringNatScope	accepted and ignored: Floci has no proxy mode firewalls
+AWS::NetworkFirewall::Firewall	VpcEndpoint	accepted and ignored: Floci has no proxy mode firewalls
 AWS::OpenSearchService::Domain	AIMLOptions	accepted and ignored
 AWS::OpenSearchService::Domain	AcceptedWarnings	accepted and ignored
 AWS::OpenSearchService::Domain	AutomatedSnapshotPauseOptions	accepted and ignored

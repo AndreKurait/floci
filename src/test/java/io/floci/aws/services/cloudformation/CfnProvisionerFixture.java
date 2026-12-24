@@ -203,6 +203,7 @@ import io.floci.aws.services.cloudformation.provisioners.LogsSubscriptionFilterC
 import io.floci.aws.services.cloudformation.provisioners.MskCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MwaaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.NeptuneCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.NetworkFirewallCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OpenSearchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
@@ -349,6 +350,7 @@ import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.mwaa.MwaaEnvironmentKeys;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.neptune.NeptuneService;
+import io.floci.aws.services.networkfirewall.NetworkFirewallService;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -720,6 +722,7 @@ final class CfnProvisionerFixture {
             discovered.add(new CloudFrontConfigurationCfnProvisioner(mock(CloudFrontService.class)));
             discovered.add(new CloudFrontMonitoringCfnProvisioner(mock(CloudFrontService.class)));
             discovered.add(new GlobalAcceleratorCfnProvisioner(mock(GlobalAcceleratorService.class)));
+            discovered.add(new NetworkFirewallCfnProvisioner(mock(NetworkFirewallService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));
             discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),

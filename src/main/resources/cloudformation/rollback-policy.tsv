@@ -335,6 +335,10 @@ AWS::Neptune::DBClusterParameterGroup	own
 AWS::Neptune::DBInstance	own
 AWS::Neptune::DBParameterGroup	own
 AWS::Neptune::DBSubnetGroup	own
+AWS::NetworkFirewall::Firewall	own
+AWS::NetworkFirewall::FirewallPolicy	own
+AWS::NetworkFirewall::LoggingConfiguration	own
+AWS::NetworkFirewall::RuleGroup	own
 AWS::ObservabilityAdmin::TelemetryEnrichment	own
 AWS::OpenSearchService::Domain	own
 AWS::Organizations::Account	own

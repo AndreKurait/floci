@@ -335,6 +335,10 @@ AWS::Neptune::DBClusterParameterGroup	RdsFamilyGroupCfnProvisioner
 AWS::Neptune::DBInstance	NeptuneCfnProvisioner
 AWS::Neptune::DBParameterGroup	RdsFamilyGroupCfnProvisioner
 AWS::Neptune::DBSubnetGroup	RdsFamilyGroupCfnProvisioner
+AWS::NetworkFirewall::Firewall	NetworkFirewallCfnProvisioner
+AWS::NetworkFirewall::FirewallPolicy	NetworkFirewallCfnProvisioner
+AWS::NetworkFirewall::LoggingConfiguration	NetworkFirewallCfnProvisioner
+AWS::NetworkFirewall::RuleGroup	NetworkFirewallCfnProvisioner
 AWS::ObservabilityAdmin::TelemetryEnrichment	ObservabilityAdminTelemetryEnrichmentCfnProvisioner
 AWS::OpenSearchService::Domain	OpenSearchCfnProvisioner
 AWS::Organizations::Account	OrganizationsCfnProvisioner

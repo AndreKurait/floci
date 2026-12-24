@@ -1550,6 +1550,24 @@
   "AWS::Neptune::DBSubnetGroup": [
     "DBSubnetGroupName"
   ],
+  "AWS::NetworkFirewall::Firewall": [
+    "FirewallName",
+    "NoSourcePreservation",
+    "TransparentFilteringNatScope",
+    "VpcId"
+  ],
+  "AWS::NetworkFirewall::FirewallPolicy": [
+    "FirewallPolicyName"
+  ],
+  "AWS::NetworkFirewall::LoggingConfiguration": [
+    "FirewallArn",
+    "FirewallName"
+  ],
+  "AWS::NetworkFirewall::RuleGroup": [
+    "Capacity",
+    "RuleGroupName",
+    "Type"
+  ],
   "AWS::ObservabilityAdmin::TelemetryEnrichment": [
     "Scope"
   ],

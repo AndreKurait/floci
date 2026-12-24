@@ -1294,6 +1294,32 @@
     "a": {"Protocol": "TCP", "PortRanges": [{"FromPort": 80, "ToPort": 81}], "ClientAffinity": "SOURCE_IP"},
     "b": {"Protocol": "UDP", "PortRanges": [{"FromPort": 53, "ToPort": 53}, {"FromPort": 60, "ToPort": 70}]}
   },
+  "NetworkFirewall": {
+    "type": "AWS::NetworkFirewall::Firewall",
+    "extra": {"PolOne": {"Type": "AWS::NetworkFirewall::FirewallPolicy", "Properties": {"FirewallPolicyName": "{S}-one", "FirewallPolicy": {"StatelessDefaultActions": ["aws:pass"], "StatelessFragmentDefaultActions": ["aws:pass"]}}}, "PolTwo": {"Type": "AWS::NetworkFirewall::FirewallPolicy", "Properties": {"FirewallPolicyName": "{S}-two", "FirewallPolicy": {"StatelessDefaultActions": ["aws:pass"], "StatelessFragmentDefaultActions": ["aws:pass"]}}}},
+    "fixed": {"FirewallName": "{S}", "VpcId": "@{Vpc}"},
+    "a": {"FirewallPolicyArn": {"Ref": "PolOne"}, "SubnetMappings": [{"SubnetId": "@{SubnetA}"}], "AvailabilityZoneMappings": [{"AvailabilityZone": "us-east-1a"}], "Description": "one", "EnabledAnalysisTypes": ["TLS_SNI"], "DeleteProtection": true, "SubnetChangeProtection": false, "FirewallPolicyChangeProtection": true, "AvailabilityZoneChangeProtection": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"FirewallPolicyArn": {"Ref": "PolTwo"}, "SubnetMappings": [{"SubnetId": "@{SubnetB}", "IPAddressType": "IPV4"}], "AvailabilityZoneMappings": [{"AvailabilityZone": "us-east-1b"}], "Description": "two", "EnabledAnalysisTypes": ["HTTP_HOST"], "DeleteProtection": false, "SubnetChangeProtection": true, "FirewallPolicyChangeProtection": false, "AvailabilityZoneChangeProtection": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "NetworkFirewallPolicy": {
+    "type": "AWS::NetworkFirewall::FirewallPolicy",
+    "fixed": {"FirewallPolicyName": "{S}"},
+    "a": {"FirewallPolicy": {"StatelessDefaultActions": ["aws:pass"], "StatelessFragmentDefaultActions": ["aws:drop"]}, "Description": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"FirewallPolicy": {"StatelessDefaultActions": ["aws:forward_to_sfe"], "StatelessFragmentDefaultActions": ["aws:forward_to_sfe"], "StatefulEngineOptions": {"RuleOrder": "STRICT_ORDER", "FlowTimeouts": {"TcpIdleTimeoutSeconds": 120}}}, "Description": "two", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "NetworkFirewallLogging": {
+    "type": "AWS::NetworkFirewall::LoggingConfiguration",
+    "extra": {"Pol": {"Type": "AWS::NetworkFirewall::FirewallPolicy", "Properties": {"FirewallPolicyName": "{S}-p", "FirewallPolicy": {"StatelessDefaultActions": ["aws:pass"], "StatelessFragmentDefaultActions": ["aws:pass"]}}}, "Wall": {"Type": "AWS::NetworkFirewall::Firewall", "Properties": {"FirewallName": "{S}-w", "FirewallPolicyArn": {"Ref": "Pol"}, "SubnetMappings": [{"SubnetId": "@{SubnetA}"}]}}},
+    "fixed": {"FirewallArn": {"Ref": "Wall"}},
+    "a": {"LoggingConfiguration": {"LogDestinationConfigs": [{"LogType": "ALERT", "LogDestinationType": "S3", "LogDestination": {"bucketName": "@{BucketA}", "prefix": "one"}}]}, "EnableMonitoringDashboard": true},
+    "b": {"LoggingConfiguration": {"LogDestinationConfigs": [{"LogType": "FLOW", "LogDestinationType": "CloudWatchLogs", "LogDestination": {"logGroup": "@{LogA}"}}]}, "EnableMonitoringDashboard": false}
+  },
+  "NetworkFirewallRuleGroup": {
+    "type": "AWS::NetworkFirewall::RuleGroup",
+    "fixed": {"RuleGroupName": "{S}", "Type": "STATEFUL", "Capacity": 10},
+    "a": {"RuleGroup": {"RulesSource": {"StatefulRules": [{"Action": "PASS", "Header": {"Protocol": "TCP", "Source": "ANY", "SourcePort": "ANY", "Direction": "FORWARD", "Destination": "ANY", "DestinationPort": "443"}, "RuleOptions": [{"Keyword": "sid", "Settings": ["1"]}]}]}}, "SummaryConfiguration": {"RuleOptions": ["SID"]}, "Description": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"RuleGroup": {"RuleVariables": {"IPSets": {"HOME": {"Definition": ["10.0.0.0/8"]}}}, "RulesSource": {"StatefulRules": [{"Action": "DROP", "Header": {"Protocol": "TCP", "Source": "ANY", "SourcePort": "ANY", "Direction": "FORWARD", "Destination": "ANY", "DestinationPort": "443"}, "RuleOptions": [{"Keyword": "sid", "Settings": ["2"]}]}]}}, "SummaryConfiguration": {"RuleOptions": ["MSG"]}, "Description": "two", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

@@ -119,6 +119,10 @@
     "AWS::Neptune::DBInstance": "AWS::Neptune::DBInstance",
     "AWS::Neptune::DBParameterGroup": "AWS::Neptune::DBParameterGroup",
     "AWS::Neptune::DBSubnetGroup": "AWS::Neptune::DBSubnetGroup",
+    "AWS::NetworkFirewall::Firewall": "AWS::NetworkFirewall::Firewall",
+    "AWS::NetworkFirewall::FirewallPolicy": "AWS::NetworkFirewall::FirewallPolicy",
+    "AWS::NetworkFirewall::LoggingConfiguration": "AWS::NetworkFirewall::LoggingConfiguration",
+    "AWS::NetworkFirewall::RuleGroup": "AWS::NetworkFirewall::RuleGroup",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
     "AWS::OpenSearchService::Domain": "AWS::OpenSearchService::Domain",
     "AWS::RAM::PrincipalAssociation": "AWS::RAM::PrincipalAssociation",
@@ -12979,6 +12983,1100 @@
         "Key",
         "Value"
       ]
+    },
+    "AWS::NetworkFirewall::Firewall": {
+      "type": "structure",
+      "members": {
+        "FirewallName": "AWS::NetworkFirewall::Firewall.FirewallName",
+        "FirewallArn": "AWS::NetworkFirewall::Firewall/ResourceArn",
+        "FirewallId": "AWS::NetworkFirewall::Firewall.FirewallId",
+        "FirewallPolicyArn": "AWS::NetworkFirewall::Firewall/ResourceArn",
+        "VpcId": "AWS::NetworkFirewall::Firewall.VpcId",
+        "SubnetMappings": "AWS::NetworkFirewall::Firewall.SubnetMappings",
+        "AvailabilityZoneMappings": "AWS::NetworkFirewall::Firewall.AvailabilityZoneMappings",
+        "DeleteProtection": "Boolean",
+        "SubnetChangeProtection": "Boolean",
+        "AvailabilityZoneChangeProtection": "Boolean",
+        "FirewallPolicyChangeProtection": "Boolean",
+        "TransitGatewayId": "AWS::NetworkFirewall::Firewall.TransitGatewayId",
+        "TransitGatewayAttachmentId": "AWS::NetworkFirewall::Firewall.TransitGatewayAttachmentId",
+        "Description": "AWS::NetworkFirewall::Firewall.Description",
+        "EndpointIds": "AWS::NetworkFirewall::Firewall.EndpointIds",
+        "EnabledAnalysisTypes": "AWS::NetworkFirewall::Firewall.EnabledAnalysisTypes",
+        "NoSourcePreservation": "Boolean",
+        "NatGatewayMappings": "AWS::NetworkFirewall::Firewall.NatGatewayMappings",
+        "NatGatewayCreateMappings": "AWS::NetworkFirewall::Firewall.NatGatewayCreateMappings",
+        "DeleteAssociatedNatGateways": "Boolean",
+        "TransparentFilteringNatScope": "String",
+        "ProxySettings": "AWS::NetworkFirewall::Firewall/ProxySettings",
+        "VpcEndpoint": "AWS::NetworkFirewall::Firewall/VpcEndpoint",
+        "NumberOfAssociations": "Integer",
+        "Tags": "AWS::NetworkFirewall::Firewall.Tags"
+      },
+      "required": [
+        "FirewallName",
+        "FirewallPolicyArn"
+      ]
+    },
+    "AWS::NetworkFirewall::Firewall.AvailabilityZoneMappings": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::Firewall/AvailabilityZoneMapping",
+      "uniqueItems": true
+    },
+    "AWS::NetworkFirewall::Firewall.Description": {
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::Firewall.EnabledAnalysisTypes": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::Firewall/EnabledAnalysisType"
+    },
+    "AWS::NetworkFirewall::Firewall.EndpointIds": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::Firewall/EndpointId"
+    },
+    "AWS::NetworkFirewall::Firewall.FirewallId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "pattern": "^([0-9a-f]{8})-([0-9a-f]{4}-){3}([0-9a-f]{12})$"
+    },
+    "AWS::NetworkFirewall::Firewall.FirewallName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9-]+$"
+    },
+    "AWS::NetworkFirewall::Firewall.NatGatewayCreateMappings": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::Firewall/NatGatewayCreateMapping",
+      "uniqueItems": true
+    },
+    "AWS::NetworkFirewall::Firewall.NatGatewayMappings": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::Firewall/NatGatewayMapping",
+      "uniqueItems": true
+    },
+    "AWS::NetworkFirewall::Firewall.SubnetMappings": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::Firewall/SubnetMapping",
+      "uniqueItems": true
+    },
+    "AWS::NetworkFirewall::Firewall.Tags": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::Firewall/Tag",
+      "uniqueItems": true
+    },
+    "AWS::NetworkFirewall::Firewall.TransitGatewayAttachmentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^tgw-attach-[0-9a-z]+$"
+    },
+    "AWS::NetworkFirewall::Firewall.TransitGatewayId": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^tgw-[0-9a-z]+$"
+    },
+    "AWS::NetworkFirewall::Firewall.VpcId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^vpc-[0-9a-f]+$"
+    },
+    "AWS::NetworkFirewall::Firewall/AvailabilityZoneMapping": {
+      "type": "structure",
+      "members": {
+        "AvailabilityZone": "String"
+      },
+      "required": [
+        "AvailabilityZone"
+      ]
+    },
+    "AWS::NetworkFirewall::Firewall/EnabledAnalysisType": {
+      "type": "string"
+    },
+    "AWS::NetworkFirewall::Firewall/EndpointId": {
+      "type": "string"
+    },
+    "AWS::NetworkFirewall::Firewall/ListenerProperty": {
+      "type": "structure",
+      "members": {
+        "Port": "Integer",
+        "Type": "String"
+      }
+    },
+    "AWS::NetworkFirewall::Firewall/NatGatewayCreateMapping": {
+      "type": "structure",
+      "members": {
+        "SubnetId": "String",
+        "AllocationIds": "AWS::NetworkFirewall::Firewall/NatGatewayCreateMapping.AllocationIds",
+        "PrivateIps": "AWS::NetworkFirewall::Firewall/NatGatewayCreateMapping.PrivateIps"
+      },
+      "required": [
+        "SubnetId",
+        "AllocationIds"
+      ]
+    },
+    "AWS::NetworkFirewall::Firewall/NatGatewayCreateMapping.AllocationIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::NetworkFirewall::Firewall/NatGatewayCreateMapping.PrivateIps": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::NetworkFirewall::Firewall/NatGatewayMapping": {
+      "type": "structure",
+      "members": {
+        "NatGatewayId": "String"
+      },
+      "required": [
+        "NatGatewayId"
+      ]
+    },
+    "AWS::NetworkFirewall::Firewall/ProxySettings": {
+      "type": "structure",
+      "members": {
+        "ListenerProperties": "AWS::NetworkFirewall::Firewall/ProxySettings.ListenerProperties"
+      }
+    },
+    "AWS::NetworkFirewall::Firewall/ProxySettings.ListenerProperties": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::Firewall/ListenerProperty"
+    },
+    "AWS::NetworkFirewall::Firewall/ResourceArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^arn:aws.*$"
+    },
+    "AWS::NetworkFirewall::Firewall/SubnetMapping": {
+      "type": "structure",
+      "members": {
+        "SubnetId": "String",
+        "IPAddressType": "String"
+      },
+      "required": [
+        "SubnetId"
+      ]
+    },
+    "AWS::NetworkFirewall::Firewall/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::NetworkFirewall::Firewall/Tag.Key",
+        "Value": "AWS::NetworkFirewall::Firewall/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::NetworkFirewall::Firewall/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::NetworkFirewall::Firewall/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255
+    },
+    "AWS::NetworkFirewall::Firewall/VpcEndpoint": {
+      "type": "structure",
+      "members": {
+        "VpcId": "AWS::NetworkFirewall::Firewall/VpcEndpoint.VpcId",
+        "SubnetMappings": "AWS::NetworkFirewall::Firewall/VpcEndpoint.SubnetMappings"
+      }
+    },
+    "AWS::NetworkFirewall::Firewall/VpcEndpoint.SubnetMappings": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::Firewall/SubnetMapping",
+      "uniqueItems": true
+    },
+    "AWS::NetworkFirewall::Firewall/VpcEndpoint.VpcId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^vpc-[0-9a-f]+$"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy": {
+      "type": "structure",
+      "members": {
+        "FirewallPolicyName": "AWS::NetworkFirewall::FirewallPolicy.FirewallPolicyName",
+        "FirewallPolicyArn": "AWS::NetworkFirewall::FirewallPolicy/ResourceArn",
+        "FirewallPolicy": "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy",
+        "FirewallPolicyId": "AWS::NetworkFirewall::FirewallPolicy.FirewallPolicyId",
+        "Description": "AWS::NetworkFirewall::FirewallPolicy.Description",
+        "Tags": "AWS::NetworkFirewall::FirewallPolicy.Tags"
+      },
+      "required": [
+        "FirewallPolicyName",
+        "FirewallPolicy"
+      ]
+    },
+    "AWS::NetworkFirewall::FirewallPolicy.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy.FirewallPolicyId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "pattern": "^([0-9a-f]{8})-([0-9a-f]{4}-){3}([0-9a-f]{12})$"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy.FirewallPolicyName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9-]+$"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy.Tags": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::FirewallPolicy/Tag",
+      "uniqueItems": true
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/ActionDefinition": {
+      "type": "structure",
+      "members": {
+        "PublishMetricAction": "AWS::NetworkFirewall::FirewallPolicy/PublishMetricAction"
+      }
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Address": {
+      "type": "structure",
+      "members": {
+        "AddressDefinition": "AWS::NetworkFirewall::FirewallPolicy/Address.AddressDefinition"
+      },
+      "required": [
+        "AddressDefinition"
+      ]
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Address.AddressDefinition": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^([a-fA-F\\d:\\.]+/\\d{1,3})$"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/CustomAction": {
+      "type": "structure",
+      "members": {
+        "ActionName": "AWS::NetworkFirewall::FirewallPolicy/CustomAction.ActionName",
+        "ActionDefinition": "AWS::NetworkFirewall::FirewallPolicy/ActionDefinition"
+      },
+      "required": [
+        "ActionName",
+        "ActionDefinition"
+      ]
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/CustomAction.ActionName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9]+$"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Dimension": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::NetworkFirewall::FirewallPolicy/Dimension.Value"
+      },
+      "required": [
+        "Value"
+      ]
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Dimension.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9-_ ]+$"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy": {
+      "type": "structure",
+      "members": {
+        "StatelessDefaultActions": "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatelessDefaultActions",
+        "StatelessFragmentDefaultActions": "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatelessFragmentDefaultActions",
+        "StatelessCustomActions": "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatelessCustomActions",
+        "StatelessRuleGroupReferences": "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatelessRuleGroupReferences",
+        "StatefulRuleGroupReferences": "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatefulRuleGroupReferences",
+        "StatefulDefaultActions": "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatefulDefaultActions",
+        "StatefulEngineOptions": "AWS::NetworkFirewall::FirewallPolicy/StatefulEngineOptions",
+        "PolicyVariables": "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.PolicyVariables",
+        "TLSInspectionConfigurationArn": "AWS::NetworkFirewall::FirewallPolicy/ResourceArn",
+        "EnableTLSSessionHolding": "Boolean",
+        "Route53ResolvedIPValidation": "AWS::NetworkFirewall::FirewallPolicy/Route53ResolvedIPValidation"
+      },
+      "required": [
+        "StatelessDefaultActions",
+        "StatelessFragmentDefaultActions"
+      ]
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.PolicyVariables": {
+      "type": "structure",
+      "members": {
+        "RuleVariables": "AWS::NetworkFirewall::FirewallPolicy/RuleVariables"
+      }
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatefulDefaultActions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatefulRuleGroupReferences": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::FirewallPolicy/StatefulRuleGroupReference",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatelessCustomActions": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::FirewallPolicy/CustomAction",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatelessDefaultActions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatelessFragmentDefaultActions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/FirewallPolicy.StatelessRuleGroupReferences": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::FirewallPolicy/StatelessRuleGroupReference",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/IPSet": {
+      "type": "structure",
+      "members": {
+        "Definition": "AWS::NetworkFirewall::FirewallPolicy/IPSet.Definition"
+      }
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/IPSet.Definition": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::FirewallPolicy/VariableDefinition",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/OverrideAction": {
+      "type": "string"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Priority": {
+      "type": "integer"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/PublishMetricAction": {
+      "type": "structure",
+      "members": {
+        "Dimensions": "AWS::NetworkFirewall::FirewallPolicy/PublishMetricAction.Dimensions"
+      },
+      "required": [
+        "Dimensions"
+      ]
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/PublishMetricAction.Dimensions": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::FirewallPolicy/Dimension",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/ResourceArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(arn:aws.*)$"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Route53ResolvedIPValidation": {
+      "type": "structure",
+      "members": {
+        "Action": "String",
+        "DNSFirewallRuleGroupId": "AWS::NetworkFirewall::FirewallPolicy/Route53ResolvedIPValidation.DNSFirewallRuleGroupId",
+        "DNSExpiryExceptionPolicy": "String",
+        "BypassDestinationValidationIPRanges": "AWS::NetworkFirewall::FirewallPolicy/Route53ResolvedIPValidation.BypassDestinationValidationIPRanges",
+        "SourceIPRanges": "AWS::NetworkFirewall::FirewallPolicy/Route53ResolvedIPValidation.SourceIPRanges"
+      },
+      "required": [
+        "Action",
+        "DNSFirewallRuleGroupId",
+        "DNSExpiryExceptionPolicy"
+      ]
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Route53ResolvedIPValidation.BypassDestinationValidationIPRanges": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::FirewallPolicy/Address",
+      "maxItems": 100,
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Route53ResolvedIPValidation.DNSFirewallRuleGroupId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^rslvr-frg-[0-9a-f]+$"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Route53ResolvedIPValidation.SourceIPRanges": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::FirewallPolicy/Address",
+      "maxItems": 100,
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/RuleOrder": {
+      "type": "string"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/RuleVariables": {
+      "type": "map",
+      "value": "AWS::NetworkFirewall::FirewallPolicy/IPSet"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/StatefulEngineOptions": {
+      "type": "structure",
+      "members": {
+        "RuleOrder": "AWS::NetworkFirewall::FirewallPolicy/RuleOrder",
+        "StreamExceptionPolicy": "AWS::NetworkFirewall::FirewallPolicy/StreamExceptionPolicy",
+        "FlowTimeouts": "AWS::NetworkFirewall::FirewallPolicy/StatefulEngineOptions.FlowTimeouts"
+      }
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/StatefulEngineOptions.FlowTimeouts": {
+      "type": "structure",
+      "members": {
+        "TcpIdleTimeoutSeconds": "Integer"
+      }
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/StatefulRuleGroupOverride": {
+      "type": "structure",
+      "members": {
+        "Action": "AWS::NetworkFirewall::FirewallPolicy/OverrideAction"
+      }
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/StatefulRuleGroupReference": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "AWS::NetworkFirewall::FirewallPolicy/ResourceArn",
+        "Priority": "AWS::NetworkFirewall::FirewallPolicy/Priority",
+        "Override": "AWS::NetworkFirewall::FirewallPolicy/StatefulRuleGroupOverride",
+        "DeepThreatInspection": "Boolean"
+      },
+      "required": [
+        "ResourceArn"
+      ]
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/StatelessRuleGroupReference": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "AWS::NetworkFirewall::FirewallPolicy/ResourceArn",
+        "Priority": "AWS::NetworkFirewall::FirewallPolicy/Priority"
+      },
+      "required": [
+        "ResourceArn",
+        "Priority"
+      ]
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/StreamExceptionPolicy": {
+      "type": "string"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::NetworkFirewall::FirewallPolicy/Tag.Key",
+        "Value": "AWS::NetworkFirewall::FirewallPolicy/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::FirewallPolicy/VariableDefinition": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::LoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "FirewallName": "AWS::NetworkFirewall::LoggingConfiguration.FirewallName",
+        "FirewallArn": "AWS::NetworkFirewall::LoggingConfiguration/ResourceArn",
+        "LoggingConfiguration": "AWS::NetworkFirewall::LoggingConfiguration/LoggingConfiguration",
+        "EnableMonitoringDashboard": "Boolean"
+      },
+      "required": [
+        "FirewallArn",
+        "LoggingConfiguration"
+      ]
+    },
+    "AWS::NetworkFirewall::LoggingConfiguration.FirewallName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9-]+$"
+    },
+    "AWS::NetworkFirewall::LoggingConfiguration/LogDestinationConfig": {
+      "type": "structure",
+      "members": {
+        "LogType": "String",
+        "LogDestinationType": "String",
+        "LogDestination": "AWS::NetworkFirewall::LoggingConfiguration/LogDestinationConfig.LogDestination"
+      },
+      "required": [
+        "LogType",
+        "LogDestinationType",
+        "LogDestination"
+      ]
+    },
+    "AWS::NetworkFirewall::LoggingConfiguration/LogDestinationConfig.LogDestination": {
+      "type": "map",
+      "value": "AWS::NetworkFirewall::LoggingConfiguration/LogDestinationConfig.LogDestination.*"
+    },
+    "AWS::NetworkFirewall::LoggingConfiguration/LogDestinationConfig.LogDestination.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::NetworkFirewall::LoggingConfiguration/LoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "LogDestinationConfigs": "AWS::NetworkFirewall::LoggingConfiguration/LoggingConfiguration.LogDestinationConfigs"
+      },
+      "required": [
+        "LogDestinationConfigs"
+      ]
+    },
+    "AWS::NetworkFirewall::LoggingConfiguration/LoggingConfiguration.LogDestinationConfigs": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::LoggingConfiguration/LogDestinationConfig",
+      "minItems": 1
+    },
+    "AWS::NetworkFirewall::LoggingConfiguration/ResourceArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^arn:aws.*$"
+    },
+    "AWS::NetworkFirewall::RuleGroup": {
+      "type": "structure",
+      "members": {
+        "RuleGroupName": "AWS::NetworkFirewall::RuleGroup.RuleGroupName",
+        "RuleGroupArn": "AWS::NetworkFirewall::RuleGroup/ResourceArn",
+        "RuleGroupId": "AWS::NetworkFirewall::RuleGroup.RuleGroupId",
+        "RuleGroup": "AWS::NetworkFirewall::RuleGroup/RuleGroup",
+        "Type": "String",
+        "Capacity": "Integer",
+        "SummaryConfiguration": "AWS::NetworkFirewall::RuleGroup.SummaryConfiguration",
+        "Description": "AWS::NetworkFirewall::RuleGroup.Description",
+        "Tags": "AWS::NetworkFirewall::RuleGroup.Tags"
+      },
+      "required": [
+        "Type",
+        "Capacity",
+        "RuleGroupName"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::RuleGroup.RuleGroupId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "pattern": "^([0-9a-f]{8})-([0-9a-f]{4}-){3}([0-9a-f]{12})$"
+    },
+    "AWS::NetworkFirewall::RuleGroup.RuleGroupName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9-]+$"
+    },
+    "AWS::NetworkFirewall::RuleGroup.SummaryConfiguration": {
+      "type": "structure",
+      "members": {
+        "RuleOptions": "AWS::NetworkFirewall::RuleGroup.SummaryConfiguration.RuleOptions"
+      }
+    },
+    "AWS::NetworkFirewall::RuleGroup.SummaryConfiguration.RuleOptions": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/SummaryRuleOption",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup.Tags": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/Tag",
+      "uniqueItems": true
+    },
+    "AWS::NetworkFirewall::RuleGroup/ActionDefinition": {
+      "type": "structure",
+      "members": {
+        "PublishMetricAction": "AWS::NetworkFirewall::RuleGroup/PublishMetricAction"
+      }
+    },
+    "AWS::NetworkFirewall::RuleGroup/Address": {
+      "type": "structure",
+      "members": {
+        "AddressDefinition": "AWS::NetworkFirewall::RuleGroup/Address.AddressDefinition"
+      },
+      "required": [
+        "AddressDefinition"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/Address.AddressDefinition": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^([a-fA-F\\d:\\.]+/\\d{1,3})$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/ContextDefinition": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/ContextSet": {
+      "type": "structure",
+      "members": {
+        "Definition": "AWS::NetworkFirewall::RuleGroup/ContextSet.Definition"
+      },
+      "required": [
+        "Definition"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/ContextSet.Definition": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/ContextDefinition",
+      "minItems": 1,
+      "maxItems": 1000,
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/CustomAction": {
+      "type": "structure",
+      "members": {
+        "ActionName": "AWS::NetworkFirewall::RuleGroup/CustomAction.ActionName",
+        "ActionDefinition": "AWS::NetworkFirewall::RuleGroup/ActionDefinition"
+      },
+      "required": [
+        "ActionName",
+        "ActionDefinition"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/CustomAction.ActionName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9]+$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/Dimension": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::NetworkFirewall::RuleGroup/Dimension.Value"
+      },
+      "required": [
+        "Value"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/Dimension.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9-_ ]+$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/GeneratedRulesType": {
+      "type": "string"
+    },
+    "AWS::NetworkFirewall::RuleGroup/Header": {
+      "type": "structure",
+      "members": {
+        "Protocol": "String",
+        "Source": "AWS::NetworkFirewall::RuleGroup/Header.Source",
+        "SourcePort": "AWS::NetworkFirewall::RuleGroup/Port",
+        "Direction": "String",
+        "Destination": "AWS::NetworkFirewall::RuleGroup/Header.Destination",
+        "DestinationPort": "AWS::NetworkFirewall::RuleGroup/Port"
+      },
+      "required": [
+        "Protocol",
+        "Source",
+        "SourcePort",
+        "Direction",
+        "Destination",
+        "DestinationPort"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/Header.Destination": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/Header.Source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/IPSet": {
+      "type": "structure",
+      "members": {
+        "Definition": "AWS::NetworkFirewall::RuleGroup/IPSet.Definition"
+      }
+    },
+    "AWS::NetworkFirewall::RuleGroup/IPSet.Definition": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/VariableDefinition",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/IPSetReference": {
+      "type": "structure",
+      "members": {
+        "ReferenceArn": "AWS::NetworkFirewall::RuleGroup/ResourceArn"
+      }
+    },
+    "AWS::NetworkFirewall::RuleGroup/MatchAttributes": {
+      "type": "structure",
+      "members": {
+        "Sources": "AWS::NetworkFirewall::RuleGroup/MatchAttributes.Sources",
+        "Destinations": "AWS::NetworkFirewall::RuleGroup/MatchAttributes.Destinations",
+        "SourcePorts": "AWS::NetworkFirewall::RuleGroup/MatchAttributes.SourcePorts",
+        "DestinationPorts": "AWS::NetworkFirewall::RuleGroup/MatchAttributes.DestinationPorts",
+        "Protocols": "AWS::NetworkFirewall::RuleGroup/MatchAttributes.Protocols",
+        "TCPFlags": "AWS::NetworkFirewall::RuleGroup/MatchAttributes.TCPFlags"
+      }
+    },
+    "AWS::NetworkFirewall::RuleGroup/MatchAttributes.DestinationPorts": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/PortRange",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/MatchAttributes.Destinations": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/Address",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/MatchAttributes.Protocols": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/ProtocolNumber",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/MatchAttributes.SourcePorts": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/PortRange",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/MatchAttributes.Sources": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/Address",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/MatchAttributes.TCPFlags": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/TCPFlagField",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/Port": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/PortRange": {
+      "type": "structure",
+      "members": {
+        "FromPort": "AWS::NetworkFirewall::RuleGroup/PortRangeBound",
+        "ToPort": "AWS::NetworkFirewall::RuleGroup/PortRangeBound"
+      },
+      "required": [
+        "FromPort",
+        "ToPort"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/PortRangeBound": {
+      "type": "integer"
+    },
+    "AWS::NetworkFirewall::RuleGroup/PortSet": {
+      "type": "structure",
+      "members": {
+        "Definition": "AWS::NetworkFirewall::RuleGroup/PortSet.Definition"
+      }
+    },
+    "AWS::NetworkFirewall::RuleGroup/PortSet.Definition": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/VariableDefinition",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/ProtocolNumber": {
+      "type": "integer"
+    },
+    "AWS::NetworkFirewall::RuleGroup/PublishMetricAction": {
+      "type": "structure",
+      "members": {
+        "Dimensions": "AWS::NetworkFirewall::RuleGroup/PublishMetricAction.Dimensions"
+      },
+      "required": [
+        "Dimensions"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/PublishMetricAction.Dimensions": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/Dimension",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/ReferenceSets": {
+      "type": "structure",
+      "members": {
+        "IPSetReferences": "AWS::NetworkFirewall::RuleGroup/ReferenceSets.IPSetReferences"
+      }
+    },
+    "AWS::NetworkFirewall::RuleGroup/ReferenceSets.IPSetReferences": {
+      "type": "map",
+      "value": "AWS::NetworkFirewall::RuleGroup/IPSetReference"
+    },
+    "AWS::NetworkFirewall::RuleGroup/ResourceArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(arn:aws.*)$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/RuleDefinition": {
+      "type": "structure",
+      "members": {
+        "MatchAttributes": "AWS::NetworkFirewall::RuleGroup/MatchAttributes",
+        "Actions": "AWS::NetworkFirewall::RuleGroup/RuleDefinition.Actions"
+      },
+      "required": [
+        "MatchAttributes",
+        "Actions"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/RuleDefinition.Actions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/RuleGroup": {
+      "type": "structure",
+      "members": {
+        "RuleVariables": "AWS::NetworkFirewall::RuleGroup/RuleVariables",
+        "ReferenceSets": "AWS::NetworkFirewall::RuleGroup/ReferenceSets",
+        "RulesSource": "AWS::NetworkFirewall::RuleGroup/RulesSource",
+        "StatefulRuleOptions": "AWS::NetworkFirewall::RuleGroup/StatefulRuleOptions"
+      },
+      "required": [
+        "RulesSource"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/RuleOption": {
+      "type": "structure",
+      "members": {
+        "Keyword": "AWS::NetworkFirewall::RuleGroup/RuleOption.Keyword",
+        "Settings": "AWS::NetworkFirewall::RuleGroup/RuleOption.Settings"
+      },
+      "required": [
+        "Keyword"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/RuleOption.Keyword": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/RuleOption.Settings": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/Setting",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/RuleOrder": {
+      "type": "string"
+    },
+    "AWS::NetworkFirewall::RuleGroup/RuleVariables": {
+      "type": "structure",
+      "members": {
+        "IPSets": "AWS::NetworkFirewall::RuleGroup/RuleVariables.IPSets",
+        "PortSets": "AWS::NetworkFirewall::RuleGroup/RuleVariables.PortSets",
+        "ContextSets": "AWS::NetworkFirewall::RuleGroup/RuleVariables.ContextSets"
+      }
+    },
+    "AWS::NetworkFirewall::RuleGroup/RuleVariables.ContextSets": {
+      "type": "map",
+      "value": "AWS::NetworkFirewall::RuleGroup/ContextSet"
+    },
+    "AWS::NetworkFirewall::RuleGroup/RuleVariables.IPSets": {
+      "type": "map",
+      "value": "AWS::NetworkFirewall::RuleGroup/IPSet"
+    },
+    "AWS::NetworkFirewall::RuleGroup/RuleVariables.PortSets": {
+      "type": "map",
+      "value": "AWS::NetworkFirewall::RuleGroup/PortSet"
+    },
+    "AWS::NetworkFirewall::RuleGroup/RulesSource": {
+      "type": "structure",
+      "members": {
+        "RulesString": "AWS::NetworkFirewall::RuleGroup/RulesString",
+        "RulesSourceList": "AWS::NetworkFirewall::RuleGroup/RulesSourceList",
+        "StatefulRules": "AWS::NetworkFirewall::RuleGroup/RulesSource.StatefulRules",
+        "StatelessRulesAndCustomActions": "AWS::NetworkFirewall::RuleGroup/StatelessRulesAndCustomActions"
+      }
+    },
+    "AWS::NetworkFirewall::RuleGroup/RulesSource.StatefulRules": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/StatefulRule",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/RulesSourceList": {
+      "type": "structure",
+      "members": {
+        "Targets": "AWS::NetworkFirewall::RuleGroup/RulesSourceList.Targets",
+        "TargetTypes": "AWS::NetworkFirewall::RuleGroup/RulesSourceList.TargetTypes",
+        "GeneratedRulesType": "AWS::NetworkFirewall::RuleGroup/GeneratedRulesType"
+      },
+      "required": [
+        "Targets",
+        "TargetTypes",
+        "GeneratedRulesType"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/RulesSourceList.TargetTypes": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/TargetType",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/RulesSourceList.Targets": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/RulesString": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1000000
+    },
+    "AWS::NetworkFirewall::RuleGroup/Setting": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/StatefulRule": {
+      "type": "structure",
+      "members": {
+        "Action": "String",
+        "Header": "AWS::NetworkFirewall::RuleGroup/Header",
+        "RuleOptions": "AWS::NetworkFirewall::RuleGroup/StatefulRule.RuleOptions"
+      },
+      "required": [
+        "Action",
+        "Header",
+        "RuleOptions"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/StatefulRule.RuleOptions": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/RuleOption",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/StatefulRuleOptions": {
+      "type": "structure",
+      "members": {
+        "RuleOrder": "AWS::NetworkFirewall::RuleGroup/RuleOrder"
+      }
+    },
+    "AWS::NetworkFirewall::RuleGroup/StatelessRule": {
+      "type": "structure",
+      "members": {
+        "RuleDefinition": "AWS::NetworkFirewall::RuleGroup/RuleDefinition",
+        "Priority": "Integer"
+      },
+      "required": [
+        "RuleDefinition",
+        "Priority"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/StatelessRulesAndCustomActions": {
+      "type": "structure",
+      "members": {
+        "StatelessRules": "AWS::NetworkFirewall::RuleGroup/StatelessRulesAndCustomActions.StatelessRules",
+        "CustomActions": "AWS::NetworkFirewall::RuleGroup/StatelessRulesAndCustomActions.CustomActions"
+      },
+      "required": [
+        "StatelessRules"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/StatelessRulesAndCustomActions.CustomActions": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/CustomAction",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/StatelessRulesAndCustomActions.StatelessRules": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/StatelessRule",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/SummaryRuleOption": {
+      "type": "string"
+    },
+    "AWS::NetworkFirewall::RuleGroup/TCPFlag": {
+      "type": "string"
+    },
+    "AWS::NetworkFirewall::RuleGroup/TCPFlagField": {
+      "type": "structure",
+      "members": {
+        "Flags": "AWS::NetworkFirewall::RuleGroup/TCPFlagField.Flags",
+        "Masks": "AWS::NetworkFirewall::RuleGroup/TCPFlagField.Masks"
+      },
+      "required": [
+        "Flags"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/TCPFlagField.Flags": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/TCPFlag",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/TCPFlagField.Masks": {
+      "type": "list",
+      "member": "AWS::NetworkFirewall::RuleGroup/TCPFlag",
+      "uniqueItems": false
+    },
+    "AWS::NetworkFirewall::RuleGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::NetworkFirewall::RuleGroup/Tag.Key",
+        "Value": "AWS::NetworkFirewall::RuleGroup/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::NetworkFirewall::RuleGroup/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255,
+      "pattern": "^.*$"
+    },
+    "AWS::NetworkFirewall::RuleGroup/TargetType": {
+      "type": "string"
+    },
+    "AWS::NetworkFirewall::RuleGroup/VariableDefinition": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^.*$"
     },
     "AWS::ObservabilityAdmin::TelemetryEnrichment": {
       "type": "structure",

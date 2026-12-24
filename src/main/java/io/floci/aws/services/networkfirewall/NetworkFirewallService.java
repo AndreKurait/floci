@@ -691,6 +691,29 @@ public class NetworkFirewallService {
         throw notFound();
     }
 
+    /**
+     * Puts back {@code held}, the firewall, policy or rule group {@code arn} as it was described before a change. It
+     * keeps the tags it has now, and gets a new token.
+     */
+    public synchronized void restore(String arn, JsonNode held) {
+        for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
+            ObjectNode stored = store.get(arn).orElse(null);
+            if (stored != null) {
+                ObjectNode restored = copyObject(held);
+                JsonNode tags = tagHolder(stored).get("Tags");
+                if (tags == null) {
+                    tagHolder(restored).remove("Tags");
+                } else {
+                    tagHolder(restored).set("Tags", tags.deepCopy());
+                }
+                rotateToken(restored);
+                store.put(arn, restored);
+                return;
+            }
+        }
+        throw notFound();
+    }
+
     private static void requireResourceArn(String arn, String region) {
         if (arn == null || arn.isBlank()) {
             throw new AwsException("InvalidRequestException", "ResourceArn is required.", 400);

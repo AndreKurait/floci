@@ -335,6 +335,10 @@ AWS::Neptune::DBClusterParameterGroup	engine
 AWS::Neptune::DBInstance	engine
 AWS::Neptune::DBParameterGroup	engine
 AWS::Neptune::DBSubnetGroup	engine
+AWS::NetworkFirewall::Firewall	engine
+AWS::NetworkFirewall::FirewallPolicy	engine
+AWS::NetworkFirewall::LoggingConfiguration	engine
+AWS::NetworkFirewall::RuleGroup	engine
 AWS::ObservabilityAdmin::TelemetryEnrichment	unchecked:not read yet
 AWS::OpenSearchService::Domain	engine
 AWS::Organizations::Account	unchecked:not read yet
