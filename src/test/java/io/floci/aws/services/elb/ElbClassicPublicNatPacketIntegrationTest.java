@@ -202,7 +202,7 @@ class ElbClassicPublicNatPacketIntegrationTest extends ElbClassicVpcPacketIntegr
         assertEquals("5", exec(backendGuest, "cat", "/tmp/request-count").stdout().trim());
 
         assertAClientOutsideEveryVpcComesInWhenTheFrontendGroupLetsIt(hostname, frontendHost, frontendGroup,
-                frontendPrivate, backendGuest, certificate.certificatePem());
+                frontendPrivate, backendGuest, certificate.certificatePem(), serverVpc);
 
         String natHelper = natHelper(replacement.natGatewayId());
         String natHelperName = docker.inspectContainerCmd(natHelper).exec().getName().substring(1);
@@ -246,7 +246,7 @@ class ElbClassicPublicNatPacketIntegrationTest extends ElbClassicVpcPacketIntegr
 
     /** On the network it shares with Floci, at the address that Floci's DNS gives such a client. */
     private void assertAClientOutsideEveryVpcComesInWhenTheFrontendGroupLetsIt(String hostname, String frontendHost,
-            String frontendGroup, String frontendPrivate, String backendGuest, String certificate) {
+            String frontendGroup, String frontendPrivate, String backendGuest, String certificate, Network serverVpc) {
         String address = dns.resolve(hostname, 1, null).orElseThrow().addresses().getFirst();
         String network = docker.listContainersCmd().withLabelFilter(Map.of(
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
@@ -273,6 +273,10 @@ class ElbClassicPublicNatPacketIntegrationTest extends ElbClassicVpcPacketIntegr
         IpPermission permission = fromAddress(443, clientAddress);
         ec2.authorizeSecurityGroupIngress(rule -> rule.groupId(frontendGroup).ipPermissions(permission));
         assertResponse(exec(client, request), frontendPrivate, clientAddress, 6);
+        ec2.deleteRoute(route -> route.routeTableId(serverVpc.publicRoutes()).destinationCidrBlock("0.0.0.0/0"));
+        assertNotEquals(0, exec(client, request).exitCode(), "A public frontend needs its internet gateway route");
+        internetRoute(ec2, serverVpc);
+        assertResponse(exec(client, request), frontendPrivate, clientAddress, 7);
         ec2.revokeSecurityGroupIngress(rule -> rule.groupId(frontendGroup).ipPermissions(permission));
         exec(backendGuest, "sh", "-c", "printf 5 > /tmp/request-count");
     }
