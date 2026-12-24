@@ -51,6 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 
 class RestIntegrationCallerTest {
 
@@ -89,7 +90,7 @@ class RestIntegrationCallerTest {
         when(config.services().apigateway().vtlMaxOutputChars()).thenReturn(1_048_576);
         when(config.services().apigateway().vtlTimeoutMillis()).thenReturn(5_000L);
         iam = mock(IamService.class);
-        provider = mock(ResourcePolicyProvider.class);
+        provider = mock(ResourcePolicyProvider.class, CALLS_REAL_METHODS);
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());
         scps = mock(ScpProvider.class);

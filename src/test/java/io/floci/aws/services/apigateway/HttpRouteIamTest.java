@@ -41,6 +41,7 @@ import java.util.Optional;
 import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 
 /**
  * An HTTP API route under {@code AWS_IAM} is decided once, by {@link ExecuteApiResourcePolicy#routeRefusal}: the
@@ -79,7 +80,7 @@ class HttpRouteIamTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         IamService iam = mock(IamService.class);
-        ResourcePolicyProvider provider = mock(ResourcePolicyProvider.class);
+        ResourcePolicyProvider provider = mock(ResourcePolicyProvider.class, CALLS_REAL_METHODS);
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());
         scps = mock(ScpProvider.class);

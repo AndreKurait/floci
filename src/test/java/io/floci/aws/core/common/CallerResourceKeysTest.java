@@ -22,6 +22,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -37,6 +38,8 @@ class CallerResourceKeysTest {
     private static final String ACCOUNT = "111122223333";
     private static final String USER = "arn:aws:iam::" + ACCOUNT + ":user/team/caller";
     private static final String FUNCTION = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:orders";
+    private static final String KEY = "arn:aws:kms:us-east-1:" + ACCOUNT
+            + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
     private static final String ACTION = "lambda:InvokeFunction";
     private static final String ALLOW_BUT_NOT_TEAM_X = "{\"Statement\":["
             + "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"},"
@@ -58,7 +61,7 @@ class CallerResourceKeysTest {
         when(iam.resolveCallerArns("key")).thenReturn(Optional.of(new IamService.CallerArns(USER, USER)));
         when(iam.resolveCallerContext(eq("key"), any()))
                 .thenReturn(CallerContext.of(List.of(ALLOW_BUT_NOT_TEAM_X)));
-        provider = mock(ResourcePolicyProvider.class);
+        provider = mock(ResourcePolicyProvider.class, CALLS_REAL_METHODS);
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(ignored -> List.of(provider).iterator());
         Instance<ScpProvider> scps = mock(Instance.class);
@@ -99,6 +102,45 @@ class CallerResourceKeysTest {
 
         assertEquals(Decision.DENY,
                 authorizer.authorizeWithResourceKeys("key", ACCOUNT, USER, ACTION, FUNCTION, "aws"));
+    }
+
+    /**
+     * "Unless the key policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key": the
+     * caller's own Allow opens no key whose policy allows neither the caller nor its account.
+     */
+    @Test
+    void aKeyWhosePolicyAllowsNeitherTheCallerNorItsAccountIsRefused() {
+        keyPolicyAllowing("arn:aws:iam::" + ACCOUNT + ":user/other");
+
+        assertEquals(Decision.DENY, authorizer.authorize("key", ACCOUNT, USER, "kms:Encrypt", KEY, "aws"));
+    }
+
+    @Test
+    void aKeyWhosePolicyAllowsTheCallersAccountIsLeftToTheCallersPolicies() {
+        keyPolicyAllowing("arn:aws:iam::" + ACCOUNT + ":root");
+
+        assertEquals(Decision.ALLOW, authorizer.authorize("key", ACCOUNT, USER, "kms:Encrypt", KEY, "aws"));
+    }
+
+    @Test
+    void aKeysGrantToTheCallerAllowsWhatItsPolicyDoesNot() {
+        keyPolicyAllowing("arn:aws:iam::" + ACCOUNT + ":user/other");
+        when(provider.grantees(eq(KEY), eq("kms:Encrypt"), any(), any())).thenReturn(List.of(USER));
+
+        assertEquals(Decision.ALLOW, authorizer.authorize("key", ACCOUNT, USER, "kms:Encrypt", KEY, "aws"));
+    }
+
+    @Test
+    void aResourceWhoseSettingsRefuseTheCallersAccountIsRefused() {
+        when(provider.refuses(FUNCTION, ACTION, ACCOUNT)).thenReturn(true);
+
+        assertEquals(Decision.DENY, authorizer.authorize("key", ACCOUNT, USER, ACTION, FUNCTION, "aws"));
+    }
+
+    private void keyPolicyAllowing(String principal) {
+        when(provider.getResourcePolicies("kms", "kms:Encrypt", KEY)).thenReturn(List.of(
+                new ResourcePolicyProvider.ResourcePolicy("{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{"
+                        + "\"AWS\":\"" + principal + "\"},\"Action\":\"kms:*\",\"Resource\":\"*\"}}", ACCOUNT)));
     }
 
     @Test

@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 
 class CallerTimeConditionTest {
 
@@ -51,7 +52,7 @@ class CallerTimeConditionTest {
         when(iam.resolveAccountId("key")).thenReturn(Optional.of(ACCOUNT));
         when(iam.resolveCallerArns("key")).thenReturn(Optional.of(new IamService.CallerArns(USER, USER)));
         when(iam.resolveCallerContext(eq("key"), any())).thenReturn(CallerContext.of(List.of(ALLOW)));
-        provider = mock(ResourcePolicyProvider.class);
+        provider = mock(ResourcePolicyProvider.class, CALLS_REAL_METHODS);
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(ignored -> List.of(provider).iterator());
         scps = mock(ScpProvider.class);
