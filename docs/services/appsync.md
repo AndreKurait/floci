@@ -148,6 +148,11 @@ As on AWS, `ApiKey.id` is the key value itself (`da2-` followed by 26 lowercase 
 
 An API's `enhancedMetricsConfig` is kept with it by `CreateGraphqlApi` and `UpdateGraphqlApi`.
 
+With IAM enforcement on, each action is checked on the resources the AWS Service Authorization Reference lists
+for it, read from the request: an API key call (`CreateApiKey`, `ListApiKeys`, `UpdateApiKey`, `DeleteApiKey`)
+on the API whose key it is, `AssociateMergedGraphqlApi` on the source API and `AssociateSourceGraphqlApi` on
+the merged API, each the one in the request's path, as `arn:aws:appsync:<region>:<account>:apis/<api id>`.
+
 ## Schema Registry
 
 Schema parsing and query execution run in the **GraphQL sidecar** (issue #2917), not in Floci's

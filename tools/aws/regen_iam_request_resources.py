@@ -3358,11 +3358,13 @@ def _aligned_label(variable: str, arn_format: str, eligible: dict[str, str],
     `graphqlapi` alone. The route's segment may qualify the format's with the variable's first word, the label then
     named as that qualified segment is: `sourceApiIdentifier`, after `sourceApis` in
     `/v1/sourceApis/{sourceApiIdentifier}/mergedApiAssociations/{associationId}`, fills
-    `apis/${SourceGraphQLAPIId}/mergedApiAssociations/${Associationid}`."""
+    `apis/${SourceGraphQLAPIId}/mergedApiAssociations/${Associationid}`. Any word may qualify the segment before the one
+    variable of a format: that label fills `apis/${GraphQLAPIId}` for `AssociateMergedGraphqlApi` too."""
     segment = re.search(r"(?:^|[:/])([A-Za-z0-9_-]+)/\$\{" + re.escape(variable) + r"}", arn_format)
     if segment is None or not routed:
         return None
     word = segment.group(1)
+    alone = [v for v in VARIABLE_RE.findall(arn_format) if v not in KNOWN_VARIABLES] == [variable]
 
     def aligns(member: str) -> bool:
         before = routed.get(member)
@@ -3371,7 +3373,7 @@ def _aligned_label(variable: str, arn_format: str, eligible: dict[str, str],
         if before == word:
             return stem(variable).endswith(stem(member))
         qualifier = before[:-len(word)].lower() if before.lower().endswith(word.lower()) else ""
-        return bool(qualifier) and stem(variable).startswith(qualifier) and stem(member) == stem(before) \
+        return bool(qualifier) and (stem(variable).startswith(qualifier) or alone) and stem(member) == stem(before) \
             and stem(variable).endswith(stem(word))
     aligned = [member for member in eligible if aligns(member)]
     return aligned[0] if len(aligned) == 1 else None
@@ -5000,8 +5002,10 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
             full = [kind for kind in kinds if complete[kind]]
             # Types of one format named through the same members are one resource, the ARN being the same
             # whichever it is: every one of them is checked, when each reads that ARN from the same members
-            # (AppConfig's configuration profile and hosted configuration version); none otherwise.
-            readings = {(formats[kind], tuple(sorted(filled[kind].items()))) for kind in full}
+            # (AppConfig's configuration profile and hosted configuration version), whatever each names its
+            # variables (AppSync's `apis/${ApiId}` and `apis/${GraphQLAPIId}`); none otherwise.
+            readings = {VARIABLE_RE.sub(lambda v: f"{{{filled[kind].get(v.group(1), v.group(1))}}}", formats[kind])
+                        for kind in full}
             kept += kinds if len(kinds) == 1 else (full if len(readings) == 1 else [])
         else:
             # A type of no variables of its own is the account's one, which every request names, never an

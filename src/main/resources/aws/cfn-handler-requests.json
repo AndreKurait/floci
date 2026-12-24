@@ -2511,7 +2511,10 @@
         "create": [
           {
             "action": "appsync:CreateApiKey",
-            "call": "appsync:CreateApiKey"
+            "call": "appsync:CreateApiKey",
+            "members": {
+              "apiId": "ApiId"
+            }
           }
         ],
         "update": [
@@ -2526,7 +2529,10 @@
         "delete": [
           {
             "action": "appsync:DeleteApiKey",
-            "call": "appsync:DeleteApiKey"
+            "call": "appsync:DeleteApiKey",
+            "members": {
+              "apiId": "ApiId"
+            }
           }
         ]
       }

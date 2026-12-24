@@ -273,6 +273,16 @@ def test_types_of_one_format_named_through_the_same_members_are_one_resource():
         {"type": "application", "fill": {"ApplicationId": "ApplicationId"}}]
 
 
+def test_types_of_one_format_are_one_resource_whatever_each_names_its_variable():
+    # As AppSync's `apis/${ApiId}` and `apis/${GraphQLAPIId}`, both of the `apiId` a request on an API key gives.
+    formats = {"thing": "arn:${Partition}:svc:${Region}:${Account}:things/${ThingId}",
+               "webthing": "arn:${Partition}:svc:${Region}:${Account}:things/${WebThingId}"}
+    assert r.resources_for("svc:DeleteKey", list(formats), formats, members("thingId", "id")) == [
+        {"type": "thing", "fill": {"ThingId": "thingId"}}, {"type": "webthing", "fill": {"WebThingId": "thingId"}}]
+    other = dict(formats, webthing=formats["webthing"].replace("things/", "webthings/"))
+    assert r.resources_for("svc:DeleteKey", list(other), other, members("thingId", "id")) == []
+
+
 def test_a_type_is_filled_from_one_list_at_most():
     formats = {"pair": "arn:${Partition}:svc:${Region}:${Account}:pair/${LeftName}/${RightName}"}
     assert r.resources_for("svc:GetPair", ["pair"], formats, members("LeftNames[]", "RightNames[]")) == []
@@ -5052,12 +5062,17 @@ def test_a_path_label_after_the_segment_its_types_format_puts_before_a_variable_
     assert r._aligned_label("GraphQLAPIId", graphql, {"apiId": "apiId"}, {"apiId": "domainnames"}) is None
     assert r._aligned_label("GraphQLAPIId", graphql, {"name": "name"}, {"name": "apis"}) is None
     # A route segment qualifying the format's with the variable's first word: `sourceApiIdentifier`, after
-    # `sourceApis`, fills the source API's id of a merged API association; the API's own id is not a source API's.
+    # `sourceApis`, fills the source API's id of a merged API association, and not the merged API's.
     association = "arn:${Partition}:svc:${Region}:${Account}:apis/${SourceGraphQLAPIId}/mergedApiAssociations/${Id}"
     source = {"sourceApiIdentifier": "sourceApiIdentifier"}
     assert r._aligned_label("SourceGraphQLAPIId", association, source, {"sourceApiIdentifier": "sourceApis"}) == \
         "sourceApiIdentifier"
-    assert r._aligned_label("GraphQLAPIId", graphql, source, {"sourceApiIdentifier": "sourceApis"}) is None
+    assert r._aligned_label("MergedGraphQLAPIId", association.replace("Source", "Merged"), source,
+                            {"sourceApiIdentifier": "sourceApis"}) is None
+    # An action on an API alone acts on the one its route names, whatever word qualifies it: "the permission for
+    # appsync:AssociateMergedGraphqlApi on the source API" (AWS AppSync Developer Guide, Merging APIs).
+    assert r._aligned_label("GraphQLAPIId", graphql, source, {"sourceApiIdentifier": "sourceApis"}) == \
+        "sourceApiIdentifier"
     model = {"svc": {"metadata": {"apiVersion": "2017-07-25", "protocol": "rest-json"},
                      "operations": {"GetGraphqlApi": {"http": {"method": "GET", "requestUri": "/v1/apis/{apiId}"},
                                                       "input": {"shape": "In"}}},
