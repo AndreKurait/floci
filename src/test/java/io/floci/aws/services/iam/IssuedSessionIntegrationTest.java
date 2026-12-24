@@ -178,6 +178,31 @@ class IssuedSessionIntegrationTest {
         }
     }
 
+    /** A tag set as transitive comes along when the session assumes the next role, the other one does not. */
+    @Test
+    void verifyNamesTheTagsOfTheSessionAndOfTheOnesBeforeIt() throws Exception {
+        assume(null, false);
+        String role = "arn:aws:iam::000000000000:role/" + roleNames.getFirst();
+        ValidatableResponse first = query("sts", Map.of("Action", "AssumeRole", "RoleArn", role,
+                "RoleSessionName", "first", "Tags.member.1.Key", "client", "Tags.member.1.Value", "a1",
+                "Tags.member.2.Key", "team", "Tags.member.2.Value", "blue",
+                "TransitiveTagKeys.member.1", "client")).statusCode(200);
+        ValidatableResponse second = given().formParams(Map.of("Action", "AssumeRole", "RoleArn", role,
+                "RoleSessionName", "second"))
+                .header("Authorization", authorization("sts", field(first, "Credentials.AccessKeyId")))
+                .header("X-Amz-Security-Token", field(first, "Credentials.SessionToken")).post("/")
+                .then().statusCode(200);
+
+        for (ValidatableResponse assumed : List.of(first, second)) {
+            Map<String, Object> verified = given().contentType("application/json")
+                    .body(proof(field(assumed, "Credentials.AccessKeyId"), field(assumed, "Credentials.SessionToken"),
+                            field(assumed, "Credentials.SecretAccessKey"))).post(BASE + "verify")
+                    .then().statusCode(200).extract().as(Map.class);
+            assertEquals(assumed == first ? Map.of("client", "a1", "team", "blue") : Map.of("client", "a1"),
+                    verified.get("sessionTags"));
+        }
+    }
+
     @Test
     void lookupRequiresKnownSignedCredentialsEvenWhenGlobalValidationIsOff() {
         ValidatableResponse assumed = assume(null, false);
