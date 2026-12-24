@@ -102,6 +102,12 @@ public class ServiceCallAuthorizer {
      */
     public Decision authorizeAccount(String principalArn, String action, String resourceArn, String sourceArn,
                                      String sourceAccount) {
+        return authorizeAccount(principalArn, action, resourceArn, sourceArn, sourceAccount, Map.of());
+    }
+
+    /** As above, with the keys the target service adds for the request, such as {@code s3:x-amz-acl} for an upload. */
+    public Decision authorizeAccount(String principalArn, String action, String resourceArn, String sourceArn,
+                                     String sourceAccount, Map<String, List<String>> requestKeys) {
         if (!config.services().iam().enforcementEnabled()) {
             return Decision.ALLOW;
         }
@@ -109,6 +115,7 @@ public class ServiceCallAuthorizer {
         Map<String, List<String>> context = IamConditionContextResolver.accountCallContext(
                 principalArn, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
         IamConditionContextResolver.putServiceCallTransport(context);
+        context.putAll(requestKeys);
         ResourcePolicyDecision resourcePolicy = putRegionCalled(context, resourceArn, sourceArn)
                 ? evaluator.evaluateResourcePolicy(target.documents(), principalArn, action, resourceArn, context)
                 : ResourcePolicyDecision.NEUTRAL;

@@ -501,7 +501,11 @@ When the attributes change, the load balancer writes `ELBAccessLogTestFile` to
 and the attributes stay as they were; a stack rolls back. The bucket must exist and must not use
 SSE-KMS as its default encryption. With IAM enforcement on, its bucket policy must also let
 `logdelivery.elasticloadbalancing.amazonaws.com`, or in a Region available before August 2022 that
-Region's Elastic Load Balancing account, call `s3:PutObject` on the log keys. With
+Region's Elastic Load Balancing account, call `s3:PutObject` on the log keys. The policy may ask for the
+canned ACL `bucket-owner-full-control` in `s3:x-amz-acl`. For a Network Load Balancer it may let
+`delivery.logs.amazonaws.com` in, with the account in `aws:SourceAccount` and
+`arn:aws:logs:[region]:[account-id]:*` in `aws:SourceArn`, as in
+[its guide](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/enable-access-logs.html). With
 `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED=false` the attributes are stored without the test file
 and nothing is delivered.
 

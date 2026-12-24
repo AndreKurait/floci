@@ -7,6 +7,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.floci.aws.testing.AlbFixtures.createLoadBalancer;
@@ -14,7 +15,10 @@ import static io.floci.aws.testing.AlbFixtures.deleteLoadBalancer;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
-/** A bucket policy's {@code aws:RequestedRegion} conditions on the access logs a load balancer writes. */
+/**
+ * A bucket policy's conditions on the access logs a load balancer writes: the Region of the call, the canned ACL and
+ * the source.
+ */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class ElbV2AccessLogsRegionIntegrationTest {
@@ -57,6 +61,35 @@ class ElbV2AccessLogsRegionIntegrationTest {
         enableAccessLogs().then().statusCode(200);
     }
 
+    /** The bucket policy that the Network Load Balancers guide gives, and its ACL condition for the other writers. */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', textBlock = """
+            app; {"Service": "logdelivery.elasticloadbalancing.amazonaws.com"}; ; 200
+            app; {"AWS": "arn:aws:iam::127311923021:root"}; ; 200
+            app; {"Service": "delivery.logs.amazonaws.com"}; ; 400
+            net; {"Service": "delivery.logs.amazonaws.com"}; arn:aws:logs:us-east-1:000000000000:*; 200
+            net; {"Service": "delivery.logs.amazonaws.com"}; arn:aws:logs:us-east-1:111111111111:*; 400
+            net; {"AWS": "arn:aws:iam::127311923021:root"}; ; 200
+            """)
+    void theLogsGiveTheBucketsOwnerFullControl(String kind, String writer, String source, int status) {
+        String balancer = "app".equals(kind) ? loadBalancerArn
+                : createLoadBalancer("000000000000", "access-logs-acl", "network");
+        try {
+            String like = source == null ? "" : ", \"ArnLike\": {\"aws:SourceArn\": \"" + source + "\"},"
+                    + " \"StringLike\": {\"aws:SourceAccount\": \"000000000000\"}";
+            putBucketPolicy("""
+                    {"Effect": "Allow", "Principal": %s, "Action": "s3:PutObject", "Resource": "arn:aws:s3:::%s/*",
+                     "Condition": {"StringEquals": {"s3:x-amz-acl": "bucket-owner-full-control"}%s}}
+                    """.formatted(writer, BUCKET, like));
+
+            enableAccessLogs(balancer).then().statusCode(status);
+        } finally {
+            if (!balancer.equals(loadBalancerArn)) {
+                deleteLoadBalancer(balancer);
+            }
+        }
+    }
+
     private static String statement(String effectAndPrincipal, String region) {
         return effectAndPrincipal + "\"Action\":\"s3:PutObject\",\"Resource\":\"arn:aws:s3:::" + BUCKET + "/*\""
                 + (region == null ? "}"
@@ -72,6 +105,10 @@ class ElbV2AccessLogsRegionIntegrationTest {
     }
 
     private Response enableAccessLogs() {
+        return enableAccessLogs(loadBalancerArn);
+    }
+
+    private static Response enableAccessLogs(String loadBalancerArn) {
         return given()
                 .formParam("Action", "ModifyLoadBalancerAttributes")
                 .formParam("LoadBalancerArn", loadBalancerArn)
