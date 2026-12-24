@@ -8093,22 +8093,26 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                                    String secretAccessKey, String sessionToken, String roleArn,
                                                    String roleSessionName, String assumedRoleId) {
         registerLambdaExecutionRoleSession(accountId, sessionAccessKeyId, secretAccessKey, sessionToken, roleArn,
-                roleSessionName, assumedRoleId, null);
+                roleSessionName, assumedRoleId, null, List.of());
     }
 
     /**
-     * Stores a non-expiring execution-role session with its session token, assumed role ID and an inline session
-     * policy, which scopes it as an assumed role's session policy does; null for none.
+     * Stores a non-expiring execution-role session with its session token, assumed role ID, an inline session policy,
+     * null for none, and the managed policies that are its session policies too. They scope it as an assumed role's
+     * session policies do.
      */
     public void registerLambdaExecutionRoleSession(String accountId, String sessionAccessKeyId,
                                                    String secretAccessKey, String sessionToken, String roleArn,
                                                    String roleSessionName, String assumedRoleId,
-                                                   String sessionPolicyDocument) {
+                                                   String sessionPolicyDocument,
+                                                   List<String> managedSessionPolicyArns) {
         SessionCredential session = new SessionCredential(
                 sessionAccessKeyId, secretAccessKey, sessionToken, roleArn, null, null, accountId);
         session.setRoleSessionName(roleSessionName);
         session.setAssumedRoleId(assumedRoleId);
         session.setSessionPolicyDocument(sessionPolicyDocument);
+        session.setManagedSessionPolicyArns(managedSessionPolicyArns);
+        session.setManagedSessionPolicyPresent(!managedSessionPolicyArns.isEmpty());
         storeWorkloadSession(accountId, session);
         LOG.debugv("Registered Lambda execution-role session {0} under account {1} for {2}",
                 sessionAccessKeyId, accountId, roleArn);

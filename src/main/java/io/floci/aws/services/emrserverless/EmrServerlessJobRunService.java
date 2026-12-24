@@ -1442,13 +1442,20 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
     /**
      * The inline policy of a run's executionIamPolicy, which scopes its credentials: "The resulting job IAM role
      * permissions will be an intersection of this policy and the policy associated with your job execution role".
-     * Null where it has none. Its policyArns are not applied, as Floci's IAM applies no managed session policy, an
-     * assumed role's included.
+     * Null where it has none.
      */
     private synchronized String inlinePolicy(String jobRunId) {
         return store.get(jobRunId).map(record -> record.getJobRun().getExecutionIamPolicy())
                 .map(policy -> policy.get(INLINE_POLICY)).filter(String.class::isInstance).map(String.class::cast)
                 .orElse(null);
+    }
+
+    /** The managed policies of a run's executionIamPolicy, which scope its credentials as {@link #inlinePolicy} does. */
+    private synchronized List<String> policyArns(String jobRunId) {
+        return store.get(jobRunId).map(record -> record.getJobRun().getExecutionIamPolicy())
+                .map(policy -> policy.get(POLICY_ARNS)).filter(List.class::isInstance)
+                .map(arns -> ((List<?>) arns).stream().map(String.class::cast).toList())
+                .orElse(List.of());
     }
 
     // A run cancelled with a grace period that has not ended, whose driver may still end by itself.
@@ -2314,6 +2321,11 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
         @Override
         public String sessionPolicy() {
             return RequestScopes.callAs(job.accountId(), job.region(), () -> inlinePolicy(job.runId()));
+        }
+
+        @Override
+        public List<String> sessionPolicyArns() {
+            return RequestScopes.callAs(job.accountId(), job.region(), () -> policyArns(job.runId()));
         }
     }
 

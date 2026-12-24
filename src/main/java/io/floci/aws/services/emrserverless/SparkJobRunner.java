@@ -119,6 +119,11 @@ public interface SparkJobRunner {
         default String sessionPolicy() {
             return null;
         }
+
+        /** The managed policies that scope the run's credentials as {@link #sessionPolicy()} does; empty for none. */
+        default List<String> sessionPolicyArns() {
+            return List.of();
+        }
     }
 
     /** What a run's container runs as: its driver, or one of its executors. */

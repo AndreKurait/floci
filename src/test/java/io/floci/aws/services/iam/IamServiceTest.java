@@ -3486,7 +3486,7 @@ class IamServiceTest {
         IamService service = iamService(false, new InMemoryStorage<>(), sessions);
 
         service.registerLambdaExecutionRoleSession(accountId, accessKeyId, "secret", "token",
-                "arn:aws:iam::222233334444:role/JobRole", "run-1", null, policy);
+                "arn:aws:iam::222233334444:role/JobRole", "run-1", null, policy, List.of());
 
         assertEquals(policy, sessions.getForAccount(accountId, accessKeyId).orElseThrow().getSessionPolicyDocument());
         assertEquals(policy, service.resolveCallerContext(accessKeyId).sessionPolicyDocument());

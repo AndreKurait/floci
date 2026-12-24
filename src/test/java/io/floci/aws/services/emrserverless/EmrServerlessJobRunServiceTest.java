@@ -1293,7 +1293,7 @@ class EmrServerlessJobRunServiceTest {
     }
 
     @Test
-    void aRunsCredentialsAreScopedByItsInlinePolicyAndItKeepsOnlyThePolicysMembers() {
+    void aRunsCredentialsAreScopedByItsPoliciesAndItKeepsOnlyThePolicysMembers() {
         FakeRunner runner = new FakeRunner();
         EmrServerlessJobRunService service = dockerService(runner);
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
@@ -1307,6 +1307,7 @@ class EmrServerlessJobRunServiceTest {
         runNext();
 
         assertEquals(Arrays.asList(policy, null), runner.sessionPolicies);
+        assertEquals(List.of(List.of(readOnly), List.of()), runner.sessionPolicyArns);
         assertEquals(Map.of("policy", policy, "policyArns", List.of(readOnly)),
                 service.getJobRun(applicationId, scopedRun, null).getExecutionIamPolicy());
     }
@@ -2514,6 +2515,7 @@ class EmrServerlessJobRunServiceTest {
         final List<String> driversStarted = new ArrayList<>();
         // The session policy each run's credentials were scoped by, as its driver started.
         final List<String> sessionPolicies = new ArrayList<>();
+        final List<List<String>> sessionPolicyArns = new ArrayList<>();
         // What progress.cancelled() said once the driver ran, and again after whileRunning.
         final List<Boolean> cancelledAsRunning = new ArrayList<>();
         Outcome outcome = Outcome.exitedWith(0);
@@ -2549,6 +2551,7 @@ class EmrServerlessJobRunServiceTest {
             }
             driversStarted.add(job.runId());
             sessionPolicies.add(progress.sessionPolicy());
+            sessionPolicyArns.add(progress.sessionPolicyArns());
             progress.started();
             cancelledAsRunning.add(progress.cancelled());
             whileRunning.run();

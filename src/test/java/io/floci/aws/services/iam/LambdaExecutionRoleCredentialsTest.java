@@ -89,6 +89,22 @@ class LambdaExecutionRoleCredentialsTest {
     }
 
     @Test
+    void theManagedPoliciesOfAJobScopeItsSession() {
+        String bound = iamService.createPolicy("JobBound", "/", null, POLICY, null).getArn();
+        String missing = "arn:aws:iam::" + ACCOUNT_ID + ":policy/Missing";
+
+        SessionCreds job = credentials.forRole(ROLE_ARN, ACCOUNT_ID, "job-1", null, List.of(bound, missing))
+                .orElseThrow();
+        SessionCreds plain = credentials.forRole(ROLE_ARN, ACCOUNT_ID, "job-2").orElseThrow();
+
+        assertEquals(List.of(POLICY, "{\"Statement\":[]}"),
+                iamService.resolveCallerContext(job.accessKeyId()).managedSessionPolicyDocuments());
+        assertTrue(iamService.issuedSessionCandidates(job.accessKeyId()).getFirst().isManagedSessionPolicyPresent());
+        assertEquals(List.of(), iamService.resolveCallerContext(plain.accessKeyId()).managedSessionPolicyDocuments());
+        assertFalse(iamService.issuedSessionCandidates(plain.accessKeyId()).getFirst().isManagedSessionPolicyPresent());
+    }
+
+    @Test
     void anAccountSessionResolvesToItsAccountUntilItIsRevoked() {
         SessionCreds first = credentials.forAccount("111122223333");
         SessionCreds second = credentials.forAccount("111122223333");
@@ -178,10 +194,10 @@ class LambdaExecutionRoleCredentialsTest {
 
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                () -> shared.forRole(otherAccountsRole, ACCOUNT_ID, "workload", "{}"));
+                () -> shared.forRole(otherAccountsRole, ACCOUNT_ID, "workload", "{}", List.of()));
         assertEquals("The role " + otherAccountsRole + " belongs to another account.", refused.getMessage());
         verify(iam, times(1)).registerLambdaExecutionRoleSession(any(), any(), any(), any(), eq(otherAccountsRole),
-                any(), any(), any());
+                any(), any(), any(), any());
         assertTrue(shared.forRole(ROLE_ARN, ACCOUNT_ID, "workload").isPresent());
     }
 
@@ -199,7 +215,7 @@ class LambdaExecutionRoleCredentialsTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         for (String role : new String[]{missing, otherPath, "not-an-arn", "arn:aws:s3:::bucket"}) {
             IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                    () -> shared.forRole(role, ACCOUNT_ID, "workload", "{}"), role);
+                    () -> shared.forRole(role, ACCOUNT_ID, "workload", "{}", List.of()), role);
             assertEquals("The role " + role + " does not exist.", refused.getMessage());
         }
         assertEquals(Optional.empty(), shared.forRole(null, ACCOUNT_ID, "workload"));

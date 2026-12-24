@@ -666,7 +666,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             accountServices.computeIfAbsent(job.accountId(), account -> ConcurrentHashMap.newKeySet())
                     .add(job.service());
             credentials = roleCredentials.forRole(job.executionRole(), job.accountId(), job.runId(),
-                    progress.sessionPolicy());
+                    progress.sessionPolicy(), progress.sessionPolicyArns());
             Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                     job.service(), job.runId(), job.accountId(), job.region()));
             // The deployment that started the driver, which removeLeftoverDrivers() goes by.

@@ -1419,7 +1419,7 @@ class EmrClusterStorageTest {
 
         assertEquals("The role " + otherAccountsRole + " belongs to another account.", refused.getMessage());
         verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
-                any());
+                any(), any());
     }
 
     @Test
@@ -1437,7 +1437,7 @@ class EmrClusterStorageTest {
 
         assertEquals("The role " + missingRole + " does not exist.", refused.getMessage());
         verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
-                any());
+                any(), any());
         // A cluster whose instance profile IAM does not hold has no role, and keeps the documented fallback.
         assertEquals(Optional.empty(), enforcing.instanceSession("j-2", null, "123456789012"));
     }

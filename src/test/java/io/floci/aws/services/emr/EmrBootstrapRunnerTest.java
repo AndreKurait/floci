@@ -134,7 +134,7 @@ class EmrBootstrapRunnerTest {
                 "The role " + otherAccountsRole + " belongs to another account."), outcome);
         verify(lifecycle, never()).createAndStart(any());
         verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
-                any());
+                any(), any());
     }
 
     @Test
@@ -152,7 +152,7 @@ class EmrBootstrapRunnerTest {
         assertEquals(BootstrapRunner.Outcome.couldNotRun("The role " + missingRole + " does not exist."), outcome);
         verify(lifecycle, never()).createAndStart(any());
         verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
-                any());
+                any(), any());
     }
 
     // Catches: a bootstrap action, a user's script with no timeout, holding a control-plane connection for

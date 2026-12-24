@@ -688,7 +688,7 @@ class EmrServerlessSparkRunnerTest {
                 "The role " + otherAccountsRole + " belongs to another account."), outcome);
         verify(lifecycle, never()).create(any());
         verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
-                any());
+                any(), any());
     }
 
     @ParameterizedTest
@@ -709,7 +709,7 @@ class EmrServerlessSparkRunnerTest {
         assertEquals(SparkJobRunner.Outcome.couldNotStart("The role " + missingRole + " does not exist."), outcome);
         verify(lifecycle, never()).create(any());
         verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
-                any());
+                any(), any());
     }
 
     @Test

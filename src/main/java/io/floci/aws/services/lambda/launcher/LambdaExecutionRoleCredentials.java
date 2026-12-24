@@ -13,6 +13,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.security.SecureRandom;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -69,7 +70,7 @@ public class LambdaExecutionRoleCredentials {
     public Optional<SessionCreds> forFunction(LambdaFunction function) {
         executionRoleTrust.requireAssumable(function.getRole(), function.getFunctionArn());
         Optional<SessionCreds> credentials = session(
-                function.getRole(), sessionAccountId(function), function.getFunctionName(), null);
+                function.getRole(), sessionAccountId(function), function.getFunctionName(), null, List.of());
         if (credentials.isPresent()) {
             LambdaExecutionBinding binding = binding(function);
             if (binding != null) {
@@ -81,13 +82,13 @@ public class LambdaExecutionRoleCredentials {
 
     /** A session for {@code roleArn} assumed on behalf of {@code functionName} in {@code functionAccountId}. */
     public Optional<SessionCreds> forRole(String roleArn, String functionAccountId, String functionName) {
-        return forRole(roleArn, functionAccountId, functionName, null);
+        return forRole(roleArn, functionAccountId, functionName, null, List.of());
     }
 
     /**
      * A session for {@code roleArn} assumed on behalf of {@code functionName} in {@code functionAccountId}, its
-     * permissions scoped by the inline {@code sessionPolicy} as an assumed role's are by the one it is assumed with;
-     * none where it is null. No role ({@code roleArn} null or blank) is no session. With IAM enforcement off a role
+     * permissions scoped by the inline {@code sessionPolicy}, null for none, and the managed policies
+     * {@code sessionPolicyArns} names, as an assumed role's are by those it is assumed with. No role ({@code roleArn} null or blank) is no session. With IAM enforcement off a role
      * IAM does not hold is no session either, and the workload keeps its account's fallback credentials. Under
      * enforcement those credentials read as the account's root, so a role the workload cannot have is refused with
      * an {@link IllegalArgumentException}, before any session is minted: a role of another account, as the IAM user
@@ -98,14 +99,15 @@ public class LambdaExecutionRoleCredentials {
      * which a function's own does not ({@link #forFunction}).
      */
     public Optional<SessionCreds> forRole(String roleArn, String functionAccountId, String functionName,
-                                          String sessionPolicy) {
-        Optional<SessionCreds> credentials = session(roleArn, functionAccountId, functionName, sessionPolicy);
+                                          String sessionPolicy, List<String> sessionPolicyArns) {
+        Optional<SessionCreds> credentials = session(roleArn, functionAccountId, functionName, sessionPolicy,
+                sessionPolicyArns);
         credentials.ifPresent(issued -> iamService.markAssumedForWorkload(functionAccountId, issued.accessKeyId()));
         return credentials;
     }
 
     private Optional<SessionCreds> session(String roleArn, String functionAccountId, String functionName,
-                                           String sessionPolicy) {
+                                           String sessionPolicy, List<String> sessionPolicyArns) {
         if (roleArn == null || roleArn.isBlank()) {
             return Optional.empty();
         }
@@ -121,7 +123,8 @@ public class LambdaExecutionRoleCredentials {
         String assumedRoleId = role.get().getRoleId() != null ? role.get().getRoleId() + ":" + functionName : null;
         iamService.registerLambdaExecutionRoleSession(
                 functionAccountId, credentials.accessKeyId(), credentials.secretAccessKey(),
-                credentials.sessionToken(), roleArn, functionName, assumedRoleId, sessionPolicy);
+                credentials.sessionToken(), roleArn, functionName, assumedRoleId, sessionPolicy,
+                sessionPolicyArns);
         return Optional.of(credentials);
     }
 

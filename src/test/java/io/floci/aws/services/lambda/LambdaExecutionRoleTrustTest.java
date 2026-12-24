@@ -121,7 +121,7 @@ class LambdaExecutionRoleTrustTest {
 
         assertThrows(IllegalArgumentException.class, () -> credentials.forFunction(function));
         verify(iamService, never()).registerLambdaExecutionRoleSession(anyString(), anyString(), anyString(),
-                anyString(), anyString(), any(), any(), any());
+                anyString(), anyString(), any(), any(), any(), any());
         function.setRole(held);
         assertTrue(credentials.forFunction(function).isPresent());
     }
@@ -270,7 +270,7 @@ class LambdaExecutionRoleTrustTest {
         AwsException refused = assertThrows(AwsException.class, () -> credentials.forFunction(function));
         assertEquals(CANNOT_BE_ASSUMED, refused.getMessage());
         verify(iamService, never()).registerLambdaExecutionRoleSession(anyString(), anyString(), anyString(),
-                anyString(), eq(function.getRole()), any(), any(), any());
+                anyString(), eq(function.getRole()), any(), any(), any(), any());
     }
 
     private LambdaService service() {
