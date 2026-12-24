@@ -1488,7 +1488,9 @@ invocation, as Lambda repeats a failed Init phase at the first invocation. That 
 runtime process exits, or the runtime or an extension reports the error. A second failure is the
 invocation's error, so a function whose module cannot be loaded starts twice before the caller gets
 `Runtime.ImportModuleError`. The runtimes' own client fails when connecting to the Runtime API takes
-more than one second, which can happen on a busy Docker host.
+more than one second. Docker before version 28 starts a container before its bridge port forwards, so
+on a busy host the container's first ARP request can get lost, and Linux repeats it only after that
+second. With such a Docker, Floci has a function's container repeat it every 50 ms.
 
 Image pulls and container creation happen before the Init phase and are not counted
 against it. The budget applies only until the runtime first requests an invocation: a warm

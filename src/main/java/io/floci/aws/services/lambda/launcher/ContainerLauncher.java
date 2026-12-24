@@ -665,6 +665,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 .withMemorySwapBytes(memoryBytes)
                 .withInit()
                 .withDockerNetwork(config.services().lambda().dockerNetwork())
+                .withQuickArpRetries()
                 .withLogRotation();
         List<String> configuredExtraHosts = config.services().lambda().extraHosts().orElse(List.of());
         if (config.services().lambda().scaleCpuWithMemory()) {

@@ -725,6 +725,10 @@ public record ContainerSpec(
      * network. Docker applies these modes at creation only and publishes no ports through them.
      */
     public boolean sharesNetworkNamespace() {
+        return sharesNetworkNamespace(networkMode);
+    }
+
+    static boolean sharesNetworkNamespace(String networkMode) {
         return networkMode != null
                 && (NAMESPACE_NETWORK_MODES.contains(networkMode) || networkMode.startsWith("container:"));
     }

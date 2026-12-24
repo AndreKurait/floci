@@ -238,6 +238,9 @@ public class ContainerBuilder {
          * Docker's own NVIDIA path uses the count/id form instead.
          */
         private static final String CDI_DRIVER = "cdi";
+        /** Repeats an unanswered ARP request every 50 ms, for three seconds in all as Linux does with one a second. */
+        private static final Map<String, String> QUICK_ARP_RETRIES = Map.of(
+                "net.ipv4.neigh.eth0.retrans_time_ms", "50", "net.ipv4.neigh.eth0.mcast_solicit", "60");
         private static final String HOST_DOCKER_INTERNAL_GATEWAY = HOST_DOCKER_INTERNAL + ":host-gateway";
 
         private final String image;
@@ -286,6 +289,7 @@ public class ContainerBuilder {
         private final List<String> capAdd = new ArrayList<>();
         private final Map<String, String> networkSysctls = new LinkedHashMap<>();
         private final Map<String, String> endpointSysctls = new LinkedHashMap<>();
+        private boolean quickArpRetries;
         private String endpointIpv4Address;
         private final List<String> capDrop = new ArrayList<>();
         private final List<Device> devices = new ArrayList<>();
@@ -899,6 +903,17 @@ public class ContainerBuilder {
         }
 
         /**
+         * Has the container repeat an unanswered ARP request after 50 ms instead of after a second, where it can need
+         * that: Docker before version 28 starts a container before its port of the bridge forwards, which on a busy
+         * host takes up to some hundred milliseconds, and what the container sends until then is lost. A program that
+         * waits no longer than a second for a connection, as the client in AWS's Lambda runtimes, then never gets one.
+         */
+        public Builder withQuickArpRetries() {
+            this.quickArpRetries = true;
+            return this;
+        }
+
+        /**
          * A setting for the interface Docker gives the container on its network, such as
          * {@code net.ipv6.conf.IFNAME.disable_ipv6}. Docker applies it as it creates that interface, which a
          * namespace-wide setting does not reach: Docker turns IPv6 off on an IPv4-only network's interface
@@ -1084,6 +1099,11 @@ public class ContainerBuilder {
                 effectiveLabels.put(GelfLogListener.LOG_TOKEN_LABEL, token);
                 effectiveLogConfig = logDriver.logConfigFor(token, logConfig.getConfig());
             }
+            Map<String, String> effectiveNetworkSysctls = new LinkedHashMap<>(networkSysctls);
+            if (quickArpRetries && !ContainerSpec.sharesNetworkNamespace(networkMode) && containerEngineDetector != null
+                    && containerEngineDetector.startsBeforePortForwards()) {
+                effectiveNetworkSysctls.putAll(QUICK_ARP_RETRIES);
+            }
             return new ContainerSpec(
                     image,
                     name,
@@ -1116,7 +1136,7 @@ public class ContainerBuilder {
                     init,
                     new LinuxOptions(List.copyOf(capAdd), List.copyOf(capDrop), List.copyOf(devices),
                             shmSizeBytes, Map.copyOf(tmpfs), Map.copyOf(storageOpts),
-                            memorySwapBytes, memorySwappiness, networkSysctls, pidMode, apparmorProfile,
+                            memorySwapBytes, memorySwappiness, effectiveNetworkSysctls, pidMode, apparmorProfile,
                             stopSignal, pidsLimit, noNewPrivileges, ulimits.entrySet().stream()
                                     .sorted(Map.Entry.comparingByKey())
                                     .map(entry -> new Ulimit(entry.getKey(), entry.getValue().soft(),
