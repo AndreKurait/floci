@@ -198,6 +198,24 @@ class ElbV2AuthenticateCognitoIntegrationTest {
         }
     }
 
+    @Test
+    void anArnThatIsNotTheUserPoolsOwnSignsNobodyIn() throws Exception {
+        Gateway gateway = newGateway("cognito-arn");
+        Pool pool = pool(OWNER, "cognito-arn", gateway.dns());
+        List<String> others = List.of(pool.arn().replaceFirst("^arn:aws:", "arn:aws-cn:"),
+                pool.arn().replaceFirst(":cognito-idp:[^:]+:", ":cognito-idp:eu-west-3:"));
+        for (int i = 0; i < others.size(); i++) {
+            ElbV2AuthenticateTestSupport.addRule(gateway, 10 + i, "/" + i,
+                    signInAt(others.get(i), pool.clientId(), "authenticate"));
+
+            Reply reply = send(gateway, "/" + i);
+
+            assertEquals(500, reply.status(), others.get(i));
+            assertNull(reply.header("location"), others.get(i));
+            assertNull(reply.cookie("AWSALBAuthNonce"), others.get(i));
+        }
+    }
+
     /** The browser's part: follow the redirect to the hosted form, post the credentials, return the callback. */
     private static String signInAtTheHostedForm(Reply redirect) {
         String location = redirect.header("location");

@@ -109,8 +109,8 @@ public class ElbV2Authentication {
     /** What an authenticate action asks for, once checked; the settings that make two actions the same one. */
     private record Settings(boolean cognito, String binding, String clientId, String clientSecret,
                             String authorizationEndpoint, String tokenEndpoint, String userInfoEndpoint,
-                            String issuer, String poolId, String poolAccount, String poolRegion, String scope,
-                            String cookieName, long lifetimeSeconds, String onUnauthenticated,
+                            String issuer, String poolId, String poolArn, String poolAccount, String poolRegion,
+                            String scope, String cookieName, long lifetimeSeconds, String onUnauthenticated,
                             Map<String, String> extraParameters) {}
 
     private final Vertx vertx;
@@ -376,6 +376,10 @@ public class ElbV2Authentication {
         String endpoint = settings.authorizationEndpoint();
         if (settings.cognito()) {
             endpoint = RequestScopes.callAs(settings.poolAccount(), settings.poolRegion(), () -> {
+                // Found by its ID alone, so an ARN with another partition or Region is not the pool's.
+                if (!settings.poolArn().equals(cognitoService.describeUserPool(settings.poolId()).getArn())) {
+                    throw new SignInFailure(500, "The user pool has another ARN");
+                }
                 // Throws when the pool or its client is gone.
                 cognitoService.describeUserPoolClient(settings.poolId(), settings.clientId());
                 return cognitoService.getAuthorizeEndpoint(settings.poolId());
@@ -567,8 +571,8 @@ public class ElbV2Authentication {
                 return null;
             }
             return new Settings(true, binding("cognito", poolArn, clientId, action.getCognitoUserPoolDomain(), scope,
-                    cookieName), clientId, null, null, null, null, null, poolId, parsed.accountId(), parsed.region(),
-                    scope, cookieName, lifetime, normalized, extraParameters);
+                    cookieName), clientId, null, null, null, null, null, poolId, poolArn, parsed.accountId(),
+                    parsed.region(), scope, cookieName, lifetime, normalized, extraParameters);
         }
         String authorizationEndpoint = action.getOidcAuthorizationEndpoint();
         String tokenEndpoint = action.getOidcTokenEndpoint();
@@ -580,7 +584,7 @@ public class ElbV2Authentication {
         return new Settings(false, binding("oidc", action.getOidcIssuer(), clientId, authorizationEndpoint,
                 tokenEndpoint, userInfoEndpoint, secret == null ? "" : secret, scope, cookieName), clientId, secret,
                 authorizationEndpoint, tokenEndpoint, userInfoEndpoint, action.getOidcIssuer(), null, null, null,
-                scope, cookieName, lifetime, normalized, extraParameters);
+                null, scope, cookieName, lifetime, normalized, extraParameters);
     }
 
     /** A fingerprint of the settings a session is only good for; it holds no secret, only a hash of them. */
