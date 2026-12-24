@@ -82,6 +82,8 @@ public class DbCluster {
     private String dockerVolumeName;
     private String volumeId;
     private String containerStorageResourceId;
+    /** Whether no database was ever started for the cluster. A record from before this was kept says it may have been. */
+    private boolean backendNeverStarted;
     private boolean backendCleanupRequired;
     private boolean managedSecretCleanupRequired;
 
@@ -272,6 +274,11 @@ public class DbCluster {
     public String getContainerStorageResourceId() { return containerStorageResourceId; }
     public void setContainerStorageResourceId(String containerStorageResourceId) {
         this.containerStorageResourceId = containerStorageResourceId;
+    }
+
+    public boolean isBackendNeverStarted() { return backendNeverStarted; }
+    public void setBackendNeverStarted(boolean backendNeverStarted) {
+        this.backendNeverStarted = backendNeverStarted;
     }
 
     public boolean isBackendCleanupRequired() { return backendCleanupRequired; }

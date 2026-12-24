@@ -698,6 +698,15 @@ public class CfnResourceDispatcher {
                         .or(() -> deleteRequestRefusal(resource, region));
     }
 
+    /**
+     * The {@code DeletionPolicy} a resource of {@code resourceType} has when its template sets none: the owner's
+     * default, or null for {@code Delete}.
+     */
+    public String defaultDeletionPolicy(String resourceType, JsonNode properties) {
+        return registry.forType(resourceType)
+                .map(owner -> owner.defaultDeletionPolicy(resourceType, properties)).orElse(null);
+    }
+
     private Optional<String> deleteRequestRefusal(StackResource resource, String region) {
         if (!access.enforces()) {
             return Optional.empty();

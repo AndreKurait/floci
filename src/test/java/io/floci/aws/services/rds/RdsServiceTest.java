@@ -9519,6 +9519,54 @@ class RdsServiceTest {
         assertTrue(exception.getMessage().contains("CreateDBSnapshot is not supported for engine SQLSERVER"));
     }
 
+    @Test
+    void aSnapshotIsImpossibleOfAnEngineWithNoDump() {
+        createScalingInstance("mssql", "sqlserver-se", "15.00", 20);
+        createScalingInstance("postgres", "postgres", "16.4", 20);
+
+        String reason = rdsService.snapshotImpossibleReason(rdsService.getDbInstance("mssql"));
+
+        assertTrue(reason.contains("SQLSERVER"), reason);
+        assertNull(rdsService.snapshotImpossibleReason(rdsService.getDbInstance("postgres")));
+    }
+
+    /** Once it started, a database that cannot be reached any more still has its data in a volume. */
+    @Test
+    void aSnapshotIsImpossibleOfADatabaseOnlyUntilItFirstStarts() {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(null);
+        createScalingInstance("offline", "postgres", "16.4", 20);
+        createMysqlCluster("aurora-mysql");
+        DbInstance instance = rdsService.ensureInstanceBackend("offline", "us-east-1");
+        DbCluster cluster = rdsService.ensureClusterBackend("mysql-cluster", "us-east-1");
+        assertTrue(rdsService.snapshotImpossibleReason(instance).contains("never started"));
+        assertTrue(rdsService.snapshotImpossibleReason(cluster).contains("never started"));
+
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new RdsContainerHandle("container", "id", "localhost", 5432));
+        instance = rdsService.ensureInstanceBackend("offline", "us-east-1");
+        cluster = rdsService.ensureClusterBackend("mysql-cluster", "us-east-1");
+        instance.setContainerId(null);
+        cluster.setContainerId(null);
+        when(containerManager.isDockerReachable()).thenReturn(false);
+
+        assertNull(rdsService.snapshotImpossibleReason(instance));
+        assertNull(rdsService.snapshotImpossibleReason(cluster));
+    }
+
+    /** A start that fails may have initialized the volume, so the cluster no longer counts as never started. */
+    @Test
+    void aClusterWhoseFirstStartFailedIsNotTakenForOneThatNeverStarted() {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(null).thenThrow(new IllegalStateException("no answer"));
+        createMysqlCluster("aurora-mysql");
+
+        assertThrows(IllegalStateException.class,
+                () -> rdsService.ensureClusterBackend("mysql-cluster", "us-east-1"));
+
+        assertNull(rdsService.snapshotImpossibleReason(rdsService.getDbCluster("mysql-cluster")));
+    }
+
     @ParameterizedTest
     @CsvSource({"mysql, 8.0, MYSQL", "mariadb, 10.11, MARIADB"})
     void mysqlFamilySnapshotIsTheMasterUsersDumpAndSeedsTheRestoredInstance(String engine, String version,

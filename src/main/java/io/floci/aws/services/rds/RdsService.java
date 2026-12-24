@@ -6200,15 +6200,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             return;
         }
-        String image = imageForEngine(cluster.getEngine(), cluster.getEngineVersion());
         String storageResourceId = resolvedClusterStorageResourceId(cluster);
         String dockerVolumeName = resolvedClusterDockerVolumeName(cluster);
         RdsContainerHandle handle;
         try {
-            handle = containerManager.tryStart(
-                    cluster.getDbClusterArn(), id, storageResourceId, dockerVolumeName,
-                    cluster.getEngine(), image, cluster.getMasterUsername(), cluster.getMasterPassword(),
-                    cluster.getDatabaseName(), engineParameters);
+            handle = startClusterContainer(cluster, storageResourceId, dockerVolumeName, engineParameters);
         } catch (RuntimeException | Error e) {
             cluster.setStatus(DbInstanceStatus.FAILED);
             putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
@@ -6437,6 +6433,27 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
+     * Why Floci can take no snapshot of {@code instance}, whatever is done about it, or null when it can: it has no
+     * dump for the engine, or the instance's database never started, which leaves nothing to dump. A database that
+     * cannot be reached now may still have its data in a volume, so that is not one of the reasons.
+     */
+    public String snapshotImpossibleReason(DbInstance instance) {
+        return snapshotImpossibleReason(instance.getEngine(), instance.isBackendNeverStarted());
+    }
+
+    /** As {@link #snapshotImpossibleReason(DbInstance)}, for a cluster. */
+    public String snapshotImpossibleReason(DbCluster cluster) {
+        return snapshotImpossibleReason(cluster.getEngine(), cluster.isBackendNeverStarted());
+    }
+
+    private static String snapshotImpossibleReason(DatabaseEngine engine, boolean neverStarted) {
+        if (engine == DatabaseEngine.SQLSERVER) {
+            return "Floci takes no snapshots of engine " + engine;
+        }
+        return neverStarted ? "its database never started, so it holds no data" : null;
+    }
+
+    /**
      * Starts the backing database container and auth proxy for a DB instance recorded without
      * one, because no Docker daemon was reachable when it was created, rebooted or restored.
      * Every operation that needs the live database calls this first, so the backend comes up as
@@ -6565,6 +6582,30 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return started;
     }
 
+    /** The {@link #startInstanceContainer} counterpart for DB clusters. */
+    private RdsContainerHandle startClusterContainer(DbCluster cluster, String storageResourceId,
+                                                     String dockerVolumeName, Map<String, String> engineParameters) {
+        boolean neverStarted = cluster.isBackendNeverStarted();
+        String arn = cluster.getDbClusterArn();
+        String accountId = accountIdFromArn(arn);
+        String region = regionResolver.regionOf(arn);
+        String id = cluster.getDbClusterIdentifier();
+        if (neverStarted) {
+            cluster.setBackendNeverStarted(false);
+            putClusterForScope(accountId, region, id, cluster);
+        }
+        RdsContainerHandle started = containerManager.tryStart(arn, id, storageResourceId, dockerVolumeName,
+                cluster.getEngine(), imageForEngine(cluster.getEngine(), cluster.getEngineVersion()),
+                cluster.getMasterUsername(), cluster.getMasterPassword(), cluster.getDatabaseName(),
+                engineParameters);
+        if (neverStarted && started == null && !containerManager.refusedParameterGroup(arn)
+                && containerManager.getActiveHandle(arn) == null) {
+            cluster.setBackendNeverStarted(true);
+            putClusterForScope(accountId, region, id, cluster);
+        }
+        return started;
+    }
+
     /**
      * The {@link #ensureInstanceBackend} counterpart for DB clusters.
      *
@@ -6606,13 +6647,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return cluster;
         }
 
-        String image = imageForEngine(cluster.getEngine(), cluster.getEngineVersion());
         String storageResourceId = resolvedClusterStorageResourceId(cluster);
         String dockerVolumeName = resolvedClusterDockerVolumeName(cluster);
-        RdsContainerHandle started = containerManager.tryStart(
-                cluster.getDbClusterArn(), id, storageResourceId, dockerVolumeName,
-                cluster.getEngine(), image, cluster.getMasterUsername(),
-                cluster.getMasterPassword(), cluster.getDatabaseName(),
+        RdsContainerHandle started = startClusterContainer(cluster, storageResourceId, dockerVolumeName,
                 clusterEngineParameters(cluster));
         if (started == null) {
             return cluster;
@@ -7282,6 +7319,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 cluster.setContainerHost(handle.getHost());
                 cluster.setContainerPort(handle.getPort());
             } else if (!containerManager.refusedParameterGroup(clusterArn)) {
+                cluster.setBackendNeverStarted(containerManager.getActiveHandle(clusterArn) == null);
                 LOG.warnv("DB cluster {0} created without a backing database container: no Docker "
                         + "daemon is reachable. Metadata operations work; connections to the "
                         + "database do not until a daemon appears.", id);
@@ -12306,11 +12344,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 refreshManagedMasterUserSecret(cluster, clusterRegion);
                 // Known whatever comes of the backend, so the names resolve to the instances once they are served.
                 routeClusterNames(cluster);
-                String image = imageForEngine(cluster.getEngine(), cluster.getEngineVersion());
-                restoredHandle = containerManager.tryStart(
-                        cluster.getDbClusterArn(), cluster.getDbClusterIdentifier(),
-                        storageResourceId, dockerVolumeName, cluster.getEngine(), image,
-                        cluster.getMasterUsername(), cluster.getMasterPassword(), cluster.getDatabaseName(),
+                restoredHandle = startClusterContainer(cluster, storageResourceId, dockerVolumeName,
                         clusterEngineParameters(cluster));
                 cluster.setContainerId(restoredHandle != null ? restoredHandle.getContainerId() : null);
                 cluster.setContainerHost(restoredHandle != null ? restoredHandle.getHost() : null);

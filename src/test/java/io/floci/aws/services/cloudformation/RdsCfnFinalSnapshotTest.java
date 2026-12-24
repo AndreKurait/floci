@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.rds.RdsService;
@@ -13,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -23,6 +25,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -44,6 +47,7 @@ import static org.mockito.Mockito.when;
  */
 class RdsCfnFinalSnapshotTest {
 
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String INSTANCE_SNAPSHOT = "mydb-abcdef0123456789abcdef01";
     private static final String CLUSTER_SNAPSHOT = "mycluster-abcdef0123456789abcdef01";
@@ -382,5 +386,106 @@ class RdsCfnFinalSnapshotTest {
         InOrder order = inOrder(rdsService);
         order.verify(rdsService).createDbSnapshot(INSTANCE_SNAPSHOT, "mydb", Map.of(), REGION);
         order.verify(rdsService).deleteDbInstance("mydb", REGION);
+    }
+
+    @Test
+    void aReadReplicaIsDeletedWithoutAFinalSnapshotWhateverItsPolicy() {
+        DbInstance replica = stubInstanceOnFile();
+        when(replica.hasReadReplicaSource()).thenReturn(true);
+
+        dispatcher.delete(instance("Snapshot"), REGION);
+
+        verify(rdsService, never()).createDbSnapshot(any(), any(), anyMap(), any());
+        verify(rdsService).deleteDbInstance("mydb", REGION);
+    }
+
+    @Test
+    void anInstanceUnderTheDefaultPolicyIsSnapshotBeforeItIsDeleted() {
+        stubInstanceOnFile();
+
+        dispatcher.delete(byDefault(instance("Snapshot")), REGION);
+
+        InOrder order = inOrder(rdsService);
+        order.verify(rdsService).createDbSnapshot(INSTANCE_SNAPSHOT, "mydb", Map.of(), REGION);
+        order.verify(rdsService).deleteDbInstance("mydb", REGION);
+    }
+
+    @Test
+    void aDatabaseFlociCanNeverSnapshotIsDeletedWithoutOneUnderTheDefaultPolicyAlone() {
+        DbInstance instance = stubInstanceOnFile();
+        DbCluster cluster = stubClusterOnFile();
+        when(rdsService.snapshotImpossibleReason(instance)).thenReturn("no dump for the engine");
+        when(rdsService.snapshotImpossibleReason(cluster)).thenReturn("it never started");
+        CfnResourceDispatcher deletesOnly = dispatcherAllowing("rds:DeleteDBInstance", "rds:DeleteDBCluster");
+
+        deletesOnly.delete(byDefault(instance("Snapshot")), REGION);
+        deletesOnly.delete(byDefault(cluster("Snapshot")), REGION);
+
+        verify(rdsService, never()).createDbSnapshot(any(), any(), anyMap(), any());
+        verify(rdsService, never()).createDbClusterSnapshot(any(), any(), anyMap(), any());
+        verify(rdsService).deleteDbInstance("mydb", REGION);
+        verify(rdsService).deleteDbCluster("mycluster", REGION);
+    }
+
+    @Test
+    void aDatabaseFlociCanNeverSnapshotIsKeptWhenItsTemplateAsksForTheSnapshot() {
+        DbInstance instance = stubInstanceOnFile();
+        when(rdsService.snapshotImpossibleReason(instance)).thenReturn("no dump for the engine");
+        doThrow(new AwsException("InvalidDBInstanceState", "not supported for the engine", 400))
+                .when(rdsService).createDbSnapshot(any(), eq("mydb"), anyMap(), any());
+
+        AwsException failure = assertThrows(AwsException.class, () -> dispatcher.delete(instance("Snapshot"), REGION));
+
+        assertTrue(failure.getMessage().contains("not supported for the engine"), failure.getMessage());
+        verify(rdsService, never()).deleteDbInstance(any(), any());
+    }
+
+    @Test
+    void aSnapshotThatFailsKeepsAnInstanceUnderTheDefaultPolicyToo() {
+        stubInstanceOnFile();
+        doThrow(new AwsException("InvalidDBInstanceState", "pg_dumpall failed", 400))
+                .when(rdsService).createDbSnapshot(any(), eq("mydb"), anyMap(), any());
+
+        assertThrows(AwsException.class, () -> dispatcher.delete(byDefault(instance("Snapshot")), REGION));
+
+        verify(rdsService, never()).deleteDbInstance(any(), any());
+    }
+
+    /** {@code resource} with the policy its type gives it, its template having set none. */
+    private static StackResource byDefault(StackResource resource) {
+        resource.setDeletionPolicyByDefault(true);
+        return resource;
+    }
+
+    @Test
+    void aDbClusterGetsTheSnapshotPolicyWhenItsTemplateSetsNone() {
+        assertEquals("Snapshot", dispatcher.defaultDeletionPolicy("AWS::RDS::DBCluster", MAPPER.createObjectNode()));
+        assertEquals("Snapshot", dispatcher.defaultDeletionPolicy("AWS::RDS::DBCluster", null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"Engine\":\"postgres\"}", "{\"DBClusterIdentifier\":\"\"}",
+            "{\"DBClusterIdentifier\":null}", "{\"DBClusterIdentifier\":\" \"}"})
+    void aDbInstanceWithNoClusterGetsTheSnapshotPolicyWhenItsTemplateSetsNone(String properties) {
+        assertEquals("Snapshot",
+                dispatcher.defaultDeletionPolicy("AWS::RDS::DBInstance", MAPPER.readTree(properties)));
+    }
+
+    @Test
+    void aDbInstanceWithNoPropertiesGetsTheSnapshotPolicyWhenItsTemplateSetsNone() {
+        assertEquals("Snapshot", dispatcher.defaultDeletionPolicy("AWS::RDS::DBInstance", null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"DBClusterIdentifier\":\"orders\"}", "{\"DBClusterIdentifier\":{\"Ref\":\"Cluster\"}}"})
+    void aDbInstanceInAClusterGetsNoDefaultPolicy(String properties) {
+        assertNull(dispatcher.defaultDeletionPolicy("AWS::RDS::DBInstance", MAPPER.readTree(properties)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS::RDS::DBParameterGroup", "AWS::RDS::DBSubnetGroup", "AWS::DocDB::DBCluster",
+            "AWS::Neptune::DBCluster", "AWS::Redshift::Cluster", "AWS::S3::Bucket", "AWS::Unknown::Thing"})
+    void everyOtherTypeGetsNoDefaultPolicy(String type) {
+        assertNull(dispatcher.defaultDeletionPolicy(type, MAPPER.createObjectNode()));
     }
 }

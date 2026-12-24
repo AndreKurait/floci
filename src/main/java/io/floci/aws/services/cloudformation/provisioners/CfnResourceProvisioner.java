@@ -199,6 +199,14 @@ public interface CfnResourceProvisioner {
         return Map.of();
     }
 
+    /**
+     * The {@code DeletionPolicy} AWS gives a resource of {@code resourceType} with these template properties when its
+     * template sets none. Null, the default, for {@code Delete}, which is what almost every type gets.
+     */
+    default String defaultDeletionPolicy(String resourceType, JsonNode properties) {
+        return null;
+    }
+
     /** Most implementations delegate to {@code service.deleteX(physicalId, region)}. */
     default void delete(String resourceType, String physicalId, String region) {
         // no-op by default: some resource types have no backing delete

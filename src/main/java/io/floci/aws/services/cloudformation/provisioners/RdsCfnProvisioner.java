@@ -285,14 +285,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Deletes the instance or cluster of the stack. {@code DeletionPolicy: Snapshot}: it is deleted only once its
      * snapshot exists, and a snapshot that cannot be taken fails the delete and keeps it. A retry finds the snapshot
-     * the failed delete took, and takes no second one.
+     * the failed delete took, and takes no second one. Where {@code Snapshot} is only the default of the type, one
+     * Floci can never snapshot is deleted without, and the log says so.
      */
     @Override
     public void delete(StackResource resource, String region) {
         String id = resource.getPhysicalId();
         FinalSnapshot snapshot = finalSnapshot(resource, region);
-        if (snapshot != null) {
+        if (snapshot != null && snapshot.impossible() == null) {
             takeFinalSnapshot(snapshot, region);
+        } else if (snapshot != null) {
+            LOG.warnv("Deleting {0} {1} of the stack without the final snapshot AWS takes of it by default: {2}",
+                    snapshot.instance() ? "DB instance" : "DB cluster", id, snapshot.impossible());
         }
         if ("AWS::RDS::DBInstance".equals(resource.getResourceType())
                 && "false".equals(DB_INSTANCE_DELETE_BACKUPS.read(resource.getAttributes()))) {
@@ -307,8 +311,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         delete(resource.getResourceType(), id, region);
     }
 
-    /** The snapshot a delete of an instance or cluster takes first: {@code entityId} is the one it is of. */
-    private record FinalSnapshot(boolean instance, String entityId, String snapshotId) {
+    /**
+     * The snapshot a delete of an instance or cluster takes first: {@code entityId} is the one it is of. The delete
+     * goes on without it when {@code impossible} says why Floci cannot take one, which it does only for a template
+     * that did not ask for the snapshot.
+     */
+    private record FinalSnapshot(boolean instance, String entityId, String snapshotId, String impossible) {
     }
 
     /** The snapshot the delete of {@code resource} takes first, or null when it takes none. */
@@ -320,13 +328,19 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         String id = resource.getPhysicalId();
         String snapshotId = instance ? instanceSnapshotId(id, region) : clusterSnapshotId(id, region);
-        return snapshotId == null ? null : new FinalSnapshot(instance, id, snapshotId);
+        if (snapshotId == null) {
+            return null;
+        }
+        String impossible = !resource.isDeletionPolicyByDefault() ? null
+                : instance ? rdsService.snapshotImpossibleReason(rdsService.getDbInstance(id, region))
+                : rdsService.snapshotImpossibleReason(rdsService.getDbCluster(id, region));
+        return new FinalSnapshot(instance, id, snapshotId, impossible);
     }
 
     @Override
     public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
         FinalSnapshot snapshot = finalSnapshot(resource, region);
-        if (snapshot == null) {
+        if (snapshot == null || snapshot.impossible() != null) {
             return Map.of();
         }
         return snapshot.instance()
@@ -336,6 +350,25 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 : Map.of("rds:CreateDBClusterSnapshot", MAPPER.createObjectNode()
                         .put("DBClusterIdentifier", snapshot.entityId())
                         .put("DBClusterSnapshotIdentifier", snapshot.snapshotId()));
+    }
+
+    /**
+     * AWS gives a DB cluster, and a DB instance whose template names no {@code DBClusterIdentifier}, the policy
+     * {@code Snapshot}: a template that sets none loses no data to the delete of its stack.
+     */
+    @Override
+    public String defaultDeletionPolicy(String resourceType, JsonNode properties) {
+        return switch (resourceType) {
+            case "AWS::RDS::DBCluster" -> "Snapshot";
+            case "AWS::RDS::DBInstance" -> isPropertySet(properties, "DBClusterIdentifier") ? null : "Snapshot";
+            default -> null;
+        };
+    }
+
+    private static boolean isPropertySet(JsonNode properties, String name) {
+        JsonNode value = properties == null ? null : properties.path(name);
+        return value != null && !value.isMissingNode() && !value.isNull()
+                && !(value.isString() && value.asText().isBlank());
     }
 
     private void takeFinalSnapshot(FinalSnapshot snapshot, String region) {
@@ -425,8 +458,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * The id of the snapshot an instance about to be deleted gets, or null when it gets none. It is named after the
      * instance and its resource id, so that a retry after a failed delete finds its snapshot taken, and a later
-     * instance of the same name gets its own. A cluster member has no data of its own to snapshot, and one already
-     * gone has none left.
+     * instance of the same name gets its own. A cluster member has no data of its own to snapshot, RDS takes no final
+     * snapshot of a read replica, and one already gone has none left.
      */
     private String instanceSnapshotId(String instanceId, String region) {
         DbInstance instance;
@@ -438,7 +471,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
             return null;
         }
-        if (blankToNull(instance.getDbClusterIdentifier()) != null) {
+        if (blankToNull(instance.getDbClusterIdentifier()) != null || instance.hasReadReplicaSource()) {
             return null;
         }
         String resourceId = instance.getDbiResourceId();

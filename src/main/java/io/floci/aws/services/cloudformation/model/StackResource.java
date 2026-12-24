@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -15,6 +16,9 @@ public class StackResource {
     private String physicalId;
     private String resourceType;
     private String deletionPolicy;
+    /** Whether {@link #deletionPolicy} is the default AWS gives the type, the template having set none. */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean deletionPolicyByDefault;
     private String status = "CREATE_IN_PROGRESS";
     private String statusReason;
     private String updateReplacePolicy;
@@ -32,6 +36,10 @@ public class StackResource {
     public void setResourceType(String resourceType) { this.resourceType = resourceType; }
     public String getDeletionPolicy() { return deletionPolicy; }
     public void setDeletionPolicy(String deletionPolicy) { this.deletionPolicy = deletionPolicy; }
+    public boolean isDeletionPolicyByDefault() { return deletionPolicyByDefault; }
+    public void setDeletionPolicyByDefault(boolean deletionPolicyByDefault) {
+        this.deletionPolicyByDefault = deletionPolicyByDefault;
+    }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
     public String getStatusReason() { return statusReason; }

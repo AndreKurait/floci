@@ -3344,7 +3344,7 @@ update removes the resource from the template, where it applies as on `DeleteSta
 
 | Value | `DeleteStack` | Rollback of the create that made the resource |
 |---|---|---|
-| `Delete` (default) | deleted | deleted |
+| `Delete` (default, with the exceptions below) | deleted | deleted |
 | `Retain` | kept | kept |
 | `RetainExceptOnCreate` | kept | deleted |
 | `Snapshot` | snapshot taken, then deleted | snapshot taken, then deleted |
@@ -3401,20 +3401,21 @@ Deviations from AWS to be aware of:
 - A delete that arrives during a create does not interrupt the resource being created; that
   resource finishes, and is then deleted with the rest.
 
-- `DeletionPolicy: Snapshot` takes a snapshot of an `AWS::RDS::DBInstance` that is not a cluster member, or of
-  an `AWS::RDS::DBCluster`, before the resource is deleted: by `DeleteStack`, when an update drops the
-  resource from the template, and when the rollback of a create or of an update deletes it. Any other type is
-  deleted without one. The resource is deleted only once its snapshot exists. A snapshot that cannot be taken
-  (a cluster that is not available, a SQL Server instance) fails the delete with the reason, naming the
-  snapshot, and keeps the resource: it is reported `DELETE_FAILED`, and a retry of the delete tries to take
-  the snapshot again. The snapshot is named after the instance or cluster and its resource id, a cluster's cut
-  to the 63 characters an identifier may have, so that a later resource of the same name gets its own. A retry
-  finds the snapshot of an earlier attempt and keeps it only while the resource is being deleted. When the
-  earlier delete failed and the resource went on running (deletion protection, a proxy target, a cluster that
-  still has members), that snapshot predates what was written since: it is removed and a fresh one taken, and
-  when that fails the resource stays. A resource already gone takes none. The stack's role needs
-  `rds:CreateDBSnapshot` or `rds:CreateDBClusterSnapshot` as well as the action that deletes the resource,
-  which is asked right before that resource is deleted; one that may not take the snapshot is left as it is.
+- `DeletionPolicy: Snapshot` takes a snapshot of an `AWS::RDS::DBInstance` that is neither a cluster member
+  nor a read replica, or of an `AWS::RDS::DBCluster`, before the resource is deleted: by `DeleteStack`, when
+  an update drops the resource from the template, and when the rollback of a create or of an update deletes
+  it. Any other type is deleted without one. The resource is deleted only once its snapshot exists. A snapshot
+  that cannot be taken (a cluster that is not available, a SQL Server instance) fails the delete with the
+  reason, naming the snapshot, and keeps the resource: it is reported `DELETE_FAILED`, and a retry of the
+  delete tries to take the snapshot again. The snapshot is named after the instance or cluster and its
+  resource id, a cluster's cut to the 63 characters an identifier may have, so that a later resource of the
+  same name gets its own. A retry finds the snapshot of an earlier attempt and keeps it only while the
+  resource is being deleted. When the earlier delete failed and the resource went on running (deletion
+  protection, a proxy target, a cluster that still has members), that snapshot predates what was written
+  since: it is removed and a fresh one taken, and when that fails the resource stays. A resource already gone
+  takes none. The stack's role needs `rds:CreateDBSnapshot` or `rds:CreateDBClusterSnapshot` as well as the
+  action that deletes the resource, which is asked right before that resource is deleted; one that may not
+  take the snapshot is left as it is.
 - `UpdateReplacePolicy: Snapshot` takes a snapshot only for an `AWS::RDS::DBInstance`, an
   `AWS::RDS::DBCluster`, an `AWS::Redshift::Cluster`, an `AWS::DocDB::DBCluster` or an
   `AWS::Neptune::DBCluster`. A cluster snapshot is taken before the displaced cluster is deleted, and a
@@ -3427,8 +3428,16 @@ Deviations from AWS to be aware of:
   `redshift:CreateClusterSnapshot` and the action that deletes the cluster, which are asked before the update
   writes anything; `Retain` asks neither. A displaced `AWS::RDS::DBCluster` whose template said
   `DeleteAutomatedBackups: false` keeps its automated backups.
-- Every resource defaults to `Delete`. AWS instead defaults `AWS::RDS::DBCluster`, and
-  `AWS::RDS::DBInstance` without a `DBClusterIdentifier`, to `Snapshot`.
+- A template that sets no `DeletionPolicy` gets `Delete`, except for an `AWS::RDS::DBCluster` and an
+  `AWS::RDS::DBInstance` without a `DBClusterIdentifier`, which get `Snapshot` as on AWS. The snapshot stays
+  after the stack is deleted; `DeletionPolicy: Delete` takes none. Under this default, unlike under a
+  `DeletionPolicy: Snapshot` in the template, a database Floci can never snapshot is deleted without one, with
+  a warning in the log: a SQL Server instance, or a database that never started because no Docker daemon was
+  reachable. Any other snapshot that fails keeps the resource, as above. The policy is stored with the
+  resource when the stack creates or updates it, so a resource a stack made before this default existed is
+  deleted without a snapshot until an update of the stack reaches it, and a delete through Cloud Control takes
+  none. `UpdateReplacePolicy` has no default: a template that sets none gets `Delete`. A read replica takes no
+  final snapshot, as RDS takes none, whatever its policy.
 - Unrecognized values are treated as `Delete`.
 - `UpdateReplacePolicy` is honored only by the resource types that delete a displaced resource once
   the update commits, such as an SSM parameter, a log stream or an RDS DB instance; other types keep

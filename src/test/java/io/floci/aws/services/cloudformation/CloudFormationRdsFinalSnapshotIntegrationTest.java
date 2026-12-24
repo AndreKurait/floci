@@ -8,6 +8,8 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.rds.RdsClient;
@@ -27,7 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@code DeletionPolicy: Snapshot} on {@code AWS::RDS::DBCluster} and {@code AWS::RDS::DBInstance}: a delete of the
  * stack, of the resource by an update, and the rollback of a create takes the snapshot before it deletes, and a
- * snapshot that cannot be taken fails the delete and keeps the instance.
+ * snapshot that cannot be taken fails the delete and keeps the instance. A template that sets no policy gets the same
+ * snapshot, and is deleted without one only where Floci can never take it.
  */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
@@ -133,6 +136,67 @@ class CloudFormationRdsFinalSnapshotIntegrationTest {
     }
 
     @Test
+    void anInstanceThatCannotBeSnapshotIsDeletedWithoutOneWhenItsTemplateSetsNoPolicy() {
+        String dbId = output(stack.create(instanceTemplate("sqlserver-ex", null)), "DbId");
+
+        CfnStackWaits.deleteStack(stack.name());
+
+        assertTrue(instanceSnapshots(dbId).isEmpty());
+        assertEquals("DBInstanceNotFound", describeInstanceFailure(dbId));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"aurora-postgresql", "aurora-mysql"})
+    void aStackDeleteSnapshotsAClusterWhoseTemplateSetsNoPolicy(String engine) {
+        String clusterId = output(stack.create(clusterTemplate(engine, null, "")), "ClusterId");
+
+        CfnStackWaits.deleteStack(stack.name());
+
+        assertEquals(1, clusterSnapshots(clusterId).size());
+        assertEquals("DBClusterNotFoundFault", describeClusterFailure(clusterId));
+    }
+
+    @Test
+    void aStackDeleteSnapshotsAnInstanceWhoseTemplateSetsNoPolicy() {
+        String dbId = output(stack.create(instanceTemplate("postgres", null)), "DbId");
+
+        CfnStackWaits.deleteStack(stack.name());
+
+        assertEquals(1, instanceSnapshots(dbId).size());
+        assertEquals("DBInstanceNotFound", describeInstanceFailure(dbId));
+    }
+
+    @Test
+    void anUpdateThatDropsAClusterWhoseTemplateSetsNoPolicySnapshotsIt() {
+        String clusterId = output(stack.create(clusterTemplate("aurora-postgresql", null, TOPIC)), "ClusterId");
+
+        stack.update(TOPIC_ONLY, "UPDATE_COMPLETE");
+
+        assertEquals(1, clusterSnapshots(clusterId).size());
+        assertEquals("DBClusterNotFoundFault", describeClusterFailure(clusterId));
+    }
+
+    @Test
+    void aStackDeleteTakesNoSnapshotOfAnInstanceInAClusterUnderTheDefaultPolicy() {
+        String template = """
+                {"Resources": {
+                  "Cluster": {"Type": "AWS::RDS::DBCluster", "DeletionPolicy": "Delete", "Properties": {
+                    "DBClusterIdentifier": "%s", "Engine": "aurora-postgresql", "MasterUsername": "dbadmin",
+                    "MasterUserPassword": "password123"}},
+                  "Db": {"Type": "AWS::RDS::DBInstance", "Properties": {
+                    "DBClusterIdentifier": {"Ref": "Cluster"}, "Engine": "aurora-postgresql",
+                    "DBInstanceClass": "db.r5.large"}}
+                }, "Outputs": {"DbId": {"Value": {"Ref": "Db"}}}}
+                """.formatted(stack.name());
+        String dbId = output(stack.create(template), "DbId");
+
+        CfnStackWaits.deleteStack(stack.name());
+
+        assertTrue(instanceSnapshots(dbId).isEmpty());
+        assertEquals("DBInstanceNotFound", describeInstanceFailure(dbId));
+    }
+
+    @Test
     void aSnapshotLeftByADeleteThatFailedIsReplacedByTheNextDeleteOfTheInstance() {
         CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
         String dbId = output(stack.create(instanceTemplate("postgres", "Snapshot").replace("\"Engine\"",
@@ -160,25 +224,30 @@ class CloudFormationRdsFinalSnapshotIntegrationTest {
         assertEquals("DBInstanceNotFound", describeInstanceFailure(dbId));
     }
 
-    /** The cluster of {@code engine} under {@code policy}, and the {@code more} resources after it. */
+    /** The cluster of {@code engine} under {@code policy}, none when null, and the {@code more} resources after it. */
     private String clusterTemplate(String engine, String policy, String more) {
         return """
                 {"Resources": {
-                  "Cluster": {"Type": "AWS::RDS::DBCluster", "DeletionPolicy": "%s", "Properties": {
+                  "Cluster": {"Type": "AWS::RDS::DBCluster", %s"Properties": {
                     "DBClusterIdentifier": "%s", "Engine": "%s", "MasterUsername": "dbadmin",
                     "MasterUserPassword": "password123"}}%s
                 }, "Outputs": {"ClusterId": {"Value": {"Ref": "Cluster"}}}}
-                """.formatted(policy, stack.name(), engine, more);
+                """.formatted(policyAttribute(policy), stack.name(), engine, more);
     }
 
+    /** The instance of {@code engine} under {@code policy}, none when null. */
     private static String instanceTemplate(String engine, String policy) {
         return """
                 {"Resources": {
-                  "Db": {"Type": "AWS::RDS::DBInstance", "DeletionPolicy": "%s", "Properties": {
+                  "Db": {"Type": "AWS::RDS::DBInstance", %s"Properties": {
                     "Engine": "%s", "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20,
                     "MasterUsername": "dbadmin", "MasterUserPassword": "password123"}}
                 }, "Outputs": {"DbId": {"Value": {"Ref": "Db"}}}}
-                """.formatted(policy, engine);
+                """.formatted(policyAttribute(policy), engine);
+    }
+
+    private static String policyAttribute(String policy) {
+        return policy == null ? "" : "\"DeletionPolicy\": \"" + policy + "\", ";
     }
 
     private List<String> clusterSnapshots(String clusterId) {

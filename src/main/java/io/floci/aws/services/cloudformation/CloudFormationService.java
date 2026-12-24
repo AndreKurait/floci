@@ -4810,8 +4810,11 @@ public class CloudFormationService implements ResourceProvider {
                         }
                     }
                     // Both branches return a fresh StackResource, so the policy is carried over here
-                    // rather than on the instance the loop started with.
-                    resource.setDeletionPolicy(deletionPolicy);
+                    // rather than on the instance the loop started with. A template that sets none gets the policy
+                    // AWS gives the type, which is the one the stack's delete, and an update dropping it, then apply.
+                    resource.setDeletionPolicy(deletionPolicy != null ? deletionPolicy
+                            : dispatcher.defaultDeletionPolicy(type, props));
+                    resource.setDeletionPolicyByDefault(deletionPolicy == null);
                     // A fresh StackResource carries the model's wall-clock default; date it on the
                     // service clock like every other time of the stack.
                     resource.setTimestamp(now());
@@ -6018,6 +6021,7 @@ public class CloudFormationService implements ResourceProvider {
                     resource.setStatus(recoveredPendingUpdate || restoredByPreviousProperties ? "UPDATE_COMPLETE" : previous.getStatus());
                     resource.setStatusReason(recoveredPendingUpdate ? null : previous.getStatusReason());
                     resource.setDeletionPolicy(previous.getDeletionPolicy());
+                    resource.setDeletionPolicyByDefault(previous.isDeletionPolicyByDefault());
                     resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
                     restoreTemplateUses(resource, previous);
                     CfnResolvedChanges.restore(resource, previous);
@@ -6478,6 +6482,7 @@ public class CloudFormationService implements ResourceProvider {
         copy.setStatus(source.getStatus());
         copy.setStatusReason(source.getStatusReason());
         copy.setDeletionPolicy(source.getDeletionPolicy());
+        copy.setDeletionPolicyByDefault(source.isDeletionPolicyByDefault());
         copy.setUpdateReplacePolicy(source.getUpdateReplacePolicy());
         copy.setTimestamp(source.getTimestamp());
         copy.setAttributes(new HashMap<>(source.getAttributes()));
