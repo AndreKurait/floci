@@ -124,6 +124,9 @@ import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
 @ApplicationScoped
 public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final int DEFAULT_REFRESH_TOKEN_VALIDITY_DAYS = 30;
+    private static final List<String> OIDC_PROFILE_ATTRIBUTES = List.of("name", "family_name", "given_name",
+            "middle_name", "nickname", "preferred_username", "profile", "picture", "website", "gender", "birthdate",
+            "zoneinfo", "locale");
     private static final Duration MIN_ACCESS_AND_ID_TOKEN_VALIDITY = Duration.ofMinutes(5);
     private static final Duration MAX_ACCESS_AND_ID_TOKEN_VALIDITY = Duration.ofDays(1);
     private static final Duration MIN_REFRESH_TOKEN_VALIDITY = Duration.ofMinutes(60);
@@ -3083,14 +3086,28 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    /** The attribute names a client's read or write list stands for: oidc:profile stands for the profile attributes. */
+    private static Set<String> namesAClientListStands(List<String> clientList) {
+        Set<String> names = new HashSet<>();
+        for (String name : clientList) {
+            if ("oidc:profile".equals(name)) {
+                names.addAll(OIDC_PROFILE_ATTRIBUTES);
+            } else {
+                names.add(name);
+            }
+        }
+        return names;
+    }
+
     /** A client whose WriteAttributes names attributes writes only those; an unset or empty list writes all. */
     private static void requireWritableByClient(UserPoolClient client, Iterable<String> attributeNames) {
         List<String> writable = client == null ? null : client.getWriteAttributes();
         if (writable == null || writable.isEmpty()) {
             return;
         }
+        Set<String> writableNames = namesAClientListStands(writable);
         for (String name : attributeNames) {
-            if (!writable.contains(name)) {
+            if (!writableNames.contains(name)) {
                 throw new AwsException("NotAuthorizedException",
                         "A client attempted to write unauthorized attribute", 400);
             }
@@ -4414,6 +4431,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         Map<String, String> resolvedAttributes = attributes == null
                 ? new HashMap<>() : new HashMap<>(attributes);
         requireMutableAttributes(resolvedAttributes.keySet());
+        requireWritableByClient(client, resolvedAttributes.keySet());
         requireNoVerificationFlag(resolvedAttributes);
         String canonicalUsername = username;
         if (aliasPool) {
@@ -5760,6 +5778,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         requireScope(accessToken, USER_ADMIN_SCOPE);
         requireMutableAttributes(attributes.keySet());
         requireMutableInPool(describeUserPool(token.poolId()), attributes.keySet());
+        requireWritableByClient(describeUserPoolClient(token.clientId()), attributes.keySet());
         requireNoVerificationFlag(attributes);
         return changeUserAttributes(token.poolId(), token.username(), token.clientId(), attributes, clientMetadata);
     }
@@ -5970,6 +5989,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         VerifiedAccessToken token = verifyAccessToken(accessToken);
         requireScope(accessToken, USER_ADMIN_SCOPE);
         requireMutableAttributes(attributeNames);
+        requireWritableByClient(describeUserPoolClient(token.clientId()), attributeNames);
         String username = token.username();
         String poolId = token.poolId();
 

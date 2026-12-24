@@ -6663,6 +6663,52 @@ class CognitoServiceTest {
         assertEquals("Jane", service.adminGetUser(pool.getId(), "jane").getAttributes().get("given_name"));
     }
 
+    @Test
+    void signUpUpdateAndDeleteRefuseAnAttributeTheClientMayNotWrite() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ClientWritePool"), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "writer-client", false);
+        client.setWriteAttributes(List.of("email"));
+        service.adminCreateUser(pool.getId(), "leo",
+                Map.of("email", "leo@example.com", "given_name", "Leo"), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "leo", "Perm1234!", true);
+        Map<String, Object> auth = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "leo", "PASSWORD", "Perm1234!"));
+        String token = (String) ((Map<String, Object>) auth.get("AuthenticationResult")).get("AccessToken");
+        String refusal = "A client attempted to write unauthorized attribute";
+
+        AwsException signUp = assertThrows(AwsException.class, () -> service.signUp(client.getClientId(), "newcomer",
+                "Pass1234!", Map.of("email", "newcomer@example.com", "given_name", "New"), Map.of(), Map.of()));
+        assertEquals("NotAuthorizedException", signUp.getErrorCode());
+        assertEquals(refusal, signUp.getMessage());
+        assertThrows(AwsException.class, () -> service.adminGetUser(pool.getId(), "newcomer"));
+
+        assertEquals(refusal, assertThrows(AwsException.class, () -> service.updateUserAttributes(
+                token, Map.of("given_name", "Mary"))).getMessage());
+        assertEquals(refusal, assertThrows(AwsException.class, () -> service.deleteUserAttributes(
+                token, List.of("given_name"))).getMessage());
+        assertEquals("Leo", service.adminGetUser(pool.getId(), "leo").getAttributes().get("given_name"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void oidcProfileInAWriteListStandsForTheProfileAttributesOnly() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "OidcProfilePool"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "nia",
+                Map.of("email", "nia@example.com", "given_name", "Nia"), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "nia", "Perm1234!", true);
+        UserPoolClient client = openClient(service, pool.getId(), "profile-writer", false);
+        client.setWriteAttributes(List.of("oidc:profile"));
+        Map<String, Object> auth = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "nia", "PASSWORD", "Perm1234!"));
+        String token = (String) ((Map<String, Object>) auth.get("AuthenticationResult")).get("AccessToken");
+
+        service.updateUserAttributes(token, Map.of("given_name", "Mia"));
+
+        assertEquals("Mia", service.adminGetUser(pool.getId(), "nia").getAttributes().get("given_name"));
+        assertEquals("A client attempted to write unauthorized attribute", assertThrows(AwsException.class,
+                () -> service.updateUserAttributes(token, Map.of("email", "other@example.com"))).getMessage());
+    }
+
     // =========================================================================
     // SECRET_HASH validation
     // =========================================================================
