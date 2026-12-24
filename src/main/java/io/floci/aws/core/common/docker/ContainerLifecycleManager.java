@@ -1272,8 +1272,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
             }
         }
 
-        Map<Integer, EndpointInfo> endpoints = resolveEndpoints(containerId, spec);
-        return new ContainerInfo(containerId, endpoints);
+        return resolveEndpoints(containerId, spec);
     }
 
     private ContainerInfo withPublishedHostPorts(ContainerInfo info, ContainerSpec spec) {
@@ -1289,7 +1288,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                 publishedHostPorts.put(containerPort, published.getAsInt());
             }
         }
-        return new ContainerInfo(info.containerId(), info.endpoints(), publishedHostPorts);
+        return new ContainerInfo(info.containerId(), info.endpoints(), publishedHostPorts, info.unboundPorts());
     }
 
     /**
@@ -3193,19 +3192,46 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                 : null;
     }
 
-    private Map<Integer, EndpointInfo> resolveEndpoints(String containerId, ContainerSpec spec) {
+    private ContainerInfo resolveEndpoints(String containerId, ContainerSpec spec) {
         if (spec.exposedPorts() == null || spec.exposedPorts().isEmpty()) {
-            return Map.of();
+            return new ContainerInfo(containerId, Map.of());
         }
 
         InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
         Map<Integer, EndpointInfo> endpoints = new HashMap<>();
+        Set<Integer> unbound = new HashSet<>();
 
         for (int containerPort : spec.exposedPorts()) {
-            endpoints.put(containerPort, resolveEndpoint(inspect, containerPort, spec.networkMode()));
+            if (publishedWithoutBinding(inspect, spec, containerPort)) {
+                LOG.warnv("Container {0} has no published binding for port {1}; it may have exited already",
+                        containerId, containerPort);
+                unbound.add(containerPort);
+            } else {
+                endpoints.put(containerPort, resolveEndpoint(inspect, containerPort, spec.networkMode()));
+            }
         }
 
-        return endpoints;
+        return new ContainerInfo(containerId, endpoints, Map.of(), unbound);
+    }
+
+    /**
+     * Whether a port the spec publishes has no binding on the daemon's host, as with a container that exited
+     * before it bound the port. Answering such a port with {@code localhost} and its container port would point
+     * at whatever other server listens there, so the caller is refused that endpoint instead, as
+     * {@link ContainerInfo#getEndpoint} does. Only a native Floci reads a published port; one in a container
+     * dials the container's own address.
+     */
+    private boolean publishedWithoutBinding(InspectContainerResponse inspect, ContainerSpec spec, int containerPort) {
+        return !containerDetector.isRunningInContainer()
+                && spec.publishesPorts()
+                && spec.portBindings().containsKey(containerPort)
+                && nativeBinding(inspect, containerPort) == null;
+    }
+
+    private static Ports.Binding[] nativeBinding(InspectContainerResponse inspect, int containerPort) {
+        Ports published = inspect.getNetworkSettings().getPorts();
+        Ports.Binding[] binding = published == null ? null : published.getBindings().get(ExposedPort.tcp(containerPort));
+        return binding == null || binding.length == 0 ? null : binding;
     }
 
     private EndpointInfo resolveEndpoint(InspectContainerResponse inspect, int containerPort) {
@@ -3221,10 +3247,9 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                                          String preferredNetwork, boolean requireReachable) {
         if (!containerDetector.isRunningInContainer()) {
             // Native mode: the bound host port, on the daemon's host
-            Map<ExposedPort, Ports.Binding[]> bindings = inspect.getNetworkSettings().getPorts().getBindings();
-            Ports.Binding[] binding = bindings.get(ExposedPort.tcp(containerPort));
+            Ports.Binding[] binding = nativeBinding(inspect, containerPort);
 
-            if (binding != null && binding.length > 0) {
+            if (binding != null) {
                 int hostPort = Integer.parseInt(binding[0].getHostPortSpec());
                 return new EndpointInfo(nativeDialHost(binding[0].getHostIp()), hostPort);
             }
@@ -3308,20 +3333,36 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * @param endpoints map of container port to resolved endpoint (host:port for connection)
      * @param publishedHostPorts map of container port to the host port it is published on;
      *                           a port without a binding is absent
+     * @param unboundPorts container ports the spec published that the daemon holds no binding for,
+     *                     as with a container that exited before it bound them; they have no endpoint
      */
     public record ContainerInfo(
             String containerId,
             Map<Integer, EndpointInfo> endpoints,
-            Map<Integer, Integer> publishedHostPorts
+            Map<Integer, Integer> publishedHostPorts,
+            Set<Integer> unboundPorts
     ) {
+        public ContainerInfo(String containerId, Map<Integer, EndpointInfo> endpoints,
+                             Map<Integer, Integer> publishedHostPorts) {
+            this(containerId, endpoints, publishedHostPorts, Set.of());
+        }
+
         public ContainerInfo(String containerId, Map<Integer, EndpointInfo> endpoints) {
             this(containerId, endpoints, Map.of());
         }
 
         /**
          * Gets the endpoint for a specific container port.
+         *
+         * @throws IllegalStateException when the spec published the port and the daemon holds no binding for it:
+         *         the container's server never listened there, and the container port on {@code localhost} may be
+         *         another server's
          */
         public EndpointInfo getEndpoint(int containerPort) {
+            if (unboundPorts.contains(containerPort)) {
+                throw new IllegalStateException(
+                        "Container " + containerId + " has no published binding for port " + containerPort);
+            }
             return endpoints.get(containerPort);
         }
 

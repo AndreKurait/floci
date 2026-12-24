@@ -481,6 +481,66 @@ class ContainerLifecycleManagerNetworkTest {
         assertEquals(new EndpointInfo("192.168.1.20", 55037), info.getEndpoint(5432));
     }
 
+    // Catches: a container that exited before it bound its port being answered at localhost and the port of
+    // whatever other server listens there, so a caller reads that server's reply for its own.
+    @Test
+    void createAndStartRefusesTheEndpointOfAPublishedPortTheDaemonHoldsNoBindingFor() {
+        when(dockerClient.startContainerCmd("container-id")).thenReturn(mock(StartContainerCmd.class));
+        NetworkSettings networks = mock(NetworkSettings.class);
+        when(networks.getPorts()).thenReturn(new Ports());
+        when(inspectOf("container-id").getNetworkSettings()).thenReturn(networks);
+
+        ContainerInfo info = manager().createAndStart(spec(null, Map.of(5432, 0), List.of(5432)));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> info.getEndpoint(5432));
+        assertTrue(refused.getMessage().contains("no published binding for port 5432"), refused.getMessage());
+        assertTrue(info.publishedHostPort(5432).isEmpty());
+    }
+
+    @Test
+    void createAndStartAnswersTheBoundPortsOfASpecAndRefusesTheOneWithoutBinding() {
+        when(dockerClient.startContainerCmd("container-id")).thenReturn(mock(StartContainerCmd.class));
+        Ports published = new Ports();
+        published.bind(ExposedPort.tcp(5432), Ports.Binding.bindPort(55037));
+        NetworkSettings networks = mock(NetworkSettings.class);
+        when(networks.getPorts()).thenReturn(published);
+        when(inspectOf("container-id").getNetworkSettings()).thenReturn(networks);
+
+        ContainerInfo info = manager().createAndStart(
+                spec(null, new LinkedHashMap<>(Map.of(5432, 0, 8080, 0)), List.of(5432, 8080)));
+
+        assertEquals(new EndpointInfo("localhost", 55037), info.getEndpoint(5432));
+        assertThrows(IllegalStateException.class, () -> info.getEndpoint(8080));
+    }
+
+    @Test
+    void createAndStartStillAnswersAnExposedPortThatIsNotPublished() {
+        when(dockerClient.startContainerCmd("container-id")).thenReturn(mock(StartContainerCmd.class));
+        NetworkSettings networks = mock(NetworkSettings.class);
+        when(networks.getPorts()).thenReturn(new Ports());
+        when(inspectOf("container-id").getNetworkSettings()).thenReturn(networks);
+
+        ContainerInfo info = manager().createAndStart(spec(null, Map.of(), List.of(8080)));
+
+        assertEquals(new EndpointInfo("localhost", 8080), info.getEndpoint(8080));
+    }
+
+    @Test
+    void createAndStartAnswersAPublishedPortAtTheContainerAddressWhenFlociRunsInDocker() {
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        when(dockerClient.startContainerCmd("container-id")).thenReturn(mock(StartContainerCmd.class));
+        InspectContainerResponse inspect = inspectOf("container-id");
+        NetworkSettings networks = mock(NetworkSettings.class);
+        when(inspect.getHostConfig()).thenReturn(HostConfig.newHostConfig().withNetworkMode("bridge"));
+        when(inspect.getNetworkSettings()).thenReturn(networks);
+        when(networks.getPorts()).thenReturn(new Ports());
+        when(networks.getNetworks()).thenReturn(Map.of("bridge", new ContainerNetwork().withIpv4Address("172.17.0.9")));
+
+        ContainerInfo info = manager().createAndStart(spec(null, Map.of(5432, 0), List.of(5432)));
+
+        assertEquals(new EndpointInfo("172.17.0.9", 5432), info.getEndpoint(5432));
+    }
+
     @Test
     void createAndStartDoesNotConnectHostNetworkAfterStart() {
         when(dockerClient.startContainerCmd("container-id")).thenReturn(mock(StartContainerCmd.class));
