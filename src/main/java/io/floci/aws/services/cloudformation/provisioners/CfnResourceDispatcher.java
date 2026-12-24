@@ -663,10 +663,10 @@ public class CfnResourceDispatcher {
                 .filter(owner -> owner.undoTakeover(resource, region)).isPresent();
     }
 
-    /** Whether another of {@code stackResources} still declares what {@code resource} made, so its delete keeps it. */
-    public boolean isDeclaredElsewhere(StackResource resource, String region, Collection<StackResource> stackResources) {
+    /** Whether another resource of {@code stack} still declares what {@code resource} made, so its delete keeps it. */
+    public boolean isDeclaredElsewhere(StackResource resource, String region, Stack stack) {
         return registry.forType(resource.getResourceType())
-                .map(owner -> owner.isDeclaredElsewhere(resource, region, stackResources))
+                .map(owner -> owner.isDeclaredElsewhere(resource, region, stack.resourcesSnapshot().values()))
                 .orElse(false);
     }
 

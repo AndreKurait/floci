@@ -5653,7 +5653,7 @@ public class CloudFormationService implements ResourceProvider {
                     STACK_TYPE, "DELETE_IN_PROGRESS", null);
             deleteStackResources(child, List.of(), region, accountId, createRollback, undoesCreate || createRollback);
         } else if ((!undoesCreate || !dispatcher.undoTakeover(resource, region))
-                && !dispatcher.isDeclaredElsewhere(resource, region, stack.resourcesSnapshot().values())) {
+                && !dispatcher.isDeclaredElsewhere(resource, region, stack)) {
             List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
             if (peers.isEmpty()) {
                 dispatcher.delete(resource, region);
