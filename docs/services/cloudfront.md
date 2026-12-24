@@ -108,6 +108,9 @@ The service model does not spell every outcome out, so these are Floci's reading
   earliest claimant among equals.
   Every domain reads back with `Status: active`, or `inactive` while the tenant's managed certificate is
   not issued, and the tenant itself reads `Status: Deployed`.
+- With IAM enforcement on, a tenant is checked on its ARN, which ends in its id, whether the request gives its id, its
+  name, its ARN or one of its domains, and a connection group whether it gives the group's id, name, ARN or routing
+  endpoint. A domain two tenants claim while a certificate is pending is checked on both.
 - `Enabled` defaults to true. `DeleteDistributionTenant` requires the tenant to be disabled
   (`ResourceNotDisabled`) and, like `UpdateDistributionTenant`, requires `If-Match`: it answers
   `InvalidIfMatchVersion` without it and `PreconditionFailed` on a stale value. Every write rotates

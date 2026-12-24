@@ -341,14 +341,14 @@ class CloudFrontKeyValueStoreServiceTest {
     }
 
     @Test
-    void findResolvesAStoreNameToItsStoredArn() {
+    void aStoresNameFindsItsStoredArn() {
         CloudFrontKeyValueStoreService service = newService();
         KeyValueStore created = service.create("tenants", null);
 
-        assertEquals(created.getArn(), service.find("key-value-store", List.of("tenants"), "us-east-1").orElseThrow());
-        assertTrue(service.find("key-value-store", List.of("missing"), "us-east-1").isEmpty());
-        assertTrue(service.find("distribution", List.of("tenants"), "us-east-1").isEmpty());
+        assertEquals(created.getArn(), service.findArn("tenants").orElseThrow());
+        assertTrue(service.findArn("missing").isEmpty());
     }
+
     @Test
     void listFiltersByStatus() {
         CloudFrontKeyValueStoreService service = newService();

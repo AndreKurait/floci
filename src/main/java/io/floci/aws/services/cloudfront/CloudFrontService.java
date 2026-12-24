@@ -2101,6 +2101,19 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return "*".repeat(hidden) + value.substring(hidden);
     }
 
+    /**
+     * The ARNs of the tenants {@link #getDistributionTenantByDomain} may answer for {@code domain}, without reading a
+     * certificate's status anew as that call does: the one holding it, or, while a managed certificate awaits issue,
+     * each that claims it, since the status read then may decide between them.
+     */
+    List<String> distributionTenantArnsByDomain(String domain) {
+        List<DistributionTenant> claimants = tenantStore.scan(k -> true).stream()
+                .filter(tenant -> containsIgnoreCase(tenant.getDomains(), domain))
+                .sorted(TENANT_CLAIM_ORDER).toList();
+        return claimants.stream().limit(claimants.stream().anyMatch(DistributionTenant::awaitsManagedCertificate)
+                ? claimants.size() : 1).map(DistributionTenant::getArn).toList();
+    }
+
     /** The tenant holding {@code domain}, in {@link #TENANT_CLAIM_ORDER} when more than one claims it. */
     public synchronized DistributionTenant getDistributionTenantByDomain(String domain) {
         if (domain == null) {

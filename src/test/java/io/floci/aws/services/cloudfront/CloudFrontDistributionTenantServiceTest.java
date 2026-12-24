@@ -42,6 +42,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1253,6 +1254,9 @@ class CloudFrontDistributionTenantServiceTest {
         assertEquals("CNAMEAlreadyExists", errorCode(() -> service.createDistribution(
                 distribution("direct", "shop.example.com"), Map.of())));
         assertTrue(first.awaitsManagedCertificate());
+        // Either may hold the domain once a certificate is issued.
+        assertEquals(Set.of(first.getArn(), second.getArn()),
+                Set.copyOf(service.distributionTenantArnsByDomain("shop.example.com")));
         assertEquals("pending-validation", service.getManagedCertificateDetails(first.getId()).certificateStatus());
         String pendingEtag = first.getEtag();
 
@@ -1268,6 +1272,7 @@ class CloudFrontDistributionTenantServiceTest {
         assertEquals("issued", listedStatus);
         assertEquals("CNAMEAlreadyExists",
                 errorCode(() -> create(service, distributionId, "third", "shop.example.com")));
+        assertEquals(first.getId(), service.getDistributionTenantByDomain("SHOP.example.com").getId());
     }
 
     @Test

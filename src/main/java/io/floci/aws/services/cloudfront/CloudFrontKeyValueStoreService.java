@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudfront.model.KeyValueStore;
 import io.floci.core.storage.StorageBackend;
@@ -32,7 +31,7 @@ import java.util.regex.Pattern;
  * data plane ETag.
  */
 @ApplicationScoped
-public class CloudFrontKeyValueStoreService implements StoredResourceArns {
+public class CloudFrontKeyValueStoreService {
 
     static final int MAX_KEY_BYTES = 512;
     static final int MAX_VALUE_BYTES = 1024;
@@ -153,18 +152,9 @@ public class CloudFrontKeyValueStoreService implements StoredResourceArns {
         store.delete(name);
     }
 
-    @Override
-    public String namespace() {
-        return "cloudfront";
-    }
-
-    /** The ARN a store named by the request is stored under, which ends in the id CloudFront minted for it. */
-    @Override
-    public Optional<String> find(String type, List<String> names, String region) {
-        if (!CloudFrontResourceType.KEY_VALUE_STORE.stem().equals(type) || names.size() != 1) {
-            return Optional.empty();
-        }
-        return store.get(names.getFirst()).map(KeyValueStore::getArn);
+    /** The ARN the store of that name is stored under, which ends in the id CloudFront minted for it. */
+    Optional<String> findArn(String name) {
+        return store.get(name).map(KeyValueStore::getArn);
     }
 
     /**
@@ -173,8 +163,7 @@ public class CloudFrontKeyValueStoreService implements StoredResourceArns {
      * default account whichever account owns the resource, so the ARN's account does not say where its tags are.
      * Empty when it holds none there.
      */
-    @Override
-    public Map<String, String> storedTags(String arn) {
+    Map<String, String> storedTags(String arn) {
         Map<String, String> held = new LinkedHashMap<>();
         if (!AwsArnUtils.isArnFor(arn, "cloudfront")) {
             return held;
@@ -186,6 +175,7 @@ public class CloudFrontKeyValueStoreService implements StoredResourceArns {
         }));
         return held;
     }
+
     public Optional<KeyValueStore> findByArn(String arn) {
         if (arn == null) {
             return Optional.empty();

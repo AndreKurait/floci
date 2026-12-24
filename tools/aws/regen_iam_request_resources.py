@@ -2786,8 +2786,8 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
         if spec is None or "input" not in spec or _reading(model) is None:
             continue
         for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
-            if member.get("location") not in BODY_LOCATIONS and _located(member) is None \
-                    or _reading(model) == "located" and _element(model, operation, name) is None:
+            unread = _reading(model) == "located" and _element(model, operation, name) is None
+            if _located(member) is None and (unread or member.get("location") not in BODY_LOCATIONS):
                 continue
             shape = model["shapes"][member["shape"]]
             entries = [(name, member, shape)]
@@ -9516,6 +9516,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_documented_arn_value(resources, types, formats, models, name)
     resources = with_patterned_identifiers(resources, types, formats, models, name)
     resources = with_answered_through(resources, types, formats, models, name)
+    resources = with_got_by(resources, name, types, members)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
 
@@ -9620,6 +9621,20 @@ def with_documented_arn_value(resources: list[dict], types: list[str], formats: 
             row = {"types": [kind], "arn": name}
             added += [row] if kind is not None and row not in added else []
     return added
+
+
+GOT_BY_RE = re.compile(r"^[A-Z][a-z]+(?P<kind>[A-Z]\w*?)By(?P<member>[A-Z]\w*)$")
+
+
+def with_got_by(resources: list[dict], operation: str, types: list[str], members: dict[str, str]) -> list[dict]:
+    """The resources, or, for a request no other rule reads one from, the one of the type its operation is named after
+    that its service finds by the member the operation is named after too: CloudFront's
+    `GetConnectionGroupByRoutingEndpoint` gets the connection group its `RoutingEndpoint` is of."""
+    named = GOT_BY_RE.match(operation)
+    if resources or named is None or members.get(named.group("member")) != named.group("member"):
+        return resources
+    kinds = [kind for kind in types if _enum_key(kind) == named.group("kind").lower()]
+    return [{"types": kinds, "through": named.group("member")}] if kinds else resources
 
 
 def with_patterned_identifiers(resources: list[dict], types: list[str], formats: dict[str, str],

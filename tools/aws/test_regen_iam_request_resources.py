@@ -358,6 +358,33 @@ def test_a_rest_xml_request_with_every_member_in_its_body_is_read_for_the_string
     assert r.read_resources("svc:DeleteLogConfig", ["log-config"], formats, models) == [by_arn]
 
 
+
+def test_a_rest_xml_requests_path_member_documented_as_the_types_identifier_names_it():
+    # CloudFront's GetManagedCertificateDetails, whose operation is named after no type its action acts on.
+    formats = {"site-tenant": "arn:${Partition}:svc::${Account}:site-tenant/${Id}"}
+    member = {"shape": "String", "location": "uri", "locationName": "Identifier",
+              "documentation": "<p>The identifier of the site tenant. You can specify the ARN, ID, or name.</p>"}
+    models = {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": "rest-xml"},
+                      "operations": {"GetCertificateDetails": {"input": {"shape": "In"}}},
+                      "shapes": {"String": {"type": "string"},
+                                 "In": {"type": "structure", "members": {"Identifier": member}}}}}
+    assert r.read_resources("svc:GetCertificateDetails", ["site-tenant"], formats, models) == [
+        {"type": "site-tenant", "fill": {"Id": "Identifier"}}]
+
+
+def test_an_operation_named_after_the_member_it_gets_a_resource_by_is_checked_on_what_its_service_finds():
+    # CloudFront's GetConnectionGroupByRoutingEndpoint.
+    found = [{"types": ["host-group"], "through": "Endpoint"}]
+    def got(operation: str, *names: str, resources: list[dict] = []) -> list[dict]:
+        return r.with_got_by(resources, operation, ["host-group"], {name: name for name in names})
+    assert got("GetHostGroupByEndpoint", "Endpoint") == found
+    # One naming another type, or no member of its request, says nothing, and what another rule reads stays.
+    assert got("ListHostsByEndpoint", "Endpoint") == got("GetHostGroupByEndpoint", "Name") == []
+    assert got("GetHostGroup", "Endpoint") == []
+    named = [{"type": "host-group", "fill": {"Id": "Id"}}]
+    assert got("GetHostGroupByEndpoint", "Endpoint", resources=named) == named
+
+
 def test_a_member_in_a_header_is_located_by_the_headers_name():
     # SageMaker Runtime's InvokeEndpoint names the inference component it invokes in a header; a map of the headers a
     # prefix names (S3's x-amz-meta-) is no one member's value.
