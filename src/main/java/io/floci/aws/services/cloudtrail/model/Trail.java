@@ -34,4 +34,11 @@ public record Trail(
                 homeRegion, logFileValidationEnabled, hasCustomEventSelectors, hasInsightSelectors,
                 isOrganizationTrail, null, null, null);
     }
+
+    /** This trail, its log files encrypted with {@code key}. */
+    public Trail withKmsKeyId(String key) {
+        return new Trail(name, trailArn, s3BucketName, s3KeyPrefix, snsTopicArn, includeGlobalServiceEvents,
+                isMultiRegionTrail, homeRegion, logFileValidationEnabled, hasCustomEventSelectors, hasInsightSelectors,
+                isOrganizationTrail, key, cloudWatchLogsLogGroupArn, cloudWatchLogsRoleArn);
+    }
 }

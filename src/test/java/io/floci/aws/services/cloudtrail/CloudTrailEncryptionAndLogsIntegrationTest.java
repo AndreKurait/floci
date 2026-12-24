@@ -1,15 +1,22 @@
 package io.floci.aws.services.cloudtrail;
 
+import io.floci.aws.testing.CloudTrailRequests;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 /**
  * KmsKeyId and CloudWatch Logs delivery round-trip through CreateTrail, DescribeTrails and
@@ -28,9 +35,53 @@ class CloudTrailEncryptionAndLogsIntegrationTest {
     private static final String GROUP2 = "arn:aws:logs:us-east-1:000000000000:log-group:/trail-2:*";
     private static final String ROLE2 = "arn:aws:iam::000000000000:role/trail-to-logs-2";
 
+    @Inject
+    CloudTrailLogWriter writer;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    /** With IAM enforcement off no policy is asked, but a key AWS KMS does not hold encrypts nothing. */
+    @Test
+    void logFilesAreEncryptedWithTheKeyTheTrailNames() {
+        String account = "661100000619";
+        String s3 = EnforcementFixtures.auth(account, "s3");
+        String cloudTrail = EnforcementFixtures.auth(account, "cloudtrail");
+        String name = "enc-files-" + System.nanoTime();
+        EnforcementFixtures.createBucket(cleanup, RestAssured.port, s3, name);
+        String key = EnforcementFixtures.createKmsKeyNamed(RestAssured.port, EnforcementFixtures.auth(account, "kms"),
+                "alias/" + name);
+
+        CloudTrailRequests.invokeCloudTrail(cloudTrail, "CreateTrail", "{\"Name\":\"" + name
+                        + "\",\"S3BucketName\":\"" + name + "\",\"KmsKeyId\":\"alias/" + name + "-none\"}")
+                .then().statusCode(200).body("KmsKeyId", equalTo("alias/" + name + "-none"));
+        String trail = "{\"Name\":\"" + name + "\"}";
+        cleanup.register(() -> CloudTrailRequests.invokeCloudTrail(cloudTrail, "DeleteTrail", trail)
+                .then().statusCode(200));
+        CloudTrailRequests.invokeCloudTrail(cloudTrail, "StartLogging", trail).then().statusCode(200);
+        given().header("Authorization", s3).queryParam("tagging", "")
+                .body("<Tagging><TagSet><Tag><Key>a</Key><Value>b</Value></Tag></TagSet></Tagging>")
+                .put("/" + name).then().statusCode(204);
+        writer.flushNow();
+        CloudTrailRequests.invokeCloudTrail(cloudTrail, "GetTrailStatus", trail)
+                .then().statusCode(200).body("LatestDeliveryError", startsWith("KMS.NotFoundException"));
+
+        CloudTrailRequests.invokeCloudTrail(cloudTrail, "UpdateTrail", "{\"Name\":\"" + name
+                        + "\",\"KmsKeyId\":\"alias/" + name + "\"}")
+                .then().statusCode(200).body("KmsKeyId", equalTo(key));
+        writer.flushNow();
+        CloudTrailRequests.invokeCloudTrail(cloudTrail, "GetTrailStatus", trail)
+                .then().statusCode(200).body("LatestDeliveryError", nullValue());
+        String file = given().header("Authorization", s3).get("/" + name + "?list-type=2").xmlPath()
+                .getString("ListBucketResult.Contents[0].Key");
+        given().header("Authorization", s3).get("/" + name + "/" + file).then().statusCode(200)
+                .header("x-amz-server-side-encryption", equalTo("aws:kms"))
+                .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(key));
     }
 
     private static ValidatableResponse call(String action, String body) {

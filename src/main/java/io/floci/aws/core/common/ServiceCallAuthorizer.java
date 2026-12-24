@@ -53,6 +53,11 @@ public class ServiceCallAuthorizer {
         this.resourcePolicyProviders = resourcePolicyProviders;
     }
 
+    /** Whether IAM is enforced: while it is not, every request is allowed. */
+    public boolean enforcementEnabled() {
+        return config.services().iam().enforcementEnabled();
+    }
+
     /**
      * Decides whether {@code service} may perform {@code action} on {@code resourceArn}.
      *

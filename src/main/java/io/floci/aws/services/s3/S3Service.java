@@ -2059,16 +2059,38 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             Path staged = file == null ? stageBody(plaintext) : stageFile(file, plaintext);
             return new AssembledBody(staged, plaintext.size(), null, encryption);
         }
-        try (S3KmsEncryption.Material material = kms().generate(bucketName, key, encryption.kmsKeyId(), bucket.getRegion(),
-                usesBucketKey(bucket, encryption, options.getBucketKeyEnabled()),
-                keptEncryptionContext(encryption, options.getSseKmsEncryptionContext()), options.getCallerRole(),
-                options.getServiceWriter());
+        try (S3KmsEncryption.Material material = dataKey(bucket, bucketName, key, options, encryption);
                 InputStream encrypted = kms().encrypt(plaintext, material)) {
             return new AssembledBody(stageBody(encrypted), plaintext.size(), material.envelope(),
                     new S3ObjectEncryption(encryption.algorithm(), material.envelope().keyArn()));
         } catch (IOException error) {
             throw new UncheckedIOException("Failed to stage encrypted object", error);
         }
+    }
+
+    /** The data key AWS KMS gives S3 for an object put with {@code options}, or its refusal. */
+    private S3KmsEncryption.Material dataKey(Bucket bucket, String bucketName, String key, PutObjectOptions options,
+                                             S3ObjectEncryption encryption) {
+        return kms().generate(bucketName, key, encryption.kmsKeyId(), bucket.getRegion(),
+                usesBucketKey(bucket, encryption, options.getBucketKeyEnabled()),
+                keptEncryptionContext(encryption, options.getSseKmsEncryptionContext()), options.getCallerRole(),
+                options.getServiceWriter());
+    }
+
+    /**
+     * Refuses an object put with {@code options}, which name an AWS KMS key, as the put itself would be for that key:
+     * by asking AWS KMS for a data key as the put does. Nothing is written.
+     */
+    public void requireDataKey(String bucketName, String key, PutObjectOptions options) {
+        dataKey(requireBucket(bucketName), bucketName, key, options,
+                new S3ObjectEncryption(options.getServerSideEncryption(), options.getSseKmsKeyId())).close();
+    }
+
+    /** Whether an object put with {@code options}, which name an AWS KMS key, is encrypted with an S3 Bucket Key. */
+    public boolean usesBucketKey(String bucketName, PutObjectOptions options) {
+        return usesBucketKey(requireBucket(bucketName),
+                new S3ObjectEncryption(options.getServerSideEncryption(), options.getSseKmsKeyId()),
+                options.getBucketKeyEnabled());
     }
 
     private AssembledBody stageEncryptedPart(DigestingInputStream plaintext, MultipartUpload upload) {

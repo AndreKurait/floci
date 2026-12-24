@@ -130,8 +130,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
     }
 
     /**
-     * @param kmsKeyId                  the key the trail's log files are encrypted with, recorded and
-     *                                  reported back; Floci writes the files unencrypted
+     * @param kmsKeyId                  the key the trail's log files are encrypted with, by its id, its
+     *                                  ARN or an alias; the trail returned has its ARN
      * @param cloudWatchLogsLogGroupArn the log group events are also delivered to, recorded only
      * @param cloudWatchLogsRoleArn     the role CloudTrail assumes for that delivery
      */
@@ -158,14 +158,20 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
         }
         String arn = AwsArnUtils.Arn.of("cloudtrail", region, regionResolver.getAccountId(),
                 TRAIL_RESOURCE + name).toString();
-        Trail trail = new Trail(
+        Trail trail = deliverable(new Trail(
                 name, arn, s3BucketName, s3KeyPrefix, snsTopicArn,
                 includeGlobalServiceEvents, isMultiRegionTrail, region,
                 enableLogFileValidation, false, false, isOrganizationTrail,
-                blankToNull(kmsKeyId), blankToNull(cloudWatchLogsLogGroupArn), blankToNull(cloudWatchLogsRoleArn));
-        bucketAccess.requireDeliverable(trail);
+                blankToNull(kmsKeyId), blankToNull(cloudWatchLogsLogGroupArn), blankToNull(cloudWatchLogsRoleArn)));
         store.put(key, new CloudTrailEntry(trail, List.of(), List.of(), false, null, null,
                 initialTags, null, null));
+        return trail;
+    }
+
+    /** {@code requested} as it is stored, with the ARN of the key it names, once its log files can be delivered. */
+    private Trail deliverable(Trail requested) {
+        Trail trail = bucketAccess.findKeyArn(requested).map(requested::withKmsKeyId).orElse(requested);
+        bucketAccess.requireDeliverable(trail);
         return trail;
     }
 
@@ -218,10 +224,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
                     includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail,
                     kmsKeyId, cloudWatchLogsLogGroupArn, cloudWatchLogsRoleArn);
             validateCloudWatchLogs(updated.cloudWatchLogsLogGroupArn(), updated.cloudWatchLogsRoleArn());
-            if (s3BucketName != null || s3KeyPrefix != null) {
-                bucketAccess.requireDeliverable(updated);
-            }
-            return updated;
+            return s3BucketName != null || s3KeyPrefix != null || kmsKeyId != null
+                    ? deliverable(updated) : updated;
         });
     }
 
@@ -230,12 +234,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
      * "keep". Only a CloudFormation update that drops the prefix calls it.
      */
     public Trail replaceTrailS3KeyPrefix(String region, String trailNameOrArn, String s3KeyPrefix) {
-        return rewriteTrail(region, trailNameOrArn, existing -> {
-            Trail updated = withSettings(existing, true, s3KeyPrefix, null, null, null, null, null, null, null, null,
-                    null);
-            bucketAccess.requireDeliverable(updated);
-            return updated;
-        });
+        return rewriteTrail(region, trailNameOrArn, existing -> deliverable(
+                withSettings(existing, true, s3KeyPrefix, null, null, null, null, null, null, null, null, null)));
     }
 
     /** Reads the stored trail under its lock, stores what {@code change} returns for it, and returns that. */
