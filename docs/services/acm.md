@@ -50,6 +50,7 @@ default keeps the existing certificate lifecycle.
 - **Export:** `PRIVATE` type certificates, and public ones requested with `Options.Export` set to `ENABLED`, can be exported with their private key
 - **Export option:** `Export` is fixed when the certificate is requested. `UpdateCertificateOptions` refuses a different value with `ValidationException` ("Export option for certificates cannot be updated"), as the model states, and accepts the value the certificate already carries.
 - **In use:** `DescribeCertificate` lists under `InUseBy` the CloudFront distribution of each Cognito custom domain that uses the certificate, each CloudFront distribution whose `ViewerCertificate.ACMCertificateArn` names it, each CloudFront distribution tenant whose managed certificate it is, each ELBv2 or Classic load balancer whose listener serves it, and each API Gateway custom domain name (REST or HTTP/WebSocket) whose `certificateArn` or `regionalCertificateArn` names it. `DeleteCertificate` refuses with `ResourceInUseException` while that list is not empty. On AWS the certificate is bound to a CloudFront distribution or load balancer that API Gateway owns for the domain, and the ARN `InUseBy` reports for it has not been measured; Floci lists the domain name's own ARN (`arn:aws:apigateway:<region>::/domainnames/<name>`), which names what has to be deleted to release the certificate.
+- **In use by a service outside Floci:** A service that Floci does not emulate, or a stand-in for one, can hold a certificate as a real one would. Set `FLOCI_SERVICES_ACM_IN_USE_BY_TAG_PREFIX` (`floci.services.acm.in-use-by-tag-prefix`) to a prefix of your choice, for example `example:in-use-by:`. A tag of a certificate whose key begins with it names one user, by its value: `DescribeCertificate` lists that value under `InUseBy` after the users that Floci knows, `DeleteCertificate` refuses with `ResourceInUseException` until the tag is removed, and no operation lists the tag itself. `AddTagsToCertificate` and `RemoveTagsFromCertificate` set and remove it. Policies see it as any other tag: a caller needs `acm:AddTagsToCertificate` and `acm:RemoveTagsFromCertificate` for its key, and a condition on `aws:ResourceTag` reads it. AWS has no such tags. The setting is Floci's own and unset by default.
 
 ## Configuration
 
@@ -57,6 +58,7 @@ default keeps the existing certificate lifecycle.
 |---|---|---|
 | `FLOCI_SERVICES_ACM_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS` | `0` | Seconds to wait before transitioning a certificate from `PENDING_VALIDATION` to `ISSUED` (0 = immediate, `-1` = never, as on AWS) |
+| `FLOCI_SERVICES_ACM_IN_USE_BY_TAG_PREFIX` | _(none)_ | Prefix of certificate tags that each name a user of the certificate, for a service that Floci does not emulate. See the notes above |
 
 ## Examples
 

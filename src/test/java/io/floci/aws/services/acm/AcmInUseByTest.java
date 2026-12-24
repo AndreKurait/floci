@@ -3,6 +3,7 @@ package io.floci.aws.services.acm;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ValidationMethod;
 import io.floci.core.storage.InMemoryStorage;
@@ -16,6 +17,7 @@ import java.nio.file.Path;
 import java.security.Security;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -90,6 +92,31 @@ class AcmInUseByTest {
         service.removeInUseBy(arn, CONSUMER, REGION);
 
         assertEquals(List.of(), service.describeCertificate(arn, REGION).getInUseBy());
+        assertDoesNotThrow(() -> service.deleteCertificate(arn, REGION));
+    }
+
+    @Test
+    void aTagUnderTheChosenPrefixNamesAUserAndIsListedNowhereElse() {
+        String arn = requestCertificate();
+        String user = "arn:aws:example:us-east-1:000000000000:thing/one";
+        Map<String, String> own = Map.of("team", "a");
+        service.addTagsToCertificate(arn, Map.of("team", "a", "example:in-use-by:1", user), REGION);
+        assertEquals(List.of(), service.certificateInUseBy(arn, REGION), "without the setting it is a tag as any other");
+        assertEquals(2, service.listTagsForCertificate(arn, REGION).size());
+
+        service.inUseByTagPrefix = Optional.of("example:in-use-by:");
+        service.addInUseBy(arn, CONSUMER, REGION);
+
+        assertEquals(List.of(CONSUMER, user), service.certificateInUseBy(arn, REGION));
+        assertEquals(own, service.listTagsForCertificate(arn, REGION));
+        assertEquals(List.of(own), service.getResources().stream().map(ExplorerResource::tags).toList());
+        service.removeInUseBy(arn, CONSUMER, REGION);
+        assertEquals("ResourceInUseException", assertThrows(AwsException.class,
+                () -> service.deleteCertificate(arn, REGION)).getErrorCode());
+
+        service.removeTagsFromCertificate(arn, List.of(Map.of("Key", "example:in-use-by:1")), REGION);
+
+        assertEquals(own, service.listTagsForCertificate(arn, REGION));
         assertDoesNotThrow(() -> service.deleteCertificate(arn, REGION));
     }
 
