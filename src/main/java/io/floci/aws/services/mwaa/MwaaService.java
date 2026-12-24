@@ -991,13 +991,15 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     /**
      * Where the environment's web server is, read from its record as each connection opens: with
-     * {@code PRIVATE_ONLY} access in the VPC of its subnets; null with {@code PUBLIC_ONLY}, which any VPC reaches.
+     * {@code PRIVATE_ONLY} access in the VPC of its subnets; null with a mode that has a public load balancer, which
+     * any VPC reaches.
      */
     private VpcResource webserverVpc(Environment started) {
         String account = environmentAccount(started);
         String region = environmentRegion(started);
         Environment environment = getStoredEnvironment(account, region, started.getName()).orElse(null);
-        if (environment != null && "PUBLIC_ONLY".equals(environment.getWebserverAccessMode())) {
+        if (environment != null && ("PUBLIC_ONLY".equals(environment.getWebserverAccessMode())
+                || "PUBLIC_AND_PRIVATE".equals(environment.getWebserverAccessMode()))) {
             return null;
         }
         if (environment == null || environment.getNetworkConfiguration() == null) {

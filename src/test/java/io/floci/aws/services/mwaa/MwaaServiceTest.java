@@ -1243,8 +1243,10 @@ class MwaaServiceTest {
             environment.setWebserverAccessMode("PRIVATE_ONLY");
             assertEquals(NamedVpcs.named("000000000000", "us-east-1", NamedVpcs.OF_ITS_SUBNETS, "subnet-1",
                     "subnet-2"), vpc.getValue().get());
-            environment.setWebserverAccessMode("PUBLIC_ONLY");
-            assertNull(vpc.getValue().get());
+            for (String mode : List.of("PUBLIC_ONLY", "PUBLIC_AND_PRIVATE")) {
+                environment.setWebserverAccessMode(mode);
+                assertNull(vpc.getValue().get(), mode);
+            }
             environment.setWebserverAccessMode("PRIVATE_ONLY");
             environment.setNetworkConfiguration(null);
             assertEquals(VpcResource.UNKNOWN, vpc.getValue().get());
