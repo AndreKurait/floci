@@ -147,13 +147,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         int ttl = Integer.MAX_VALUE;
         boolean upstream = false;
         try {
-            String recordType = switch (type) {
-                case 1 -> "A";
-                case 28 -> "AAAA";
-                case 2 -> "NS";
-                case 6 -> "SOA";
-                default -> "TXT";
-            };
+            String recordType = recordType(type);
             // A CNAME owns its name for every query type. As in a private zone, the answer is
             // flattened to the target's A records.
             for (ResourceRecordSet record : selectPublicRecords(zone.matchingRecords(), "CNAME")) {
@@ -167,42 +161,15 @@ public class Route53DnsRecordSource implements DnsRecordSource {
                     ttl = Math.min(ttl, target.orElseThrow().ttlSeconds());
                 }
             }
-            for (ResourceRecordSet record : selectPublicRecords(zone.matchingRecords(), recordType)) {
-                AliasTarget alias = record.getAliasTarget();
-                if (alias != null) {
-                    if (embeddedDnsServer == null || (type != 1 && type != 28)
-                            || Boolean.TRUE.equals(record.getMultiValueAnswer()) || record.getTtl() != null
-                            || record.getRecords() != null && !record.getRecords().isEmpty()) {
-                        return Optional.of(DnsAnswer.refused());
-                    }
-                    DnsAnswer target = embeddedDnsServer.resolvePublicAliasTarget(
-                            normalized, alias.getDnsName(), alias.getHostedZoneId(), type, listenerAddress, origin)
-                            .orElseGet(DnsAnswer::refused);
-                    if (target.responseCode() != 0 || target.records().stream().anyMatch(value -> value.type() != type)) {
-                        return Optional.of(DnsAnswer.refused());
-                    }
-                    answers.addAll(target.records());
-                    upstream |= target.upstream();
-                    ttl = Math.min(ttl, target.ttlSeconds());
-                    continue;
-                }
-                if (record.getRecords() == null) {
-                    return Optional.of(DnsAnswer.refused());
-                }
-                for (ResourceRecord value : record.getRecords()) {
-                    if (value == null || value.getValue() == null) {
-                        return Optional.of(DnsAnswer.refused());
-                    }
-                    DnsRecord answer = switch (type) {
-                        case 1, 28 -> new DnsRecord.Address(type, value.getValue());
-                        case 2 -> new DnsRecord.Ns(value.getValue());
-                        case 6 -> new DnsRecord.Soa(value.getValue());
-                        default -> new DnsRecord.Txt(value.getValue());
-                    };
-                    answer.data();
-                    answers.add(answer);
-                }
-                ttl = Math.min(ttl, publicTtlOf(record));
+            DnsAnswer stored = publicRecords(zone, zone.matchingRecords(), normalized, type, listenerAddress, origin,
+                    Set.of(normalized));
+            if (stored.responseCode() != 0) {
+                return Optional.of(DnsAnswer.refused());
+            }
+            if (!stored.isEmpty()) {
+                answers.addAll(stored.records());
+                ttl = Math.min(ttl, stored.ttlSeconds());
+                upstream = stored.upstream();
             }
             boolean exists = !zone.matchingRecords().isEmpty() || zone.records().stream()
                     .anyMatch(record -> Route53Service.normalizeName(record.getName()).toLowerCase(Locale.ROOT)
@@ -221,6 +188,90 @@ public class Route53DnsRecordSource implements DnsRecordSource {
             LOG.debugv("Cannot encode public DNS records for {0}: {1}", name, e.getMessage());
             return Optional.of(DnsAnswer.refused());
         }
+    }
+
+    /**
+     * What the records of {@code matching} with the asked type hold for the question {@code asked}, those behind their
+     * aliases included; without data when there are none.
+     *
+     * @param visited the names of the zone that led here, by alias from the question on
+     */
+    private DnsAnswer publicRecords(Route53Service.PublicDnsZone zone, List<ResourceRecordSet> matching, String asked,
+                                    int type, String listenerAddress, ClientVpc origin, Set<String> visited) {
+        List<DnsRecord> answers = new ArrayList<>();
+        int ttl = Integer.MAX_VALUE;
+        boolean upstream = false;
+        for (ResourceRecordSet record : selectPublicRecords(matching, recordType(type))) {
+            AliasTarget alias = record.getAliasTarget();
+            if (alias != null) {
+                if (embeddedDnsServer == null || (type != 1 && type != 28)
+                        || Boolean.TRUE.equals(record.getMultiValueAnswer()) || record.getTtl() != null
+                        || record.getRecords() != null && !record.getRecords().isEmpty()) {
+                    return DnsAnswer.refused();
+                }
+                Optional<String> beside = zone.recordNamedBy(alias);
+                DnsAnswer target = beside.isPresent()
+                        ? aliasInZone(zone, beside.get(), asked, type, listenerAddress, origin, visited)
+                        : embeddedDnsServer.resolvePublicAliasTarget(asked, alias.getDnsName(), alias.getHostedZoneId(),
+                                type, listenerAddress, origin).orElseGet(DnsAnswer::refused);
+                if (target.responseCode() != 0 || target.records().stream().anyMatch(value -> value.type() != type)) {
+                    return DnsAnswer.refused();
+                }
+                answers.addAll(target.records());
+                upstream |= target.upstream();
+                ttl = Math.min(ttl, target.ttlSeconds());
+                continue;
+            }
+            if (record.getRecords() == null) {
+                return DnsAnswer.refused();
+            }
+            for (ResourceRecord value : record.getRecords()) {
+                if (value == null || value.getValue() == null) {
+                    return DnsAnswer.refused();
+                }
+                DnsRecord answer = switch (type) {
+                    case 1, 28 -> new DnsRecord.Address(type, value.getValue());
+                    case 2 -> new DnsRecord.Ns(value.getValue());
+                    case 6 -> new DnsRecord.Soa(value.getValue());
+                    default -> new DnsRecord.Txt(value.getValue());
+                };
+                answer.data();
+                answers.add(answer);
+            }
+            ttl = Math.min(ttl, publicTtlOf(record));
+        }
+        if (answers.isEmpty()) {
+            return DnsAnswer.noData();
+        }
+        DnsAnswer answer = DnsAnswer.typedRecords(answers, ttl);
+        return upstream ? answer.viaUpstream() : answer;
+    }
+
+    /**
+     * The answer of the record of {@code zone} that an alias of the zone leads to, which has the alias's own type: "the
+     * alias record must have the same type as the record that you're routing traffic to"
+     * (https://docs.aws.amazon.com/Route53/latest/APIReference/API_AliasTarget.html). It is without data when that
+     * record is not there. An alias that leads back to itself has no answer.
+     */
+    private DnsAnswer aliasInZone(Route53Service.PublicDnsZone zone, String name, String asked, int type,
+                                  String listenerAddress, ClientVpc origin, Set<String> visited) {
+        if (visited.contains(name) || visited.size() >= MAX_CNAME_DEPTH || Route53Service.isDelegated(zone, name)) {
+            return DnsAnswer.refused();
+        }
+        Set<String> led = new HashSet<>(visited);
+        led.add(name);
+        return publicRecords(zone, Route53Service.findRecordsForName(name, List.of(zone.records())), asked, type,
+                listenerAddress, origin, led);
+    }
+
+    private static String recordType(int type) {
+        return switch (type) {
+            case 1 -> "A";
+            case 28 -> "AAAA";
+            case 2 -> "NS";
+            case 6 -> "SOA";
+            default -> "TXT";
+        };
     }
 
     private DnsAnswer buildPublicRecords(String name, int type, List<ResourceRecordSet> sets,

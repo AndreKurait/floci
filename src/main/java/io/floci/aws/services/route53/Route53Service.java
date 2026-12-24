@@ -1107,7 +1107,25 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         return shared;
     }
 
-    record PublicDnsZone(String name, List<ResourceRecordSet> matchingRecords, List<ResourceRecordSet> records) {}
+    record PublicDnsZone(String id, String name, List<ResourceRecordSet> matchingRecords,
+                         List<ResourceRecordSet> records) {
+
+        /** The name of the record of this zone that {@code alias} leads to, or empty when it leads elsewhere. */
+        Optional<String> recordNamedBy(AliasTarget alias) {
+            if (alias.getDnsName() == null || !id.equals(hostedZoneId(alias))) {
+                return Optional.empty();
+            }
+            String target = normalizeRecordName(alias.getDnsName());
+            return DomainNames.isWithin(target, normalizeRecordName(name)) ? Optional.of(target) : Optional.empty();
+        }
+    }
+
+    /** The ID of an alias target's hosted zone, which a request may give with its resource type in front. */
+    static String hostedZoneId(AliasTarget alias) {
+        String prefix = "/" + Route53ResourceType.HOSTED_ZONE.prefix();
+        String id = alias.getHostedZoneId();
+        return id != null && id.startsWith(prefix) ? id.substring(prefix.length()) : id;
+    }
 
     /** A service registration can fill a missing record only inside one undelegated public zone. */
     public Optional<String> publicDnsRegistrationZoneId(String qname, String recordType) {
@@ -1137,7 +1155,7 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
                 .map(owned -> {
                     List<ResourceRecordSet> records = getRecordsForZoneAcrossAccounts(
                             owned.accountId(), owned.zone().getId());
-                    return new PublicDnsZone(owned.zone().getName(),
+                    return new PublicDnsZone(owned.zone().getId(), owned.zone().getName(),
                             findRecordsForName(normalized, List.of(records)), records);
                 })
                 .toList();
@@ -1229,11 +1247,7 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         AliasTarget alias = record.getAliasTarget();
         if (("A".equals(record.getType()) || "AAAA".equals(record.getType())) && alias != null
                 && alias.getDnsName() != null && !alias.getDnsName().isBlank()) {
-            String zoneId = alias.getHostedZoneId();
-            if (zoneId != null && zoneId.startsWith(("/" + Route53ResourceType.HOSTED_ZONE.prefix()))) {
-                zoneId = zoneId.substring((1 + Route53ResourceType.HOSTED_ZONE.prefix().length()));
-            }
-            return new PublicAlias(normalizeRecordName(alias.getDnsName()), zoneId);
+            return new PublicAlias(normalizeRecordName(alias.getDnsName()), hostedZoneId(alias));
         }
         if ("CNAME".equals(record.getType()) && record.getRecords() != null && record.getRecords().size() == 1) {
             String target = record.getRecords().getFirst().getValue();
