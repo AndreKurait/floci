@@ -85,6 +85,12 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
                 false, UnaryOperator.identity());
         String name = change.name();
         boolean inPlace = ctx.isUpdate() && !change.replaces();
+        // PutDashboard replaces a dashboard of that name in full, and a delete or a rollback would then remove it
+        // as the stack's own: a name the resource does not already hold is refused while a dashboard has it.
+        if (!inPlace && dashboardsService.listDashboards(name, ctx.region()).stream()
+                .anyMatch(existing -> name.equals(existing.getDashboardName()))) {
+            throw CfnExceptions.alreadyExists(TYPE, name);
+        }
 
         if (inPlace) {
             snapshotBeforeUpdate(r, name, ctx.region());

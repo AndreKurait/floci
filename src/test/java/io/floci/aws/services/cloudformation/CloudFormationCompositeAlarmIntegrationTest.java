@@ -127,6 +127,28 @@ class CloudFormationCompositeAlarmIntegrationTest {
         cw("DeleteAlarms", Map.of("AlarmNames", List.of(name))).then().statusCode(200);
     }
 
+    @Test
+    void renameCollisionCannotOverwriteOrDeleteAnUnmanagedAlarm() throws Exception {
+        String stack = unique("composite-move");
+        String name = stack + "-alarm";
+        String taken = stack + "-taken";
+        deploy("CreateStack", stack, template(name, "TRUE", Map.of(), false, false));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        cw("PutCompositeAlarm", Map.of("AlarmName", taken, "AlarmRule", "FALSE")).then().statusCode(200);
+
+        deploy("UpdateStack", stack, template(taken, "TRUE", Map.of(), false, false));
+
+        // Catches: a rename that overwrites an alarm somebody else made and a rollback or stack delete that then
+        // removes it as the stack's own.
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        assertEquals("FALSE", alarm(taken).get("AlarmRule"));
+        assertEquals("TRUE", alarm(name).get("AlarmRule"));
+        CfnStackWaits.deleteStack(stack);
+        assertEquals("FALSE", alarm(taken).get("AlarmRule"));
+        assertMissing(name);
+        cw("DeleteAlarms", Map.of("AlarmNames", List.of(taken))).then().statusCode(200);
+    }
+
     /** The composite alarm comes first in the template: only its rule's reference orders it after its child. */
     @Test
     void aCompositeAlarmOverTheStacksMetricAlarmIsCreatedAfterItAndDeletedBeforeIt() throws Exception {

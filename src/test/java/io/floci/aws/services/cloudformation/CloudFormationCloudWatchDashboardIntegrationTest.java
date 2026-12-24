@@ -332,6 +332,80 @@ class CloudFormationCloudWatchDashboardIntegrationTest {
         CfnStackWaits.awaitStackDeleted(stack);
     }
 
+    @Test
+    void aCreateNamingADashboardThatExistsIsRefusedAndTheDashboardSurvivesTheRollback() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-dashboard-taken-" + suffix;
+        String taken = "ops-taken-" + suffix;
+        putDashboard(taken, "{\"widgets\":[{\"type\":\"text\",\"properties\":{\"markdown\":\"theirs\"}}]}");
+        try {
+            cloudFormation(stack, "CreateStack", TEMPLATE.formatted("", ""), Map.of("Name", taken));
+            describeStacks(stack, "ROLLBACK_COMPLETE");
+
+            // Catches: a stack create that replaces a dashboard that existed before it and deletes it when the
+            // stack rolls back.
+            assertTrue(describeEvents(stack).contains("already exists"), describeEvents(stack));
+            getDashboard(taken).then()
+                .statusCode(200)
+                .body("GetDashboardResponse.GetDashboardResult.DashboardBody", containsString("theirs"));
+        } finally {
+            deleteDashboard(taken);
+        }
+        cloudFormation(stack, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    @Test
+    void aRenameOntoADashboardThatExistsIsRefusedAndTheRollbackLeavesBothDashboards() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-dashboard-move-" + suffix;
+        String name = "ops-move-" + suffix;
+        String taken = "ops-move-taken-" + suffix;
+        putDashboard(taken, "{\"widgets\":[{\"type\":\"text\",\"properties\":{\"markdown\":\"theirs\"}}]}");
+        try {
+            cloudFormation(stack, "CreateStack", TEMPLATE.formatted("", ""), Map.of("Name", name));
+            describeStacks(stack, "CREATE_COMPLETE");
+
+            cloudFormation(stack, "UpdateStack", TEMPLATE.formatted("", ""),
+                    Map.of("Name", taken, "Title", "Errors"));
+            String rolledBack = describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE");
+
+            // Catches: a rename that replaces the dashboard already holding the new name and a rollback that then
+            // deletes it as the stack's own.
+            assertTrue(describeEvents(stack).contains("already exists"), describeEvents(stack));
+            assertEquals(name, outputValue(rolledBack, "DashboardRef"), "the resource names the prior dashboard again");
+            getDashboard(taken).then()
+                .statusCode(200)
+                .body("GetDashboardResponse.GetDashboardResult.DashboardBody", containsString("theirs"));
+            getDashboard(name).then()
+                .statusCode(200)
+                .body("GetDashboardResponse.GetDashboardResult.DashboardBody", containsString("\"Requests\""));
+        } finally {
+            deleteDashboard(taken);
+        }
+        cloudFormation(stack, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    private static void putDashboard(String name, String body) {
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", CW_AUTH)
+            .formParam("Action", "PutDashboard")
+            .formParam("DashboardName", name)
+            .formParam("DashboardBody", body)
+        .when().post("/").then().statusCode(200);
+    }
+
+    private static void deleteDashboard(String name) {
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", CW_AUTH)
+            .formParam("Action", "DeleteDashboards")
+            .formParam("DashboardNames.member.1", name)
+        .when().post("/").then().statusCode(200);
+    }
+
     private static Response getDashboard(String name) {
         return given()
             .contentType("application/x-www-form-urlencoded")

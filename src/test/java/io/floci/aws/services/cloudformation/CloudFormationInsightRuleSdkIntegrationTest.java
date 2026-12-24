@@ -205,6 +205,29 @@ class CloudFormationInsightRuleSdkIntegrationTest {
         assertEquals(beforeTags, tags(existing));
     }
 
+    // Catches: a rename onto the name of a native rule overwriting it, so the rollback or a delete removes it
+    @Test
+    void aRenameOntoANativeRuleThatExistsIsRefusedAndLeavesBothRules() throws Exception {
+        String first = name("renamed-from");
+        String taken = name("renamed-onto");
+        String id = create(template(first, "5", Map.of(), false, false));
+        ownedNames.add(taken);
+        cloudWatch.putInsightRule(request -> request.ruleName(taken).ruleState("DISABLED")
+                .ruleDefinition(definition("7")).tags(Tag.builder().key("audit-owner").value(owner).build(),
+                        Tag.builder().key("native").value("preserve").build()));
+        Map<String, InsightRule> before = rules();
+        Map<String, String> takenTags = tags(taken);
+        update(id, template(taken, "4", Map.of(), false, false), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(before, rules());
+        assertEquals(takenTags, tags(taken));
+        assertEquals(definition("7"), rules().get(taken).definition());
+        assertOutputs(id, first);
+        deleteStack(id);
+        assertFalse(rules().containsKey(first));
+        assertEquals(definition("7"), rules().get(taken).definition());
+        assertEquals(takenTags, tags(taken));
+    }
+
     private String create(String template) {
         return create(template, "CREATE_COMPLETE");
     }

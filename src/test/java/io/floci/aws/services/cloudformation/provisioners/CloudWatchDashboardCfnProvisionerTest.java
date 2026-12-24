@@ -288,6 +288,51 @@ class CloudWatchDashboardCfnProvisionerTest {
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
+    @Test
+    void aCreateNamingADashboardThatExistsIsRefusedBeforeAnythingIsWritten() {
+        when(dashboards.listDashboards("ops", REGION)).thenReturn(List.of(new Dashboard("ops", arn("ops"), OLD_BODY)));
+
+        // Catches: a create that replaces a dashboard somebody else made, which the stack then deletes as its own.
+        AwsException refused = assertThrows(AwsException.class, () -> provision("""
+                {"DashboardName": "ops", "DashboardBody": "{}"}
+                """, null));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("Resource of type 'AWS::CloudWatch::Dashboard' with identifier 'ops' already exists.",
+                refused.getMessage());
+        verify(dashboards, never()).putDashboard(anyString(), anyString(), anyMap(), anyString());
+        verify(dashboards, never()).deleteDashboards(anyList(), anyString());
+    }
+
+    @Test
+    void aRenameOntoADashboardThatExistsIsRefusedBeforeAnythingIsWritten() {
+        when(dashboards.listDashboards("ops-v2", REGION)).thenReturn(List.of(new Dashboard("ops-v2",
+                arn("ops-v2"), OLD_BODY)));
+
+        // Catches: a rename that replaces the dashboard already holding the new name, which the rollback of the
+        // stack's update would then delete although the stack never created it.
+        AwsException refused = assertThrows(AwsException.class, () -> provision("""
+                {"DashboardName": "ops-v2", "DashboardBody": "{}"}
+                """, "ops"));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        verify(dashboards, never()).putDashboard(anyString(), anyString(), anyMap(), anyString());
+        verify(dashboards, never()).deleteDashboards(anyList(), anyString());
+    }
+
+    @Test
+    void aDashboardNameThatOnlyStartsWithTheNewNameDoesNotRefuseIt() {
+        when(dashboards.listDashboards("ops", REGION)).thenReturn(List.of(new Dashboard("ops-v2",
+                arn("ops-v2"), OLD_BODY)));
+
+        StackResource r = provision("""
+                {"DashboardName": "ops", "DashboardBody": "{}"}
+                """, null);
+
+        assertEquals("ops", r.getPhysicalId());
+        verify(dashboards).putDashboard("ops", "{}", Map.of(), REGION);
+    }
+
     /** Dropping an explicit name is a replacement on AWS: the dashboard gets a generated name. */
     @Test
     void droppingAnExplicitNameReplacesTheDashboardWithAGeneratedOne() {
