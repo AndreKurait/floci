@@ -99,7 +99,9 @@ class WarmPoolTest {
     private WarmPool buildPool(Optional<Integer> maxPerFunction, int maxTotal,
                                ProvisionedConcurrencyPool provisioned, int drainSeconds) {
         stubConfig(maxPerFunction, maxTotal, drainSeconds);
-        return new WarmPool(containerLauncher, config, clock, provisioned);
+        WarmPool pool = new WarmPool(containerLauncher, config, clock, provisioned);
+        pool.evictions = Runnable::run;
+        return pool;
     }
 
     /**
@@ -1431,6 +1433,58 @@ class WarmPoolTest {
         verify(containerLauncher, times(3)).launch(any());
 
         pool.shutdown();
+    }
+
+    /** A stop takes as long as Docker needs, which is seconds while many containers start. */
+    @ParameterizedTest
+    @CsvSource({"1,1", "2,1", "1,0"})
+    void aCallThatEndsDoesNotWaitForTheStopOfAnEnvironmentThePoolHasNoRoomFor(int perFunction, int total) {
+        WarmPool pool = buildPool(Optional.of(perFunction), total);
+        List<Runnable> stops = new ArrayList<>();
+        pool.evictions = stops::add;
+        pool.init();
+        LambdaFunction fn = function("fn");
+        ContainerHandle first = new ContainerHandle("first", "fn", null, ContainerState.WARM);
+        ContainerHandle second = new ContainerHandle("second", "fn", null, ContainerState.WARM);
+        when(containerLauncher.launch(fn)).thenReturn(first, second);
+        ContainerHandle one = pool.acquire(fn);
+        ContainerHandle other = pool.acquire(fn);
+        pool.keepOwn(other);
+
+        pool.release(one);
+        nextMillisecond();
+        pool.release(other);
+
+        verify(containerLauncher, never()).stop(any());
+        assertEquals(1, stops.size());
+        ContainerHandle noRoom = perFunction == 1 ? second : first;
+        stops.getFirst().run();
+        verify(containerLauncher).stop(noRoom);
+        pool.shutdown();
+    }
+
+    @Test
+    void aShutdownStopsAnEvictedEnvironmentThatIsNotStoppedYetAndItsEvictionNotAgain() {
+        WarmPool pool = buildPool(Optional.empty(), 1);
+        List<Runnable> stops = new ArrayList<>();
+        pool.evictions = stops::add;
+        pool.init();
+        LambdaFunction fn = function("fn");
+        ContainerHandle evicted = new ContainerHandle("evicted", "fn", null, ContainerState.WARM);
+        ContainerHandle kept = new ContainerHandle("kept", "fn", null, ContainerState.WARM);
+        when(containerLauncher.launch(fn)).thenReturn(evicted, kept);
+        ContainerHandle one = pool.acquire(fn);
+        ContainerHandle other = pool.acquire(fn);
+        pool.keepOwn(other);
+        pool.release(one);
+        nextMillisecond();
+        pool.release(other);
+
+        pool.shutdown();
+        stops.forEach(Runnable::run);
+
+        verify(containerLauncher, times(1)).stop(evicted);
+        verify(containerLauncher, times(1)).stop(kept);
     }
 
     @Test
