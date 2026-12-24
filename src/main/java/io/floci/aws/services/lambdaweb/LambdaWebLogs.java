@@ -2,7 +2,7 @@ package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -16,7 +16,6 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,8 +27,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * environment in the {@code .local} companion of the revision's log group in the region the
  * environment serves, and to the same stream with an {@code -<account>-<region>} suffix in the log
  * group itself in the home region, where AWS centralizes the regions an endpoint serves. A group or
- * stream is created when its first event arrives. The {@code platform.*} events below the
- * revision's {@code systemLogLevel} are dropped.
+ * stream is created when its first event arrives. All of it is done as the revision's execution role, whose "minimum
+ * permissions" for logging name both groups
+ * (https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html). The {@code platform.*} events below
+ * the revision's {@code systemLogLevel} are dropped.
  */
 @ApplicationScoped
 public class LambdaWebLogs {
@@ -44,17 +45,19 @@ public class LambdaWebLogs {
             "Some logs were dropped because the downstream consumer is slower than the logs production rate";
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
-    private final CloudWatchLogsService logs;
+    private final ContainerLogSink logs;
     private final ExecutorService writers = Executors.newVirtualThreadPerTaskExecutor();
 
     @Inject
-    public LambdaWebLogs(CloudWatchLogsService logs) {
+    public LambdaWebLogs(ContainerLogSink logs) {
         this.logs = logs;
     }
 
-    public Sink open(String accountId, String region, String homeRegion, String logGroup, String logStream,
-                     String systemLogLevel) {
-        return new Sink(accountId, region, SYSTEM_LEVELS.indexOf(systemLogLevel), List.of(
+    /** The log of an environment, written as {@code role}, the execution role of its revision. */
+    public Sink open(ContainerLogSink.Writer role, String region, String homeRegion, String logGroup,
+                     String logStream, String systemLogLevel) {
+        String accountId = role.accountId();
+        return new Sink(logs.writingAs(role), accountId, region, SYSTEM_LEVELS.indexOf(systemLogLevel), List.of(
                 new Destination(region, logGroup + ".local", logStream),
                 new Destination(homeRegion, logGroup, logStream + "-" + accountId + "-" + region)));
     }
@@ -74,25 +77,26 @@ public class LambdaWebLogs {
     private record Destination(String region, String logGroup, String logStream) {
     }
 
-    private record Event(long timestamp, String message) {
-    }
-
     /**
      * The events of one environment. {@link #accept} only queues, because the app blocks on its
      * output while the Docker stream that carries it waits. Past {@code MAX_QUEUED_EVENTS} events are dropped.
      */
     public final class Sink {
+        private final ContainerLogSink asRole;
         private final String accountId;
         private final String region;
         private final int systemLevel;
         private final List<Destination> destinations;
-        private final ConcurrentLinkedQueue<Event> queue = new ConcurrentLinkedQueue<>();
+        private final ConcurrentLinkedQueue<ContainerLogSink.Event> queue = new ConcurrentLinkedQueue<>();
         private final AtomicInteger queued = new AtomicInteger();
         private final AtomicBoolean writing = new AtomicBoolean();
+        private final AtomicBoolean refusalReported = new AtomicBoolean();
         private int droppedRecords;
         private long droppedBytes;
 
-        private Sink(String accountId, String region, int systemLevel, List<Destination> destinations) {
+        private Sink(ContainerLogSink asRole, String accountId, String region, int systemLevel,
+                     List<Destination> destinations) {
+            this.asRole = asRole;
             this.accountId = accountId;
             this.region = region;
             this.systemLevel = systemLevel;
@@ -150,7 +154,7 @@ public class LambdaWebLogs {
 
         private void enqueue(long timestamp, String message) {
             queued.incrementAndGet();
-            queue.add(new Event(timestamp, message));
+            queue.add(new ContainerLogSink.Event(timestamp, message));
         }
 
         private void schedule() {
@@ -167,11 +171,11 @@ public class LambdaWebLogs {
 
         private void write() {
             try {
-                List<Map<String, Object>> batch = new ArrayList<>();
-                Event event;
+                List<ContainerLogSink.Event> batch = new ArrayList<>();
+                ContainerLogSink.Event event;
                 while ((event = queue.poll()) != null) {
                     queued.decrementAndGet();
-                    batch.add(Map.of("timestamp", event.timestamp(), "message", event.message()));
+                    batch.add(event);
                     if (batch.size() == MAX_BATCH_EVENTS) {
                         put(batch);
                         batch = new ArrayList<>();
@@ -188,10 +192,16 @@ public class LambdaWebLogs {
             }
         }
 
-        private void put(List<Map<String, Object>> batch) {
+        private void put(List<ContainerLogSink.Event> batch) {
             for (Destination destination : destinations) {
                 try {
                     putTo(destination, batch);
+                } catch (AwsException e) {
+                    // One warning for an environment whose role may not write, not one for each of its batches.
+                    boolean refused = "AccessDeniedException".equals(e.getErrorCode());
+                    LOG.logv(refused && !refusalReported.compareAndSet(false, true) ? Logger.Level.DEBUG
+                            : Logger.Level.WARN, "Could not deliver {0} log events to {1}: {2}", batch.size(),
+                            destination.logGroup(), e.getMessage());
                 } catch (RuntimeException e) {
                     LOG.warnv(e, "Could not deliver {0} log events to {1}", batch.size(), destination.logGroup());
                 }
@@ -199,41 +209,18 @@ public class LambdaWebLogs {
         }
 
         /** The group and the stream are created when an event finds one of them missing, also after a delete. */
-        private void putTo(Destination destination, List<Map<String, Object>> batch) {
+        private void putTo(Destination destination, List<ContainerLogSink.Event> batch) {
             try {
-                logs.putLogEventsForAccount(accountId, destination.logGroup(), destination.logStream(), batch,
+                asRole.putEvents(accountId, destination.logGroup(), destination.logStream(), batch,
                         destination.region());
             } catch (AwsException e) {
                 if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                     throw e;
                 }
-                createLogGroup(destination);
-                createLogStream(destination);
-                logs.putLogEventsForAccount(accountId, destination.logGroup(), destination.logStream(), batch,
+                asRole.ensureGroup(accountId, destination.logGroup(), destination.region());
+                asRole.ensureStream(accountId, destination.logGroup(), destination.logStream(), destination.region());
+                asRole.putEvents(accountId, destination.logGroup(), destination.logStream(), batch,
                         destination.region());
-            }
-        }
-
-        private void createLogGroup(Destination destination) {
-            try {
-                logs.createLogGroupForAccount(accountId, destination.logGroup(), null, null, destination.region());
-            } catch (AwsException e) {
-                ignoreAlreadyExists(e);
-            }
-        }
-
-        private void createLogStream(Destination destination) {
-            try {
-                logs.createLogStreamForAccount(accountId, destination.logGroup(), destination.logStream(),
-                        destination.region());
-            } catch (AwsException e) {
-                ignoreAlreadyExists(e);
-            }
-        }
-
-        private static void ignoreAlreadyExists(AwsException e) {
-            if (!"ResourceAlreadyExistsException".equals(e.getErrorCode())) {
-                throw e;
             }
         }
     }

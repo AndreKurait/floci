@@ -1,6 +1,9 @@
 package io.floci.aws.services.lambdaweb;
 
+import io.floci.aws.core.common.docker.ContainerLogSink;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsContainerLogSink;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
@@ -29,6 +33,10 @@ class LambdaWebPlatformLogTest {
     private static final String GROUP = "/aws/lambda/web/web";
     private static final String STREAM = "2026/10/18/web[rev-abcde]0123456789abcdef0123456789abcdef";
 
+    private static final ContainerLogSink.Writer ROLE = new ContainerLogSink.Writer("111122223333",
+            "arn:aws:iam::111122223333:role/web", "lambda.amazonaws.com",
+            "arn:aws:lambda:eu-west-1:111122223333:web-function:web");
+
     @Mock
     CloudWatchLogsService cloudWatchLogs;
 
@@ -37,7 +45,8 @@ class LambdaWebPlatformLogTest {
 
     @BeforeEach
     void start() {
-        logs = new LambdaWebLogs(cloudWatchLogs);
+        logs = new LambdaWebLogs(new CloudWatchLogsContainerLogSink(cloudWatchLogs,
+                allowing(ServiceRoleRequestAuthorizer.class)));
     }
 
     @AfterEach
@@ -57,7 +66,7 @@ class LambdaWebPlatformLogTest {
     @Test
     void aRequestIsReportedWithItsDurationInMillisecondsToThreeDecimals() {
         LambdaWebPlatformLog platform = new LambdaWebPlatformLog(
-                logs.open("111122223333", "eu-west-1", "eu-west-1", GROUP, STREAM, "DEBUG"), "eu-west-1", "web",
+                logs.open(ROLE, "eu-west-1", "eu-west-1", GROUP, STREAM, "DEBUG"), "eu-west-1", "web",
                 "rev-abcde", "nodejs24.x", "INFO", this::datapoint);
 
         platform.requestComplete("KXH25FBDZ33GP4TQ4ARAUYSTSA", "dev", 504, "Runtime.RequestTimeout", 3_000_716_400L, 0);
@@ -73,7 +82,7 @@ class LambdaWebPlatformLogTest {
     @Test
     void eventsBelowTheSystemLogLevelAreDroppedAndAFailedReportIsWarn() {
         LambdaWebPlatformLog platform = new LambdaWebPlatformLog(
-                logs.open("111122223333", "eu-west-1", "eu-west-1", GROUP, STREAM, "WARN"), "eu-west-1", "web",
+                logs.open(ROLE, "eu-west-1", "eu-west-1", GROUP, STREAM, "WARN"), "eu-west-1", "web",
                 "rev-abcde", "nodejs24.x", "INFO", this::datapoint);
         platform.initStart();
         platform.initReport(null, new LambdaWebPlatformLog.Usage(178_400, 142L * 1024 * 1024 + 5));
@@ -95,7 +104,7 @@ class LambdaWebPlatformLogTest {
     @CsvSource({"nodejs24.x, nodejs.web24.v30", "nodejs26.x, nodejs.web26.v8"})
     void initStartNamesTheRuntimeVersionOfTheEnvironmentsRuntime(String runtime, String runtimeVersion) {
         LambdaWebPlatformLog platform = new LambdaWebPlatformLog(
-                logs.open("111122223333", "eu-west-1", "eu-west-1", GROUP, STREAM, "INFO"), "eu-west-1", "web",
+                logs.open(ROLE, "eu-west-1", "eu-west-1", GROUP, STREAM, "INFO"), "eu-west-1", "web",
                 "rev-abcde", runtime, "INFO", this::datapoint);
 
         platform.initStart();
@@ -117,7 +126,7 @@ class LambdaWebPlatformLogTest {
     @Test
     void theListenFailureIsDroppedAtFatal() {
         LambdaWebPlatformLog platform = new LambdaWebPlatformLog(
-                logs.open("111122223333", "eu-west-1", "eu-west-1", GROUP, STREAM, "DEBUG"), "eu-west-1", "web",
+                logs.open(ROLE, "eu-west-1", "eu-west-1", GROUP, STREAM, "DEBUG"), "eu-west-1", "web",
                 "rev-abcde", "nodejs24.x", "FATAL", this::datapoint);
 
         platform.applicationError("Application.TimeoutListenError: nothing was listening");
@@ -129,7 +138,7 @@ class LambdaWebPlatformLogTest {
     @Test
     void anEnvironmentPublishesItsMetricsAtInitAndForEachWindowWhateverTheSystemLogLevel() {
         LambdaWebPlatformLog platform = new LambdaWebPlatformLog(
-                logs.open("111122223333", "eu-west-1", "eu-west-1", GROUP, STREAM, "WARN"), "eu-west-1", "web",
+                logs.open(ROLE, "eu-west-1", "eu-west-1", GROUP, STREAM, "WARN"), "eu-west-1", "web",
                 "rev-abcde", "nodejs24.x", "INFO", this::datapoint);
         platform.initStart();
         platform.initReport(null, new LambdaWebPlatformLog.Usage(178_400, 142L * 1024 * 1024 + 5));
@@ -150,7 +159,7 @@ class LambdaWebPlatformLogTest {
     @Test
     void aFailedInitPublishesOneDatapoint() {
         LambdaWebPlatformLog platform = new LambdaWebPlatformLog(
-                logs.open("111122223333", "eu-west-1", "eu-west-1", GROUP, STREAM, "INFO"), "eu-west-1", "web",
+                logs.open(ROLE, "eu-west-1", "eu-west-1", GROUP, STREAM, "INFO"), "eu-west-1", "web",
                 "rev-abcde", "nodejs24.x", "INFO", this::datapoint);
         platform.initStart();
         platform.initReport("Runtime.ExitError", null);

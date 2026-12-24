@@ -2,7 +2,11 @@ package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.docker.ContainerLogSink;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsContainerLogSink;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -10,17 +14,23 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -28,6 +38,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class LambdaWebLogsTest {
@@ -38,14 +49,20 @@ class LambdaWebLogsTest {
     private static final String STREAM = "2026/10/18/web[rev-abcde]0123456789abcdef0123456789abcdef";
     private static final String CENTRAL_STREAM = STREAM + "-" + ACCOUNT + "-" + REGION;
 
+    private static final ContainerLogSink.Writer ROLE = new ContainerLogSink.Writer(ACCOUNT,
+            "arn:aws:iam::111122223333:role/web", "lambda.amazonaws.com",
+            "arn:aws:lambda:eu-west-1:111122223333:web-function:web");
+
     @Mock
     CloudWatchLogsService cloudWatchLogs;
 
+    private ServiceRoleRequestAuthorizer roles;
     private LambdaWebLogs logs;
 
     @BeforeEach
     void start() {
-        logs = new LambdaWebLogs(cloudWatchLogs);
+        roles = allowing(ServiceRoleRequestAuthorizer.class);
+        logs = new LambdaWebLogs(new CloudWatchLogsContainerLogSink(cloudWatchLogs, roles));
     }
 
     @AfterEach
@@ -61,16 +78,16 @@ class LambdaWebLogsTest {
         doThrow(notFound()).doReturn("token").when(cloudWatchLogs)
                 .putLogEventsForAccount(eq(ACCOUNT), eq(GROUP), eq(CENTRAL_STREAM), anyList(), eq(REGION));
 
-        logs.open(ACCOUNT, REGION, REGION, GROUP, STREAM, "INFO").accept("first\n");
+        logs.open(ROLE, REGION, REGION, GROUP, STREAM, "INFO").accept("first\n");
 
         ArgumentCaptor<List<Map<String, Object>>> local = ArgumentCaptor.forClass(List.class);
         verify(cloudWatchLogs, timeout(5_000).times(2)).putLogEventsForAccount(eq(ACCOUNT), eq(GROUP + ".local"),
                 eq(STREAM), local.capture(), eq(REGION));
         verify(cloudWatchLogs, timeout(5_000).times(2)).putLogEventsForAccount(eq(ACCOUNT), eq(GROUP),
                 eq(CENTRAL_STREAM), anyList(), eq(REGION));
-        verify(cloudWatchLogs).createLogGroupForAccount(ACCOUNT, GROUP + ".local", null, null, REGION);
+        verify(cloudWatchLogs).createLogGroupForAccount(ACCOUNT, GROUP + ".local", null, null, false, null, REGION);
         verify(cloudWatchLogs).createLogStreamForAccount(ACCOUNT, GROUP + ".local", STREAM, REGION);
-        verify(cloudWatchLogs).createLogGroupForAccount(ACCOUNT, GROUP, null, null, REGION);
+        verify(cloudWatchLogs).createLogGroupForAccount(ACCOUNT, GROUP, null, null, false, null, REGION);
         verify(cloudWatchLogs).createLogStreamForAccount(ACCOUNT, GROUP, CENTRAL_STREAM, REGION);
         assertEquals("first\n", local.getValue().getFirst().get("message"));
     }
@@ -81,7 +98,7 @@ class LambdaWebLogsTest {
         String replica = "eu-central-1";
         ObjectNode record = JacksonConfig.jsonMapper().createObjectNode().put("functionName", "web");
 
-        logs.open(ACCOUNT, replica, REGION, GROUP, STREAM, "INFO").platform(Instant.now(), "INFO",
+        logs.open(ROLE, replica, REGION, GROUP, STREAM, "INFO").platform(Instant.now(), "INFO",
                 "platform.initStart", record);
 
         ArgumentCaptor<List<Map<String, Object>>> local = ArgumentCaptor.forClass(List.class);
@@ -98,13 +115,33 @@ class LambdaWebLogsTest {
         doThrow(notFound()).when(cloudWatchLogs)
                 .putLogEventsForAccount(eq(ACCOUNT), eq(GROUP + ".local"), eq(STREAM), anyList(), eq(REGION));
         doThrow(new AwsException("InvalidParameterException", "Invalid log group name.", 400)).when(cloudWatchLogs)
-                .createLogGroupForAccount(ACCOUNT, GROUP + ".local", null, null, REGION);
+                .createLogGroupForAccount(ACCOUNT, GROUP + ".local", null, null, false, null, REGION);
 
-        logs.open(ACCOUNT, REGION, REGION, GROUP, STREAM, "INFO").accept("first\n");
+        logs.open(ROLE, REGION, REGION, GROUP, STREAM, "INFO").accept("first\n");
 
         verify(cloudWatchLogs, timeout(5_000)).putLogEventsForAccount(eq(ACCOUNT), eq(GROUP), eq(CENTRAL_STREAM),
                 anyList(), eq(REGION));
-        verify(cloudWatchLogs, never()).createLogStreamForAccount(ACCOUNT, GROUP + ".local", STREAM, REGION);
+    }
+
+    /** A role that may write only the centralized group writes that one, and creates nothing of the other. */
+    @Test
+    void whatTheExecutionRoleMayNotWriteIsLeftOut() {
+        when(roles.refusal(any(), anyString(), any(), anyString(), anyString())).thenAnswer(asked -> {
+            JsonNode request = asked.getArgument(2);
+            return (GROUP + ".local").equals(request.path("logGroupName").asString())
+                    ? Optional.of("not authorized to perform: " + asked.getArgument(1)) : Optional.empty();
+        });
+
+        logs.open(ROLE, REGION, REGION, GROUP, STREAM, "INFO").accept("first\n");
+
+        verify(cloudWatchLogs, timeout(5_000)).putLogEventsForAccount(eq(ACCOUNT), eq(GROUP), eq(CENTRAL_STREAM),
+                anyList(), eq(REGION));
+        verify(roles).refusal(eq(new ServiceRole(ROLE.roleArn(), ACCOUNT, "lambda.amazonaws.com", ROLE.sourceArn())),
+                eq("logs:PutLogEvents"), argThat(request -> request.path("logGroupName").asString().endsWith(".local")
+                        && STREAM.equals(request.path("logStreamName").asString())), eq(ACCOUNT), eq(REGION));
+        verify(cloudWatchLogs, never()).putLogEventsForAccount(any(), eq(GROUP + ".local"), any(), any(), any());
+        verify(cloudWatchLogs, never()).createLogGroupForAccount(any(), any(), any(), any(), anyBoolean(), any(),
+                any());
     }
 
     @Test
@@ -117,7 +154,7 @@ class LambdaWebLogsTest {
             throw new IllegalStateException("the store failed");
         }).doReturn("token").when(cloudWatchLogs)
                 .putLogEventsForAccount(eq(ACCOUNT), eq(GROUP + ".local"), eq(STREAM), anyList(), eq(REGION));
-        LambdaWebLogs.Sink sink = logs.open(ACCOUNT, REGION, REGION, GROUP, STREAM, "INFO");
+        LambdaWebLogs.Sink sink = logs.open(ROLE, REGION, REGION, GROUP, STREAM, "INFO");
 
         sink.accept("first\n");
         writing.await(5, TimeUnit.SECONDS);
@@ -139,7 +176,7 @@ class LambdaWebLogsTest {
             return "token";
         }).doReturn("token").when(cloudWatchLogs)
                 .putLogEventsForAccount(eq(ACCOUNT), eq(GROUP + ".local"), eq(STREAM), anyList(), eq(REGION));
-        LambdaWebLogs.Sink sink = logs.open(ACCOUNT, REGION, REGION, GROUP, STREAM, "INFO");
+        LambdaWebLogs.Sink sink = logs.open(ROLE, REGION, REGION, GROUP, STREAM, "INFO");
         sink.accept("first\n");
         writing.await(5, TimeUnit.SECONDS);
 

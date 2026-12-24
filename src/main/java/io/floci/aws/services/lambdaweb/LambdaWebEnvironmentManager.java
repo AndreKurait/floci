@@ -13,12 +13,14 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.FileTrees;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
@@ -659,8 +661,10 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown, AccountPu
             environment.containerId = containerId;
             environment.logStream = LOG_STREAM_DATE.format(Instant.now()) + "/" + fn.functionName + "["
                     + revision.revisionId + "]" + UUID.randomUUID().toString().replace("-", "");
-            environment.logs = logs.open(accountId, region, homeRegion, revision.serviceConfig.logGroup,
-                    environment.logStream, revision.serviceConfig.systemLogLevel);
+            environment.logs = logs.open(new ContainerLogSink.Writer(accountId,
+                    revision.serviceConfig.executionRoleArn, ServicePrincipals.of("lambda"), fn.functionArn), region,
+                    homeRegion, revision.serviceConfig.logGroup, environment.logStream,
+                    revision.serviceConfig.systemLogLevel);
             platform = new LambdaWebPlatformLog(environment.logs, region, fn.functionName, revision.revisionId,
                     revision.buildConfig.runtime, revision.serviceConfig.applicationLogLevel,
                     metrics.environment(accountId, region, homeRegion, fn.functionName));
