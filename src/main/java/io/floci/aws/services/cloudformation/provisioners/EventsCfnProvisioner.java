@@ -94,6 +94,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             Pattern.compile("[\\p{L}\\p{N}\\p{Z}_.:/=+\\-@]*");
     private static final Pattern STATEMENT_ID_PATTERN = Pattern.compile("[a-zA-Z0-9\\-_]+");
     private static final int STATEMENT_ID_MAX_LENGTH = 64;
+    /** Between the bus and the statement id in an event bus policy's physical id; neither can hold it. */
+    private static final char STATEMENT_ID_SEPARATOR = '|';
     /** Connection properties an update cannot clear (EventBridge keeps an omitted field) or replace. */
     private static final Set<String> CONNECTION_REFUSED_DROPS = Set.of(
             "Name", "AuthorizationType", "AuthParameters");
@@ -185,9 +187,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, (resourceType, physicalId, region) -> {
-            // An older debt can become the live rule under a different accepted bus alias.
-            if (!"AWS::Events::Rule".equals(resourceType)
-                    || !sameRuleBackend(physicalId, resource.getPhysicalId())) {
+            // An older debt can become the live rule or statement under a different accepted bus alias.
+            if (!isLiveBackend(resourceType, physicalId, resource.getPhysicalId())) {
                 delete(resourceType, physicalId, region);
             }
         });
@@ -531,7 +532,10 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         String rawSnapshot = resource.getAttributes().get(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
         if (rawSnapshot == null) {
-            return "AWS::Events::Rule".equals(resource.getResourceType())
+            // A bus policy replaced by a changed StatementId or EventBusName: the old statement was never taken
+            // off, so rolling back takes the new one off. One updated in place has no record and is replayed.
+            return ("AWS::Events::Rule".equals(resource.getResourceType())
+                    || "AWS::Events::EventBusPolicy".equals(resource.getResourceType()))
                     && ReplacementCleanup.rollback(resource, this::delete);
         }
         try {
@@ -1022,6 +1026,37 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                         .equals(EventBridgeService.resolvedBusName(busNameOf(second)));
     }
 
+    /**
+     * Whether {@code displaced}, owed a delete, is what the resource now stands on, so that deleting it would
+     * take the live rule or statement away: the same backend under another accepted spelling of its bus.
+     */
+    private static boolean isLiveBackend(String resourceType, String displaced, String live) {
+        return switch (resourceType) {
+            case "AWS::Events::Rule" -> sameRuleBackend(displaced, live);
+            case "AWS::Events::EventBusPolicy" -> sameStatement(displaced, live);
+            default -> false;
+        };
+    }
+
+    /** Whether two physical ids of an event bus policy name one statement on one bus, however the bus is spelled. */
+    private static boolean sameStatement(String first, String second) {
+        return first != null && second != null && statementIdOf(first).equals(statementIdOf(second))
+                && EventBridgeService.resolvedBusName(statementBusOf(first))
+                        .equals(EventBridgeService.resolvedBusName(statementBusOf(second)));
+    }
+
+    /** The bus, by name or ARN, an event bus policy's physical id carries: the default bus for an id without one. */
+    private static String statementBusOf(String physicalId) {
+        int separator = physicalId.lastIndexOf(STATEMENT_ID_SEPARATOR);
+        return separator >= 0 ? physicalId.substring(0, separator) : DEFAULT_EVENT_BUS;
+    }
+
+    /** The statement id an event bus policy's physical id carries. */
+    private static String statementIdOf(String physicalId) {
+        int separator = physicalId.lastIndexOf(STATEMENT_ID_SEPARATOR);
+        return separator >= 0 ? physicalId.substring(separator + 1) : physicalId;
+    }
+
     /** The rule name a rule's physical id carries: all of it, or what follows its custom bus. */
     private static String ruleNameOf(String physicalId) {
         int separator = physicalId.indexOf(RULE_ID_SEPARATOR);
@@ -1111,6 +1146,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
 
 
     private void provisionEventBusPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
+        if (ctx.isUpdate()) {
+            ReplacementCleanup.endRollbackRetry(r);
+        }
         String busName = ctx.resolveOrDefault(props, "EventBusName", "default");
         String statementId = ctx.resolveOptional(props, "StatementId");
         if (statementId == null || statementId.isBlank()) {
@@ -1118,6 +1156,19 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         validateStatementId(statementId);
         requireStatementAccess("PutPermission", busName, statementId, ctx.region());
+        String physicalId = busName + STATEMENT_ID_SEPARATOR + statementId;
+        String prior = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes())
+                ? ctx.priorPhysicalId() : null;
+        if (prior != null && sameStatement(prior, physicalId)) {
+            // The same statement on the same bus, spelt another way: the put overwrites it, so nothing is replaced.
+            physicalId = prior;
+        } else if (prior != null) {
+            // A changed StatementId or EventBusName replaces the resource, as on AWS: the new statement is put
+            // first, and the old one stays on the bus until the update commits, which takes it off, or the
+            // update rolls back, which takes the new one off instead. Asked now, before the put, so a caller who
+            // may not take the old one off cannot leave it on the bus for good.
+            requireStatementAccess("RemovePermission", statementBusOf(prior), statementIdOf(prior), ctx.region());
+        }
 
         if (props != null && props.has("Statement") && props.get("Statement").isObject()) {
             // Statement form: merge the full statement into the bus policy, keyed by Sid,
@@ -1131,7 +1182,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 throw new AwsException("ValidationException",
                         "Invalid EventBusPolicy Statement: " + e.getMessage(), 400);
             }
-            r.setPhysicalId(busName + "|" + statementId);
+            r.setPhysicalId(physicalId);
             return;
         }
 
@@ -1156,7 +1207,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         eventBridgeService.putPermission(busName, action, principal, statementId, conditionJson, null, ctx.region());
 
-        r.setPhysicalId(busName + "|" + statementId);
+        r.setPhysicalId(physicalId);
     }
 
     /**
@@ -1188,9 +1239,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void removeEventBusPolicySafe(String physicalId, String region) {
-        int sep = physicalId.lastIndexOf('|');
-        String busName = sep >= 0 ? physicalId.substring(0, sep) : "default";
-        String statementId = sep >= 0 ? physicalId.substring(sep + 1) : physicalId;
+        String busName = statementBusOf(physicalId);
+        String statementId = statementIdOf(physicalId);
         requireStatementAccess("RemovePermission", busName, statementId, region);
         // Only an already-gone bus or statement means "done"; RemovePermission raises
         // ResourceNotFoundException for both. Anything else is a real failure and must reach the

@@ -705,8 +705,158 @@ class EventsCfnProvisionerTest {
         verifyNoInteractions(events);
     }
 
+    // ── a changed StatementId or EventBusName replaces the statement: the old one comes off at the commit ──
+
+    @ParameterizedTest
+    @CsvSource({"orders-bus|sid-0, orders-bus, sid-0", "other-bus|sid-1, other-bus, sid-1"})
+    void aReplacedStatementIsAskedToBeTakenOffBeforeTheNewOneIsPut(String prior, String bus, String statementId) {
+        StackResource policy = priorPolicy(prior);
+
+        provisioner.provision(policy, policyProps("sid-1"), ctx(prior));
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require(action("PutPermission"), statementAsk("orders-bus", "sid-1"), REGION);
+        order.verify(access).require(action("RemovePermission"), statementAsk(bus, statementId), REGION);
+        order.verify(events).putPermission("orders-bus", "events:PutEvents", "111122223333", "sid-1", null, null,
+                REGION);
+        assertEquals("orders-bus|sid-1", policy.getPhysicalId());
+    }
+
+    @Test
+    void aRefusedRemovalOfTheOldStatementPutsNothingOnTheBus() {
+        AwsException refused = new AwsException("AccessDenied", "may not remove", 403);
+        doThrow(refused).when(access).require(eq(action("RemovePermission")), any(), any());
+        StackResource policy = priorPolicy("orders-bus|sid-0");
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> provisioner.provision(policy, policyProps("sid-1"), ctx("orders-bus|sid-0")));
+
+        assertSame(refused, thrown);
+        verifyNoInteractions(events);
+        assertEquals("orders-bus|sid-0", policy.getPhysicalId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"orders-bus|sid-1", "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus|sid-1"})
+    void aStatementKeptOnTheSameBusIsNotAskedToBeTakenOffAndIsRolledBackByReplay(String prior) {
+        StackResource policy = priorPolicy(prior);
+        ProvisionContext context = ctx(prior);
+        HashMap<String, String> before = new HashMap<>(policy.getAttributes());
+
+        provisioner.provision(policy, policyProps("sid-1"), context);
+        ReplacementCleanup.record(policy, context, before);
+
+        verify(access, never()).require(eq(action("RemovePermission")), any(), any());
+        verify(events).putPermission("orders-bus", "events:PutEvents", "111122223333", "sid-1", null, null, REGION);
+        assertEquals(prior, policy.getPhysicalId());
+        // Nothing was replaced, so the engine replays the previous properties instead of this provisioner
+        // taking a statement off.
+        assertFalse(provisioner.rollbackUpdate(policy));
+        verify(events, never()).removePermission(anyString(), anyString(), ArgumentMatchers.anyBoolean(), anyString());
+    }
+
+    @Test
+    void anUpdateOfAStubbedPolicyIsNotAskedToTakeAnythingOff() {
+        StackResource policy = resource("AWS::Events::EventBusPolicy", "Policy");
+        policy.setPhysicalId("Policy-0123abcd");
+        policy.getAttributes().put("Arn", "arn:aws:stub:::Policy");
+
+        provisioner.provision(policy, policyProps("sid-1"), ctx("Policy-0123abcd"));
+
+        verify(access, never()).require(eq(action("RemovePermission")), any(), any());
+        assertEquals("orders-bus|sid-1", policy.getPhysicalId());
+    }
+
+    @Test
+    void theOldStatementIsTakenOffOnceTheUpdateCommits() {
+        StackResource policy = replacedPolicy("orders-bus|sid-0");
+
+        UpdateCleanupResult result = provisioner.completeUpdate(policy);
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require(action("RemovePermission"), statementAsk("orders-bus", "sid-0"), REGION);
+        order.verify(events).removePermission("orders-bus", "sid-0", false, REGION);
+        verify(events, never()).removePermission(eq("orders-bus"), eq("sid-1"), ArgumentMatchers.anyBoolean(),
+                anyString());
+        assertTrue(result.complete());
+        assertEquals("orders-bus|sid-1", policy.getPhysicalId());
+    }
+
+    @Test
+    void theOldStatementOfADeletedStackIsTakenOffWithTheStatement() {
+        StackResource policy = replacedPolicy("orders-bus|sid-0");
+
+        provisioner.completeDeleteCleanup(policy);
+
+        verify(events).removePermission("orders-bus", "sid-0", false, REGION);
+    }
+
+    @Test
+    void anOldDebtOnTheStatementTheResourceStandsOnIsNotTakenOff() {
+        StackResource policy = priorPolicy("orders-bus|sid-1");
+        ReplacementCleanup.recordOrphan(policy,
+                "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus|sid-1", "AWS::Events::EventBusPolicy",
+                REGION);
+
+        provisioner.completeUpdate(policy);
+
+        verify(events, never()).removePermission(anyString(), anyString(), ArgumentMatchers.anyBoolean(), anyString());
+    }
+
+    @Test
+    void aRollbackTakesTheNewStatementOffAndLeavesTheOldOneOnTheBus() {
+        StackResource policy = replacedPolicy("orders-bus|sid-0");
+
+        assertTrue(provisioner.rollbackUpdate(policy));
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require(action("RemovePermission"), statementAsk("orders-bus", "sid-1"), REGION);
+        order.verify(events).removePermission("orders-bus", "sid-1", false, REGION);
+        verify(events, never()).removePermission(eq("orders-bus"), eq("sid-0"), ArgumentMatchers.anyBoolean(),
+                anyString());
+        assertEquals("orders-bus|sid-0", policy.getPhysicalId());
+    }
+
+    @Test
+    void aRollbackThatMayNotTakeTheNewStatementOffFailsAndPointsBackAtTheOldOne() {
+        StackResource policy = replacedPolicy("orders-bus|sid-0");
+        AwsException refused = new AwsException("AccessDenied", "may not remove", 403);
+        doThrow(refused).when(access).require(eq(action("RemovePermission")), any(), any());
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(policy));
+
+        assertSame(refused, thrown);
+        verifyNoInteractions(events);
+        assertEquals("orders-bus|sid-0", policy.getPhysicalId());
+    }
+
+    private StackResource priorPolicy(String physicalId) {
+        StackResource policy = resource("AWS::Events::EventBusPolicy", "Policy");
+        policy.setPhysicalId(physicalId);
+        return policy;
+    }
+
+    /** A policy this update replaced: provisioned over {@code prior} and recorded, as the dispatcher does for an engine row. */
+    private StackResource replacedPolicy(String prior) {
+        StackResource policy = priorPolicy(prior);
+        ProvisionContext context = ctx(prior);
+        HashMap<String, String> before = new HashMap<>(policy.getAttributes());
+        provisioner.provision(policy, policyProps("sid-1"), context);
+        ReplacementCleanup.record(policy, context, before);
+        clearInvocations(access, events);
+        return policy;
+    }
+
+    private static String action(String operation) {
+        return "events:" + operation;
+    }
+
     private ObjectNode statementAsk(String statementId) {
-        return mapper.createObjectNode().put("EventBusName", "orders-bus").put("StatementId", statementId);
+        return statementAsk("orders-bus", statementId);
+    }
+
+    private ObjectNode statementAsk(String bus, String statementId) {
+        return mapper.createObjectNode().put("EventBusName", bus).put("StatementId", statementId);
     }
 
     @ParameterizedTest

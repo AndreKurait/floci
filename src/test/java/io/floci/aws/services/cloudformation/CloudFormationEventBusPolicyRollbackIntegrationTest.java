@@ -36,6 +36,15 @@ class CloudFormationEventBusPolicyRollbackIntegrationTest {
               }}%3$s
             }}""";
 
+    private static final String NAMED_TEMPLATE = """
+            {"Resources": {
+              "Bus": {"Type": "AWS::Events::EventBus", "Properties": {"Name": "%1$s"}},
+              "Policy": {"Type": "AWS::Events::EventBusPolicy", "Properties": {
+                "EventBusName": {"Ref": "Bus"}, "StatementId": "%2$s",
+                "Action": "events:PutEvents", "Principal": "111122223333"
+              }}%3$s
+            }}""";
+
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-bus-policy-rollback");
 
@@ -104,6 +113,35 @@ class CloudFormationEventBusPolicyRollbackIntegrationTest {
         String policy = events.describeEventBus(request -> request.name(bus)).policy();
         assertTrue(policy.contains("111122223333"), policy);
         assertFalse(policy.contains("444455556666") || policy.contains("Deny"), policy);
+    }
+
+    @Test
+    void failedUpdateThatChangedTheStatementIdKeepsTheOldStatementAndDropsTheNewOne() {
+        String bus = stack.name() + "-bus";
+        stack.create(NAMED_TEMPLATE.formatted(bus, "Partner", ""));
+        EventBridgeClient events = stack.client(EventBridgeClient.builder());
+
+        stack.update(NAMED_TEMPLATE.formatted(bus, "Renamed", CfnStackWaits.failingResourceAfter("Policy")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        // Catches: a rollback that left the statement the replacement put on the bus, or took the old one off.
+        String policy = events.describeEventBus(request -> request.name(bus)).policy();
+        assertTrue(policy.contains("Partner"), policy);
+        assertFalse(policy.contains("Renamed"), policy);
+    }
+
+    @Test
+    void committedUpdateThatChangedTheStatementIdTakesTheOldStatementOff() {
+        String bus = stack.name() + "-bus";
+        stack.create(NAMED_TEMPLATE.formatted(bus, "Partner", ""));
+        EventBridgeClient events = stack.client(EventBridgeClient.builder());
+
+        stack.update(NAMED_TEMPLATE.formatted(bus, "Renamed", ""), "UPDATE_COMPLETE");
+
+        // Catches: the old statement staying on the bus after the update that renamed it committed.
+        String policy = events.describeEventBus(request -> request.name(bus)).policy();
+        assertTrue(policy.contains("Renamed"), policy);
+        assertFalse(policy.contains("Partner"), policy);
     }
 
     private void assertPolicyResourceRestored() {

@@ -90,6 +90,29 @@ class CloudFormationEventBusPolicyAccessIntegrationTest extends CloudFormationEn
         assertThat(policy(), containsString(FIRST));
     }
 
+    @Test
+    void aChangedStatementIdTakesTheOldStatementOffTheBusOnceTheUpdateCommits() {
+        Map<String, String> caller = caller(STACKS_ONLY, allow(PUT, REMOVE));
+        deploy("CreateStack", caller, template(FIRST), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller, template(FIRST, "Renamed"), "UPDATE_COMPLETE");
+
+        assertThat(policy(), containsString("Renamed"));
+        assertThat(policy(), not(containsString("Partner")));
+    }
+
+    @Test
+    void aChangedStatementIdWithoutTheRightToRemoveTheOldStatementIsRefusedAndKeepsIt() {
+        deploy("CreateStack", root, template(FIRST), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(PUT)), template(FIRST, "Renamed"),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(REMOVE));
+        assertThat(policy(), containsString("Partner"));
+        assertThat(policy(), not(containsString("Renamed")));
+    }
+
     /** The policy of the bus, empty when it has none. */
     private String policy() {
         String policy = events.describeEventBus(request -> request.name(bus)).policy();
@@ -97,7 +120,11 @@ class CloudFormationEventBusPolicyAccessIntegrationTest extends CloudFormationEn
     }
 
     private String template(String principal) {
-        return resource("AWS::Events::EventBusPolicy", "\"EventBusName\":\"" + bus + "\",\"StatementId\":\"Partner\","
-                + "\"Action\":\"events:PutEvents\",\"Principal\":\"" + principal + "\"");
+        return template(principal, "Partner");
+    }
+
+    private String template(String principal, String statementId) {
+        return resource("AWS::Events::EventBusPolicy", "\"EventBusName\":\"" + bus + "\",\"StatementId\":\""
+                + statementId + "\",\"Action\":\"events:PutEvents\",\"Principal\":\"" + principal + "\"");
     }
 }

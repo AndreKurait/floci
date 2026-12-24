@@ -226,7 +226,7 @@ AWS::Events::ApiDestination	unchecked:not read yet
 AWS::Events::Archive	provisioner
 AWS::Events::Connection	unchecked:not read yet
 AWS::Events::EventBus	unchecked:not read yet
-AWS::Events::EventBusPolicy	unchecked:not read yet
+AWS::Events::EventBusPolicy	engine
 AWS::Events::Rule	own:Cleanup uses the bus-qualified identity and tracks adoption before applying target changes.
 AWS::EventsV2::EventBus	engine
 AWS::EventsV2::ResourcePolicy	engine
