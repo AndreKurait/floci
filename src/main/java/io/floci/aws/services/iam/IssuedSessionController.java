@@ -123,8 +123,8 @@ public class IssuedSessionController {
         }
         if (verify) {
             if (!result.keySet().equals(VERIFY_FIELDS)
-                    || !IssuedSessionVerifier.validSelector("accessKeyId", result.get("accessKeyId"))
-                    || result.get("sessionToken").isEmpty() || result.get("sessionToken").length() > 4096
+                    || !IssuedSessionVerifier.validSigner(result.get("accessKeyId"), result.get("sessionToken"))
+                    || result.get("sessionToken").length() > 4096
                     || result.get("stringToSign").isEmpty() || result.get("stringToSign").length() > 2048
                     || !result.get("signature").matches(signatureShape(result.get("stringToSign")))) {
                 throw new IllegalArgumentException();
