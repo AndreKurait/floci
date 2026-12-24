@@ -314,7 +314,8 @@ Performance Insights is enabled.
     for that same region. Cluster snapshots follow the same lifecycle: `CreateDBClusterSnapshot`
     dumps the cluster's database, `RestoreDBClusterFromSnapshot` loads it into a new cluster, and
     `Copy`, `Delete` and the `restore` attribute behave as they do for instance snapshots, under
-    `arn:aws:rds:<region>:<account>:cluster-snapshot:<name>`. RDS reserved instances aren't
+    `arn:aws:rds:<region>:<account>:cluster-snapshot:<name>`. A request may name a snapshot by that
+    ARN; one with another account or partition is not found. RDS reserved instances aren't
     modeled (there's no reserved-instance API), so tagging doesn't apply to them.
 
 !!! note "DB snapshot engines"

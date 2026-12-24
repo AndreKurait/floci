@@ -10276,6 +10276,23 @@ class RdsServiceTest {
                 () -> rdsService.deleteDbClusterSnapshot("csnap-copy")).getErrorCode());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:rds:us-east-1:210987654321:cluster-snapshot:csnap",
+            "arn:aws-cn:rds:us-east-1:123456789012:cluster-snapshot:csnap"})
+    void theArnOfAnotherAccountOrPartitionDoesNotNameTheCallersClusterSnapshot(String arn) {
+        clusterSnapshotOfNewCluster("csnap");
+
+        for (Executable request : List.<Executable>of(
+                () -> rdsService.copyDbClusterSnapshot(arn, "csnap-copy", false, null),
+                () -> rdsService.restoreDbClusterFromSnapshot("restored-cluster", arn, "aurora-postgresql", null, null,
+                        null, null, null, null, null, null, false, null, "us-east-1"))) {
+            assertEquals("DBClusterSnapshotNotFoundFault",
+                    assertThrows(AwsException.class, request).getErrorCode());
+        }
+        assertEquals(1, rdsService.describeDbClusterSnapshots(null, null, null).size());
+        verify(containerManager, never()).restorePostgresSnapshot(any(), any(), any());
+    }
+
     @Test
     void failedProtectedClusterRestoreLeavesNoCluster() {
         clusterSnapshotOfNewCluster("csnap");

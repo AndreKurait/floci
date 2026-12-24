@@ -3260,8 +3260,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                                 boolean copyTags, Map<String, String> tags, String region) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
-        String sourceId = clusterSnapshotIdentifierFromArnOrName(sourceSnapshotId, effectiveRegion);
-        DbClusterSnapshot source = requireClusterSnapshot(accountId, effectiveRegion, sourceId);
+        DbClusterSnapshot source = requireNamedClusterSnapshot(sourceSnapshotId, effectiveRegion);
+        String sourceId = source.getDbClusterSnapshotIdentifier();
         requireClusterSnapshotAvailable(source, "copy");
         if (targetSnapshotId == null || targetSnapshotId.isBlank()) {
             throw new AwsException("InvalidParameterValue", "TargetDBClusterSnapshotIdentifier is required.", 400);
@@ -3332,8 +3332,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         // SnapshotIdentifier takes the snapshot's name or its ARN (API reference).
-        String resolvedSnapshotId = clusterSnapshotIdentifierFromArnOrName(snapshotId, effectiveRegion);
-        DbClusterSnapshot snapshot = requireClusterSnapshot(accountId, effectiveRegion, resolvedSnapshotId);
+        DbClusterSnapshot snapshot = requireNamedClusterSnapshot(snapshotId, effectiveRegion);
         requireClusterSnapshotAvailable(snapshot, "restore from");
         if (engine == null || engine.isBlank()) {
             throw new AwsException("InvalidParameterValue", "Engine is required.", 400);
@@ -3342,7 +3341,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterValue",
                     "The snapshot's engine is " + snapshot.getEngineIdentifier() + "; cannot restore it as " + engine + ".", 400);
         }
-        String sqlDump = requireClusterSnapshotData(effectiveRegion, resolvedSnapshotId);
+        String sqlDump = requireClusterSnapshotData(effectiveRegion, snapshot.getDbClusterSnapshotIdentifier());
         List<String> zones = requireRegionAvailabilityZones(effectiveRegion, availabilityZones);
         Collection<String> groupZones = zones.isEmpty() ? List.of()
                 : resolvePlacement(dbSubnetGroupName, null, false, effectiveRegion).subnetAvailabilityZones().values();
@@ -3698,6 +3697,16 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return Optional.ofNullable(findClusterSnapshotForScope(accountId, region, snapshotId))
                 .orElseThrow(() -> new AwsException("DBClusterSnapshotNotFoundFault",
                         "DBClusterSnapshot " + snapshotId + " not found.", 404));
+    }
+
+    /** The snapshot a request names, by its name or its ARN: the name in an ARN is another's if the rest differs. */
+    private DbClusterSnapshot requireNamedClusterSnapshot(String source, String region) {
+        DbClusterSnapshot snapshot = requireClusterSnapshot(currentAccountId(), region,
+                clusterSnapshotIdentifierFromArnOrName(source, region));
+        if (AwsArnUtils.looksLikeArn(source) && !source.equals(snapshot.getDbClusterSnapshotArn())) {
+            throw new AwsException("DBClusterSnapshotNotFoundFault", "DBClusterSnapshot " + source + " not found.", 404);
+        }
+        return snapshot;
     }
 
     private static void requireClusterSnapshotAvailable(DbClusterSnapshot snapshot, String operation) {
