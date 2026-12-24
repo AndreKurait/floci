@@ -100,9 +100,8 @@ public class AthenaCfnProvisioner extends ApiCfnLifecycle {
             r.setPhysicalId(name);
             if (state != null) {
                 // CreateWorkGroup has no state.
-                CfnRollback.guarded(r, ctx, true, () -> delete(WORK_GROUP, name, ctx.region()), () -> { },
-                        () -> call("UpdateWorkGroup", MAPPER.createObjectNode().put("WorkGroup", name)
-                                .put("State", state), ctx.region()));
+                call("UpdateWorkGroup", MAPPER.createObjectNode().put("WorkGroup", name).put("State", state),
+                        ctx.region());
             }
         } else {
             ObjectNode request = MAPPER.createObjectNode().put("WorkGroup", name)

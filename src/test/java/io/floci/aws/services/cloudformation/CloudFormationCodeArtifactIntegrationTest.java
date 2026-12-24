@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.codeartifact.model.PackageGroupOriginRest
 import software.amazon.awssdk.services.codeartifact.model.PackageGroupOriginRestrictionType;
 import software.amazon.awssdk.services.codeartifact.model.RepositoryDescription;
 import software.amazon.awssdk.services.codeartifact.model.RepositoryExternalConnectionInfo;
+import software.amazon.awssdk.services.codeartifact.model.RepositorySummary;
 import software.amazon.awssdk.services.codeartifact.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.codeartifact.model.Tag;
 import software.amazon.awssdk.services.codeartifact.model.UpstreamRepositoryInfo;
@@ -139,6 +140,39 @@ class CloudFormationCodeArtifactIntegrationTest {
                   "DomainName": "%s"}}}}""".formatted(domain);
         assertFails(stacks, stack.name() + "-taken", taken, "already exists");
         assertEquals(domain, codeArtifact.describeDomain(r -> r.domain(domain)).domain().name());
+    }
+
+    @Test
+    void aRepositoryWhoseConnectionIsRefusedIsRemovedAgain() {
+        CodeartifactClient codeArtifact = stack.client(CodeartifactClient.builder());
+        CloudFormationClient stacks = stack.client(CloudFormationClient.builder());
+        String domain = stack.name();
+        codeArtifact.createDomain(r -> r.domain(domain));
+        try {
+            assertFails(stacks, domain + "-first", repository(domain, "first", "public:nowhere"), "externalConnection");
+            assertEquals(List.of(), repositories(codeArtifact, domain));
+
+            stack.create(repository(domain, "first", "public:npmjs"));
+            stack.update(repository(domain, "second", "public:nowhere"), "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(List.of("first"), repositories(codeArtifact, domain));
+            stack.update(repository(domain, "second", "public:npmjs"), "UPDATE_COMPLETE");
+            assertEquals(List.of("second"), repositories(codeArtifact, domain));
+        } finally {
+            CfnStackWaits.deleteStack(stack.name());
+            codeArtifact.deleteDomain(r -> r.domain(domain));
+        }
+    }
+
+    private static String repository(String domain, String name, String connection) {
+        return """
+                {"Resources": {"Repository": {"Type": "AWS::CodeArtifact::Repository", "Properties": {
+                  "DomainName": "%s", "RepositoryName": "%s", "ExternalConnections": ["%s"]}}}}"""
+                .formatted(domain, name, connection);
+    }
+
+    private static List<String> repositories(CodeartifactClient codeArtifact, String domain) {
+        return codeArtifact.listRepositoriesInDomain(r -> r.domain(domain)).repositories().stream()
+                .map(RepositorySummary::name).toList();
     }
 
     private static void assertFails(CloudFormationClient stacks, String name, String template, String reason) {

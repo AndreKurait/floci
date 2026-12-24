@@ -303,7 +303,7 @@ public class CfnResourceDispatcher {
                 String chosenId = ctx.isUpdate() ? null
                         : chosenIds.of(resourceType, accountId, region, stackName, logicalId);
                 Runnable provision = () -> ChosenResourceId.during(chosenId,
-                        () -> owner.provision(resource, properties, ctx));
+                        () -> provision(owner, resource, properties, ctx));
                 boolean asksForWork = handlerWork.asks(resourceType);
                 boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
                 boolean recovers = (asksForWork || asksItself) && owner.requiresUpdateRecovery(resource);
@@ -407,6 +407,16 @@ public class CfnResourceDispatcher {
             CfnHandlerWork.failed(resource, existingPhysicalId);
         }
         return resource;
+    }
+
+    private static void provision(CfnResourceProvisioner owner, StackResource resource, JsonNode properties,
+                                  ProvisionContext ctx) {
+        try {
+            owner.provision(resource, properties, ctx);
+        } catch (RuntimeException e) {
+            owner.undoFailedCreate(resource, ctx, e);
+            throw e;
+        }
     }
 
     /**

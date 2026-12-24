@@ -67,8 +67,7 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
             String name = name(text(values, "DBClusterIdentifier"), r, ctx);
             create(DB_CLUSTER, name, "DBClusterAlreadyExistsFault", () -> createCluster(name, values, logs, tags));
             r.setPhysicalId(name);
-            CfnRollback.guarded(r, ctx, true, () -> neptune.deleteDbCluster(name), () -> { },
-                    () -> roles.forEach(role -> neptune.addRoleToDbCluster(name, role)));
+            roles.forEach(role -> neptune.addRoleToDbCluster(name, role));
         } else {
             String id = r.getPhysicalId();
             NeptuneCluster cluster = neptune.getDbCluster(id);

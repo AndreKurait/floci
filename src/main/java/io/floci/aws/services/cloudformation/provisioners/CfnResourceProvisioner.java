@@ -228,6 +228,13 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * Removes what {@link #provision} created for {@code resource} before it failed with {@code failure}. The default
+     * does nothing, for a provisioner that does so itself, as with {@link CfnRollback#guarded}.
+     */
+    default void undoFailedCreate(StackResource resource, ProvisionContext ctx, RuntimeException failure) {
+    }
+
+    /**
      * True when this provisioner keeps the failed update attempt's own identity and tracking for
      * its {@code rollbackUpdate}, so the engine must not restore the previous resource over it.
      */

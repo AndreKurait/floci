@@ -86,8 +86,7 @@ public class RdsFamilyGroupCfnProvisioner extends InPlaceCfnLifecycle {
                     () -> createGroup(type, name, text(values, "Family"), text(values, "Description"), tags, region));
             r.setPhysicalId(name);
             if (!parameters.isEmpty()) {
-                CfnRollback.guarded(r, ctx, true, () -> delete(type, name, region), () -> { },
-                        () -> RdsCfnParameters.group(rds, type, name, region).modify(parameters, null));
+                RdsCfnParameters.group(rds, type, name, region).modify(parameters, null);
             }
             return;
         }

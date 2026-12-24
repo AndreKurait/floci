@@ -169,6 +169,21 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         return tookOver;
     }
 
+    /**
+     * A provisioner of this kind gives the resource a new physical ID only once it has created what that names, or
+     * right before {@link #takeOver}, which leaves a snapshot or the old ID.
+     */
+    @Override
+    public void undoFailedCreate(StackResource r, ProvisionContext ctx, RuntimeException failure) {
+        boolean created = r.getPhysicalId() != null && !r.getPhysicalId().equals(ctx.priorPhysicalId())
+                && !changedInPlace(r);
+        if (created) {
+            CfnRollback.guarded(r, ctx, true, () -> delete(r, ctx.region()), () -> { }, () -> {
+                throw failure;
+            });
+        }
+    }
+
     /** Records what the resource now has, for the next update to compare. */
     static void settle(StackResource r, Map<String, String> tags, String digest) {
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
