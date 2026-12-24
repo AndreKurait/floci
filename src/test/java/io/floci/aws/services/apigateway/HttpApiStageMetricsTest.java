@@ -7,7 +7,6 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Drained;
-import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Samples;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Scope;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Series;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -15,6 +14,7 @@ import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
+import io.floci.aws.services.cloudwatch.metrics.MetricSamples;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -131,7 +131,7 @@ class HttpApiStageMetricsTest {
         assertEquals(ACCOUNT, drained.stage().accountId());
         assertEquals(Set.of(API, STAGE), drained.series().keySet());
         for (Series key : List.of(API, STAGE)) {
-            Map<String, Samples> samples = drained.series().get(key);
+            Map<String, MetricSamples> samples = drained.series().get(key);
             assertSamples(samples.get("Count"), 1, 1);
             assertSamples(samples.get("4xx"), 1, 0);
             assertSamples(samples.get("5xx"), 1, 0);
@@ -148,7 +148,7 @@ class HttpApiStageMetricsTest {
 
         assertEquals(503, post("abcd"));
 
-        Map<String, Samples> samples = onlyStage().series().get(STAGE);
+        Map<String, MetricSamples> samples = onlyStage().series().get(STAGE);
         assertSamples(samples.get("5xx"), 1, 1);
         assertSamples(samples.get("4xx"), 1, 0);
     }
@@ -159,7 +159,7 @@ class HttpApiStageMetricsTest {
 
         assertEquals(429, post("abcd"));
 
-        Map<String, Samples> samples = onlyStage().series().get(STAGE);
+        Map<String, MetricSamples> samples = onlyStage().series().get(STAGE);
         assertSamples(samples.get("4xx"), 1, 1);
         assertSamples(samples.get("5xx"), 1, 0);
     }
@@ -170,7 +170,7 @@ class HttpApiStageMetricsTest {
 
         assertEquals(404, post("abcd"));
 
-        Map<String, Samples> samples = onlyStage().series().get(STAGE);
+        Map<String, MetricSamples> samples = onlyStage().series().get(STAGE);
         assertSamples(samples.get("Count"), 1, 1);
         assertSamples(samples.get("4xx"), 1, 1);
         assertFalse(samples.containsKey("IntegrationLatency"));
@@ -183,7 +183,7 @@ class HttpApiStageMetricsTest {
 
         assertEquals(200, post("abcd"));
 
-        Map<Series, Map<String, Samples>> series = onlyStage().series();
+        Map<Series, Map<String, MetricSamples>> series = onlyStage().series();
         assertEquals(Set.of(API, STAGE, new Series(Scope.METHOD, "POST", "/items")), series.keySet());
         assertSamples(series.get(new Series(Scope.METHOD, "POST", "/items")).get("Count"), 1, 1);
     }
@@ -252,7 +252,7 @@ class HttpApiStageMetricsTest {
         return drained.getFirst();
     }
 
-    private static void assertSamples(Samples samples, long count, double sum) {
+    private static void assertSamples(MetricSamples samples, long count, double sum) {
         assertNotNull(samples);
         assertEquals(count, samples.count(), "count");
         assertEquals(sum, samples.sum(), 0.001, "sum");

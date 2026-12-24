@@ -70,6 +70,8 @@ class S3RequestMetricsPublisherTest {
         assertSamples(datapoint("photos", "images", "5xxErrors", tick), 3, 0, 0, 0, "Count");
         assertSamples(datapoint("photos", "images", "FirstByteLatency", tick), 3, 7, 1, 4, "Milliseconds");
         assertSamples(datapoint("photos", "images", "TotalRequestLatency", tick), 3, 17, 1, 10, "Milliseconds");
+        assertEquals(Map.of("p50", 6.0),
+                datapoint("photos", "images", "TotalRequestLatency", tick).extendedStatistics());
         assertNull(datapoint("photos", "images", "DeleteRequests", tick));
         assertNull(datapoint("photos", "images", "ListRequests", tick));
     }
@@ -145,7 +147,7 @@ class S3RequestMetricsPublisherTest {
         Instant minute = tick.minusSeconds(30).truncatedTo(ChronoUnit.MINUTES);
         List<Datapoint> points = cloudWatch.getMetricStatistics("AWS/S3", metricName,
                 List.of(new Dimension("BucketName", bucket), new Dimension("FilterId", filterId)),
-                minute, minute.plusSeconds(60), 60, List.of("Sum"), null, REGION);
+                minute, minute.plusSeconds(60), 60, List.of("Sum", "p50"), null, REGION);
         assertTrue(points.size() <= 1, metricName + " has " + points.size() + " datapoints");
         return points.isEmpty() ? null : points.getFirst();
     }

@@ -311,6 +311,10 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         if (!packWeightedValues && datums.stream().anyMatch(MetricDatum::hasPackedSamples)) {
             datums = datums.stream().flatMap(MetricValues::expand).toList();
         }
+        storeDatums(accountId, namespace, datums, region);
+    }
+
+    private void storeDatums(String accountId, String namespace, List<MetricDatum> datums, String region) {
         long nowSeconds = clock.instant().getEpochSecond();
         for (MetricDatum datum : datums) {
             datum.setNamespace(namespace);
@@ -332,11 +336,12 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
 
     /**
      * Stores the datums a service vends in {@code accountId}'s partition, as {@link #putMetricDataForAccount} does,
-     * for the resource they measure, and has OTel enrichment republish them while it runs there.
+     * for the resource they measure, and has OTel enrichment republish them while it runs there. A datum of several
+     * values is always one record: Floci publishes such ones every minute.
      */
     public void putVendedMetricData(String accountId, String namespace, List<MetricDatum> datums, String region,
                                     VendedResource resource) {
-        putMetricDataForAccount(accountId, namespace, datums, region);
+        storeDatums(accountId, namespace, datums, region);
         if (vendedEnrichment != null && resource != null) {
             vendedEnrichment.enrich(accountId, region, namespace, datums, resource);
         }

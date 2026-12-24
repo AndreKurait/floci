@@ -1801,8 +1801,8 @@ class LambdaExecutorServiceTest {
         LambdaInvocationActivity.Snapshot own = ownSeries(activity);
         assertEquals(1, own.invocations());
         assertEquals(0, own.errors());
-        assertEquals(1, own.durations());
-        assertEquals(400, own.durationSumMs());
+        assertEquals(1, own.durations().count());
+        assertEquals(400, own.durations().sum());
         assertEquals(1, own.concurrent());
     }
 
@@ -1834,7 +1834,7 @@ class LambdaExecutorServiceTest {
         LambdaInvocationActivity.Snapshot own = ownSeries(activity);
         assertEquals(1, own.invocations());
         assertEquals(1, own.errors());
-        assertEquals(1000, own.durationSumMs());
+        assertEquals(1000, own.durations().sum());
     }
 
     // Catches: a request the concurrency limit turned away missing from Throttles, or counted as an invocation.

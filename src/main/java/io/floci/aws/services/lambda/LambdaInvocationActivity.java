@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.cloudwatch.metrics.MetricSamples;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import jakarta.enterprise.context.ApplicationScoped;
 
@@ -38,8 +39,7 @@ public class LambdaInvocationActivity {
     }
 
     /** What one series saw within one tick. {@code concurrent} is the most invocations that ran at once. */
-    record Snapshot(long invocations, long errors, long throttles, long durations, long durationSumMs,
-                    long durationMinMs, long durationMaxMs, long concurrent) {
+    record Snapshot(long invocations, long errors, long throttles, MetricSamples durations, long concurrent) {
     }
 
     /** One subject's series of a tick, with the resource the subject's metrics measure. */
@@ -50,23 +50,16 @@ public class LambdaInvocationActivity {
         long invocations;
         long errors;
         long throttles;
-        long durations;
-        long durationSumMs;
-        long durationMinMs = Long.MAX_VALUE;
-        long durationMaxMs;
+        MetricSamples durations = new MetricSamples();
         long inFlight;
         long peak;
 
         Snapshot take() {
-            Snapshot snapshot = new Snapshot(invocations, errors, throttles, durations, durationSumMs,
-                    durations == 0 ? 0 : durationMinMs, durationMaxMs, peak);
+            Snapshot snapshot = new Snapshot(invocations, errors, throttles, durations, peak);
             invocations = 0;
             errors = 0;
             throttles = 0;
-            durations = 0;
-            durationSumMs = 0;
-            durationMinMs = Long.MAX_VALUE;
-            durationMaxMs = 0;
+            durations = new MetricSamples();
             peak = inFlight;
             return snapshot;
         }
@@ -107,10 +100,7 @@ public class LambdaInvocationActivity {
                     counters.errors++;
                 }
                 if (durationMs >= 0) {
-                    counters.durations++;
-                    counters.durationSumMs += durationMs;
-                    counters.durationMinMs = Math.min(counters.durationMinMs, durationMs);
-                    counters.durationMaxMs = Math.max(counters.durationMaxMs, durationMs);
+                    counters.durations.add(durationMs);
                 }
             }
         }

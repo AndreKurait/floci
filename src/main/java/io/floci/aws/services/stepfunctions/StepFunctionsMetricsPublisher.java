@@ -102,14 +102,8 @@ public class StepFunctionsMetricsPublisher {
             datums.add(MetricDatum.of("ExecutionsFailed", COUNT, snapshot.failed(), dimensions, timestamp));
             datums.add(MetricDatum.of("ExecutionsAborted", COUNT, snapshot.aborted(), dimensions, timestamp));
             datums.add(MetricDatum.of("ExecutionsTimedOut", COUNT, snapshot.timedOut(), dimensions, timestamp));
-            if (snapshot.closed() > 0) {
-                MetricDatum time = MetricDatum.of("ExecutionTime", MILLISECONDS, snapshot.timeSumMs(), dimensions,
-                        timestamp);
-                time.setSampleCount(snapshot.closed());
-                time.setSum(snapshot.timeSumMs());
-                time.setMinimum(snapshot.timeMinMs());
-                time.setMaximum(snapshot.timeMaxMs());
-                datums.add(time);
+            if (snapshot.times().count() > 0) {
+                datums.add(snapshot.times().datum("ExecutionTime", MILLISECONDS, dimensions, timestamp));
             }
         }
         return datums;

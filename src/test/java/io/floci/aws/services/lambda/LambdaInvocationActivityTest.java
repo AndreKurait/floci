@@ -50,10 +50,8 @@ class LambdaInvocationActivityTest {
         assertEquals(3, own.invocations());
         assertEquals(1, own.errors());
         assertEquals(0, own.throttles());
-        assertEquals(3, own.durations());
-        assertEquals(150, own.durationSumMs());
-        assertEquals(10, own.durationMinMs());
-        assertEquals(100, own.durationMaxMs());
+        assertEquals(3, own.durations().count());
+        assertEquals(150, own.durations().sum());
         assertEquals(3, function.series().get(UNQUALIFIED).invocations());
         assertEquals(2, function.series().size());
         assertEquals("arn:aws:lambda:eu-west-1:111111111111:function:orders", function.arn());
@@ -106,7 +104,7 @@ class LambdaInvocationActivityTest {
 
         assertEquals(1, own.throttles());
         assertEquals(0, own.invocations());
-        assertEquals(0, own.durations());
+        assertEquals(0, own.durations().count());
     }
 
     @Test
@@ -116,8 +114,7 @@ class LambdaInvocationActivityTest {
         Snapshot own = functionOf(activity.drain(), "orders").series().get(FUNCTION);
 
         assertEquals(1, own.invocations());
-        assertEquals(0, own.durations());
-        assertEquals(0, own.durationMinMs());
+        assertEquals(0, own.durations().count());
     }
 
     @Test

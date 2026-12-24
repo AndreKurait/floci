@@ -7,7 +7,6 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Drained;
-import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Samples;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Scope;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Series;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
@@ -17,6 +16,7 @@ import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
+import io.floci.aws.services.cloudwatch.metrics.MetricSamples;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -98,10 +98,10 @@ class ApiGatewayStageMetricsTest {
 
         assertEquals(200, get(""));
 
-        Map<Series, Map<String, Samples>> series = onlyStage();
+        Map<Series, Map<String, MetricSamples>> series = onlyStage();
         assertEquals(2, series.size());
         for (Series key : List.of(API, STAGE)) {
-            Map<String, Samples> samples = series.get(key);
+            Map<String, MetricSamples> samples = series.get(key);
             assertSamples(samples.get("Count"), 1, 1);
             assertSamples(samples.get("4XXError"), 1, 0);
             assertSamples(samples.get("5XXError"), 1, 0);
@@ -127,7 +127,7 @@ class ApiGatewayStageMetricsTest {
 
         assertEquals(503, get(""));
 
-        Map<String, Samples> samples = onlyStage().get(STAGE);
+        Map<String, MetricSamples> samples = onlyStage().get(STAGE);
         assertSamples(samples.get("5XXError"), 1, 1);
         assertSamples(samples.get("4XXError"), 1, 0);
     }
@@ -139,7 +139,7 @@ class ApiGatewayStageMetricsTest {
         int status = get("missing");
 
         assertEquals(403, status);
-        Map<String, Samples> samples = onlyStage().get(STAGE);
+        Map<String, MetricSamples> samples = onlyStage().get(STAGE);
         assertSamples(samples.get("Count"), 1, 1);
         assertSamples(samples.get("4XXError"), 1, 1);
         assertFalse(samples.containsKey("IntegrationLatency"));
@@ -152,7 +152,7 @@ class ApiGatewayStageMetricsTest {
         assertEquals(200, get(""));
         assertEquals(200, get(""));
 
-        Map<String, Samples> samples = onlyStage().get(STAGE);
+        Map<String, MetricSamples> samples = onlyStage().get(STAGE);
         assertSamples(samples.get("Count"), 2, 2);
         assertSamples(samples.get("CacheMissCount"), 1, 1);
         assertSamples(samples.get("CacheHitCount"), 1, 1);
@@ -165,7 +165,7 @@ class ApiGatewayStageMetricsTest {
 
         assertEquals(200, get(""));
 
-        Map<Series, Map<String, Samples>> series = onlyStage();
+        Map<Series, Map<String, MetricSamples>> series = onlyStage();
         assertEquals(3, series.size());
         assertSamples(series.get(ROOT_GET).get("Count"), 1, 1);
         assertSamples(series.get(ROOT_GET).get("IntegrationLatency"), 1, -1);
@@ -224,7 +224,7 @@ class ApiGatewayStageMetricsTest {
         }
     }
 
-    private Map<Series, Map<String, Samples>> onlyStage() {
+    private Map<Series, Map<String, MetricSamples>> onlyStage() {
         List<Drained> drained = activity.drain();
         assertEquals(1, drained.size());
         assertEquals("api", drained.getFirst().stage().apiId());
@@ -233,7 +233,7 @@ class ApiGatewayStageMetricsTest {
     }
 
     /** {@code sum} below zero asserts only that there is a sample of the count: a latency is never exact. */
-    private static void assertSamples(Samples samples, long count, double sum) {
+    private static void assertSamples(MetricSamples samples, long count, double sum) {
         assertNotNull(samples);
         assertEquals(count, samples.count(), "count");
         if (sum >= 0) {

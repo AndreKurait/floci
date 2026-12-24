@@ -196,8 +196,7 @@ CloudWatch OTel enrichment.
     `ProvisionedConcurrencyInvocations`, `ProvisionedConcurrencySpilloverInvocations`,
     `ProvisionedConcurrentExecutions`, `ProvisionedConcurrencyUtilization`, `UnreservedConcurrentExecutions`,
     `ClaimedAccountConcurrency`, `DeadLetterErrors`, `DestinationDeliveryFailures`, `AsyncEventsReceived`,
-    `AsyncEventAge`, `AsyncEventsDropped` and `RecursiveInvocationsDropped` are not published. `Duration` is
-    published as one statistic set per minute, so its percentiles are not recoverable.
+    `AsyncEventAge`, `AsyncEventsDropped` and `RecursiveInvocationsDropped` are not published.
 
 ### Runtime management configuration
 

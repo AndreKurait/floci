@@ -78,7 +78,7 @@ class SqsMetricsPublisherTest {
         doAnswer(invocation -> {
             invocation.callRealMethod();
             throw new IllegalStateException("failed after writing samples");
-        }).when(failing).putMetricDataForAccount(any(), any(), any(), any());
+        }).when(failing).putVendedMetricData(any(), any(), any(), any(), any());
         SqsMetricsPublisher partial = new SqsMetricsPublisher(sqs, failing,
                 mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS));
         Instant tick = Instant.now().truncatedTo(ChronoUnit.MINUTES).plusSeconds(1);
@@ -310,7 +310,7 @@ class SqsMetricsPublisherTest {
         sqs.createQueue("second", null, REGION);
         CloudWatchMetricsService failingOnce = spy(cloudWatch);
         doThrow(new IllegalStateException("store failed")).doCallRealMethod()
-                .when(failingOnce).putMetricDataForAccount(any(), any(), any(), any());
+                .when(failingOnce).putVendedMetricData(any(), any(), any(), any(), any());
         Instant now = Instant.now();
 
         new SqsMetricsPublisher(sqs, failingOnce, mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS))

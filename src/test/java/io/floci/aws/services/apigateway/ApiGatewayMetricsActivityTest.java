@@ -1,11 +1,12 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Drained;
-import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Samples;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Scope;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.Series;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.WebSocketMetric;
 import io.floci.aws.services.apigateway.ApiGatewayMetricsActivity.WebSocketStage;
+import io.floci.aws.services.cloudwatch.metrics.MetricSamples;
+import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -46,11 +47,11 @@ class ApiGatewayMetricsActivityTest {
         nanos.addAndGet(10 * MILLI);
         activity.finish(200);
 
-        Map<Series, Map<String, Samples>> series = onlyStage();
+        Map<Series, Map<String, MetricSamples>> series = onlyStage();
 
         assertEquals(Set.of(API, STAGE), series.keySet());
         for (Series key : List.of(API, STAGE)) {
-            Map<String, Samples> samples = series.get(key);
+            Map<String, MetricSamples> samples = series.get(key);
             assertSamples(samples.get("Count"), 1, 1);
             assertSamples(samples.get("4XXError"), 1, 0);
             assertSamples(samples.get("5XXError"), 1, 0);
@@ -67,7 +68,7 @@ class ApiGatewayMetricsActivityTest {
         request(502, 5);
         request(200, 5);
 
-        Map<String, Samples> samples = onlyStage().get(STAGE);
+        Map<String, MetricSamples> samples = onlyStage().get(STAGE);
 
         assertSamples(samples.get("Count"), 3, 3);
         assertSamples(samples.get("4XXError"), 3, 1);
@@ -80,12 +81,12 @@ class ApiGatewayMetricsActivityTest {
         request(200, 50);
         request(200, 30);
 
-        Samples latency = onlyStage().get(STAGE).get("Latency");
+        MetricDatum latency = onlyStage().get(STAGE).get("Latency").datum("Latency", "Milliseconds", List.of(), 0);
 
-        assertEquals(3, latency.count());
-        assertEquals(90, latency.sum(), 0.001);
-        assertEquals(10, latency.minimum(), 0.001);
-        assertEquals(50, latency.maximum(), 0.001);
+        assertEquals(3, latency.getSampleCount());
+        assertEquals(90, latency.getSum(), 0.001);
+        assertEquals(10, latency.getMinimum(), 0.001);
+        assertEquals(50, latency.getMaximum(), 0.001);
     }
 
     @Test
@@ -103,7 +104,7 @@ class ApiGatewayMetricsActivityTest {
         nanos.addAndGet(5 * MILLI);
         activity.finish(500);
 
-        Map<Series, Map<String, Samples>> series = onlyStage();
+        Map<Series, Map<String, MetricSamples>> series = onlyStage();
 
         assertEquals(3, series.size());
         assertSamples(series.get(ORDERS).get("Count"), 1, 1);
@@ -130,7 +131,7 @@ class ApiGatewayMetricsActivityTest {
         activity.finish(200);
         request(200, 1);
 
-        Map<String, Samples> samples = onlyStage().get(STAGE);
+        Map<String, MetricSamples> samples = onlyStage().get(STAGE);
 
         assertSamples(samples.get("CacheHitCount"), 1, 1);
         assertSamples(samples.get("CacheMissCount"), 1, 1);
@@ -198,11 +199,11 @@ class ApiGatewayMetricsActivityTest {
         nanos.addAndGet(10 * MILLI);
         activity.finish(503, () -> 250);
 
-        Map<Series, Map<String, Samples>> series = onlyStage();
+        Map<Series, Map<String, MetricSamples>> series = onlyStage();
 
         assertEquals(Set.of(API, STAGE), series.keySet());
         for (Series key : List.of(API, STAGE)) {
-            Map<String, Samples> samples = series.get(key);
+            Map<String, MetricSamples> samples = series.get(key);
             assertSamples(samples.get("Count"), 1, 1);
             assertSamples(samples.get("4xx"), 1, 0);
             assertSamples(samples.get("5xx"), 1, 1);
@@ -221,7 +222,7 @@ class ApiGatewayMetricsActivityTest {
         activity.httpStage("111111111111", "eu-west-1", "abc123", "prod");
         activity.finish(404, () -> 0);
 
-        Map<String, Samples> samples = onlyStage().get(STAGE);
+        Map<String, MetricSamples> samples = onlyStage().get(STAGE);
 
         assertSamples(samples.get("4xx"), 1, 1);
         assertSamples(samples.get("5xx"), 1, 0);
@@ -236,7 +237,7 @@ class ApiGatewayMetricsActivityTest {
         activity.method("GET", "/orders");
         activity.finish(200, () -> 64);
 
-        Map<Series, Map<String, Samples>> series = onlyStage();
+        Map<Series, Map<String, MetricSamples>> series = onlyStage();
 
         assertEquals(3, series.size());
         assertSamples(series.get(ORDERS).get("Count"), 1, 1);
@@ -292,7 +293,7 @@ class ApiGatewayMetricsActivityTest {
         assertEquals("prod", drained.getFirst().stage().stageName());
         assertEquals(Set.of(API, STAGE), drained.getFirst().series().keySet());
         for (Series key : List.of(API, STAGE)) {
-            Map<String, Samples> samples = drained.getFirst().series().get(key);
+            Map<String, MetricSamples> samples = drained.getFirst().series().get(key);
             assertEquals(Set.of("ConnectCount", "MessageCount", "ClientError", "IntegrationError", "ExecutionError"),
                     samples.keySet());
             assertSamples(samples.get("ConnectCount"), 1, 1);
@@ -309,7 +310,7 @@ class ApiGatewayMetricsActivityTest {
         nanos.addAndGet(30 * MILLI);
         activity.webSocketIntegrationFinished(webSocketStage(), startedAt);
 
-        Map<String, Samples> samples = onlyStage().get(STAGE);
+        Map<String, MetricSamples> samples = onlyStage().get(STAGE);
 
         assertEquals(Set.of("IntegrationLatency"), samples.keySet());
         assertSamples(samples.get("IntegrationLatency"), 1, 30);
@@ -344,7 +345,7 @@ class ApiGatewayMetricsActivityTest {
         activity.finish(status);
     }
 
-    private Map<Series, Map<String, Samples>> onlyStage() {
+    private Map<Series, Map<String, MetricSamples>> onlyStage() {
         List<Drained> drained = activity.drain();
         assertEquals(1, drained.size());
         assertEquals("abc123", drained.getFirst().stage().apiId());
@@ -352,7 +353,7 @@ class ApiGatewayMetricsActivityTest {
         return drained.getFirst().series();
     }
 
-    private static void assertSamples(Samples samples, long count, double sum) {
+    private static void assertSamples(MetricSamples samples, long count, double sum) {
         assertNotNull(samples);
         assertEquals(count, samples.count(), "count");
         assertEquals(sum, samples.sum(), 0.001, "sum");
