@@ -8535,4 +8535,49 @@ class CognitoServiceTest {
         assertEquals("alice@example.com", svc.consumeSignInOtp(pool.getId(), "alice",
                 VerificationCode.Purpose.EMAIL_OTP, sentCode.get()));
     }
+
+    /** An attribute code a deleted user was sent is withdrawn with the user: it does not verify the new user. */
+    @Test
+    void anAttributeCodeOfADeletedUserDoesNotVerifyTheUserOfTheSameName() throws Exception {
+        MutableClock clock = new MutableClock();
+        AtomicReference<String> sentCode = new AtomicReference<>();
+        CognitoService svc = serviceWithSlowCodeStore(clock, sentCode);
+        UserPool pool = svc.createUserPool(Map.of("PoolName", "AttributeCodeReuse"), "us-east-1");
+        UserPoolClient client = svc.createUserPoolClient(pool.getId(), "c", false, false, List.of(), List.of());
+        svc.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), "TempPass1!");
+        CognitoUser alice = svc.adminGetUser(pool.getId(), "alice");
+        svc.getUserAttributeVerificationCode(svc.generateSignedJwt(alice, pool, "access", client, null), "email");
+        String oldCode = sentCode.get();
+
+        svc.adminDeleteUser(pool.getId(), "alice");
+        svc.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), "TempPass1!");
+        String newToken = svc.generateSignedJwt(svc.adminGetUser(pool.getId(), "alice"), pool, "access", client, null);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> svc.verifyUserAttribute(newToken, "email", oldCode));
+        assertEquals("CodeMismatchException", refused.getErrorCode());
+        assertNotEquals("true", svc.adminGetUser(pool.getId(), "alice").getAttributes().get("email_verified"));
+    }
+
+    /** A code held for another subject is refused and withdrawn, whatever its time: the check compares the sub. */
+    @Test
+    void anAttributeCodeHeldForAnotherSubjectIsRefusedAndWithdrawn() {
+        VerificationCodeService codes = inlineMock(VerificationCodeService.class);
+        CognitoService svc = serviceWithVerification(codes);
+        UserPool pool = svc.createUserPool(Map.of("PoolName", "AttributeCodeSubject"), "us-east-1");
+        UserPoolClient client = svc.createUserPoolClient(pool.getId(), "c", false, false, List.of(), List.of());
+        svc.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), "TempPass1!");
+        String token = svc.generateSignedJwt(svc.adminGetUser(pool.getId(), "alice"), pool, "access", client, null);
+        Instant now = Instant.ofEpochSecond(1_800_000_000L);
+        when(codes.peek(eq(pool.getId()), eq("alice"), eq(VerificationCode.Purpose.EMAIL_ATTRIBUTE_VERIFICATION)))
+                .thenReturn(Optional.of(new VerificationCode(pool.getId(), "alice",
+                        VerificationCode.Purpose.EMAIL_ATTRIBUTE_VERIFICATION, "h", "s", now, now.plusSeconds(60),
+                        3, false, "another-sub")));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> svc.verifyUserAttribute(token, "email", "123456"));
+        assertEquals("CodeMismatchException", refused.getErrorCode());
+        verify(codes).invalidatePrevious(pool.getId(), "alice", VerificationCode.Purpose.EMAIL_ATTRIBUTE_VERIFICATION);
+        verify(codes, never()).consume(any(), any(), any(), any());
+    }
 }

@@ -3096,6 +3096,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     private void deleteUserRecordAndGroups(String userPoolId, CognitoUser user) {
+        // Every code the user was sent, of every purpose, goes with the user: none can answer for a user of the name.
+        if (verificationCodeService != null) {
+            for (VerificationCode.Purpose purpose : VerificationCode.Purpose.values()) {
+                verificationCodeService.invalidatePrevious(userPoolId, user.getUsername(), purpose);
+            }
+        }
         String cutoffJti = deletedCutoffJti(user.getUsername());
         revokedTokenStore.put(revokedTokenKey(userPoolId, cutoffJti), new RevokedTokenInfo(cutoffJti, "deleted",
                 user.getUsername(), userPoolId, System.currentTimeMillis(), Long.MAX_VALUE));
@@ -5583,6 +5589,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         try {
             VerificationCodeService.IssuedCode code = verificationCodeService.issueTracked(poolId, user.getUsername(),
                     purpose, Duration.ofHours(24));
+            verificationCodeService.bindSubject(poolId, user.getUsername(), purpose, subjectOf(user));
             dispatchAttributeVerificationCode(pool, clientId, user, attributeName, destination, purpose, code,
                     "CustomEmailSender_VerifyUserAttribute", clientMetadata, messages);
         } catch (VerificationCodeException e) {
@@ -5629,6 +5636,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             ensureAliasAvailable(describeUserPool(poolId), user, attributeName, pendingValue);
         }
         ensureVerificationWiring();
+        // A code issued to a deleted user of the same name is withdrawn, and answered as a wrong code.
+        Optional<VerificationCode> held = verificationCodeService.peek(poolId, user.getUsername(), purpose);
+        if (held.isPresent() && issuedToAnotherUser(poolId, user.getUsername(), held.get().getSubject(),
+                held.get().getIssuedAt())) {
+            verificationCodeService.invalidatePrevious(poolId, user.getUsername(), purpose);
+            throw mapVerificationCodeException(new VerificationCodeException(
+                    VerificationCodeException.Kind.MISMATCH, "unknown user"));
+        }
         try {
             verificationCodeService.consume(poolId, user.getUsername(), purpose, code);
         } catch (VerificationCodeException e) {
@@ -5736,6 +5751,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 ensureVerificationWiring();
                 VerificationCodeService.IssuedCode verificationCode = verificationCodeService.issueTracked(
                         poolId, currentUser.getUsername(), purpose, Duration.ofHours(24));
+                verificationCodeService.bindSubject(poolId, currentUser.getUsername(), purpose,
+                        subjectOf(currentUser));
                 dispatchAttributeVerificationCode(pool, clientId, currentUser, attributeName, value,
                         purpose, verificationCode, customEmailSenderSource, clientMetadata, messages);
 
@@ -7951,8 +7968,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             }
             if (current != null) {
                 deleteUserRecordAndGroups(poolId, current);
-            }
-            if (verificationCodeService != null) {
+            } else if (verificationCodeService != null) {
                 verificationCodeService.invalidatePrevious(poolId, username,
                         VerificationCode.Purpose.SIGNUP_CONFIRMATION);
             }
