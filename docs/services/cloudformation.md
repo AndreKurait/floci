@@ -604,21 +604,26 @@ handler are all it may need, more than one request takes, so Floci asks for less
 
 | Work | What it needs |
 |---|---|
-| Create, or an update that replaces the resource | the action that makes the resource, such as `wafv2:CreateWebACL` |
+| Create, or an update that replaces the resource | the action that makes the resource, such as `wafv2:CreateWebACL`, and where the template gives it tags one that tags it, such as `wafv2:TagResource` |
 | Update of a property | the action, or at least one of those, that the update handler may change the resource with |
-| Update of the tags | at least one of the actions the schema gives for tagging |
+| Update that adds a tag or changes one | at least one of the tagging actions of the schema that give tags |
+| Update that only takes tags away | at least one of all its tagging actions |
 | Delete, also of a resource an update replaced or removed | the action that deletes the resource |
 
 - `src/main/resources/aws/cfn-handler-requests.json` has them, generated from the schemas and from what the
   [Service Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html) says
   each action does (`make cfn-handler-requests-sync`).
 - They are asked for on the resource as far as the template and the stack name it, with the condition keys of the
-  request that the template gives. What neither tells, such as the ID in the ARN of a web ACL to be created or a tag
-  the stack adds, refuses nothing: an `Allow` that depends on it holds and a `Deny` does not.
+  request that the template gives. What neither tells, such as the ID in the ARN of a web ACL to be created, refuses
+  nothing: an `Allow` that depends on it holds and a `Deny` does not.
+- The tags of the template are `aws:RequestTag` keys of a create, and a tag that neither the template nor the stack has
+  is missing, so a `Deny` of creates without it holds in a stack too. The stack's own tags decide nothing and ask for no
+  tagging action, since [which resources get them](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)
+  "varies by resource type". Nor do `aws:TagKeys` and the `aws:cloudformation:` tags.
 - `AWS::WAFv2::WebACLAssociation` needs `wafv2:AssociateWebACL` on the web ACL, which is all that
   [AWS WAF's policies](https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html) name
-  for it. Deleting it needs `wafv2:DisassociateWebACL` or an action of the protected resource's service, since for some
-  of those services AWS asks for that one alone.
+  for it. Deleting it needs `wafv2:DisassociateWebACL`, or for a REST API, a load balancer or a GraphQL API the
+  `SetWebACL` of its own service on it, which that page asks for alone.
 - Where the table gives several actions for an update, each request Floci then makes to change a table bucket's
   encryption, or the tags of a table bucket or a WAF resource, needs its own. A table bucket created with encryption
   or tags needs what

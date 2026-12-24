@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
@@ -133,11 +134,35 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(needed(policy, "sqs:ListQueues", List.of()).isPresent(), equalTo(true));
     }
 
+    @Test
+    void theTaggingOfWhatACreateMakesIsNeededOnTheOneResourceItMakes() {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["sqs:TagQueue","ec2:CreateTags"],
+                   "Resource":["arn:aws:sqs:us-east-1:%1$s:orders","arn:aws:ec2:us-east-1:%1$s:volume/*"]}]}"""
+                .formatted(ACCOUNT);
+
+        assertThat(tagged(policy, "sqs:CreateQueue", "sqs:TagQueue", "orders"), equalTo(Optional.empty()));
+        assertThat(tagged(policy, "sqs:CreateQueue", "sqs:TagQueue", "invoices").orElseThrow(),
+                containsString("on resource: arn:aws:sqs:us-east-1:" + ACCOUNT + ":invoices"));
+        assertThat(tagged(policy, "ec2:CreateVolume", "ec2:CreateTags", "any"), equalTo(Optional.empty()));
+        assertThat(tagged(policy, "sns:CreateTopic", "sns:TagResource", "any").isPresent(), equalTo(true));
+    }
+
+    private Optional<String> tagged(String policy, String create, String tagging, String name) {
+        return neededRefusal(policy, new Needed(create, create, tagging, null, List.of(), Map.of(), List.of()),
+                JacksonConfig.jsonMapper().createObjectNode().put("QueueName", name));
+    }
+
     private Optional<String> needed(String policy, String action, List<String> held) {
+        return neededRefusal(policy, new Needed(action, action.startsWith("nosuch") ? null : action, null,
+                null, held, Map.of(), List.of()), JacksonConfig.jsonMapper().createObjectNode());
+    }
+
+    private Optional<String> neededRefusal(String policy, Needed needed, JsonNode body) {
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
-        return authorizer.neededRefusal(action, action.startsWith("nosuch") ? null : action,
-                SentRequest.json(JacksonConfig.jsonMapper().createObjectNode()), held, Map.of(), "aws", "us-east-1",
-                ACCOUNT, (check, keys) -> evaluator.evaluate(CallerContext.of(List.of(policy)), null, check.action(),
+        return authorizer.neededRefusal(needed, SentRequest.json(body), "aws", "us-east-1", ACCOUNT,
+                (check, keys) -> evaluator.evaluate(CallerContext.of(List.of(policy)), null, check.action(),
                         check.resource(), keys) == IamPolicyEvaluator.Decision.ALLOW ? Optional.empty()
                         : Optional.of("not authorized on resource: " + check.resource()));
     }

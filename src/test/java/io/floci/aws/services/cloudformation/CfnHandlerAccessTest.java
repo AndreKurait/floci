@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.UnaryOperator;
 
@@ -32,6 +33,8 @@ class CfnHandlerAccessTest {
     private static final String TABLE_BUCKET = "AWS::S3Tables::TableBucket";
     private static final String NAMESPACE = "AWS::S3Tables::Namespace";
     private static final String WEB_ACL = "AWS::WAFv2::WebACL";
+    private static final String IP_SET = "AWS::WAFv2::IPSet";
+    private static final String UNTAGGED = "{\"Name\": \"blocked\", \"Scope\": \"REGIONAL\"}";
     private static final String BUCKET = "arn:aws:s3tables:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":bucket/";
     private static final String ACL = "arn:aws:wafv2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":regional/webacl/";
 
@@ -72,7 +75,7 @@ class CfnHandlerAccessTest {
                 access.refusal(WEB_ACL, Work.DELETE, "portal", Map.of(), REGION));
     }
 
-    /** The policies the AWS WAF guide gives: only the web ACL is named, and an API's own action lets it go. */
+    /** The policies the AWS WAF guide gives: only the web ACL is named, and an API's own action on it lets it go. */
     @Test
     void anAssociationNeedsWhatTheGuidesPoliciesGive() {
         String stage = "arn:aws:apigateway:us-east-1::/restapis/a1/stages/prod";
@@ -82,10 +85,18 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(on("Allow", "wafv2:AssociateWebACL", ACL + "*/*"), association, properties));
         assertRefused(() -> create(on("Allow", "wafv2:AssociateWebACL", ACL + "other/*"), association, properties));
         assertRefused(() -> create(statement("Allow", "apigateway:SetWebACL"), association, properties));
-        CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(
-                on("Allow", "apigateway:SetWebACL", "arn:aws:apigateway:*::/restapis/*/stages/*"))));
-        assertEquals(Optional.empty(), access.refusal(association, Work.DELETE, stage + "|" + ACL + "portal/a1b2",
-                Map.of(), REGION));
+        String stages = "arn:aws:apigateway:*::/restapis/%s/stages/*";
+        assertEquals(Optional.empty(), letGo(on("Allow", "apigateway:SetWebACL", stages.formatted("*")), stage));
+        assertTrue(letGo(on("Allow", "apigateway:SetWebACL", stages.formatted("b2")), stage).isPresent());
+        assertTrue(letGo(statement("Allow", "appsync:SetWebACL"), stage).isPresent());
+        assertEquals(Optional.empty(), letGo(statement("Allow", "wafv2:DisassociateWebACL"), stage));
+        assertTrue(letGo(statement("Allow", "cognito-idp:DisassociateWebACL"),
+                "arn:aws:cognito-idp:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":userpool/us-east-1_a").isPresent());
+    }
+
+    private static Optional<String> letGo(String statements, String resource) {
+        return new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statements))).refusal(
+                "AWS::WAFv2::WebACLAssociation", Work.DELETE, resource + "|" + ACL + "portal/a1b2", Map.of(), REGION);
     }
 
     /** Some types' physical IDs are not the identifier their schema names, which says nothing of the resource. */
@@ -100,15 +111,48 @@ class CfnHandlerAccessTest {
                 REGION).isPresent());
     }
 
+    /** Whether a stack's own tags are given to a resource is its type's, so one is neither there nor missing. */
     @Test
-    void aTagTheTemplateGivesIsKnownAndOneItDoesNotGiveIsOpen() {
+    void aTagIsKnownThatTheTemplateGivesOrNothingDoes() {
         String allow = """
-                {"Effect": "Allow", "Action": "wafv2:CreateIPSet", "Resource": "*",
+                {"Effect": "Allow", "Action": ["wafv2:CreateIPSet", "wafv2:TagResource"], "Resource": "*",
                  "Condition": {"StringEquals": {"aws:RequestTag/team": "red"}}}""";
 
-        assertDoesNotThrow(() -> create(allow, "AWS::WAFv2::IPSet", ipSet("red")));
-        assertRefused(() -> create(allow, "AWS::WAFv2::IPSet", ipSet("blue")));
-        assertDoesNotThrow(() -> create(allow, "AWS::WAFv2::IPSet", "{\"Scope\": \"REGIONAL\"}"));
+        assertDoesNotThrow(() -> create(allow, IP_SET, ipSet("red"), Set.of("team")));
+        assertRefused(() -> create(allow, IP_SET, ipSet("blue"), Set.of("team")));
+        assertRefused(() -> create(allow, IP_SET, UNTAGGED, Set.of("cost")));
+        assertDoesNotThrow(() -> create(allow, IP_SET, UNTAGGED, Set.of("Team")));
+        assertDoesNotThrow(() -> create(allow, IP_SET, UNTAGGED, null));
+    }
+
+    @Test
+    void aDenyForAMissingTagRefusesACreateThatCannotHaveIt() {
+        String policy = statement("Allow", "*") + """
+                , {"Effect": "Deny", "Action": "wafv2:CreateIPSet", "Resource": "*",
+                 "Condition": {"Null": {"aws:RequestTag/%s": "true"}}}""";
+
+        assertRefused(() -> create(policy.formatted("team"), IP_SET, UNTAGGED, Set.of()));
+        assertRefused(() -> create(policy.formatted("cost"), IP_SET, ipSet("red"), Set.of("team")));
+        assertDoesNotThrow(() -> create(policy.formatted("team"), IP_SET, ipSet("red"), Set.of()));
+        assertDoesNotThrow(() -> create(policy.formatted("team"), IP_SET, UNTAGGED, Set.of("team")));
+        assertDoesNotThrow(() -> create(policy.formatted("aws:cloudformation:stack-name"), IP_SET, UNTAGGED,
+                Set.of()));
+    }
+
+    @Test
+    void aCreateWithTagsNeedsAnActionThatTagsWhatItMakes() {
+        // The scope as the request spells it: AWS WAF, which is not here, gives the ARN's word for it.
+        String creates = statement("Allow", "wafv2:CreateIPSet");
+        String sets = "arn:aws:wafv2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":%s/ipset/*";
+
+        AwsException refused = assertRefused(() -> create(creates, IP_SET, ipSet("red"), Set.of()));
+        assertTrue(refused.getMessage().contains("is not authorized to perform: wafv2:TagResource on resource: "
+                + sets.formatted("REGIONAL")), refused.getMessage());
+        assertDoesNotThrow(() -> create(creates + "," + on("Allow", "wafv2:TagResource", sets.formatted("REGIONAL")),
+                IP_SET, ipSet("red"), Set.of()));
+        assertRefused(() -> create(creates + "," + on("Allow", "wafv2:TagResource", sets.formatted("CLOUDFRONT")),
+                IP_SET, ipSet("red"), Set.of()));
+        assertDoesNotThrow(() -> create(creates, IP_SET, UNTAGGED, Set.of("team")));
     }
 
     @Test
@@ -118,8 +162,8 @@ class CfnHandlerAccessTest {
                 {"Effect": "Deny", "Action": "wafv2:CreateIPSet", "Resource": "*",
                  "Condition": {"StringEquals": {"aws:RequestTag/team": "blue"}}}""";
 
-        assertRefused(() -> create(all + "," + deny, "AWS::WAFv2::IPSet", ipSet("blue")));
-        assertDoesNotThrow(() -> create(all + "," + deny, "AWS::WAFv2::IPSet", "{\"Scope\": \"REGIONAL\"}"));
+        assertRefused(() -> create(all + "," + deny, IP_SET, ipSet("blue")));
+        assertDoesNotThrow(() -> create(all + "," + deny, IP_SET, UNTAGGED));
         assertDoesNotThrow(() -> change(all + "," + on("Deny", "s3tables:*", BUCKET + "other"), Work.UPDATE));
         assertRefused(() -> change(all + "," + on("Deny", "s3tables:*", BUCKET + "sales"), Work.UPDATE));
     }
@@ -134,6 +178,24 @@ class CfnHandlerAccessTest {
         assertTrue(refused.getMessage().contains("s3tables:PutTableBucketEncryption"), refused.getMessage());
         assertRefused(() -> change(statement("Allow", "s3tables:DeleteTableBucketReplication"), Work.TAG));
         assertDoesNotThrow(() -> change(statement("Allow", "s3tables:TagResource"), Work.TAG));
+    }
+
+    @Test
+    void theActionThatOnlyTakesTagsAwayGivesNone() {
+        assertDoesNotThrow(() -> change(statement("Allow", "s3tables:UntagResource"), Work.UNTAG));
+        assertRefused(() -> change(statement("Allow", "s3tables:UntagResource"), Work.TAG));
+        assertDoesNotThrow(() -> change(statement("Allow", "s3tables:TagResource"), Work.UNTAG));
+        assertRefused(() -> change(statement("Allow", "s3tables:PutTableBucketEncryption"), Work.UNTAG));
+    }
+
+    @Test
+    void theAccountOfWhatIsMadeIsKnownBeforeItsArnIs() {
+        String allow = """
+                {"Effect": "Allow", "Action": "wafv2:CreateIPSet", "Resource": "*",
+                 "Condition": {"StringEquals": {"aws:ResourceAccount": "%s"}}}""";
+
+        assertDoesNotThrow(() -> create(allow.formatted(CfnResourceAccesses.ACCOUNT), IP_SET, UNTAGGED));
+        assertRefused(() -> create(allow.formatted("999999999999"), IP_SET, UNTAGGED));
     }
 
     /** Nothing here reads a stored resource's tags, so a condition on one decides nothing. */
@@ -180,8 +242,12 @@ class CfnHandlerAccessTest {
     }
 
     private static void create(String statements, String type, String properties) {
+        create(statements, type, properties, null);
+    }
+
+    private static void create(String statements, String type, String properties, Set<String> stackTagKeys) {
         new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statements))).requireCreate(type,
-                JacksonConfig.jsonMapper().readTree(properties), UnaryOperator.identity(), REGION);
+                JacksonConfig.jsonMapper().readTree(properties), UnaryOperator.identity(), stackTagKeys, REGION);
     }
 
     private static void change(String statements, Work work) {
@@ -195,7 +261,8 @@ class CfnHandlerAccessTest {
     }
 
     private static String ipSet(String team) {
-        return "{\"Scope\": \"REGIONAL\", \"Tags\": [{\"Key\": \"team\", \"Value\": \"" + team + "\"}]}";
+        return "{\"Name\": \"blocked\", \"Scope\": \"REGIONAL\", \"Tags\": [{\"Key\": \"team\", \"Value\": \"" + team
+                + "\"}]}";
     }
 
     private static String statement(String effect, String action) {

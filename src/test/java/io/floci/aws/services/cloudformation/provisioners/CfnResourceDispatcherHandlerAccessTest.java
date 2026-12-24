@@ -39,6 +39,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     private static final String UPDATE = "wafv2:UpdateRuleGroup";
     private static final String DELETE = "wafv2:DeleteRuleGroup";
     private static final String TAG = "wafv2:TagResource";
+    private static final String UNTAG = "wafv2:UntagResource";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<String> done = new ArrayList<>();
@@ -79,6 +80,21 @@ class CfnResourceDispatcherHandlerAccessTest {
     }
 
     @Test
+    void anUpdateWithAValueThatCannotBeReadFailsThoughNothingElseChanged() {
+        String read = PRIOR.replace("}", ", \"Description\": \"{{resolve:ssm:/gone}}\"}");
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(ACCOUNT, REGION, "stack", mapper,
+                value -> {
+                    throw new AwsException("ParameterNotFound", "There is no " + value, 400);
+                });
+
+        StackResource failed = dispatcher(allowed(UPDATE)).provision("Group", TYPE, mapper.readTree(read), engine,
+                REGION, ACCOUNT, "stack", "one", Map.of("Name", "one"), event -> { }, mapper.readTree(read));
+
+        assertRefused(failed, "/gone");
+        assertEquals(List.of(), done);
+    }
+
+    @Test
     void anUpdateThatFindsTheResourceGoneNeedsTheActionThatMakesIt() {
         gone = true;
 
@@ -87,15 +103,25 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertAllowed(update(allowed(UPDATE, CREATE), DESCRIBED));
     }
 
-    /** The table takes either tagging action for a change of tags; the request the provisioner makes needs its own. */
     @Test
-    void aRequestNeedsItsOwnActionAndSoDoesUndoingIt() {
-        assertRefused(update(allowed("wafv2:UntagResource"), TAGGED), TAG);
+    void anUpdateThatGivesATagNeedsTheActionThatTagsAndOneThatOnlyTakesTagsAwayEither() {
+        String other = TAGGED.replace("red", "blue");
+
+        assertRefused(update(allowed(UNTAG), TAGGED), TAG);
+        assertRefused(update(allowed(UNTAG), TAGGED, other), TAG);
         assertEquals(List.of(), done);
+        assertAllowed(update(allowed(TAG), TAGGED, other));
+        assertAllowed(update(allowed(UNTAG), TAGGED, PRIOR));
+        assertAllowed(update(allowed(TAG), TAGGED, PRIOR));
+        assertRefused(update(allowed(CREATE, UPDATE, DELETE), TAGGED, PRIOR), UNTAG);
+    }
+
+    /** The table takes either tagging action for undoing a change of tags; a request needs its own. */
+    @Test
+    void undoingARequestNeedsItsOwnAction() {
         StackResource tagged = update(allowed(TAG), TAGGED);
 
-        AwsException refused = assertThrows(AwsException.class,
-                () -> rollback(allowed("wafv2:UntagResource"), tagged));
+        AwsException refused = assertThrows(AwsException.class, () -> rollback(allowed(UNTAG), tagged));
 
         assertTrue(refused.getMessage().contains(TAG), refused.getMessage());
         rollback(allowed(TAG), tagged);
@@ -188,8 +214,12 @@ class CfnResourceDispatcherHandlerAccessTest {
     }
 
     private StackResource update(CfnResourceAccess access, String properties) {
+        return update(access, PRIOR, properties);
+    }
+
+    private StackResource update(CfnResourceAccess access, String prior, String properties) {
         return dispatcher(access).provision("Group", TYPE, mapper.readTree(properties), engine(), REGION, ACCOUNT,
-                "stack", "one", Map.of("Name", "one"), event -> { }, mapper.readTree(PRIOR));
+                "stack", "one", Map.of("Name", "one"), event -> { }, mapper.readTree(prior));
     }
 
     private boolean rollback(CfnResourceAccess access, StackResource resource) {

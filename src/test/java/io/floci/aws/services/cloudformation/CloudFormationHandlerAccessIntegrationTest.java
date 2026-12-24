@@ -18,9 +18,11 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+import software.amazon.awssdk.services.cloudformation.model.Tag;
 
 import java.net.URI;
 import java.util.List;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.AwsJson11Controller.CONTENT_TYPE_AWS_JSON_1_1;
@@ -158,6 +160,35 @@ class CloudFormationHandlerAccessIntegrationTest {
         assertTrue(setNames().contains(name));
     }
 
+    /** Whether the handler hands the stack's own tags on is not known, so a tag of the stack is not missing. */
+    @Test
+    void aTagPolicyHoldsForWhatAStackCreates() {
+        String name = uniqueName("set-");
+        String tagged = ipSets(name, "").replace("\"Scope\"",
+                "\"Tags\": [{\"Key\": \"cost\", \"Value\": \"1\"}], \"Scope\"");
+        String create = statement("Allow", "cloudformation:*", "*") + ","
+                + statement("Allow", "wafv2:CreateIPSet", "*");
+        String untagged = """
+                ,{"Effect": "Deny", "Action": "wafv2:CreateIPSet", "Resource": "*",
+                  "Condition": {"Null": {"aws:RequestTag/cost": "true"}}}""";
+        grantStatements(create + untagged);
+
+        CfnStackWaits.createStack(deployer, stack, ipSets(name, ""), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "wafv2:CreateIPSet");
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, tagged, "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "wafv2:TagResource");
+        CfnStackWaits.deleteStack(root, stack);
+        assertFalse(setNames().contains(name));
+
+        deployer.createStack(request -> request.stackName(stack).templateBody(ipSets(name, ""))
+                .tags(Tag.builder().key("cost").value("1").build()));
+        CfnStackWaits.awaitStatus(deployer, stack, "CREATE_COMPLETE");
+        CfnStackWaits.deleteStack(root, stack);
+        grantStatements(create + untagged + "," + statement("Allow", "wafv2:TagResource", "*"));
+        CfnStackWaits.createStack(deployer, stack, tagged, "CREATE_COMPLETE");
+    }
+
     private static String noted(String template, int note) {
         return template.replace("\"Type\": \"AWS::WAFv2::IPSet\"",
                 "\"Metadata\": {\"note\": " + note + "}, \"Type\": \"AWS::WAFv2::IPSet\"");
@@ -175,10 +206,12 @@ class CloudFormationHandlerAccessIntegrationTest {
     }
 
     private void grant(String... actions) {
-        String statements = Stream.of(actions).map(action -> "," + statement("Allow", action, "*"))
-                .reduce("", String::concat);
-        EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, "iam"), user, "p",
-                policyOf(statement("Allow", "cloudformation:*", "*") + statements));
+        grantStatements(Stream.concat(Stream.of("cloudformation:*"), Stream.of(actions))
+                .map(action -> statement("Allow", action, "*")).collect(Collectors.joining(",")));
+    }
+
+    private void grantStatements(String statements) {
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, "iam"), user, "p", policyOf(statements));
     }
 
     private String tableBucket(String more) {

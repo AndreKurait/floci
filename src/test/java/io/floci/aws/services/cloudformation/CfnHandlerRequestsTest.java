@@ -106,10 +106,17 @@ class CfnHandlerRequestsTest {
     @Test
     void aWorkNeedsTheActionsAHandlerCannotDoWithout() {
         assertEquals(List.of(new Need("s3tables:DeleteTableBucket", "s3tables:DeleteTableBucket",
-                Map.of("tableBucketARN", "TableBucketARN"), Map.of())),
+                Map.of("tableBucketARN", "TableBucketARN"), Map.of(), false, false, null)),
                 CfnHandlerRequests.needs("AWS::S3Tables::TableBucket", Work.DELETE));
-        assertEquals(List.of("wafv2:TagResource", "wafv2:UntagResource"),
+        assertEquals(List.of("wafv2:TagResource"),
                 CfnHandlerRequests.needs("AWS::WAFv2::IPSet", Work.TAG).stream().map(Need::action).toList());
+        assertEquals(List.of("wafv2:UntagResource"),
+                CfnHandlerRequests.needs("AWS::WAFv2::IPSet", Work.UNTAG).stream().map(Need::action).toList());
+        assertEquals(List.of(true),
+                CfnHandlerRequests.needs("AWS::WAFv2::IPSet", Work.CREATE).stream().map(Need::requestTags).toList());
+        assertEquals(new Need("apigateway:SetWebACL", null, Map.of(), Map.of(), false, false, "ResourceArn"),
+                CfnHandlerRequests.needs("AWS::WAFv2::WebACLAssociation", Work.DELETE).stream()
+                        .filter(need -> need.action().startsWith("apigateway:")).findFirst().orElseThrow());
         assertEquals(List.of(), CfnHandlerRequests.needs("AWS::S3Tables::Namespace", Work.UPDATE));
         assertEquals(List.of(), CfnHandlerRequests.needs("Custom::Thing", Work.CREATE));
     }
@@ -148,6 +155,8 @@ class CfnHandlerRequestsTest {
                     + "[{\"action\": \"test:Get\"}]}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"create\": "
                     + "[{\"call\": \"test:Create\"}]}}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"create\": "
+                    + "[{\"action\": \"test:Create\", \"requestTags\": \"yes\"}]}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"operations\": {\"create\": {\"call\": \"test:Create\", "
                     + "\"members\": {}}}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"operations\": {\"invoke\": "

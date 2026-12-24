@@ -36,8 +36,11 @@ public final class CfnHandlerRequests {
     /** Where a schema holds its properties, which its pointers start with and a resource's model does not have. */
     private static final String SCHEMA_PROPERTIES = "/properties";
 
-    /** What a handler does with a resource. A change of its tags alone takes other actions than any other update. */
-    public enum Work { CREATE, UPDATE, DELETE, TAG }
+    /**
+     * What a handler does with a resource. A change of its tags alone takes other actions than any other update:
+     * {@link #TAG} gives it tags, on a create too, and {@link #UNTAG} only takes some away.
+     */
+    public enum Work { CREATE, UPDATE, DELETE, TAG, UNTAG }
 
     /**
      * One handler's request.
@@ -57,13 +60,18 @@ public final class CfnHandlerRequests {
     /**
      * An action a handler needs, with what is known of the request it is for.
      *
-     * @param action     the action, as {@code <namespace>:<Action>}
-     * @param call       the operation it authorizes, as {@code <namespace>:<Operation>}, or null when no table reads
-     *                   one
-     * @param members    the property giving each request member that names the resource, as far as one does
-     * @param conditions the property giving each other request member a condition key of the call reads
+     * @param action       the action, as {@code <namespace>:<Action>}
+     * @param call         the operation it authorizes, as {@code <namespace>:<Operation>}, or null when no table reads
+     *                     one
+     * @param members      the property giving each request member that names the resource, as far as one does
+     * @param conditions   the property giving each other request member a condition key of the call reads
+     * @param requestTags  whether the tags of the request, a create, are {@code aws:RequestTag} keys of it
+     * @param tagsIncluded whether AWS names no other action for a create with tags
+     * @param on           the property giving the ARN the action is needed on, for one of another service than the
+     *                     type's that will do where that ARN is one of its service, or null
      */
-    public record Need(String action, String call, Map<String, String> members, Map<String, String> conditions) {
+    public record Need(String action, String call, Map<String, String> members, Map<String, String> conditions,
+                       boolean requestTags, boolean tagsIncluded, String on) {
     }
 
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
@@ -171,6 +179,27 @@ public final class CfnHandlerRequests {
     }
 
     /**
+     * The tags a resource is given by {@code properties}, or empty where the schema names no property for them or its
+     * value is none a tag can be read from.
+     */
+    static Optional<Map<String, String>> tags(String resourceType, Function<String, JsonNode> properties) {
+        String pointer = tagPointer(resourceType);
+        if (pointer == null) {
+            return Optional.empty();
+        }
+        String holder = pointer.split("/")[1];
+        ObjectNode model = JacksonConfig.jsonMapper().createObjectNode();
+        JsonNode value = properties.apply(holder);
+        if (value != null) {
+            model.set(holder, value);
+        }
+        JsonNode given = model.at(pointer);
+        Map<String, String> tags = tags(resourceType, model);
+        return given.isMissingNode() || given.isNull() || given.isObject()
+                || given.isArray() && tags.size() == given.size() ? Optional.of(tags) : Optional.empty();
+    }
+
+    /**
      * The JSON body of a request, each of {@code members} with what {@code value} gives its property, one inside a
      * structure in it and one of a list as its only entry. A member whose property has no value is left out.
      */
@@ -254,9 +283,19 @@ public final class CfnHandlerRequests {
             needs.add(new Need(action(resourceType, need.path("action")),
                     need.has("call") ? action(resourceType, need.path("call")) : null,
                     properties(resourceType, need.path("members")),
-                    properties(resourceType, need.path("conditions"))));
+                    properties(resourceType, need.path("conditions")),
+                    flag(resourceType, need, "requestTags"), flag(resourceType, need, "tagsIncluded"),
+                    need.has("on") ? text(resourceType, need.path("on")) : null));
         }
         return List.copyOf(needs);
+    }
+
+    private static boolean flag(String resourceType, JsonNode need, String name) {
+        JsonNode flag = need.path(name);
+        if (!flag.isMissingNode() && !flag.isBoolean()) {
+            throw malformed(resourceType, "a " + name + " that is no boolean");
+        }
+        return flag.isBoolean() && flag.booleanValue();
     }
 
     /** The property giving each of {@code members}. */

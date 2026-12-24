@@ -9,6 +9,7 @@ the services behind their resources, from vendored sources. Cloud Control API ru
   resource type's properties and primary identifier (tools/aws/fetch_cloudcontrol_handler_calls.py);
 - src/main/resources/aws/iam-request-resources.json, the members a request for the call names its resource by;
 - src/main/resources/aws/request-condition-keys.json, the members a request for the call gives its condition keys by;
+- src/main/resources/aws/iam-tag-on-create.json, what a request for the call needs for the tags it gives;
 - src/test/resources/cloudformation/schema-surface.tsv, the properties of each provisioned type;
 - src/test/resources/cloudformation/supported-resource-types.tsv, the types Floci provisions.
 
@@ -21,10 +22,12 @@ The table answers two questions, each from what its sources can say:
                                                           "members": {"<request member>": "<property>"},
                                                           "conditions": {"<request member>": "<property>"},
                                                           "generated": ["<property>", ...]}},
-      "needs": {"<create, update, delete or tag>": [{"action": "<service>:<Action>",
-                                                     "call": "<service>:<Operation>",
-                                                     "members": {"<request member>": "<property>"},
-                                                     "conditions": {"<request member>": "<property>"}}, ...]}
+      "needs": {"<create, update, delete, tag or untag>": [{"action": "<service>:<Action>",
+                                                            "call": "<service>:<Operation>",
+                                                            "members": {"<request member>": "<property>"},
+                                                            "conditions": {"<request member>": "<property>"},
+                                                            "requestTags": true, "tagsIncluded": true,
+                                                            "on": "<property>"}, ...]}
     }
 
 `operations`: the one request every run of the handler makes, for the few types AWS's emulator says it of. An operation
@@ -38,8 +41,8 @@ actions the schema lists for the handler are narrowed
 
 1. to those of the type's own service, as a key, a log group or a role of another service is a part of some requests
    only: the namespace named as the service is, else those holding an action named after one of the service's types,
-   else the one most of its handlers write in; those of the others stay where an AWS page says one can be needed
-   instead (`PAGES`);
+   else the one most of its handlers write in; one of another stays where an AWS page says that it is needed instead,
+   on the resource of its service that the property `on` gives (`PAGES`);
 2. to the only one, where one is left;
 3. for a create or a delete, to the one named after the type (`CreateWebACL`, `AssociateWebACL` for a
    WebACLAssociation), a create with any other that makes the same out of another one
@@ -47,8 +50,16 @@ actions the schema lists for the handler are narrowed
    (`DeleteGroupPolicy`);
 4. or not at all: at least one of several is then needed, as an update's properties each take their own.
 
-`tag` are the actions the schema gives the type's tagging, any one of which a change of its tags needs. A handler with no
-published permissions, or listing no writing action, needs none that AWS says: `unasked` says why for each.
+`tag` are the actions the schema gives the type's tagging that give a tag, any one of which a create with tags needs
+beside its own and an update that adds or changes one: a create handler "MUST NOT return SUCCESS until it has applied
+all properties included in the create request"
+(https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract.html). `untag` are those
+that take one away; an update that only does that needs any one of both, as some services put the tags as a whole. The
+request of a create with `requestTags` has the condition keys `aws:RequestTag/<key>`, and one with `tagsIncluded` takes
+the tags with no action of their own that the Service Reference names, so none is asked for them.
+
+A handler with no published permissions, or listing no writing action, needs none that AWS says: `unasked` says why for
+each.
 
 A member is given by the property of its own name, or else by the property named as the ARN variable the member fills
 (`BucketName`, which S3's `Bucket` fills), letter case aside. A create reads every property. Any other operation has
@@ -89,7 +100,8 @@ PERMISSIONS = AWS / "cfn-handler-permissions.json"
 REQUESTS = AWS / "iam-request-resources.json"
 CONDITIONS = AWS / "request-condition-keys.json"
 LEVELS = REPO_ROOT / "tools/aws/sources/iam-action-levels.json"
-SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS)
+TAG_ON_CREATE = AWS / "iam-tag-on-create.json"
+SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE)
 CREATE, UPDATE, DELETE = "create", "update", "delete"
 OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 # The services whose types' needs are given so far; the others follow.
@@ -110,19 +122,23 @@ MAKERS = {
 }
 # What the name of an action starts with, or has after the type, that makes the thing out of another one instead.
 FROM_ANOTHER = ("Restore", "Import", "Copy"), ("From", "ReadReplica")
+# What the name of a tagging action starts with that takes tags away.
+UNTAGGING = ("Untag", "Remove", "Delete")
 # What joins two things, which a type names by the noun and an action by the verb.
 JOINING = {"Association": {CREATE: "Associate", DELETE: "Disassociate"},
            "Attachment": {CREATE: "Attach", DELETE: "Detach"}}
 # What an AWS page says of a type's needs that no source above does. `alone`: the one property naming what the action
-# is asked for on, where the page's policies name none of the request's others. `elsewhere`: whether an action of
-# another service the schema lists can be needed instead of the type's own.
+# is asked for on, where the page's policies name none of the request's others. `instead`: the actions of other services
+# any one of which is needed instead of the type's own, each on the resource the property `on` gives, of that service.
 WAF_ACCESS = "https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html"
 PAGES = {
     # "Permissions for AssociateWebACL": the Resource of wafv2:AssociateWebACL is the web ACL, whatever it protects.
     ("AWS::WAFv2::WebACLAssociation", CREATE): {"page": WAF_ACCESS, "alone": "WebACLArn"},
     # "Permissions for DisassociateWebACL", of a REST API, and of a load balancer or a GraphQL API by their older
-    # permissions: "Does not require permission to call AWS WAF DisassociateWebACL."
-    ("AWS::WAFv2::WebACLAssociation", DELETE): {"page": WAF_ACCESS, "elsewhere": True},
+    # permissions: "Does not require permission to call AWS WAF DisassociateWebACL." Every other resource requires it.
+    ("AWS::WAFv2::WebACLAssociation", DELETE): {
+        "page": WAF_ACCESS, "on": "ResourceArn",
+        "instead": ("apigateway:SetWebACL", "elasticloadbalancing:SetWebAcl", "appsync:SetWebACL")},
 }
 
 
@@ -206,7 +222,7 @@ def singular(name: str) -> str:
 class Needs:
     """The action each handler cannot do without, or the ones it needs at least one of."""
 
-    def __init__(self, permissions: dict, levels: dict, requests: dict, condition_keys: dict,
+    def __init__(self, permissions: dict, levels: dict, requests: dict, condition_keys: dict, tag_on_create: dict,
                  properties: dict[str, list[str]]):
         self.permissions = permissions["types"]
         self.writes = {f"{namespace}:{name}".lower(): f"{namespace}:{name}"
@@ -215,6 +231,7 @@ class Needs:
                      for namespace, names in levels["tagging"].items() for name in names}
         self.requests = requests["operations"]
         self.condition_keys = condition_keys["members"]
+        self.tagged_creates = {call: entry for call, entry in tag_on_create["operations"].items() if entry.get("tags")}
         self.properties = properties
         self.calls: dict[str, list[str]] = {}
         for call, entry in self.requests.items():
@@ -258,15 +275,18 @@ class Needs:
         named = [action for action in own if self.does(action, operation) & nouns(resource_type)]
         type_name = resource_type.split("::")[2]
         if not named:
-            named = [action for action in own if joins(action, type_name, operation)] or own
-            elsewhere = PAGES.get((resource_type, operation), {}).get("elsewhere")
-            return named + [action for action in writing if elsewhere and action not in own]
+            instead = PAGES.get((resource_type, operation), {}).get("instead", ())
+            return ([action for action in own if joins(action, type_name, operation)] or own) + [
+                action for action in writing if action in instead]
         makers = [action for action in named if action.split(":")[1].startswith(MAKERS[operation])] or named
         return makers + [action for action in own if action not in named and operation == CREATE
                          and from_another(action.split(":")[1], type_name)]
 
     def request(self, resource_type: str, operation: str, action: str) -> dict:
         """The action with the request it is needed for, as far as the table reads one."""
+        page = PAGES.get((resource_type, operation), {})
+        if action in page.get("instead", ()):
+            return {"action": action, "on": page["on"]}
         calls = self.calls.get(action.lower(), [])
         call = action if action in calls else next(
             (call for call in calls if self.does(call, operation) & nouns(resource_type)), None) \
@@ -279,14 +299,17 @@ class Needs:
             else list(dict.fromkeys(identifier + properties))
         naming = [by_step(members) for members in map(named_by, self.requests[call]["resources"]) if members]
         single = operation != CREATE and len(naming) == 1
-        alone = PAGES.get((resource_type, operation), {}).get("alone")
+        alone = page.get("alone")
         members = {member: name for each in naming for member, name in
                    {**giving(each, properties, False), **giving(each, identifier, single)}.items()
                    if alone in (None, name)}
         named = {step for member in members for step in (member, member.split(".")[0])}
         read = conditions(self.condition_keys.get(call, {}), named, properties) if operation == CREATE else {}
+        tagged = self.tagged_creates.get(call, {}) if operation == CREATE else {}
         return {"action": action, "call": call, **({"members": members} if members else {}),
-                **({"conditions": read} if read else {})}
+                **({"conditions": read} if read else {}),
+                **({"requestTags": True} if tagged.get("requestTags") else {}),
+                **({"tagsIncluded": True} if tagged and not tagged["tagging"] else {})}
 
     def of(self, resource_type: str) -> tuple[dict[str, list[dict]], dict[str, str]]:
         """The needs of the type by operation, and why each operation without any has none."""
@@ -303,7 +326,9 @@ class Needs:
         tagging = entry.get("tagging", {})
         tags = [self.tags[action.lower()] for action in tagging.get("permissions", []) if action.lower() in self.tags]
         if tags and "property" in tagging:
-            found["tag"] = [self.request(resource_type, "tag", action) for action in dict.fromkeys(tags)]
+            for action in dict.fromkeys(tags):
+                kind = "untag" if action.split(":")[1].startswith(UNTAGGING) else "tag"
+                found.setdefault(kind, []).append(self.request(resource_type, kind, action))
         return found, unasked
 
 
@@ -330,7 +355,7 @@ def joins(action: str, type_name: str, operation: str) -> bool:
     return False
 
 
-def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, levels: dict,
+def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, levels: dict, tag_on_create: dict,
           properties: dict[str, list[str]], services: tuple[str, ...] = SERVICES) -> dict:
     types, left_out = {}, {f"provider {name}": "names its resource type by no constant" for name in calls["unread"]}
     for resource_type, entry in calls["types"].items():
@@ -351,7 +376,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
         if found:
             types[resource_type] = {**({"client": entry["client"]} if "client" in entry else {}),
                                     "identifier": entry["identifier"], "operations": found}
-    needs, unasked = Needs(permissions, levels, requests, condition_keys, properties), {}
+    needs, unasked = Needs(permissions, levels, requests, condition_keys, tag_on_create, properties), {}
     for resource_type in properties:
         if service_of(resource_type) not in services:
             continue

@@ -114,6 +114,8 @@ public class CloudFormationTemplateEngine {
     private final boolean retainFailedResources;
     private final List<String> unresolvedIntrinsics = new ArrayList<>();
     private JsonNode templateResources = MissingNode.getInstance();
+    /** The keys of the stack's own tags, or null where nothing gave them. */
+    private Set<String> stackTagKeys;
     /**
      * Above zero while an intrinsic-only property or {@code Fn::GetStackOutput}'s arguments resolve,
      * including nested intrinsic calls.
@@ -133,7 +135,7 @@ public class CloudFormationTemplateEngine {
                                                           UnaryOperator<String> dynamicReferenceResolver) {
         return new CloudFormationTemplateEngine(accountId, region, stackName, stackName,
                 Map.of(), new HashMap<>(), new HashMap<>(), Map.of(), Map.of(), objectMapper,
-                name -> null, dynamicReferenceResolver);
+                name -> null, dynamicReferenceResolver).withStackTagKeys(Set.of());
     }
 
     CloudFormationTemplateEngine(String accountId, String region, String stackName, String stackId,
@@ -287,6 +289,17 @@ public class CloudFormationTemplateEngine {
     public CloudFormationTemplateEngine withTemplateResources(JsonNode resources) {
         templateResources = resources;
         return this;
+    }
+
+    /** Gives the engine the keys of the stack's own tags, which {@link #stackTagKeys} returns. */
+    CloudFormationTemplateEngine withStackTagKeys(Set<String> keys) {
+        stackTagKeys = Set.copyOf(keys);
+        return this;
+    }
+
+    /** The keys of the stack's own tags, none outside a stack, or null where they are not known. */
+    public Set<String> stackTagKeys() {
+        return stackTagKeys;
     }
 
     /**

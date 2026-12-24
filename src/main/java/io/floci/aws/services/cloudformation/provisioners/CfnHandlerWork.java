@@ -6,13 +6,16 @@ import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.PropertyChange;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
@@ -61,32 +64,51 @@ public final class CfnHandlerWork {
         PropertyChanges changes = ctx.changes(type, properties);
         if (!ctx.isUpdate() || changes.requiresReplacement()
                 || CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes())) {
-            handlers.requireCreate(type, properties, ctx.engine()::resolveNode, ctx.region());
+            handlers.requireCreate(type, properties, ctx.engine()::resolveNode, ctx.engine().stackTagKeys(),
+                    ctx.region());
             return true;
         }
-        List<Work> works = updateWorks(type, changes);
+        List<Work> works = updateWorks(type, changes, ctx);
         if (works.isEmpty()) {
+            // A value that cannot be read counts as unchanged, and fails the resource as provisioning it would.
+            ctx.engine().resolveNodeOmittingNoValue(properties);
             resource.getAttributes().put(WORK_ATTR, NONE);
             return false;
         }
         handlers.requireChange(type, works, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
-        resource.getAttributes().put(WORK_ATTR, works.stream().map(Work::name).collect(Collectors.joining(",")));
+        // Undoing a change of tags takes away what it added or puts back what it took.
+        resource.getAttributes().put(WORK_ATTR, works.stream().map(work -> work == Work.TAG ? Work.UNTAG : work)
+                .map(Work::name).collect(Collectors.joining(",")));
         return true;
     }
 
-    private static List<Work> updateWorks(String resourceType, PropertyChanges changes) {
+    private static List<Work> updateWorks(String resourceType, PropertyChanges changes, ProvisionContext ctx) {
         List<String> written = new ArrayList<>(changes.written());
         List<Work> works = new ArrayList<>();
         String tags = CfnHandlerRequests.tagPointer(resourceType);
-        if (tags != null && !CfnHandlerRequests.needs(resourceType, Work.TAG).isEmpty()
-                && written.remove(tags.split("/")[1])) {
-            works.add(Work.TAG);
+        String holder = tags == null ? null : tags.split("/")[1];
+        if (holder != null && !CfnHandlerRequests.needs(resourceType, Work.TAG).isEmpty()
+                && written.remove(holder)) {
+            works.add(givesTags(resourceType, changes.byName().get(holder), ctx) ? Work.TAG : Work.UNTAG);
         }
         if (!written.isEmpty()) {
             works.add(Work.UPDATE);
         }
         return works;
+    }
+
+    /** Whether the change gives the resource a tag it did not have, or another value of one. */
+    private static boolean givesTags(String resourceType, PropertyChange change, ProvisionContext ctx) {
+        Map<String, String> before = tags(resourceType, change, change.prior(), ctx.priorEngine());
+        return tags(resourceType, change, change.current(), ctx.engine()).entrySet().stream()
+                .anyMatch(tag -> !tag.getValue().equals(before.get(tag.getKey())));
+    }
+
+    private static Map<String, String> tags(String resourceType, PropertyChange change, JsonNode value,
+                                            CloudFormationTemplateEngine engine) {
+        return value == null ? Map.of() : CfnHandlerRequests.tags(resourceType, JacksonConfig.jsonMapper()
+                .createObjectNode().set(change.name(), engine.resolveNode(value)));
     }
 
     /**
@@ -111,7 +133,8 @@ public final class CfnHandlerWork {
      */
     void requireCreate(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         if (handlers.asks(resource.getResourceType())) {
-            handlers.requireCreate(resource.getResourceType(), properties, ctx.engine()::resolveNode, ctx.region());
+            handlers.requireCreate(resource.getResourceType(), properties, ctx.engine()::resolveNode,
+                    ctx.engine().stackTagKeys(), ctx.region());
         }
     }
 

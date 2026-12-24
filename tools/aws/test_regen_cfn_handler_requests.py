@@ -85,7 +85,7 @@ def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
 
     built = r.build({"types": {"AWS::Test::Thing": made}, "unread": []},
                     {"types": {"AWS::Test::Thing": {"handlers": {"create": PERMISSIONS}}}},
-                    {"operations": resources}, {"members": {}}, {"writes": {}, "tagging": {}}, {})
+                    {"operations": resources}, {"members": {}}, {"writes": {}, "tagging": {}}, {"operations": {}}, {})
 
     assert built["types"]["AWS::Test::Thing"]["operations"]["create"]["generated"] == ["ThingName"]
 
@@ -94,7 +94,7 @@ THING = "AWS::Test::Thing"
 
 
 def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn",), properties=("ThingName", "Size"),
-          tagging=None, keys=None):
+          tagging=None, keys=None, tagged=None):
     """What each operation of the type needs, given the actions its schema lists for each handler."""
     entry = {"handlers": handlers, "identifier": list(identifier), **({"tagging": tagging} if tagging else {})}
     actions = sorted({action for listed in handlers.values() for action in listed})
@@ -107,7 +107,7 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
     given |= {call: {"action": call, "types": ["thing"], "resources": resources}
               for call, resources in (operations or {}).items()}
     built = r.build({"types": {}, "unread": []}, {"types": {resource_type: entry}}, {"operations": given},
-                    {"members": keys or {}}, {"writes": writes, "tagging": tags},
+                    {"members": keys or {}}, {"writes": writes, "tagging": tags}, {"operations": tagged or {}},
                     {resource_type: list(properties)}, services=(resource_type.split("::")[1],))
     return built["types"].get(resource_type, {}).get("needs", {}), built["unasked"]
 
@@ -162,17 +162,18 @@ def test_an_association_needs_the_action_that_joins_what_it_names():
 def test_what_a_page_says_goes_before_what_the_names_do(monkeypatch):
     joined = "AWS::Test::WebAclAssociation"
     monkeypatch.setattr(r, "PAGES", {(joined, "create"): {"alone": "WebAclArn"},
-                                     (joined, "delete"): {"elsewhere": True}})
+                                     (joined, "delete"): {"instead": ("api:SetWebAcl",), "on": "ResourceArn"}})
     operations = {"test:AssociateWebAcl": [{"types": ["thing"], "arn": "WebAclArn"},
                                            {"types": ["other"], "arn": "ResourceArn"}]}
 
     needed, _ = needs({"create": ["test:AssociateWebAcl", "api:SetWebAcl"],
-                       "delete": ["test:DisassociateWebAcl", "test:AssociateWebAcl", "api:SetWebAcl", "api:GetApi"]},
+                       "delete": ["test:DisassociateWebAcl", "test:AssociateWebAcl", "api:SetWebAcl", "lb:SetWebAcl"]},
                       joined, operations, properties=("WebAclArn", "ResourceArn"))
 
     assert needed["create"] == [{"action": "test:AssociateWebAcl", "call": "test:AssociateWebAcl",
                                  "members": {"WebAclArn": "WebAclArn"}}]
     assert actions(needed)["delete"] == ["test:DisassociateWebAcl", "api:SetWebAcl"]
+    assert needed["delete"][1] == {"action": "api:SetWebAcl", "on": "ResourceArn"}
 
 
 def test_actions_named_after_nothing_of_the_type_are_each_as_good():
@@ -192,7 +193,18 @@ def test_a_change_of_tags_needs_an_action_that_tags():
                       tagging={"property": "/properties/Tags",
                                "permissions": ["test:TagThing", "test:UntagThing", "test:ListTagsForThing"]})
 
-    assert actions(needed)["tag"] == ["test:TagThing", "test:UntagThing"]
+    assert actions(needed) == {"update": ["test:UpdateThing"], "tag": ["test:TagThing"], "untag": ["test:UntagThing"]}
+
+
+@pytest.mark.parametrize("entry, flags", [
+    ({"tagging": ["test:TagThing"], "requestTags": True, "tags": [{"member": "Tags[]"}]}, {"requestTags": True}),
+    ({"tagging": [], "requestTags": True, "tags": [{"member": "Tags[]"}]}, {"requestTags": True, "tagsIncluded": True}),
+    ({"tagging": [], "requestTags": True, "notRead": "no member of the request carries tags"}, {}),
+])
+def test_a_create_says_what_its_tags_are_to_it(entry, flags):
+    needed, _ = needs({"create": ["test:CreateThing"]}, tagged={"test:CreateThing": entry})
+
+    assert needed["create"] == [{"action": "test:CreateThing", "call": "test:CreateThing", **flags}]
 
 
 def test_what_aws_does_not_say_is_named_and_needs_nothing():
@@ -203,7 +215,7 @@ def test_what_aws_does_not_say_is_named_and_needs_nothing():
 
 def test_a_type_of_a_service_that_is_not_given_yet_is_in_neither():
     built = r.build({"types": {}, "unread": []}, {"types": {THING: {"handlers": {}, "identifier": ["Id"]}}},
-                    {"operations": {}}, {"members": {}}, {"writes": {}, "tagging": {}}, {THING: []},
+                    {"operations": {}}, {"members": {}}, {"writes": {}, "tagging": {}}, {"operations": {}}, {THING: []},
                     services=("Other",))
 
     assert (built["types"], built["unasked"]) == ({}, {})
