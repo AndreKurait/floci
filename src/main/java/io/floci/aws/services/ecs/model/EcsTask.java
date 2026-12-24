@@ -22,7 +22,7 @@ public class EcsTask {
      * caller-supplied label and therefore cannot be trusted to establish ownership.
      */
     private String owningServiceArn;
-    /** Launched in the background for its service, which has not counted how the launch ended yet. */
+    /** Launched by the service scheduler, which has not counted how the launch ended yet. */
     private boolean launchToCount;
     /** Set while a process that fails at once may not have ended yet: until then the task completes no deployment. */
     private volatile boolean justStarted;

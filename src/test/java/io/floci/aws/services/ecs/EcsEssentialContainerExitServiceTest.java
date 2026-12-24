@@ -64,7 +64,7 @@ class EcsEssentialContainerExitServiceTest {
     private EcsTaskHandle handle;
 
     @BeforeEach
-    void setUp() throws InterruptedException {
+    void setUp() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ecs().mock()).thenReturn(false);
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
@@ -366,6 +366,7 @@ class EcsEssentialContainerExitServiceTest {
                 LaunchType.FARGATE, List.of(), null, REGION);
 
         service.reconcile();
+        launches.remove().run();
 
         assertEquals("IN_PROGRESS", rolloutState(fails));
         await().atMost(Duration.ofSeconds(5)).until(() -> !service.listTasks(CLUSTER, null, "STOPPED", null, REGION).isEmpty());
@@ -379,6 +380,7 @@ class EcsEssentialContainerExitServiceTest {
 
         when(manager.getExitCodeIfStopped(anyString())).thenReturn(null);
         service.reconcile();
+        launches.remove().run();
 
         await().atMost(Duration.ofSeconds(5)).until(() -> "COMPLETED".equals(rolloutState(fails)));
         assertEquals(1, runningTasksCount());

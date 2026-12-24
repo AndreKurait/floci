@@ -40,9 +40,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * What the service scheduler makes of a container definition's {@code dependsOn} and {@code restartPolicy}. A task whose
- * containers wait for each other starts in the background, as the wait can last as long as a container runs; a queue
- * stands for that background here. Docker is mocked.
+ * What the service scheduler makes of a container definition's {@code dependsOn} and {@code restartPolicy}. A service's
+ * tasks start in the background, as a pull takes its time and containers can wait for each other as long as one runs; a
+ * queue stands for that background here. Docker is mocked.
  */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsServiceContainerPoliciesTest {
@@ -56,13 +56,13 @@ class EcsServiceContainerPoliciesTest {
     private EcsService service;
 
     @BeforeEach
-    void setUp() throws InterruptedException {
+    void setUp() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ecs().mock()).thenReturn(false);
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         service = new EcsService(new RegionResolver(REGION, "000000000000"), manager, config, lbRegistrar,
                 new InMemoryStorageFactory("000000000000"), null, new EcsExecSessionRegistry(), null, null,
-                Clock.systemUTC(), queuedExecutor(launches), inlineExecutor());
+                Clock.systemUTC(), queuedExecutor(launches), inlineExecutor(), new LaunchesDuringWaits());
         service.initializeStorage();
         service.createCluster(CLUSTER, REGION);
         when(manager.getExitCodeIfStopped(anyString())).thenReturn(null);
@@ -76,25 +76,66 @@ class EcsServiceContainerPoliciesTest {
     }
 
     @Test
-    void aTaskWhoseContainersWaitStartsInTheBackgroundAndHoldsUpNoOtherService() {
+    void everyTaskStartsInTheBackgroundAndHoldsUpNoOtherService() {
         createService("waiting", 1, ContainerDependency.HEALTHY);
-        createService("starting-in-order", 1, ContainerDependency.START);
+        createService("starting", 1, null);
 
         service.reconcileServices();
 
-        assertEquals("RUNNING", tasks("starting-in-order", "RUNNING").getFirst().getLastStatus());
         EcsTask waiting = tasks("waiting", "RUNNING").getFirst();
+        EcsTask starting = tasks("starting", "RUNNING").getFirst();
         assertEquals("PENDING", waiting.getLastStatus());
+        assertEquals("PENDING", starting.getLastStatus());
         assertCounts("waiting", 0, 1);
+        assertCounts("starting", 0, 1);
         service.reconcileServices();
-        assertEquals(1, launches.size(), "a task that is still starting must not be launched again");
+        assertEquals(2, launches.size(), "a task that is still starting must not be launched again");
 
+        launches.remove().run();
         launches.remove().run();
         service.reconcileServices();
 
         assertEquals("RUNNING", waiting.getLastStatus());
+        assertEquals("RUNNING", starting.getLastStatus());
         assertCounts("waiting", 1, 0);
+        assertCounts("starting", 1, 0);
         assertTrue(launches.isEmpty());
+    }
+
+    @Test
+    void aDaemonServiceCountsItsStartingTasksAsPending() {
+        service.registerContainerInstance(CLUSTER, null, List.of(), REGION);
+        service.registerContainerInstance(CLUSTER, null, List.of(), REGION);
+        registerDefinition("daemon", null, null);
+        service.createService(CLUSTER, "daemon", "daemon", 1, LaunchType.EC2, List.of(), null, null, "DAEMON",
+                null, null, REGION);
+
+        service.reconcileServices();
+
+        assertCounts("daemon", 0, 2);
+        service.reconcileServices();
+        assertCounts("daemon", 0, 2);
+        assertEquals(2, launches.size(), "a starting task holds its container instance");
+
+        launches.remove().run();
+        launches.remove().run();
+        service.reconcileServices();
+
+        assertCounts("daemon", 2, 0);
+        assertTrue(launches.isEmpty());
+    }
+
+    /** Its cluster is the next that a stack deletes, and refuses that while a task is left. */
+    @Test
+    void theStartingTaskOfADeletedServiceHasStoppedWhenTheDeletionAnswers() {
+        createService("deleted", 1, null);
+        service.reconcileServices();
+        EcsTask starting = tasks("deleted", "RUNNING").getFirst();
+
+        service.deleteService(CLUSTER, "deleted", true, REGION);
+
+        assertEquals("STOPPED", starting.getLastStatus());
+        assertEquals("INACTIVE", service.deleteCluster(CLUSTER, REGION).getStatus());
     }
 
     @Test
@@ -150,6 +191,7 @@ class EcsServiceContainerPoliciesTest {
         registerDefinition("restarting", null, new ContainerRestartPolicy(true, null, 60));
         service.createService(CLUSTER, "restarting", "restarting", 1, LaunchType.FARGATE, List.of(), null, REGION);
         service.reconcileServices();
+        launches.remove().run();
         EcsTask task = tasks("restarting", "RUNNING").getFirst();
         when(manager.getExitCodeIfStopped("app-id")).thenReturn(1);
         when(manager.restartByPolicy(eq(task), any(), any(), eq(1), eq(REGION))).thenReturn(true, false);
@@ -164,6 +206,19 @@ class EcsServiceContainerPoliciesTest {
 
         assertEquals("STOPPED", task.getLastStatus());
         assertEquals("EssentialContainerExited", task.getStopCode());
+    }
+
+    /** Runs a queued launch whenever the service waits. */
+    private final class LaunchesDuringWaits implements EcsService.WaitTimer {
+        @Override
+        public long nanoTime() {
+            return System.nanoTime();
+        }
+
+        @Override
+        public void sleepMillis(long millis) {
+            launches.remove().run();
+        }
     }
 
     private void createService(String name, int desiredCount, String condition) {

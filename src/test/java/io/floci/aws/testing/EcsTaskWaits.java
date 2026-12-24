@@ -8,8 +8,8 @@ import java.util.function.Function;
 import static org.awaitility.Awaitility.await;
 
 /**
- * RunTask and StartTask answer before the launch, which lands the task on the task launcher's
- * thread. A test that looks at the task right after the answer races it.
+ * RunTask and StartTask answer, and a pass of the service scheduler ends, before the launch, which
+ * lands the task on the task launcher's thread. A test that looks at the task right after that races it.
  */
 public final class EcsTaskWaits {
 

@@ -21,7 +21,8 @@ import static org.mockito.Mockito.when;
  * that drive the service directly. It is in mock mode, and its containers and load balancer
  * registration are mocks, unless a test changes them through {@link #builder()}. Storage is a fresh
  * {@link InMemoryStorageFactory} unless the test passes its own, and is initialised; the reconciler
- * is not scheduled, so tests call {@code reconcileServices()} themselves.
+ * is not scheduled, so tests call {@code reconcileServices()} themselves. In Docker mode a task has
+ * started, or failed to, when the call that launches it returns.
  */
 final class EcsServiceFixtures {
 
@@ -120,7 +121,9 @@ final class EcsServiceFixtures {
             EcsService service = new EcsService(new RegionResolver(REGION, ACCOUNT), containerManager, config,
                     loadBalancerRegistrar,
                     storageFactory != null ? storageFactory : new InMemoryStorageFactory(ACCOUNT), eventPublisher,
-                    new EcsExecSessionRegistry(), discoveryRegistrar, cloudWatchMetricsService, clock);
+                    new EcsExecSessionRegistry(), discoveryRegistrar, cloudWatchMetricsService, clock,
+                    dockerMode ? EcsTestExecutors.inlineExecutor() : EcsService.newTaskLauncher(),
+                    EcsService.newTaskStopper());
             service.initializeStorage();
             return service;
         }
