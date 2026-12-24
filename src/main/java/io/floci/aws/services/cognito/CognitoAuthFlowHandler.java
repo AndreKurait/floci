@@ -577,7 +577,7 @@ final class CognitoAuthFlowHandler {
                     consumeCustomSession(session, state);
                     state.history.get(state.history.size() - 1).put("challengeResult", true);
                 }
-                CognitoUser user = applyNewPasswordAttributes(pool, state.username, responses);
+                CognitoUser user = applyNewPasswordAttributes(pool, client.getClientId(), state.username, responses);
                 return continueCustomSrpAuth(pool, client, user, session, state, clientMetadata);
             }
             String username = responses.get("USERNAME");
@@ -600,7 +600,7 @@ final class CognitoAuthFlowHandler {
                 changePassword(pool, responses);
                 passwordChangeSessions.remove(session, pending);
             }
-            CognitoUser user = applyNewPasswordAttributes(pool, pending.username(), responses);
+            CognitoUser user = applyNewPasswordAttributes(pool, client.getClientId(), pending.username(), responses);
             return completePrimaryAuth(pool, client, user, "TokenGeneration_NewPasswordChallenge", clientMetadata,
                     pending.authEventId());
         }
@@ -613,20 +613,22 @@ final class CognitoAuthFlowHandler {
         if (username == null || newPassword == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and NEW_PASSWORD are required", 400);
         }
-        CognitoService.requireNoVerificationFlag(newPasswordAttributes(responses));
-        CognitoService.validateSchemaAttributes(pool, newPasswordAttributes(responses));
+        Map<String, String> attributes = newPasswordAttributes(responses);
+        CognitoService.requireNoVerificationFlag(attributes);
+        service.validateNewPasswordAttributes(pool.getId(), username, attributes);
         service.adminSetUserPassword(pool.getId(), username, newPassword, true);
     }
 
     /**
-     * Applies the attributes of the response, then reads the user back. {@code username} is the user's own username
-     * from the session: the USERNAME of the response may be an alias such as the email, which stops naming the
-     * user once the response changes it.
+     * Applies the attributes of the response with UpdateUserAttributes' rules, then reads the user back.
+     * {@code username} is the user's own username from the session: the USERNAME of the response may be an
+     * alias such as the email, which stops naming the user once the response changes it.
      */
-    private CognitoUser applyNewPasswordAttributes(UserPool pool, String username, Map<String, String> responses) {
+    private CognitoUser applyNewPasswordAttributes(UserPool pool, String clientId, String username,
+                                                   Map<String, String> responses) {
         Map<String, String> attrUpdates = newPasswordAttributes(responses);
         if (!attrUpdates.isEmpty()) {
-            service.adminUpdateUserAttributes(pool.getId(), username, attrUpdates);
+            service.answerNewPasswordAttributes(pool.getId(), clientId, username, attrUpdates);
         }
         return service.adminGetUser(pool.getId(), username);
     }

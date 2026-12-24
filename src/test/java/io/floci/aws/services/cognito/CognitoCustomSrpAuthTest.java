@@ -321,7 +321,7 @@ class CognitoCustomSrpAuthTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void attributeFailureAfterPasswordChangeDoesNotLeaveTheSessionReusable(boolean custom) throws Exception {
+    void attributeFailureChangesNothingAndTheCorrectedAnswerUsesTheSessionOnce(boolean custom) throws Exception {
         temporaryPassword = true;
         pool.setUsernameAttributes(List.of("email"));
         service.adminCreateUser(pool.getId(), "occupied@example.com", Map.of("email", "occupied@example.com"), null);
@@ -340,6 +340,10 @@ class CognitoCustomSrpAuthTest {
                 "NEW_PASSWORD_REQUIRED", challenge, Map.of("USERNAME", USERNAME, "NEW_PASSWORD", "Changed1234!",
                         "userAttributes.email", "occupied@example.com")));
         assertEquals("AliasExistsException", failure.getErrorCode());
+        assertEquals(before, service.adminGetUser(pool.getId(), USERNAME).getPasswordHash());
+
+        respond(false, client.getClientId(), "NEW_PASSWORD_REQUIRED", challenge,
+                Map.of("USERNAME", USERNAME, "NEW_PASSWORD", "Changed1234!"));
         assertNotEquals(before, service.adminGetUser(pool.getId(), USERNAME).getPasswordHash());
         assertDenied(() -> respond(false, client.getClientId(), "NEW_PASSWORD_REQUIRED", challenge,
                 Map.of("USERNAME", USERNAME, "NEW_PASSWORD", "Reused1234!")));

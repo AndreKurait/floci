@@ -5668,17 +5668,32 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         VerifiedAccessToken token = verifyAccessToken(accessToken);
         requireScope(accessToken, USER_ADMIN_SCOPE);
         requireMutableAttributes(attributes.keySet());
-        String username = token.username();
-        String poolId = token.poolId();
-
         requireNoVerificationFlag(attributes);
+        return changeUserAttributes(token.poolId(), token.username(), token.clientId(), attributes, clientMetadata);
+    }
 
+    /** Checks what a NEW_PASSWORD_REQUIRED answer would change, before the answer sets the password. */
+    void validateNewPasswordAttributes(String userPoolId, String username, Map<String, String> attributes) {
+        requireMutableAttributes(attributes.keySet());
+        validateAttributeChange(describeUserPool(userPoolId), adminGetUser(userPoolId, username), attributes);
+    }
+
+    /** Applies what a NEW_PASSWORD_REQUIRED answer changes, with the rules UpdateUserAttributes applies. */
+    void answerNewPasswordAttributes(String userPoolId, String clientId, String username,
+                                     Map<String, String> attributes) {
+        CognitoUser user = adminGetUser(userPoolId, username);
+        changeUserAttributes(userPoolId, user.getUsername(), clientId, attributes, Map.of());
+    }
+
+    private List<Map<String, Object>> changeUserAttributes(String poolId, String username, String clientId,
+                                                          Map<String, String> attributes,
+                                                          Map<String, String> clientMetadata) {
         List<AttributeCodeMessage> messages = new ArrayList<>();
         List<Map<String, Object>> deliveryDetails;
         AttributeCodeSending sending;
         synchronized (userLock(poolId, username)) {
-            UserPoolClient client = describeUserPoolClient(token.clientId());
-            deliveryDetails = updateUserAttributesUnderUserLock(poolId, username, token.clientId(), attributes,
+            UserPoolClient client = describeUserPoolClient(clientId);
+            deliveryDetails = updateUserAttributesUnderUserLock(poolId, username, clientId, attributes,
                     clientMetadata, messages);
             sending = attributeCodeSending(poolId, username, client);
         }
@@ -5691,20 +5706,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             Map<String, String> clientMetadata, List<AttributeCodeMessage> messages) {
         UserPool pool = describeUserPool(poolId);
         CognitoUser currentUser = adminGetUser(poolId, username);
-        validateSchemaAttributes(pool, attributes);
-        validateEmailAttribute(attributes, true);
-
-        // Validate every entry (alias availability) before mutating the user or issuing any
-        // verification code. Otherwise a later entry failing leaves an earlier entry's code
-        // live against a user record that was never actually updated, and the request's
-        // attribute order would silently change what gets left behind.
-        for (Map.Entry<String, String> attribute : attributes.entrySet()) {
-            String attributeName = attribute.getKey();
-            String value = attribute.getValue();
-            if (isVerifiableContactAttribute(attributeName) && blankToNull(value) != null) {
-                ensureAliasAvailable(pool, currentUser, attributeName, value);
-            }
-        }
+        validateAttributeChange(pool, currentUser, attributes);
 
         CognitoUser updatedUser = MAPPER.convertValue(currentUser, CognitoUser.class);
         Map<String, String> contacts = new LinkedHashMap<>();
@@ -5724,6 +5726,26 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         return completeContactAttributeUpdate(pool, clientId, currentUser, updatedUser, contacts,
                 "CustomEmailSender_UpdateUserAttribute", clientMetadata, messages);
+    }
+
+    /**
+     * Refuses an attribute change before anything is stored or any verification code is issued: a name the pool's
+     * schema does not declare, an e-mail that is not one, and a contact another user holds as an alias.
+     */
+    private void validateAttributeChange(UserPool pool, CognitoUser currentUser, Map<String, String> attributes) {
+        validateSchemaAttributes(pool, attributes);
+        validateEmailAttribute(attributes, true);
+        // Validate every entry (alias availability) before mutating the user or issuing any
+        // verification code. Otherwise a later entry failing leaves an earlier entry's code
+        // live against a user record that was never actually updated, and the request's
+        // attribute order would silently change what gets left behind.
+        for (Map.Entry<String, String> attribute : attributes.entrySet()) {
+            String attributeName = attribute.getKey();
+            String value = attribute.getValue();
+            if (isVerifiableContactAttribute(attributeName) && blankToNull(value) != null) {
+                ensureAliasAvailable(pool, currentUser, attributeName, value);
+            }
+        }
     }
 
     private void stageContactAttributeUpdate(UserPool pool, CognitoUser user, String attributeName, String value) {

@@ -6415,6 +6415,75 @@ class CognitoServiceTest {
         assertThrows(AwsException.class, () -> service.adminGetUser(pool.getId(), "newcomer"));
     }
 
+    @Test
+    void newPasswordAnswerChangingAContactDoesNotKeepItsVerifiedFlag() throws Exception {
+        CognitoService svc = serviceWithSlowCodeStore(new MutableClock(), new AtomicReference<>());
+        UserPool pool = svc.createUserPool(Map.of("PoolName", "UnverifiedNewEmailPool"), "us-east-1");
+        svc.adminCreateUser(pool.getId(), "erin", Map.of("email", "erin@example.com", "email_verified", "true"),
+                "TempPass1!");
+        UserPoolClient client = openClient(svc, pool.getId(), "new-email-client", false);
+        Map<String, Object> challenge = svc.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "erin", "PASSWORD", "TempPass1!"));
+        Map<String, String> responses = new HashMap<>();
+        responses.put("USERNAME", "erin");
+        responses.put("NEW_PASSWORD", "Permanent99!");
+        responses.put("userAttributes.email", "erin-new@example.com");
+
+        Map<String, Object> tokens = svc.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", (String) challenge.get("Session"), responses);
+
+        CognitoUser user = svc.adminGetUser(pool.getId(), "erin");
+        assertEquals("erin-new@example.com", user.getAttributes().get("email"));
+        assertEquals("false", user.getAttributes().get("email_verified"));
+        String idToken = (String) ((Map<String, Object>) tokens.get("AuthenticationResult")).get("IdToken");
+        assertFalse(CognitoCustomDomainFixtures.jwtPayload(idToken).path("email_verified").asBoolean());
+    }
+
+    @Test
+    void newPasswordAnswerTakingAnotherUsersAliasIsRefusedBeforeThePasswordIsSet() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "AliasNewPasswordPool",
+                "AliasAttributes", List.of("email")), "us-east-1");
+        service.adminCreateUser(pool.getId(), "frank", Map.of("email", "frank@example.com", "email_verified", "true"),
+                "TempPass1!");
+        service.adminCreateUser(pool.getId(), "gina", Map.of("email", "gina@example.com"), "TempPass1!");
+        UserPoolClient client = openClient(service, pool.getId(), "alias-answer-client", false);
+        Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "gina", "PASSWORD", "TempPass1!"));
+        Map<String, String> responses = Map.of("USERNAME", "gina", "NEW_PASSWORD", "Permanent99!",
+                "userAttributes.email", "frank@example.com");
+
+        AwsException error = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", (String) challenge.get("Session"), responses));
+
+        assertEquals("AliasExistsException", error.getErrorCode());
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "gina").getUserStatus());
+    }
+
+    @Test
+    void newPasswordAnswerWithSubIsRefusedBeforeThePasswordIsSetAndTheSessionStillAnswers() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "SubNewPasswordPool"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "heidi", Map.of("email", "heidi@example.com"), "TempPass1!");
+        UserPoolClient client = openClient(service, pool.getId(), "sub-answer-client", false);
+        Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "heidi", "PASSWORD", "TempPass1!"));
+        String session = (String) challenge.get("Session");
+        Map<String, String> responses = new HashMap<>();
+        responses.put("USERNAME", "heidi");
+        responses.put("NEW_PASSWORD", "Permanent99!");
+        responses.put("userAttributes.sub", "someone-else");
+
+        AwsException error = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", session, responses));
+
+        assertEquals("Cannot modify the non-mutable attribute sub", error.getMessage());
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "heidi").getUserStatus());
+
+        responses.remove("userAttributes.sub");
+        Map<String, Object> tokens = service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", session, responses);
+        assertNotNull(((Map<String, Object>) tokens.get("AuthenticationResult")).get("AccessToken"));
+    }
+
     // =========================================================================
     // SECRET_HASH validation
     // =========================================================================
