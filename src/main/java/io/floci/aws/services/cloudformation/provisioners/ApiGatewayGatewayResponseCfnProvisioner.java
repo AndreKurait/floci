@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.apigateway.ApiGatewayService;
+import io.floci.aws.services.apigateway.model.GatewayResponse;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -61,6 +62,9 @@ public class ApiGatewayGatewayResponseCfnProvisioner implements CfnResourceProvi
                 rejectIfChanged("RestApiId", prior[0], restApiId);
                 rejectIfChanged("ResponseType", prior[1], responseType);
             }
+        } else if (customised(ctx.region(), restApiId, responseType)) {
+            // The put replaces the customisation the type has, so a create refuses one the stack did not make.
+            throw CfnExceptions.alreadyExists(TYPE, restApiId + ID_SEPARATOR + responseType);
         }
 
         Map<String, Object> request = new HashMap<>();
@@ -72,6 +76,12 @@ public class ApiGatewayGatewayResponseCfnProvisioner implements CfnResourceProvi
         request.put("responseTemplates", resolveStringMap(props, "ResponseTemplates", ctx));
         apiGatewayService.putGatewayResponse(ctx.region(), restApiId, responseType, request);
         record(r, restApiId, responseType);
+    }
+
+    /** The API reports a type nobody customised as its default, so only a response that is not one is taken. */
+    private boolean customised(String region, String restApiId, String responseType) {
+        GatewayResponse existing = apiGatewayService.getGatewayResponse(region, restApiId, responseType);
+        return !existing.isDefaultResponse();
     }
 
     private static void record(StackResource r, String restApiId, String responseType) {

@@ -5,8 +5,10 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.model.GatewayResponse;
+import io.floci.aws.services.apigateway.model.GatewayResponseType;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -19,11 +21,13 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -40,6 +44,21 @@ class ApiGatewayGatewayResponseCfnProvisionerTest {
     private final ApiGatewayGatewayResponseCfnProvisioner provisioner =
             new ApiGatewayGatewayResponseCfnProvisioner(apiGateway);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    /** The API answers a type nobody customised with its default. A test for a customised one stubs its own. */
+    @BeforeEach
+    void everyTypeIsItsDefaultUnlessATestStubsOne() {
+        doReturn(GatewayResponse.defaultFor(GatewayResponseType.DEFAULT_4XX))
+                .when(apiGateway).getGatewayResponse(any(), any(), any());
+    }
+
+    private static GatewayResponse customised() {
+        GatewayResponse response = new GatewayResponse();
+        response.setResponseType("DEFAULT_4XX");
+        response.setStatusCode("418");
+        response.setDefaultResponse(false);
+        return response;
+    }
 
     private ProvisionContext ctx() {
         return ctx(null);
@@ -137,6 +156,45 @@ class ApiGatewayGatewayResponseCfnProvisionerTest {
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
         verify(apiGateway).putGatewayResponse(eq(REGION), eq("api1"), eq("DEFAULT_4XX"), request.capture());
         assertEquals("404", request.getValue().get("statusCode"));
+    }
+
+    // Catches: a create that puts over a customisation the type already had and counts it as its own.
+    @Test
+    void aCreateNamingACustomisedTypeIsRefusedBeforeAnythingIsWritten() {
+        doReturn(customised()).when(apiGateway).getGatewayResponse(REGION, "api1", "DEFAULT_4XX");
+        StackResource r = resource(null);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props("api1", "DEFAULT_4XX", "400"), ctx()));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("api1-DEFAULT_4XX"), refused.getMessage());
+        verify(apiGateway, never()).putGatewayResponse(any(), any(), any(), anyMap());
+        assertNull(r.getPhysicalId());
+    }
+
+    // Catches: a refusal keyed on the API alone, which would also refuse a type nobody customised.
+    @Test
+    void aCreateForAnotherTypeOfAnApiWithACustomisedOneIsCreated() {
+        doReturn(customised()).when(apiGateway).getGatewayResponse(REGION, "api1", "DEFAULT_4XX");
+        StackResource r = resource(null);
+
+        provisioner.provision(r, props("api1", "DEFAULT_5XX", "500"), ctx());
+
+        verify(apiGateway).putGatewayResponse(eq(REGION), eq("api1"), eq("DEFAULT_5XX"), anyMap());
+        assertEquals("api1-DEFAULT_5XX", r.getPhysicalId());
+    }
+
+    // Catches: a refusal that also stops an update of the response the stack made.
+    @Test
+    void anUpdateOfTheResponseTheStackMadeIsNotRefused() {
+        doReturn(customised()).when(apiGateway).getGatewayResponse(REGION, "api1", "DEFAULT_4XX");
+        StackResource r = resource("api1-DEFAULT_4XX");
+
+        provisioner.provision(r, props("api1", "DEFAULT_4XX", "404"), ctx("api1-DEFAULT_4XX"));
+
+        verify(apiGateway).putGatewayResponse(eq(REGION), eq("api1"), eq("DEFAULT_4XX"), anyMap());
+        assertEquals("api1-DEFAULT_4XX", r.getPhysicalId());
     }
 
     @Test

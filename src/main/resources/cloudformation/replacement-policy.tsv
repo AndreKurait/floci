@@ -16,7 +16,7 @@ AWS::ApiGateway::Deployment	provisioner
 AWS::ApiGateway::DocumentationPart	engine
 AWS::ApiGateway::DocumentationVersion	engine
 AWS::ApiGateway::DomainName	engine
-AWS::ApiGateway::GatewayResponse	unchecked:not read yet
+AWS::ApiGateway::GatewayResponse	own:A changed RestApiId or ResponseType is refused, so no response is displaced.
 AWS::ApiGateway::Method	provisioner
 AWS::ApiGateway::Model	provisioner
 AWS::ApiGateway::RequestValidator	provisioner
