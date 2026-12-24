@@ -1,14 +1,18 @@
 package io.floci.aws.services.lambda;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** Wire-level lifecycle and error coverage for function code-signing attachments. */
 @QuarkusTest
@@ -113,15 +117,28 @@ class LambdaCodeSigningAttachmentIntegrationTest {
             given().when().get(functionPath)
                     .then().statusCode(200)
                     .body("Configuration.CodeSigningConfigArn", nullValue());
-            given().when().get(LEGACY_FUNCTIONS)
-                    .then().statusCode(200)
-                    .body("Functions.FunctionName", hasItem(functionName))
-                    .body("Functions.find { it.FunctionName == '" + functionName
-                            + "' }.CodeSigningConfigArn", nullValue());
+            assertNull(listedFunction(functionName).get("CodeSigningConfigArn"));
         } finally {
             given().when().delete(functionPath).then().statusCode(204);
             given().when().delete(CONFIGS + "/" + arn).then().statusCode(204);
         }
+    }
+
+    /** The function's entry in ListFunctions. Functions other classes left can fill the first page. */
+    private static Map<String, Object> listedFunction(String functionName) {
+        String marker = null;
+        do {
+            JsonPath page = given().queryParams(marker == null ? Map.of() : Map.of("Marker", marker))
+                    .when().get(LEGACY_FUNCTIONS)
+                    .then().statusCode(200)
+                    .extract().jsonPath();
+            Map<String, Object> function = page.get("Functions.find { it.FunctionName == '" + functionName + "' }");
+            if (function != null) {
+                return function;
+            }
+            marker = page.getString("NextMarker");
+        } while (marker != null);
+        throw new AssertionError("ListFunctions does not list " + functionName);
     }
 
     @Test
