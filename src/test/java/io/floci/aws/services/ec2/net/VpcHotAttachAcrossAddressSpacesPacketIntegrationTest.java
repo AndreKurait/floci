@@ -222,6 +222,12 @@ class VpcHotAttachAcrossAddressSpacesPacketIntegrationTest {
         String guest = service.findInstanceForAccount(ACCOUNT, REGION, instanceId).orElseThrow().getDockerContainerId();
         String helper = docker.inspectContainerCmd(guest).exec().getHostConfig().getNetworkMode()
                 .substring("container:".length());
+        String own = home.client().describeInstances(request -> request.instanceIds(instanceId))
+                .reservations().getFirst().instances().getFirst().privateIpAddress();
+        String primary = execute(guest, "ip", "-o", "-4", "address", "show", "dev", "eth0").stdout();
+        assertTrue(primary.contains(" " + own + "/24 "), "the primary interface is eth0, as on EC2: " + primary);
+        String metadata = execute(guest, "ip", "-4", "route", "get", "169.254.169.254").stdout();
+        assertTrue(metadata.contains(" dev eth1 "), "the way to the metadata is the control network's: " + metadata);
         String attachment = home.client().attachNetworkInterface(request -> request.networkInterfaceId(eni)
                 .instanceId(instanceId).deviceIndex(1)).attachmentId();
         boolean[] detached = {false};

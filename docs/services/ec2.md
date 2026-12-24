@@ -3164,7 +3164,8 @@ publishing puts the instance on Docker's default bridge as well, where every con
 other VPCs included, can reach it. An EC2 Instance Connect Endpoint reaches the instance at its private address on its
 VPC network, without the host port, when Floci runs in a container, which joins that network, or natively on Linux.
 Floci running natively on Docker Desktop, where container addresses do not answer from the host, needs the host port
-for it. With isolated address spaces, the instance's namespace keeps its control attachment, described below.
+for it. With isolated address spaces, the instance's namespace keeps its control attachment, described below. The
+instance's own interface is `eth0` there, as the primary interface is on EC2, and the control attachment is `eth1`.
 
 If a Docker network-attach request fails, Floci checks the guest's actual endpoint on the
 requested VPC network. A confirmed match at the requested private address recovers a lost
