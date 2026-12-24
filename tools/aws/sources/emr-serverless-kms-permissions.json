@@ -1,0 +1,72 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/jobs-log-encryption.html",
+      "https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/disk-encryption-cmk.html"
+    ],
+    "fetcher": "tools/aws/fetch_emr_serverless_kms_permissions.py",
+    "retrieved": "2026-12-24",
+    "note": "The guide's sentences on the configurations of a job run encrypting its logs or its workers' disks with a key, each with the members naming the key and an encryption context, and its paragraphs on what the user who submits the job needs of the key, with the actions of its policies and the conditions of its key policy, copied as they stand."
+  },
+  "pages": [
+    {
+      "page": "https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/jobs-log-encryption.html",
+      "configurations": [
+        {
+          "sentence": "To encrypt logs in managed storage with your own KMS key, use the managedPersistenceMonitoringConfiguration configuration when you submit a job run.",
+          "configuration": "managedPersistenceMonitoringConfiguration",
+          "key": "encryptionKeyArn"
+        },
+        {
+          "sentence": "To encrypt logs in your Amazon S3 bucket with your own KMS key, use the s3MonitoringConfiguration configuration when you submit a job run.",
+          "configuration": "s3MonitoringConfiguration",
+          "key": "encryptionKeyArn"
+        },
+        {
+          "sentence": "To encrypt logs in Amazon CloudWatch with your own KMS key, use the cloudWatchLoggingConfiguration configuration when you submit a job run.",
+          "configuration": "cloudWatchLoggingConfiguration",
+          "key": "encryptionKeyArn"
+        }
+      ],
+      "submitter": {
+        "sentence": "The user who submits the job or views the logs or the application UIs must have permissions to use the key. You can specify the permissions in either the KMS key policy or the IAM policy for the user, group, or role. If the user who submits the job lacks the KMS key permissions, EMR Serverless rejects the job run submission.",
+        "actions": [
+          "kms:GenerateDataKey",
+          "kms:Decrypt"
+        ],
+        "conditions": []
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/disk-encryption-cmk.html",
+      "configurations": [
+        {
+          "sentence": "To encrypt disks with your own KMS key, use the diskEncryptionConfiguration configuration when you submit a job run.",
+          "configuration": "diskEncryptionConfiguration",
+          "key": "encryptionKeyArn",
+          "context": "encryptionContext"
+        }
+      ],
+      "submitter": {
+        "sentence": "The user who submits the job must have permissions to use the key. You can specify the permissions in either the KMS key policy or the IAM policy for the user, group, or role. If the user who submits the job lacks the KMS key permissions, EMR Serverless rejects the job run submission.",
+        "actions": [
+          "kms:DescribeKey",
+          "kms:GenerateDataKey",
+          "kms:Decrypt"
+        ],
+        "conditions": [
+          {
+            "actions": [
+              "kms:GenerateDataKey",
+              "kms:Decrypt"
+            ],
+            "keys": {
+              "kms:ViaService": "emr-serverless.region.amazonaws.com",
+              "kms:EncryptionContext:key": "value"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

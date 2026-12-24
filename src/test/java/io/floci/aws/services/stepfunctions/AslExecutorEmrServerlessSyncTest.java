@@ -8,6 +8,7 @@ import io.floci.aws.services.emrserverless.EmrServerlessController;
 import io.floci.aws.services.emrserverless.EmrServerlessJobRunService;
 import io.floci.aws.services.emrserverless.EmrServerlessService;
 import io.floci.aws.services.emrserverless.EmrServerlessSessionService;
+import io.floci.aws.services.emrserverless.JobRunKeys;
 import io.floci.aws.services.emrserverless.model.Application;
 import io.floci.aws.services.emrserverless.model.JobRun;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -77,7 +78,7 @@ class AslExecutorEmrServerlessSyncTest {
         applications = mock(EmrServerlessService.class);
         jobRuns = mock(EmrServerlessJobRunService.class);
         sessions = mock(EmrServerlessSessionService.class);
-        when(jobRuns.startJobRun(eq(APPLICATION_ID), any())).thenReturn(jobRun("RUNNING"));
+        when(jobRuns.startJobRun(eq(APPLICATION_ID), any(), any())).thenReturn(jobRun("RUNNING"));
         when(applications.createApplication(any())).thenReturn(application("CREATING"));
         sfnService = mock(StepFunctionsService.class);
         when(sfnService.describeExecution(any())).thenAnswer(invocation ->
@@ -94,7 +95,8 @@ class AslExecutorEmrServerlessSyncTest {
                 .sfnService(instance)
                 .customResourceLiveness(null)
                 .emrServerlessTaskInvoker(new EmrServerlessTaskInvoker(
-                        new EmrServerlessController(applications, jobRuns, sessions, mock(EmrServerlessAppUis.class)),
+                        new EmrServerlessController(applications, jobRuns, sessions, mock(EmrServerlessAppUis.class),
+                                mock(JobRunKeys.class)),
                         objectMapper))
                 .nanoTime(testNanos::get)
                 .sleeper(testNanos::addAndGet);

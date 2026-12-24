@@ -164,7 +164,8 @@ public final class IamAuthorizedActions {
                  Map<String, Set<String>> anonymousRefused, Map<String, String> defaultKmsKey,
                  Map<String, List<SettingHeaders>> settingHeaders,
                  Map<String, List<Forwarded>> forwarded, Map<String, List<String>> forwardedKeys,
-                 Map<String, List<Forwarded>> volumeKeys, Map<String, List<RoleAction>> executionRole,
+                 Map<String, List<Forwarded>> volumeKeys, Map<String, List<Forwarded>> jobRunKeys,
+                 Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
                  SubscriberDelivery subscriberDelivery, PipeRole pipeRole, RuleTargets ruleTargets,
@@ -521,6 +522,17 @@ public final class IamAuthorizedActions {
             }));
         }
 
+        /** This request, its context, where that is what the operation's caller provides alone, of {@code keys}. */
+        private Forwarded sending(Set<String> keys) {
+            if (context == null || !context.providedAlone()) {
+                return this;
+            }
+            ForwardedContext given = keys.isEmpty() ? null : new ForwardedContext(context.member(), null, null, null,
+                    false, keys.stream().collect(Collectors.toUnmodifiableMap(key -> key, key -> CONTEXT_GIVEN)));
+            return new Forwarded(action, type, viaService, endpoint, source, unless, when, given, calledVia, members,
+                    lists, unknown);
+        }
+
         /** Whether the operation's own request {@code request} has its service make this one. */
         public boolean madeFor(JsonNode request) {
             return (unless == null || !unless.value().equals(JsonNodes.asText(request.path(unless.member()), null)))
@@ -575,6 +587,9 @@ public final class IamAuthorizedActions {
      * for the others: a Lambda event source mapping to a self-managed Kafka cluster has no event source ARN.
      * {@code key} and {@code arn} are then null.
      *
+     * <p>A context of the {@code provided} pairs alone has neither: EMR Serverless sends the one a job run's
+     * {@code diskEncryptionConfiguration} gives, whose keys {@link #jobRunKey} takes.
+     *
      * <p>{@code member} is a path where the request holds the context in another member: a {@code CreateGrant}'s
      * {@code Constraints.EncryptionContextSubset}.
      */
@@ -584,6 +599,11 @@ public final class IamAuthorizedActions {
         /** A context of the one pair {@code key} holding an ARN. */
         public ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided) {
             this(member, key, arn, bucketKeyArn, provided, Map.of());
+        }
+
+        /** Whether the context is the pairs the operation's caller provides, and no other. */
+        private boolean providedAlone() {
+            return provided && key == null;
         }
 
         /** The ARN the pair holds for an object written with an S3 Bucket Key or without one. */
@@ -611,6 +631,9 @@ public final class IamAuthorizedActions {
          *         would be decided as if AWS sent no such pair
          */
         public ObjectNode request(String arn, Map<String, String> values) {
+            if (providedAlone()) {
+                throw new IllegalStateException("The request does not say which encryption context it provides");
+            }
             ObjectNode request = JsonNodeFactory.instance.objectNode();
             ObjectNode context = holding(request, member);
             if (pairs.isEmpty()) {
@@ -1696,6 +1719,25 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The requests EMR Serverless makes as the user submitting a job run on the key that the run's
+     * {@code configuration} names, as {@code s3MonitoringConfiguration}: "If the user who submits the job lacks the KMS
+     * key permissions, EMR Serverless rejects the job run submission". They are given by configuration, as the key of
+     * the workers' disks needs more than a log's.
+     *
+     * @param contextKeys the keys of the encryption context the configuration itself gives, whose values the service
+     *                    gives with each request sending it ({@link Forwarded#given})
+     * @throws IllegalStateException when the file gives {@code configuration} none: the key would be used unchecked
+     */
+    public static List<Forwarded> jobRunKey(String configuration, Set<String> contextKeys) {
+        List<Forwarded> requests = Holder.TABLE.jobRunKeys().getOrDefault("emr-serverless:" + configuration, List.of());
+        if (requests.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + configuration
+                    + " no request on a job run's key");
+        }
+        return requests.stream().map(request -> request.sending(contextKeys)).toList();
+    }
+
+    /**
      * What the role of an execution of {@code namespace} needs on the key its data is encrypted with, for the kind of
      * execution or task its guide names, such as {@code Synchronous Express}; none for a kind the file does not give.
      */
@@ -2171,7 +2213,7 @@ public final class IamAuthorizedActions {
                 anonymousRefused(document.path("anonymousRefused")), defaultKmsKey(document.path("defaultKmsKey")),
                 settingHeaders(document.path("settingHeaders")),
                 forwarded(document.path("forwarded")), forwardedKeys(document.path("forwardedKeys")),
-                forwarded(document.path("volumeKeys")),
+                forwarded(document.path("volumeKeys")), forwarded(document.path("jobRunKeys")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
@@ -2655,6 +2697,9 @@ public final class IamAuthorizedActions {
                         + " a value given with the request");
             }
             return new ForwardedContext(member, null, null, null, false, Collections.unmodifiableMap(pairs));
+        }
+        if (member != null && context.size() == 2 && JsonNodes.asBoolean(context.path("provided"), false)) {
+            return new ForwardedContext(member, null, null, null, true);
         }
         String key = JsonNodes.asText(context.path("key"), null);
         String arn = JsonNodes.asText(context.path("arn"), null);

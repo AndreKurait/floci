@@ -6994,6 +6994,80 @@
       ]
     }
   },
+  "jobRunKeys": {
+    "emr-serverless": {
+      "cloudWatchLoggingConfiguration": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        }
+      ],
+      "diskEncryptionConfiguration": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless",
+          "context": {
+            "member": "EncryptionContext",
+            "provided": true
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless",
+          "context": {
+            "member": "EncryptionContext",
+            "provided": true
+          }
+        }
+      ],
+      "managedPersistenceMonitoringConfiguration": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        }
+      ],
+      "s3MonitoringConfiguration": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "emr-serverless"
+        }
+      ]
+    }
+  },
   "secretReferences": {
     "ssm:GetParameter": {
       "action": "secretsmanager:GetSecretValue",

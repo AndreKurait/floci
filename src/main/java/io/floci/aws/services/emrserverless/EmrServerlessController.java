@@ -1,5 +1,6 @@
 package io.floci.aws.services.emrserverless;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -36,6 +37,7 @@ import io.floci.aws.services.emrserverless.model.StopApplicationResponse;
 import io.floci.aws.services.emrserverless.model.TerminateSessionResponse;
 import io.floci.aws.services.emrserverless.model.UpdateApplicationRequest;
 import io.floci.aws.services.emrserverless.model.UpdateApplicationResponse;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -47,7 +49,10 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.util.List;
 
@@ -61,14 +66,17 @@ public class EmrServerlessController {
     private final EmrServerlessJobRunService jobRuns;
     private final EmrServerlessSessionService sessions;
     private final EmrServerlessAppUis appUis;
+    private final JobRunKeys jobRunKeys;
 
     @Inject
     public EmrServerlessController(EmrServerlessService service, EmrServerlessJobRunService jobRuns,
-                                   EmrServerlessSessionService sessions, EmrServerlessAppUis appUis) {
+                                   EmrServerlessSessionService sessions, EmrServerlessAppUis appUis,
+                                   JobRunKeys jobRunKeys) {
         this.service = service;
         this.jobRuns = jobRuns;
         this.sessions = sessions;
         this.appUis = appUis;
+        this.jobRunKeys = jobRunKeys;
     }
 
     @POST
@@ -146,8 +154,15 @@ public class EmrServerlessController {
     @POST
     @Path("/{applicationId}/jobruns")
     public StartJobRunResponse startJobRun(@PathParam("applicationId") String applicationId,
-                                           StartJobRunRequest request) {
-        JobRun run = jobRuns.startJobRun(applicationId, request);
+                                           StartJobRunRequest request, @Context HttpHeaders headers,
+                                           @Context UriInfo uriInfo) {
+        return startJobRun(applicationId, request, Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters())));
+    }
+
+    /** StartJobRun as {@code caller}, who has to be allowed the use of the keys the run names. */
+    public StartJobRunResponse startJobRun(String applicationId, StartJobRunRequest request, Caller caller) {
+        JobRun run = jobRuns.startJobRun(applicationId, request, app -> jobRunKeys.authorize(caller, app, request));
         StartJobRunResponse response = new StartJobRunResponse();
         response.setApplicationId(run.getApplicationId());
         response.setJobRunId(run.getJobRunId());

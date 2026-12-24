@@ -68,6 +68,7 @@ import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -140,9 +141,10 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
     private static final String SPARK_INTERNAL = "spark-internal";
     private static final String SPARK_CONNECT_PORT = "spark.connect.grpc.binding.port";
     private static final String SPARK_CONNECT_ADDRESS = "spark.connect.grpc.binding.address";
-    private static final String S3_MONITORING = "s3MonitoringConfiguration";
-    private static final String CLOUD_WATCH_LOGGING = "cloudWatchLoggingConfiguration";
-    private static final String MANAGED_PERSISTENCE = "managedPersistenceMonitoringConfiguration";
+    static final String S3_MONITORING = "s3MonitoringConfiguration";
+    static final String CLOUD_WATCH_LOGGING = "cloudWatchLoggingConfiguration";
+    static final String MANAGED_PERSISTENCE = "managedPersistenceMonitoringConfiguration";
+    static final String ENCRYPTION_KEY = "encryptionKeyArn";
     // "If you don't specify the optional values, then CloudWatch publishes the logs to a default log group".
     private static final String DEFAULT_LOG_GROUP = "/aws/emr-serverless";
     private static final String SPARK_DRIVER = "SPARK_DRIVER";
@@ -475,12 +477,21 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
      * Starts a run, or returns the run an earlier request with the same client token started. The
      * token is StartJobRun's idempotency token; reused with a different request it answers
      * {@code ConflictException} "Request did not match the original", as AWS does.
+     *
+     * @param keys refuses a run whose submitter may not use a key it names, given the application it is submitted to
+     *             ({@link JobRunKeys}); asked for a new run alone, before the submission starts the application
      */
-    public JobRun startJobRun(String applicationId, StartJobRunRequest request) {
-        return publishing(() -> startJobRunHeld(applicationId, request));
+    public JobRun startJobRun(String applicationId, StartJobRunRequest request, Consumer<Application> keys) {
+        return publishing(() -> startJobRunHeld(applicationId, request, keys));
     }
 
-    private synchronized JobRun startJobRunHeld(String applicationId, StartJobRunRequest request) {
+    /** As {@link #startJobRun(String, StartJobRunRequest, Consumer)}, for a run that names no key. */
+    JobRun startJobRun(String applicationId, StartJobRunRequest request) {
+        return startJobRun(applicationId, request, app -> JobRunKeys.requireNone(app, request));
+    }
+
+    private synchronized JobRun startJobRunHeld(String applicationId, StartJobRunRequest request,
+                                                Consumer<Application> keys) {
         StartJobRunRequest body = request != null ? request : new StartJobRunRequest();
         validate(body);
         applications.getApplication(applicationId);
@@ -499,7 +510,10 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
         }
         List<JobRunRecord> runs = settleApplication(applicationId, null);
         JobRunRecord record = applications.admit(applicationId, "a job run is submitted",
-                app -> checkBatchTimeout(app, body), app -> {
+                app -> {
+            checkBatchTimeout(app, body);
+            keys.accept(app);
+        }, app -> {
             EmrServerlessScheduler.Limits limits = EmrServerlessScheduler.limits(app);
             boolean queued = !refuseExecution && limits != null && active(runs).size() >= limits.maxConcurrentRuns();
             JobRunRecord admitted = newRun(app, body, original, queued);
@@ -981,8 +995,17 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
      * (EMR Serverless user guide, "Storing logs").
      */
     static boolean managedStorage(Application app, JobRun run) {
-        return !(monitoring(app, run, MANAGED_PERSISTENCE) instanceof Map<?, ?> configuration
-                && Boolean.FALSE.equals(configuration.get("enabled")));
+        return managedStorage(monitoring(app, run.getConfigurationOverrides(), MANAGED_PERSISTENCE));
+    }
+
+    private static boolean managedStorage(Object configuration) {
+        return !(configuration instanceof Map<?, ?> given && Boolean.FALSE.equals(given.get("enabled")));
+    }
+
+    /** The configuration of the managed storage a run's logs are kept in, null where they are not or it has none. */
+    static Map<?, ?> managedPersistence(Application app, Map<String, Object> overrides) {
+        return monitoring(app, overrides, MANAGED_PERSISTENCE) instanceof Map<?, ?> configuration
+                && managedStorage(configuration) ? configuration : null;
     }
 
     // Where the run's latest attempt sends its driver's logs, as it was admitted.
@@ -1803,12 +1826,16 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
      * {@code HIVE_DRIVER/}: "EMR Serverless continuously uploads the Hive driver to the HIVE_DRIVER folder".
      */
     static LogFolder driverLogFolder(Application app, JobRun run) {
-        if (!(monitoring(app, run, S3_MONITORING) instanceof Map<?, ?> configuration)
-                || !(configuration.get("logUri") instanceof String logUri)) {
-            return null;
-        }
-        return LogFolder.under(logUri, driverLogPath(run).substring(1) + "/",
-                configuration.get("encryptionKeyArn") instanceof String key ? key : null);
+        Map<?, ?> configuration = s3Monitoring(app, run.getConfigurationOverrides());
+        return configuration == null ? null : LogFolder.under((String) configuration.get("logUri"),
+                driverLogPath(run).substring(1) + "/",
+                configuration.get(ENCRYPTION_KEY) instanceof String key ? key : null);
+    }
+
+    /** The configuration of a run's S3 log destination, null without one. */
+    static Map<?, ?> s3Monitoring(Application app, Map<String, Object> overrides) {
+        return monitoring(app, overrides, S3_MONITORING) instanceof Map<?, ?> configuration
+                && configuration.get("logUri") instanceof String ? configuration : null;
     }
 
     /**
@@ -1825,8 +1852,8 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
      * to CloudWatch. If you don't specify any log types, driver STDOUT and STDERR logs will be published".
      */
     static SparkJobRunner.CloudWatchLogs driverCloudWatchLogs(Application app, JobRun run) {
-        if (!(monitoring(app, run, CLOUD_WATCH_LOGGING) instanceof Map<?, ?> configuration)
-                || !Boolean.TRUE.equals(configuration.get("enabled"))) {
+        Map<?, ?> configuration = cloudWatchLogging(app, run.getConfigurationOverrides());
+        if (configuration == null) {
             return null;
         }
         String logGroup = configuration.get("logGroupName") instanceof String name ? name : DEFAULT_LOG_GROUP;
@@ -1841,6 +1868,12 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
         return stdout == null && stderr == null ? null : new SparkJobRunner.CloudWatchLogs(logGroup, stdout, stderr);
     }
 
+    /** The configuration of a run's CloudWatch logging, null where that is not enabled. */
+    static Map<?, ?> cloudWatchLogging(Application app, Map<String, Object> overrides) {
+        return monitoring(app, overrides, CLOUD_WATCH_LOGGING) instanceof Map<?, ?> configuration
+                && Boolean.TRUE.equals(configuration.get("enabled")) ? configuration : null;
+    }
+
     // Whether the driver's log types, as logTypes lists them for its worker type, take this one; both without a list.
     private static boolean publishes(List<?> driverTypes, String logType) {
         return driverTypes == null
@@ -1848,14 +1881,14 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
     }
 
     /**
-     * One of a run's monitoring configurations, {@code type}: the run's, which supersedes the application's
+     * One of a run's monitoring configurations, {@code type}: that of its {@code configurationOverrides}, which
+     * supersedes the application's
      * ("The granularity level when the merge occurs ... MonitoringConfiguration - Configuration type"), or
      * else the application's; null when neither has one.
      */
-    private static Object monitoring(Application app, JobRun run, String type) {
-        Object overrides = run.getConfigurationOverrides() != null
-                ? run.getConfigurationOverrides().get("monitoringConfiguration") : null;
-        if (overrides instanceof Map<?, ?> monitoring && monitoring.containsKey(type)) {
+    private static Object monitoring(Application app, Map<String, Object> overrides, String type) {
+        if (overrides != null && overrides.get("monitoringConfiguration") instanceof Map<?, ?> monitoring
+                && monitoring.containsKey(type)) {
             return monitoring.get(type);
         }
         return app.getMonitoringConfiguration() != null

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.services.emrserverless.EmrServerlessController;
 import io.floci.aws.services.emrserverless.model.CreateApplicationRequest;
 import io.floci.aws.services.emrserverless.model.StartJobRunRequest;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -88,7 +89,8 @@ public class EmrServerlessTaskInvoker {
                 && (integration.suffix().isEmpty() || ".sync".equals(integration.suffix()));
     }
 
-    Job start(StatesIntegration integration, JsonNode input, String region) {
+    /** Makes the integration's call as {@code caller}, the Task's role. */
+    Job start(StatesIntegration integration, JsonNode input, String region, Caller caller) {
         String api = integration.api();
         if (!serves(integration)) {
             throw unsupported(integration);
@@ -111,7 +113,7 @@ public class EmrServerlessTaskInvoker {
                 call(region, () -> emrServerless.deleteApplication(applicationId));
                 yield applicationJob(api, applicationId);
             }
-            case "startJobRun" -> startJobRun(request, region);
+            case "startJobRun" -> startJobRun(request, region, caller);
             case "cancelJobRun" -> {
                 String applicationId = requiredId(request, "ApplicationId");
                 String jobRunId = requiredId(request, "JobRunId");
@@ -208,13 +210,13 @@ public class EmrServerlessTaskInvoker {
         return new Job("createApplication", JsonNodes.asText(response.path("ApplicationId")), null, response);
     }
 
-    private Job startJobRun(JsonNode request, String region) {
+    private Job startJobRun(JsonNode request, String region, Caller caller) {
         String applicationId = requiredId(request, "ApplicationId");
         StartJobRunRequest start = read(request, "StartJobRunRequest", StartJobRunRequest.class);
         if (start.getClientToken() == null) {
             start.setClientToken(idempotencyToken());
         }
-        ObjectNode response = toStates(call(region, () -> emrServerless.startJobRun(applicationId, start)),
+        ObjectNode response = toStates(call(region, () -> emrServerless.startJobRun(applicationId, start, caller)),
                 "StartJobRunResponse");
         return new Job("startJobRun", applicationId, JsonNodes.asText(response.path("JobRunId")), response);
     }

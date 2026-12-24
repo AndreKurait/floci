@@ -240,6 +240,38 @@ class StepFunctionsJobTaskIamIntegrationTest {
     }
 
     /**
+     * The role the task runs as is the user submitting the job run, so it needs the key the run's logs are encrypted
+     * with, as that user does.
+     */
+    @Test
+    void aJobRunNeedsTheUseOfTheKeyItsLogsAreEncryptedWith() throws Exception {
+        String key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), auth(ACCOUNT, "kms"),
+                "alias/sfn-jobs-" + UUID.randomUUID());
+        Target plain = startJobRunTarget();
+        Map<String, Object> arguments = new LinkedHashMap<>(plain.arguments());
+        arguments.put("ConfigurationOverrides", Map.of("MonitoringConfiguration", Map.of("S3MonitoringConfiguration",
+                Map.of("LogUri", "s3://sfn-jobs-logs/", "EncryptionKeyArn", key))));
+        Target target = new Target(plain.integration(), plain.error(), plain.resourceArn(), arguments,
+                plain.reached(), plain.notReached(), plain.actions());
+
+        String withoutTheKey = role(STATES_TRUST, target.grant());
+        Response refused = terminal(start(machine(jsonPathTask(target, null), withoutTheKey), "{}"));
+
+        assertFailed(refused, target.error());
+        String cause = refused.jsonPath().getString("cause");
+        assertTrue(cause.contains("kms:GenerateDataKey") && cause.contains(key), cause);
+        target.notReached().check();
+
+        Map<String, Object> run = Map.of("Effect", "Allow",
+                "Action", List.of("emr-serverless:StartJobRun", "iam:PassRole"), "Resource", List.of(ANY_RESOURCE));
+        Response allowed = terminal(start(machine(jsonPathTask(target, null), role(STATES_TRUST, policy(List.of(run,
+                Map.of("Effect", "Allow", "Action", List.of("kms:GenerateDataKey", "kms:Decrypt"),
+                        "Resource", List.of(key)))))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        target.reached().check();
+    }
+
+    /**
      * A task started from a definition with a task role passes it to ECS, as a direct {@code RunTask} does, so the role
      * the task runs as needs {@code iam:PassRole} on it beside {@code ecs:RunTask}, which the CDK grants.
      */

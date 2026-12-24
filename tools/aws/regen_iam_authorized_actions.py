@@ -515,6 +515,9 @@ APS_KAFKA_EXPORTER_ACCESS = REPO_ROOT / "tools/aws/sources/aps-kafka-exporter-ac
 # and the name it sends its requests from: the MWAA user guide's and the AWS KMS developer guide's pages, as
 # tools/aws/fetch_mwaa_kms_permissions.py copies them.
 MWAA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/mwaa-kms-permissions.json"
+# The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
+# EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
+EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
 # The permissions each CloudFormation resource type's handlers need, which its registry schema gives and
 # regen_cfn_handler_permissions.py vendors.
 CFN_HANDLER_PERMISSIONS = REPO_ROOT / "src/main/resources/aws/cfn-handler-permissions.json"
@@ -1850,6 +1853,13 @@ def load_mwaa_kms_permissions(source: Path = MWAA_KMS_PERMISSIONS) -> dict:
     """The vendored MWAA user guide's sentences, policy and grants on a customer managed key, and MWAA's kms:ViaService
     name. The file is required: without it an environment created with a customer managed key would need nothing beside
     its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
+    """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
+    and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
+    encrypted with a customer managed key would need nothing beside its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -5147,6 +5157,84 @@ def volume_keys(documents: list[dict], source: dict, via: dict[str, str],
                                for action in attaching]}}
 
 
+def job_run_keys(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests EMR Serverless makes as the user submitting a job run, on the key each configuration of the
+    run names, from the EMR Serverless user guide (`source`, `load_emr_serverless_kms_permissions`): "The user who
+    submits the job must have permissions to use the key", and "If the user who submits the job lacks the KMS key
+    permissions, EMR Serverless rejects the job run submission". They are by configuration rather than by operation, as
+    `volume_keys`' are by what the key is used for: a run may name a key for its logs in each place they go to and
+    another for its workers' disks, which needs more.
+
+    Each configuration's requests are the actions of its page's policies, in their order. Each carries, as `forwarded`'s
+    do, the one resource type the Service Reference gives the action, its `ViaService` key and the endpoint prefix of
+    botocore's model of EMR Serverless (`model`, unless given), which the value of `kms:ViaService` in the pages' key
+    policies has to name. An action that a key policy allows on the encryption context of the configuration's example
+    alone (`kms:EncryptionContext:key`) sends the pairs the configuration itself gives (`provided`).
+
+    A configuration that the operation submitting a job run does not take with its key and its context, an operation the
+    reference does not list, an action it does not give a key alone, or a condition on another key fails rather than
+    dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get("emr-serverless")
+    if reference is None or "kms" not in by_name:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "emr-serverless"))
+    endpoint = model["metadata"]["endpointPrefix"]
+    listed_operations = {operation.get("Name") for operation in reference.get("Operations") or []}
+    submitting = [name for name in model["operations"] if name.startswith("Start") and name.endswith("JobRun")]
+    if len(submitting) != 1 or submitting[0] not in listed_operations:
+        raise ValueError(f"botocore's model of EMR Serverless submits a job run with {submitting}, not with one "
+                         f"operation the Service Reference lists")
+    taken = _structures_taken(model, submitting[0])
+    found: dict[str, list[dict]] = {}
+    for page in source["pages"]:
+        limited: dict[str, set[str]] = {}
+        for condition in page["submitter"]["conditions"]:
+            if condition["keys"].get("kms:ViaService") != f"{endpoint}.region.amazonaws.com" \
+                    or set(condition["keys"]) != {"kms:ViaService", "kms:EncryptionContext:key"}:
+                raise ValueError(f"the EMR Serverless user guide's key policy limits a submitting user by "
+                                 f"{condition['keys']}, not by the {endpoint} endpoint in the Region and the "
+                                 f"encryption context")
+            limited.update({action: set(condition["keys"]) for action in condition["actions"]})
+        for configuration in page["configurations"]:
+            members = {configuration["key"], *([configuration["context"]] if "context" in configuration else [])}
+            if not members <= taken.get(configuration["configuration"], set()) \
+                    or bool(limited) != ("context" in configuration):
+                raise ValueError(f"the EMR Serverless user guide names {configuration['configuration']} with "
+                                 f"{sorted(members)} for a job run, which {submitting[0]} does not take or the key "
+                                 f"policy does not limit alike")
+            uses = []
+            for action in page["submitter"]["actions"]:
+                listed, kinds = _action_and_types(by_name, action)
+                if listed is None or kinds != ["key"]:
+                    raise ValueError(f"the user submitting a job run needs {action}, an action the Service Reference "
+                                     f"does not give a key alone")
+                uses.append({**_forwarded_use(action, listed, kinds[0], endpoint),
+                             **({"context": dict(PROVIDED_CONTEXT)}
+                                if action in limited else {})})
+            found[configuration["configuration"]] = uses
+    return {"emr-serverless": dict(sorted(found.items()))}
+
+
+def _structures_taken(model: dict, operation: str) -> dict[str, set[str]]:
+    """The members of each structure the input of `operation` holds, at any depth, by the member that holds it."""
+    found: dict[str, set[str]] = {}
+    pending = [model["operations"][operation]["input"]["shape"]]
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for member, of in (model["shapes"][name].get("members") or {}).items():
+            held = model["shapes"].get(of["shape"], {})
+            if held.get("type") == "structure":
+                found.setdefault(member, set()).update(held.get("members") or {})
+                pending.append(of["shape"])
+    return found
+
+
 def with_logs_grant(grants: dict | None, source: dict) -> dict | None:
     """The service principal grants with the statement the CloudWatch Logs guide allows CloudWatch Logs a key in use
     (`source`, `load_logs_kms_permissions`), whose principal names a Region the others' do not."""
@@ -7696,6 +7784,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **route53_forwarded(documents)},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
+        "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -7745,6 +7834,10 @@ CALLED_VIA_RE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.amazonaws\.com")
 # Manager's `SecretARN`, and what a pair of one giving `pairs` may hold.
 CONTEXT_PAIR_VALUES = ("arn", "name", "account", "given", "givenOrNone")
 CONTEXT_KEY_RE = re.compile(r"[a-z0-9]+(?::[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)+|[A-Z][A-Z0-9_]*|[A-Z][A-Za-z]+")
+
+
+# The context of a request sending the pairs of an operation's own configuration, and no other.
+PROVIDED_CONTEXT = {"member": "EncryptionContext", "provided": True}
 
 
 def _forwarded_context_holds(context) -> bool:
@@ -8003,7 +8096,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                     or not HEADER_NAME_RE.match(str(bypass.get("header"))):
                 problems.append(f"governanceBypass {namespace}:{operation} is not an action of {namespace} and a "
                                 f"header")
-    for section, namespace, operations in [(section, *each) for section in ("forwarded", "volumeKeys")
+    for section, namespace, operations in [(section, *each) for section in ("forwarded", "volumeKeys", "jobRunKeys")
                                            for each in (document.get(section) or {}).items()]:
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
@@ -8012,6 +8105,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                        "when", "context", "request"} \
                         or "calledVia" in use and not CALLED_VIA_RE.fullmatch(str(use["calledVia"])) \
                         or "context" in use and not _forwarded_context_holds(use["context"]) \
+                        and not (section == "jobRunKeys" and use["context"] == PROVIDED_CONTEXT) \
                         or "unless" in use and not _forwarded_unless_holds(use["unless"]) \
                         or "when" in use and not _forwarded_when_holds(use["when"]) \
                         or ("request" in use or use["action"] == CREATE_GRANT) \
@@ -8986,6 +9080,7 @@ def main(argv: list[str] | None = None) -> int:
                     return 1
             if args.source_dir is None:
                 import fetch_elbv2_cognito_permissions
+                import fetch_emr_serverless_kms_permissions
                 import fetch_mwaa_kms_permissions
                 import fetch_rds_data_secret_permissions
                 import fetch_stepfunctions_task_permissions
@@ -9000,7 +9095,9 @@ def main(argv: list[str] | None = None) -> int:
                         (load_elbv2_cognito_permissions(), fetch_elbv2_cognito_permissions,
                          ELBV2_COGNITO_PERMISSIONS, "Application Load Balancers guide"),
                         (load_mwaa_kms_permissions(), fetch_mwaa_kms_permissions, MWAA_KMS_PERMISSIONS,
-                         "MWAA user guide and the AWS KMS developer guide")):
+                         "MWAA user guide and the AWS KMS developer guide"),
+                        (load_emr_serverless_kms_permissions(), fetch_emr_serverless_kms_permissions,
+                         EMR_SERVERLESS_KMS_PERMISSIONS, "EMR Serverless user guide")):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the {authority} does (run "
                               f"tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
@@ -9367,6 +9464,7 @@ def main(argv: list[str] | None = None) -> int:
                                   **route53_forwarded(documents)},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
+                    "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),

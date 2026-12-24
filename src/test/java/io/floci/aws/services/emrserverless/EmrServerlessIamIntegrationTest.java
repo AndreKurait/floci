@@ -1,5 +1,7 @@
 package io.floci.aws.services.emrserverless;
 
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.SignedRestRequests;
@@ -8,10 +10,17 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EmrServerlessRequests.tagsPath;
 import static io.floci.aws.testing.IamTestPolicies.allow;
@@ -30,10 +39,16 @@ import static org.hamcrest.Matchers.not;
 @TestProfile(SignedIamEnforcementProfile.class)
 class EmrServerlessIamIntegrationTest {
 
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+
     private final AwsRequestSigner admin = AwsRequestSigner.signedAs("test", "test", "emr-serverless");
 
     @TestHTTPResource("/")
     URI endpoint;
+
+    @Inject
+    KmsService kms;
 
     @Test
     void callerWithoutPermissionsIsRefusedBeforeAnApplicationIsCreated() throws Exception {
@@ -103,6 +118,85 @@ class EmrServerlessIamIntegrationTest {
         }
     }
 
+    /** The configuration naming a key, the application's or the run's own, and each action its user needs. */
+    static Stream<Arguments> configurationsNamingAKey() {
+        List<String> logs = List.of("kms:GenerateDataKey", "kms:Decrypt");
+        String s3 = "\"monitoringConfiguration\":{\"s3MonitoringConfiguration\":"
+                + "{\"logUri\":\"s3://logs/\",\"encryptionKeyArn\":\"%s\"}}";
+        String disk = "\"diskEncryptionConfiguration\":{\"encryptionKeyArn\":\"%s\","
+                + "\"encryptionContext\":{\"team\":\"data\"}}";
+        List<String> disks = List.of("kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt");
+        return Stream.of(Arguments.of("", s3, logs), Arguments.of(s3, "", logs),
+                Arguments.of("", "\"monitoringConfiguration\":{\"managedPersistenceMonitoringConfiguration\":"
+                        + "{\"encryptionKeyArn\":\"%s\"}}", logs),
+                Arguments.of("", "\"monitoringConfiguration\":{\"cloudWatchLoggingConfiguration\":"
+                        + "{\"enabled\":true,\"encryptionKeyArn\":\"%s\"}}", logs),
+                Arguments.of("", disk, disks), Arguments.of(disk, "", disks));
+    }
+
+    /**
+     * "If the user who submits the job lacks the KMS key permissions, EMR Serverless rejects the job run submission":
+     * one refused leaves the application as it was, without a run and not started.
+     */
+    @ParameterizedTest
+    @MethodSource("configurationsNamingAKey")
+    void aJobRunIsSubmittedOnlyByAUserWhoMayUseTheKeyItNames(String ofApplication, String ofRun,
+                                                              List<String> actions) throws Exception {
+        String key = createKey();
+        String application = createApplication(ofApplication.formatted(key));
+        String run = jobRun(ofRun.formatted(key));
+        String runs = "/applications/" + application + "/jobruns";
+        String submit = statement("[\"emr-serverless:StartJobRun\",\"iam:PassRole\"]", "*", "");
+        try {
+            for (String action : actions) {
+                String others = actions.stream().filter(other -> !other.equals(action))
+                        .map(other -> "\"" + other + "\"").collect(Collectors.joining(",", "[", "]"));
+                try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "emrs-iam-", "run",
+                        policy(submit, statement(others, key, "")))) {
+                    denied(send(user.signer("emr-serverless"), "POST", runs, run), action);
+                }
+            }
+            send(admin, "GET", runs, null).then().statusCode(200).body("jobRuns.size()", equalTo(0));
+            send(admin, "GET", "/applications/" + application, null).then().statusCode(200)
+                    .body("application.state", equalTo("CREATED"));
+
+            String via = "\"kms:ViaService\":\"emr-serverless.us-east-1.amazonaws.com\"";
+            String all = actions.stream().map(each -> "\"" + each + "\"").collect(Collectors.joining(",", "[", "]"));
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "emrs-iam-", "run",
+                    policy(submit, statement(all, key, ",\"Condition\":{\"StringEquals\":{" + via + "}}")))) {
+                send(user.signer("emr-serverless"), "POST", runs, run).then().statusCode(200);
+            }
+        } finally {
+            send(admin, "POST", "/applications/" + application + "/stop", "{}").then().statusCode(200);
+            send(admin, "DELETE", "/applications/" + application, null).then().statusCode(200);
+        }
+    }
+
+    /** The key of the workers' disks is asked for with the encryption context the run gives. */
+    @Test
+    void aDiskKeyLimitedToAnEncryptionContextIsUsedByARunGivingThatOne() throws Exception {
+        String key = createKey();
+        String application = createApplication();
+        String runs = "/applications/" + application + "/jobruns";
+        String disk = "\"diskEncryptionConfiguration\":{\"encryptionKeyArn\":\"" + key + "\"%s}";
+        String team = ",\"encryptionContext\":{\"team\":\"%s\"}";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "emrs-iam-", "run", policy(
+                statement("[\"emr-serverless:StartJobRun\",\"iam:PassRole\"]", "*", ""),
+                statement("\"kms:DescribeKey\"", key, ""),
+                statement("[\"kms:GenerateDataKey\",\"kms:Decrypt\"]", key,
+                        ",\"Condition\":{\"StringEquals\":{\"kms:EncryptionContext:team\":\"data\"}}")))) {
+            for (String other : List.of("", team.formatted("web"))) {
+                denied(send(user.signer("emr-serverless"), "POST", runs, jobRun(disk.formatted(other))),
+                        "kms:GenerateDataKey");
+            }
+            send(user.signer("emr-serverless"), "POST", runs, jobRun(disk.formatted(team.formatted("data")))).then()
+                    .statusCode(200);
+        } finally {
+            send(admin, "POST", "/applications/" + application + "/stop", "{}").then().statusCode(200);
+            send(admin, "DELETE", "/applications/" + application, null).then().statusCode(200);
+        }
+    }
+
     /**
      * An {@code aws:ResourceTag} condition reads the tags EMR Serverless holds on the application a request names, as
      * TagResource leaves them, so an allow on one team's tag lets the caller read that team's application and not
@@ -156,10 +250,36 @@ class EmrServerlessIamIntegrationTest {
         }
     }
 
+    private String createKey() {
+        return RequestScopes.callAs(ACCOUNT, REGION, () -> kms.createKey("a job run's", REGION).getArn());
+    }
+
+    /** A run whose configuration overrides are {@code overrides}, none where that is empty. */
+    private static String jobRun(String overrides) {
+        return "{\"clientToken\":\"" + UUID.randomUUID() + "\",\"executionRoleArn\":"
+                + "\"arn:aws:iam::000000000000:role/emrs-job\",\"configurationOverrides\":{" + overrides
+                + "},\"jobDriver\":{\"sparkSubmit\":{\"entryPoint\":\"s3://bucket/job.py\"}}}";
+    }
+
+    private static String policy(String... statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
+    }
+
+    private static String statement(String actions, String resource, String condition) {
+        return "{\"Effect\":\"Allow\",\"Action\":" + actions + ",\"Resource\":\"" + resource + "\"" + condition + "}";
+    }
+
     private String createApplication() throws Exception {
-        String name = "iam-" + UUID.randomUUID().toString().substring(0, 8);
-        return send(admin, "POST", "/applications", application(name)).then().statusCode(200)
-                .extract().path("applicationId");
+        return createApplication("");
+    }
+
+    /** An application having the members {@code configuration} gives beside those each needs. */
+    private String createApplication(String configuration) throws Exception {
+        String request = application("iam-" + UUID.randomUUID().toString().substring(0, 8));
+        if (!configuration.isEmpty()) {
+            request = request.substring(0, request.length() - 1) + "," + configuration + "}";
+        }
+        return send(admin, "POST", "/applications", request).then().statusCode(200).extract().path("applicationId");
     }
 
     private static String application(String name) {

@@ -21,11 +21,11 @@ import java.util.function.UnaryOperator;
 
 /**
  * The requests a service makes to AWS KMS as the caller of its own operation, for the customer managed key the operation
- * or its catalog names: AMP's for a workspace, Amazon MWAA's for an environment, AWS Glue's for a connection's password.
- * Which requests those are, and the members each sends, come from the generated table
- * ({@link IamAuthorizedActions#forwarded}); only the key is the service's to name. The holder, the workspace,
- * environment or connection the key is for, gives the Region the requests are sent from and the account and Region a
- * key named by its ID is read in.
+ * or its catalog names: AMP's for a workspace, Amazon MWAA's for an environment, AWS Glue's for a connection's
+ * password, EMR Serverless's for a job run. Which requests those are, and the members each sends, come from the
+ * generated table ({@link IamAuthorizedActions#forwarded}, {@link IamAuthorizedActions#jobRunKey}); only the key is the
+ * service's to name. The holder, the workspace, environment, connection or application the key is for, gives the Region
+ * the requests are sent from and the account and Region a key named by its ID is read in.
  */
 @ApplicationScoped
 public class CallerKeyRequests {
@@ -56,7 +56,16 @@ public class CallerKeyRequests {
      */
     public void authorize(String operation, Caller caller, String key, String holderArn, Map<String, String> values,
                           UnaryOperator<AwsException> unusable) {
-        switch (forwarded.decide(caller, uses(operation), key, holderArn, values)) {
+        authorize(uses(operation), caller, key, holderArn, values, unusable);
+    }
+
+    /**
+     * As {@link #authorize(String, Caller, String, String, Map, UnaryOperator)}, for the requests {@code uses}, which
+     * the table gives by something else than the operation.
+     */
+    public void authorize(List<Forwarded> uses, Caller caller, String key, String holderArn,
+                          Map<String, String> values, UnaryOperator<AwsException> unusable) {
+        switch (forwarded.decide(caller, uses, key, holderArn, values)) {
             case Decision.Allowed allowed -> { }
             case Decision.Refused refused -> throw new AwsException("AccessDeniedException", refused.message(), 403);
             case Decision.NoSuchKey missing -> throw unusable.apply(new AwsException("NotFoundException",

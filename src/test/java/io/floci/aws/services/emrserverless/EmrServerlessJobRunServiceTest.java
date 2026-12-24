@@ -1002,12 +1002,14 @@ class EmrServerlessJobRunServiceTest {
         noKey.setConfigurationOverrides(Map.of("monitoringConfiguration",
                 Map.of("s3MonitoringConfiguration", Map.of("logUri", "s3://logs/job-level/"))));
 
-        service.startJobRun(logged, request(null, null));
-        service.startJobRun(logged, ownKey);
-        service.startJobRun(logged, noKey);
-        for (int i = 0; i < 3; i++) {
+        List<String> asked = new ArrayList<>();
+        for (StartJobRunRequest run : List.of(request(null, null), ownKey, noKey)) {
+            service.startJobRun(logged, run,
+                    app -> JobRunKeys.named(app, run).forEach(key -> asked.add(key.arn())));
             runNext();
         }
+
+        assertEquals(List.of("app-key", "job-key"), asked);
 
         assertEquals("app-key", runner.jobs.get(0).logFolder().kmsKeyId());
         assertEquals("job-key", runner.jobs.get(1).logFolder().kmsKeyId());

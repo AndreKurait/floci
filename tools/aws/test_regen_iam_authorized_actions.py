@@ -7568,3 +7568,79 @@ def test_the_pinned_model_of_glue_gives_the_vendored_requests():
 def test_a_glue_model_the_generator_cannot_read_fails_rather_than_dropping_a_check(documents, via, model, message):
     with pytest.raises(ValueError, match=message):
         r.glue_forwarded(documents, via, model)
+
+
+# What the EMR Serverless user guide says a job run's user needs of the keys the run names, as
+# tools/aws/fetch_emr_serverless_kms_permissions.py copies it.
+EMR_SERVERLESS_VIA = {"kms:ViaService": "emr-serverless.region.amazonaws.com", "kms:EncryptionContext:key": "value"}
+EMR_SERVERLESS_LOGS = {
+    "configurations": [{"configuration": "s3MonitoringConfiguration", "key": "encryptionKeyArn"}],
+    "submitter": {"actions": ["kms:GenerateDataKey", "kms:Decrypt"], "conditions": []}}
+EMR_SERVERLESS_DISKS = {
+    "configurations": [{"configuration": "diskEncryptionConfiguration", "key": "encryptionKeyArn",
+                        "context": "encryptionContext"}],
+    "submitter": {"actions": ["kms:DescribeKey", "kms:Decrypt"],
+                  "conditions": [{"actions": ["kms:Decrypt"], "keys": EMR_SERVERLESS_VIA}]}}
+EMR_SERVERLESS_REFERENCE = [service("emr-serverless", {"StartJobRun": ["emr-serverless:StartJobRun"]}),
+                            APS_REFERENCE[1]]
+
+
+def emr_serverless_model(prefix="emr-serverless", operation="StartJobRun",
+                         disk=("encryptionKeyArn", "encryptionContext")):
+    def structure(**members):
+        return {"type": "structure", "members": {name: {"shape": shape} for name, shape in members.items()}}
+    return {"metadata": {"endpointPrefix": prefix},
+            "operations": {operation: {"input": {"shape": "Run"}}, "GetJobRun": {"input": {"shape": "S"}},
+                           "StartApplication": {"input": {"shape": "S"}}},
+            "shapes": {"Run": structure(configurationOverrides="Overrides", name="S"),
+                       "Overrides": structure(monitoringConfiguration="Monitoring", diskEncryptionConfiguration="Disk"),
+                       "Monitoring": structure(s3MonitoringConfiguration="S3"),
+                       "S3": structure(encryptionKeyArn="S"), "Disk": structure(**dict.fromkeys(disk, "S")),
+                       "S": {"type": "string"}}}
+
+
+def job_run_keys(*pages, documents=EMR_SERVERLESS_REFERENCE, model=None):
+    return r.job_run_keys(documents, {"pages": list(pages) or [EMR_SERVERLESS_LOGS, EMR_SERVERLESS_DISKS]},
+                          model or emr_serverless_model())
+
+
+def test_a_job_runs_user_needs_what_the_page_of_each_configuration_naming_a_key_says():
+    found = job_run_keys()
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "emr-serverless"}
+    assert found == {"emr-serverless": {
+        # The one the key policy limits by the encryption context sends the configuration's own.
+        "diskEncryptionConfiguration": [{"action": "kms:DescribeKey", **use}, {
+            "action": "kms:Decrypt", **use, "context": {"member": "EncryptionContext", "provided": True}}],
+        "s3MonitoringConfiguration": [{"action": "kms:GenerateDataKey", **use}, {"action": "kms:Decrypt", **use}]}}
+    assert job_run_keys(documents=EMR_SERVERLESS_REFERENCE[1:]) == {}
+
+    document = {**anchored(), "jobRunKeys": found}
+    assert r.validate(document, []) == []
+    # No other section's request may leave its context to the operation's caller.
+    document["forwarded"] = {"emr-serverless": {"StartJobRun": found["emr-serverless"]["diskEncryptionConfiguration"]}}
+    assert [each.split(" ", 1)[0] for each in r.validate(document, [])] == ["forwarded"]
+
+
+def test_the_pinned_model_of_emr_serverless_gives_the_vendored_job_run_keys():
+    documents = [EMR_SERVERLESS_REFERENCE[0], APS_REFERENCE[1]]
+    found = r.job_run_keys(documents, r.load_emr_serverless_kms_permissions())
+    assert found == json.loads(r.OUTPUT.read_text())["jobRunKeys"]
+
+
+@pytest.mark.parametrize("pages, changed, message", [
+    ([], {"model": emr_serverless_model(prefix="emr")}, "not by the emr endpoint"),
+    ([], {"model": emr_serverless_model(operation="SubmitJobRun")}, r"submits a job run with \[\]"),
+    ([], {"documents": [service("emr-serverless", {"GetJobRun": []}), APS_REFERENCE[1]]},
+     "the Service Reference lists"),
+    ([], {"documents": [EMR_SERVERLESS_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "does not give a key alone"),
+    ([], {"model": emr_serverless_model(disk=("encryptionKeyArn",))}, "StartJobRun does not take"),
+    # A context no key policy limits an action by, and a limit where the configuration gives no context.
+    ([{**EMR_SERVERLESS_DISKS, "submitter": EMR_SERVERLESS_LOGS["submitter"]}], {}, "does not limit alike"),
+    ([{**EMR_SERVERLESS_LOGS, "submitter": EMR_SERVERLESS_DISKS["submitter"]}], {}, "does not limit alike"),
+    ([{**EMR_SERVERLESS_DISKS, "submitter": {"actions": ["kms:Decrypt"], "conditions": [
+        {"actions": ["kms:Decrypt"], "keys": {**EMR_SERVERLESS_VIA, "aws:SourceArn": "arn"}}]}}], {},
+     "limits a submitting"),
+])
+def test_emr_serverless_pages_the_generator_cannot_read_fail_rather_than_dropping_a_check(pages, changed, message):
+    with pytest.raises(ValueError, match=message):
+        job_run_keys(*pages, **changed)

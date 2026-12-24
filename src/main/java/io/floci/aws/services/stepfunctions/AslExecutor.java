@@ -2177,8 +2177,9 @@ public class AslExecutor {
         // variant either.
         if (integration.isOptimizedService("emr-serverless") && taskToken == null) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeEmrServerless(integration, input, region, executionArn, executionDeadlineNanos,
-                    taskDeadlineNanos, jobSubmitted, cancelGuard(sm, credentialsRoleArn, taskAccount, integration));
+            return invokeEmrServerless(integration, input, region, Caller.role(taskRoleArn), executionArn,
+                    executionDeadlineNanos, taskDeadlineNanos, jobSubmitted,
+                    cancelGuard(sm, credentialsRoleArn, taskAccount, integration));
         }
 
         // AWS SDK service integrations: Step Functions
@@ -3028,9 +3029,10 @@ public class AslExecutor {
 
     /** The {@code emr-serverless:} integrations; a {@code .sync} Task waits on its application or job run. */
     private JsonNode invokeEmrServerless(StatesIntegration integration, JsonNode input, String region,
-                                         String executionArn, long executionDeadlineNanos, long taskDeadlineNanos,
-                                         Consumer<JsonNode> jobSubmitted, CancelGuard cancels) throws Exception {
-        EmrServerlessTaskInvoker.Job job = emrServerlessTaskInvoker.start(integration, input, region);
+                                         Caller caller, String executionArn, long executionDeadlineNanos,
+                                         long taskDeadlineNanos, Consumer<JsonNode> jobSubmitted, CancelGuard cancels)
+            throws Exception {
+        EmrServerlessTaskInvoker.Job job = emrServerlessTaskInvoker.start(integration, input, region, caller);
         if (integration.suffix().isEmpty()) {
             return job.response();
         }

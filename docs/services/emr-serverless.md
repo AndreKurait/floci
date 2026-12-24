@@ -126,6 +126,18 @@ runner mode a Spark run executes; see [Running Spark job runs](#running-spark-jo
   (HTTP 409) "Request did not match the original". The two are compared as the run each would start holds them:
   `executionTimeoutMinutes` left out or 720, and `tags` left out or empty, count as the same; a member the run would
   hold otherwise, such as a `mode` given where the original left it out, or a tag with an empty value, does not.
+* **Encryption keys**: with [IAM enforcement](iam.md) on, the caller of `StartJobRun` must be allowed to use each AWS
+  KMS key the run names, by its own policies or the key's, or the submission is refused and the application left as it
+  was: "If the user who submits the job lacks the KMS key permissions, EMR Serverless rejects the job run submission."
+  The `encryptionKeyArn` of the run's `s3MonitoringConfiguration`, `managedPersistenceMonitoringConfiguration` or
+  enabled `cloudWatchLoggingConfiguration` needs `kms:GenerateDataKey` and `kms:Decrypt`
+  ([Encrypting logs](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/jobs-log-encryption.html)), and
+  that of its `diskEncryptionConfiguration` `kms:DescribeKey` too, the other two with the `encryptionContext` given
+  there ([Disk Encryption with KMS CMK](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/disk-encryption-cmk.html)).
+  A configuration the run leaves out is its application's. The requests come from
+  `emr-serverless.<region>.amazonaws.com` in `kms:ViaService`. A Step Functions task is checked as the role it runs as.
+  AWS documents no error for the refusal: Floci answers AWS KMS's `AccessDeniedException`, and `ValidationException`
+  for a key that does not exist. No disk is encrypted, so whether the disks' key is enabled and symmetric is not checked.
 * **Execution timeout**: `executionTimeoutMinutes` is 0 to 1,000,000, 0 meaning no timeout. From
   release `emr-7.11.0`, a `BATCH` run's timeout must be 1 to 10080 minutes (7 days), as the model and
   the 7.11.0 release notes say; a run outside that is refused with `ValidationException`. The AWS runtime for
@@ -489,8 +501,8 @@ worker of its own on EMR Serverless (see **Executors** below).
   attempt, on release 7.1.0 or later, each attempt's logs under its own number. A cancelled run's logs hold what its driver wrote until it was
   stopped. They are encrypted with the AWS KMS key of that destination's `encryptionKeyArn`, for which under IAM
   enforcement the job runtime role
-  [must have `kms:GenerateDataKey`](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/jobs-log-encryption.html);
-  whether the caller of `StartJobRun` may use the key is not checked.
+  [must have `kms:GenerateDataKey`](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/jobs-log-encryption.html),
+  as must the caller of `StartJobRun` (see **Encryption keys** under [Job runs](#job-runs)).
   Logs that cannot be written, to a bucket that does not exist say, leave the run as it
   ended. With IAM enforcement on they are written with the run's own credentials, so its execution role, and the
   run's `executionIamPolicy` if it has one, have to allow

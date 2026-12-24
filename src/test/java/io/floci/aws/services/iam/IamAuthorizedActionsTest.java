@@ -1495,6 +1495,36 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.volumeKey("ec2:Other"));
     }
 
+    /**
+     * The user submitting an EMR Serverless job run needs the key of its logs for a data key and to decrypt, and its
+     * workers' disks' to describe it too, the others with the encryption context the run gives.
+     */
+    @Test
+    void aJobRunsKeysNeedWhatTheirConfigurationsPagesSayInTheGeneratedData() {
+        for (String logs : List.of("s3MonitoringConfiguration", "managedPersistenceMonitoringConfiguration",
+                "cloudWatchLoggingConfiguration")) {
+            List<IamAuthorizedActions.Forwarded> requests = IamAuthorizedActions.jobRunKey(logs, Set.of());
+            assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"),
+                    requests.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+            assertTrue(requests.stream().allMatch(request -> request.context() == null));
+        }
+        String application = "arn:aws:emr-serverless:us-east-1:111122223333:/applications/00app";
+        List<IamAuthorizedActions.Forwarded> disks =
+                IamAuthorizedActions.jobRunKey("diskEncryptionConfiguration", Set.of("team"));
+        ObjectNode context = JsonNodeFactory.instance.objectNode();
+        context.putObject("EncryptionContext").put("team", "data");
+
+        assertEquals(List.of("kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt"),
+                disks.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        assertTrue(disks.stream().allMatch(request -> "emr-serverless".equals(request.endpoint())
+                && "kms:ViaService".equals(request.viaService())));
+        assertNull(disks.getFirst().request(application, Map.of("team", "data")));
+        assertEquals(context, disks.getLast().request(application, Map.of("team", "data")));
+        assertNull(IamAuthorizedActions.jobRunKey("diskEncryptionConfiguration", Set.of()).getLast()
+                .request(application, Map.of()));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.jobRunKey("other", Set.of()));
+    }
+
     private static List<String> volumeKeyActions(String use) {
         List<IamAuthorizedActions.Forwarded> requests = IamAuthorizedActions.volumeKey(use);
         for (IamAuthorizedActions.Forwarded request : requests) {
