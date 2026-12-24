@@ -215,6 +215,23 @@ DOMAIN_CERTIFICATES = {
     "own": {"MutualTlsAuthentication": ("apigateway:AddCertificateToDomain",
                                         "apigateway:RemoveCertificateFromDomain")}}
 WAF_ACCESS = "https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html"
+INSTANCE_ATTRIBUTES = {
+    # "Groups": "Replaces the security groups of the instance with the specified security groups."; "SourceDestCheck":
+    # "Enable or disable source/destination checks"; "UserData": "Changes the instance's user data to the specified
+    # value."
+    "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceAttribute.html",
+    "members": {"Groups[]": "SecurityGroupIds"},
+    "own": {name: ("ec2:ModifyInstanceAttribute",) for name in ("SecurityGroupIds", "SourceDestCheck", "UserData")}}
+INTERFACE_ATTRIBUTES = {
+    # "Groups": "Changes the security groups for the network interface."
+    "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyNetworkInterfaceAttribute.html",
+    "members": {"Groups[]": "GroupSet"},
+    "own": {name: ("ec2:ModifyNetworkInterfaceAttribute",) for name in ("GroupSet", "SourceDestCheck")}}
+SUBNET_ATTRIBUTES = {
+    # "MapPublicIpOnLaunch": "Specify true to indicate that network interfaces attached to instances created in the
+    # specified subnet should be assigned a public IPv4 address." CreateSubnet has no such member.
+    "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifySubnetAttribute.html",
+    "own": {"MapPublicIpOnLaunch": ("ec2:ModifySubnetAttribute",)}, "unless": {"MapPublicIpOnLaunch": "false"}}
 TRANSIT_GATEWAY_ATTACHMENT = {
     # "Id": "The ID of the attachment", which "TransitGatewayAttachmentId" is in the requests on it.
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
@@ -250,6 +267,10 @@ PAGES = {
         "page": "https://docs.aws.amazon.com/opensearch-service/latest/APIReference/API_UpdateDomainConfig.html",
         "names": {"es:UpdateDomain": "es:UpdateDomainConfig"},
         "own": {"AccessPolicies": ("es:UpdateDomainConfig",)}},
+    ("AWS::EC2::Instance", UPDATE): INSTANCE_ATTRIBUTES,
+    ("AWS::EC2::NetworkInterface", UPDATE): INTERFACE_ATTRIBUTES,
+    ("AWS::EC2::Subnet", CREATE): SUBNET_ATTRIBUTES,
+    ("AWS::EC2::Subnet", UPDATE): SUBNET_ATTRIBUTES,
     ("AWS::EC2::SecurityGroup", CREATE): {"page": GROUP_RULES, "own": INBOUND},
     ("AWS::EC2::SecurityGroup", UPDATE): {"page": GROUP_RULES, "own": INBOUND | OUTBOUND},
     ("AWS::EC2::TransitGatewayVpcAttachment", UPDATE): TRANSIT_GATEWAY_ATTACHMENT,

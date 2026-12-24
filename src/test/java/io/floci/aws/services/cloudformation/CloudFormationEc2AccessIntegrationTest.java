@@ -163,6 +163,35 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(caller(STACKS_ONLY, allow(delete)));
     }
 
+    /** What opens a subnet or an interface that is there has one request of its own for it. */
+    @Test
+    void aSubnetAndAnInterfaceAreOpenedOnlyByWhoMayModifyThem() {
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.6.0.0/16")).vpc().vpcId();
+        String subnet = resource("AWS::EC2::Subnet", "\"VpcId\":\"" + vpc + "\",\"CidrBlock\":\"10.6.1.0/24\","
+                + "\"MapPublicIpOnLaunch\":%s");
+        String create = "ec2:CreateSubnet";
+        String modify = "ec2:ModifySubnetAttribute";
+
+        assertCreateRefused(caller(STACKS_ONLY, allow(create)), subnet.formatted(true), modify, "subnet/");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow(create)), subnet.formatted(false), "CREATE_COMPLETE");
+        assertUpdateRefused(subnet.formatted(true), modify, allow(create, "ec2:CreateTags"));
+        assertUpdateRefused(subnet.formatted(true), modify, allow(modify), statement("Deny", modify, arn("subnet/*")));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(modify)), subnet.formatted(true), "UPDATE_COMPLETE");
+        deleteStack(root);
+
+        String group = ec2.createSecurityGroup(request -> request.groupName("open-" + suffix).description("open")
+                .vpcId(vpc)).groupId();
+        String face = "\"SubnetId\":\"" + subnet(vpc, "10.6.2.0/24", "us-east-1a") + "\"";
+        String opened = resource("AWS::EC2::NetworkInterface", face + ",\"GroupSet\":[\"" + group + "\"]");
+        String change = "ec2:ModifyNetworkInterfaceAttribute";
+        deploy("CreateStack", root, resource("AWS::EC2::NetworkInterface", face), "CREATE_COMPLETE");
+        assertUpdateRefused(opened, change, allow("ec2:CreateTags", "ec2:AssignPrivateIpAddresses"));
+        assertUpdateRefused(opened, change, allow(change), statement("Deny", change, arn("security-group/" + group)));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(change)), opened, "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
     @Test
     void anEndpointIsMadeChangedAndDeletedOnlyByWhoMay() {
         String vpc = ec2.createVpc(request -> request.cidrBlock("10.8.0.0/16")).vpc().vpcId();

@@ -634,6 +634,13 @@ are all it may need, more than one request takes, so Floci asks for less:
   revoke and to change a description. So does one that changes the subnets of a transit gateway attachment, what a VPC
   endpoint is joined to, or an endpoint service, who pays for it or who may connect to it. An
   `AWS::EC2::VPCGatewayAttachment` needs the action of the kind of gateway it names.
+- An update of the security groups, the source/destination check or the user data of an `AWS::EC2::Instance` needs
+  [`ec2:ModifyInstanceAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceAttribute.html),
+  and one of the first two of an `AWS::EC2::NetworkInterface`
+  [`ec2:ModifyNetworkInterfaceAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyNetworkInterfaceAttribute.html).
+  `MapPublicIpOnLaunch` of an `AWS::EC2::Subnet` needs
+  [`ec2:ModifySubnetAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifySubnetAttribute.html),
+  also on a create that turns it on.
 - [API Gateway's actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html) are
   the methods of its calls, so a REST API needs `apigateway:POST` on `/restapis` to be created and `apigateway:PATCH` or
   `apigateway:PUT` to be changed. Its tags need the method of `TagResource` on `/tags`, and `Policy` and

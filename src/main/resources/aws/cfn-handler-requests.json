@@ -3709,7 +3709,8 @@
             "action": "ec2:ModifyInstanceAttribute",
             "call": "ec2:ModifyInstanceAttribute",
             "members": {
-              "InstanceId": "InstanceId"
+              "InstanceId": "InstanceId",
+              "Groups[]": "SecurityGroupIds"
             }
           },
           {
@@ -3811,6 +3812,74 @@
             }
           }
         ]
+      },
+      "granting": {
+        "SecurityGroupIds": {
+          "give": [
+            {
+              "action": "ec2:ModifyInstanceAttribute",
+              "call": "ec2:ModifyInstanceAttribute",
+              "members": {
+                "InstanceId": "InstanceId",
+                "Groups[]": "SecurityGroupIds"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "ec2:ModifyInstanceAttribute",
+              "call": "ec2:ModifyInstanceAttribute",
+              "members": {
+                "InstanceId": "InstanceId",
+                "Groups[]": "SecurityGroupIds"
+              }
+            }
+          ]
+        },
+        "SourceDestCheck": {
+          "give": [
+            {
+              "action": "ec2:ModifyInstanceAttribute",
+              "call": "ec2:ModifyInstanceAttribute",
+              "members": {
+                "InstanceId": "InstanceId",
+                "Groups[]": "SecurityGroupIds"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "ec2:ModifyInstanceAttribute",
+              "call": "ec2:ModifyInstanceAttribute",
+              "members": {
+                "InstanceId": "InstanceId",
+                "Groups[]": "SecurityGroupIds"
+              }
+            }
+          ]
+        },
+        "UserData": {
+          "give": [
+            {
+              "action": "ec2:ModifyInstanceAttribute",
+              "call": "ec2:ModifyInstanceAttribute",
+              "members": {
+                "InstanceId": "InstanceId",
+                "Groups[]": "SecurityGroupIds"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "ec2:ModifyInstanceAttribute",
+              "call": "ec2:ModifyInstanceAttribute",
+              "members": {
+                "InstanceId": "InstanceId",
+                "Groups[]": "SecurityGroupIds"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::EC2::InstanceConnectEndpoint": {
@@ -4146,6 +4215,7 @@
             "call": "ec2:ModifyNetworkInterfaceAttribute",
             "members": {
               "AssociatedSubnetIds[]": "SubnetId",
+              "Groups[]": "GroupSet",
               "NetworkInterfaceId": "Id"
             }
           },
@@ -4212,6 +4282,56 @@
             }
           }
         ]
+      },
+      "granting": {
+        "GroupSet": {
+          "give": [
+            {
+              "action": "ec2:ModifyNetworkInterfaceAttribute",
+              "call": "ec2:ModifyNetworkInterfaceAttribute",
+              "members": {
+                "AssociatedSubnetIds[]": "SubnetId",
+                "Groups[]": "GroupSet",
+                "NetworkInterfaceId": "Id"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "ec2:ModifyNetworkInterfaceAttribute",
+              "call": "ec2:ModifyNetworkInterfaceAttribute",
+              "members": {
+                "AssociatedSubnetIds[]": "SubnetId",
+                "Groups[]": "GroupSet",
+                "NetworkInterfaceId": "Id"
+              }
+            }
+          ]
+        },
+        "SourceDestCheck": {
+          "give": [
+            {
+              "action": "ec2:ModifyNetworkInterfaceAttribute",
+              "call": "ec2:ModifyNetworkInterfaceAttribute",
+              "members": {
+                "AssociatedSubnetIds[]": "SubnetId",
+                "Groups[]": "GroupSet",
+                "NetworkInterfaceId": "Id"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "ec2:ModifyNetworkInterfaceAttribute",
+              "call": "ec2:ModifyNetworkInterfaceAttribute",
+              "members": {
+                "AssociatedSubnetIds[]": "SubnetId",
+                "Groups[]": "GroupSet",
+                "NetworkInterfaceId": "Id"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::EC2::NetworkInterfaceAttachment": {
@@ -4719,6 +4839,43 @@
             }
           }
         ]
+      },
+      "granting": {
+        "MapPublicIpOnLaunch": {
+          "create": [
+            {
+              "action": "ec2:ModifySubnetAttribute",
+              "call": "ec2:ModifySubnetAttribute",
+              "members": {
+                "SubnetId": "SubnetId"
+              },
+              "conditions": {
+                "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex"
+              },
+              "unless": "false"
+            }
+          ],
+          "give": [
+            {
+              "action": "ec2:ModifySubnetAttribute",
+              "call": "ec2:ModifySubnetAttribute",
+              "members": {
+                "SubnetId": "SubnetId"
+              },
+              "unless": "false"
+            }
+          ],
+          "take": [
+            {
+              "action": "ec2:ModifySubnetAttribute",
+              "call": "ec2:ModifySubnetAttribute",
+              "members": {
+                "SubnetId": "SubnetId"
+              },
+              "unless": "false"
+            }
+          ]
+        }
       }
     },
     "AWS::EC2::SubnetNetworkAclAssociation": {

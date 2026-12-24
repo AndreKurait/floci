@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.wafv2.WafV2Service;
@@ -313,6 +314,48 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(create + "," + statement("Allow", authorize), type, open));
         assertDoesNotThrow(() -> create(create, type, "{\"SecurityGroupIngress\": []}"));
         assertRefused(() -> create(statement("Allow", authorize), type, open));
+    }
+
+    /** What opens a machine or a subnet has one request for it, which the right to change its tags does not give. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            Instance, SecurityGroupIds, ModifyInstanceAttribute, i-1, instance/i-1
+            Instance, SecurityGroupIds, ModifyInstanceAttribute, i-1, security-group/sg-1
+            Instance, SourceDestCheck, ModifyInstanceAttribute, i-1, instance/i-1
+            Instance, UserData, ModifyInstanceAttribute, i-1, instance/i-1
+            NetworkInterface, GroupSet, ModifyNetworkInterfaceAttribute, eni-1, network-interface/eni-1
+            NetworkInterface, GroupSet, ModifyNetworkInterfaceAttribute, eni-1, security-group/sg-1
+            NetworkInterface, SourceDestCheck, ModifyNetworkInterfaceAttribute, eni-1, network-interface/eni-1
+            Subnet, MapPublicIpOnLaunch, ModifySubnetAttribute, subnet-1, subnet/subnet-1
+            """)
+    void aChangeThatOpensAnEc2ResourceNeedsTheActionOfItsAttribute(String type, String property, String action,
+                                                                   String id, String resource) throws Exception {
+        String arn = "arn:aws:ec2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":" + resource;
+        JsonNode given = JacksonConfig.jsonMapper().readTree(
+                "{\"SecurityGroupIds\": [\"sg-1\"], \"GroupSet\": [\"sg-1\"], \"SubnetId\": \"%s\"}".formatted(id));
+        Function<String, Executable> run = statements -> () -> new CfnHandlerAccess(
+                CfnResourceAccesses.enforcing(policy(statements))).requireGrants("AWS::EC2::" + type,
+                Map.of(property, Grant.GIVE), given, UnaryOperator.identity(), id, Map.of(), REGION);
+
+        AwsException refused = assertRefused(run.apply(statement("Allow", "ec2:CreateTags")));
+        assertTrue(refused.getMessage().contains("ec2:" + action), refused.getMessage());
+        assertDoesNotThrow(run.apply(statement("Allow", "ec2:" + action)));
+        assertRefused(run.apply(statement("Allow", "*") + "," + on("Deny", "ec2:" + action, arn)));
+    }
+
+    /** CreateSubnet has no member for public addresses, so a subnet that gives them out takes a second request. */
+    @Test
+    void aSubnetGivesOutPublicAddressesOnlyByWhoMayModifyIt() {
+        String create = statement("Allow", "ec2:CreateSubnet");
+        String modify = statement("Allow", "ec2:ModifySubnetAttribute");
+        String subnet = "{\"VpcId\": \"vpc-1\", \"MapPublicIpOnLaunch\": %s}";
+
+        assertTrue(assertRefused(() -> create(create, "AWS::EC2::Subnet", subnet.formatted("true"))).getMessage()
+                .contains("ec2:ModifySubnetAttribute"));
+        assertRefused(() -> create(create, "AWS::EC2::Subnet", subnet.formatted("\"true\"")));
+        assertDoesNotThrow(() -> create(create + "," + modify, "AWS::EC2::Subnet", subnet.formatted("true")));
+        assertDoesNotThrow(() -> create(create, "AWS::EC2::Subnet", subnet.formatted("false")));
+        assertRefused(() -> create(modify, "AWS::EC2::Subnet", subnet.formatted("true")));
     }
 
     /** An endpoint takes several lists, each of which names what the caller needs permission for. */
