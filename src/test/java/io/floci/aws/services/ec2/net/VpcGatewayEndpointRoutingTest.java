@@ -14,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.ListedContainers;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
@@ -65,7 +66,7 @@ class VpcGatewayEndpointRoutingTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final VpcNetworkManager vpcs = mock(VpcNetworkManager.class);
-    private final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+    private final DockerClient docker = ListedContainers.of(mock(DockerClient.class, RETURNS_DEEP_STUBS));
     private final ContainerReachableEndpoint reachable = mock(ContainerReachableEndpoint.class);
     private final VpcRoutingManager manager = new VpcRoutingManager(config, ec2, vpcs, docker,
             mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class), JSON, reachable);

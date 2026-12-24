@@ -21,6 +21,7 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.ListedContainers;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
@@ -56,7 +57,7 @@ class VpcPublicInstanceRecoveryTest {
     private final EmulatorConfig config = StateDirectories.config();
     private final Ec2Service ec2 = mock(Ec2Service.class, RETURNS_DEEP_STUBS);
     private final VpcNetworkManager vpcs = mock(VpcNetworkManager.class);
-    private final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+    private final DockerClient docker = ListedContainers.of(mock(DockerClient.class, RETURNS_DEEP_STUBS));
     private final ConnectToNetworkCmd connect = mock(ConnectToNetworkCmd.class, RETURNS_SELF);
     private final Map<String, ContainerNetwork> attachments = new LinkedHashMap<>();
     private final SecurityGroupNftCompiler.Endpoint identity = new SecurityGroupNftCompiler.Endpoint(

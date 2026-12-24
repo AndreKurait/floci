@@ -25,6 +25,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.ListedContainers;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.InternetGatewayAttachment;
@@ -92,7 +93,7 @@ class VpcNatStartTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final VpcNetworkManager vpcs = mock(VpcNetworkManager.class);
-    private final DockerClient docker = mock(DockerClient.class);
+    private final DockerClient docker = ListedContainers.of(mock(DockerClient.class));
     private final ContainerBuilder containers = new ContainerBuilder(config, null, null);
     private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
     private final VpcRoutingManager manager = new VpcRoutingManager(config, ec2, vpcs, docker, containers, lifecycle,

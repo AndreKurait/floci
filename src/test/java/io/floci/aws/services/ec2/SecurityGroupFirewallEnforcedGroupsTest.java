@@ -161,13 +161,13 @@ class SecurityGroupFirewallEnforcedGroupsTest extends SecurityGroupFirewallPeerF
         List<String> before = canonical(installed.get(helper(0)));
         SecurityGroup group = endpoint.groups().getFirst();
         group.setIpPermissions(List.of());
-        beforeInspect = helper -> {
+        beforeList = helpers -> {
             throw new IllegalStateException("Docker did not answer");
         };
 
         assertThrows(IllegalStateException.class, () -> manager.refreshPolicies(ACCOUNT, REGION,
                 Map.of(group.getGroupId(), group), Map.of()));
-        beforeInspect = helper -> { };
+        beforeList = helpers -> { };
         assertEquals(before, canonical(installed.get(helper(0))), "the old rule still stands");
         assertTrue(manager.enforcesAny(OTHER_ACCOUNT, "eu-west-1", Set.of("sg-unused")));
 
