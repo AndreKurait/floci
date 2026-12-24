@@ -6575,7 +6575,8 @@ public class CloudFormationService implements ResourceProvider {
 
         List<StackResource> failed = new ArrayList<>();
         for (StackResource resource : removedOrConditionFalseResources(stack, resources, conditions, region)) {
-            if (resource.getPhysicalId() == null || skipRetainedResource(stack, resource, false)) {
+            if (resource.getPhysicalId() == null || skipRetainedResource(stack, resource, false)
+                    || skipTakenOverResource(stack, resource)) {
                 stack.getResources().remove(resource.getLogicalId());
                 continue;
             }
@@ -7221,7 +7222,22 @@ public class CloudFormationService implements ResourceProvider {
      * @return {@code true} when the entity was left in place
      */
     private boolean skipReplacedResource(Stack stack, StackResource resource, String region, String accountId) {
-        Optional<String> reason = dispatcher.replacedSinceDeleteFailed(resource, region, accountId);
+        return leftInPlace(stack, resource, dispatcher.replacedSinceDeleteFailed(resource, region, accountId));
+    }
+
+    /**
+     * Leaves alone what another resource of the stack holds by now: the update removed the resource and added one of
+     * its name, whose create wrote over it. Reported as {@link #skipReplacedResource} does.
+     *
+     * @return {@code true} when the entity was left in place
+     */
+    private boolean skipTakenOverResource(Stack stack, StackResource resource) {
+        return leftInPlace(stack, resource, dispatcher.takenOverBy(resource, stack)
+                .map(logicalId -> "The resource " + logicalId + " of this stack holds it now."));
+    }
+
+    /** Reports {@code resource} as {@code DELETE_SKIPPED} for {@code reason}, or does nothing without one. */
+    private boolean leftInPlace(Stack stack, StackResource resource, Optional<String> reason) {
         if (reason.isEmpty()) {
             return false;
         }

@@ -709,17 +709,31 @@ public class CfnResourceDispatcher {
      * that change names in one update, where the old name of the first is the new one of the second.
      */
     public void releaseTakenOver(StackResource resource, Stack stack) {
-        String type = resource.getResourceType();
-        if (!ReplacementCleanup.hasReplacement(resource)
-                || registry.forType(type).filter(owner -> owner.writesOverExisting(type)).isEmpty()) {
-            return;
+        if (ReplacementCleanup.hasReplacement(resource)) {
+            ReplacementCleanup.release(resource, takenOver(resource, stack).keySet());
         }
-        ReplacementCleanup.release(resource, stack.resourcesSnapshot().values().stream()
+    }
+
+    /**
+     * The logical ID of the resource of {@code stack} that took over the entity {@code resource} is about to delete:
+     * one the update added under the name of a resource it removed. Empty when none did.
+     */
+    public Optional<String> takenOverBy(StackResource resource, Stack stack) {
+        return Optional.ofNullable(takenOver(resource, stack).get(resource.getPhysicalId()));
+    }
+
+    /** What other resources of the type hold, physical ID to logical ID, for a type that writes over what is there. */
+    private Map<String, String> takenOver(StackResource resource, Stack stack) {
+        String type = resource.getResourceType();
+        if (registry.forType(type).filter(owner -> owner.writesOverExisting(type)).isEmpty()) {
+            return Map.of();
+        }
+        return stack.resourcesSnapshot().values().stream()
                 .filter(peer -> peer != resource && type.equals(peer.getResourceType()) && peer.getPhysicalId() != null
                         && !"DELETE_COMPLETE".equals(peer.getStatus())
                         && !isStub(peer.getPhysicalId(), peer.getAttributes()))
-                .map(StackResource::getPhysicalId)
-                .collect(Collectors.toSet()));
+                .collect(Collectors.toMap(StackResource::getPhysicalId, StackResource::getLogicalId,
+                        (first, second) -> first));
     }
 
     /**

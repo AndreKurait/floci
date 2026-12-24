@@ -98,6 +98,16 @@ class CodePipelineWebhookRollbackCfnIntegrationTest {
         assertRenamedWebhooks("cfn-rename-a", "cfn-rename-c");
     }
 
+    @Test
+    void aWebhookKeptUnderAnotherLogicalIdStays() {
+        stack.create(template("cfn-rename-a", NARROW_RANGE, "refs/heads/main", ""));
+
+        stack.update(template("cfn-rename-a", NARROW_RANGE, "refs/heads/main", "").replace("\"Hook\"", "\"Renamed\""),
+                "UPDATE_COMPLETE");
+
+        assertRenamedWebhooks("cfn-rename-a");
+    }
+
     private static String secondHook(String name) {
         return """
                 , "Second": {

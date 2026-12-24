@@ -101,6 +101,22 @@ class CloudFormationReplacementRollbackIntegrationTest {
         assertNull(CONFIG_RULE.read(stack, handedOver), "Name the second resource took over, after DeleteStack");
     }
 
+    @Test
+    void aConfigRuleKeptUnderAnotherLogicalIdStays() {
+        String name = stack.name() + "-kept";
+        String dropped = stack.name() + "-dropped";
+        stack.create(rules(name, dropped));
+
+        stack.update(rules(name, dropped).replace("\"First\"", "\"Renamed\"").replace("\"Second\"", "\"Other\"")
+                .replace(dropped, stack.name() + "-new"), "UPDATE_COMPLETE");
+
+        assertAll(
+                () -> assertNotNull(CONFIG_RULE.read(stack, name), "Rule under another logical ID"),
+                () -> assertNull(CONFIG_RULE.read(stack, dropped), "Rule the template no longer has"));
+        CfnStackWaits.deleteStack(stack.name());
+        assertNull(CONFIG_RULE.read(stack, name), "Rule under another logical ID, after DeleteStack");
+    }
+
     private static String rules(String first, String second) {
         return """
                 {"Resources": {
