@@ -9,6 +9,7 @@ import io.floci.aws.services.redshift.proxy.RedshiftCopyFromS3;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -82,6 +83,13 @@ public final class RedshiftCopySqlBuilder {
 
     static void requireS3Access(ServiceRoleAuthorizer roleAuthorizer, String roleArn, String accountId,
                                 String taskArn, String action, String bucket, String key, String step) {
+        requireS3Access(roleAuthorizer, roleArn, accountId, taskArn, action, bucket, key, step, Map.of());
+    }
+
+    /** As above, for a request that carries {@code requestKeys}, the condition keys of the encryption it names. */
+    static void requireS3Access(ServiceRoleAuthorizer roleAuthorizer, String roleArn, String accountId,
+                                String taskArn, String action, String bucket, String key, String step,
+                                Map<String, List<String>> requestKeys) {
         String role = roleArn == null ? "" : roleArn;
         List<Permission> permissions;
         if (!AwsArnUtils.isArn(role)) {
@@ -90,7 +98,7 @@ public final class RedshiftCopySqlBuilder {
             String resourceArn = key == null
                     ? RedshiftRoleAccess.bucketArn(role, bucket)
                     : RedshiftRoleAccess.objectArn(role, bucket, key);
-            permissions = List.of(new Permission(action, resourceArn));
+            permissions = List.of(new Permission(action, resourceArn, null, requestKeys));
         }
         Optional<String> refusal = roleAuthorizer.refusal(role, accountId, DMS_PRINCIPAL, taskArn, permissions);
         if (refusal.isPresent()) {

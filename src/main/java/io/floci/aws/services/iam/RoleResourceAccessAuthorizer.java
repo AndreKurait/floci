@@ -552,11 +552,13 @@ public class RoleResourceAccessAuthorizer {
      * neither its Region nor its account, as an S3 bucket's does not. The call is made in the resource's own Region,
      * else in {@code region} ({@link ResourcePolicyProviders#regionCalled}), and {@code *} is of the role's account. A
      * call whose Region is not known, and a resource whose owner is not, is refused: a policy's Deny on
-     * {@code aws:RequestedRegion} or {@code aws:ResourceAccount} would go unseen.
+     * {@code aws:RequestedRegion} or {@code aws:ResourceAccount} would go unseen. {@code requestKeys} are the
+     * condition keys the call's request carries.
      */
-    public Optional<String> serviceCallRefusal(String roleArn, String action, String resourceArn, String region) {
+    public Optional<String> serviceCallRefusal(String roleArn, String action, String resourceArn, String region,
+                                               Map<String, List<String>> requestKeys) {
         String calledIn = ResourcePolicyProviders.regionCalled(resourcePolicies, resourceArn, Map.of(), region);
-        Map<String, List<String>> conditionKeys = new LinkedHashMap<>();
+        Map<String, List<String>> conditionKeys = new LinkedHashMap<>(requestKeys);
         String owner;
         if (ANY_RESOURCE.equals(resourceArn)) {
             owner = AwsArnUtils.accountOrDefault(roleArn, null);

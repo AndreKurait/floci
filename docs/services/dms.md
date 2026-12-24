@@ -296,12 +296,14 @@ For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
   using `TargetTablePrepMode`, streamed from PostgreSQL via `COPY ... TO STDOUT`, staged
   to S3 under `RedshiftSettings.BucketName` and `BucketFolder` split at `MaxFileSize`
   (gzipped when the `compressCsvFiles` extra connection attribute is enabled, the default),
+  encrypted under `ServerSideEncryptionKmsKeyId` when `EncryptionMode` is `SSE_KMS`, in the settings or
+  [the extra connection attributes](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Target.Redshift.html#CHAP_Target.Redshift.KMSKeys),
   loaded into Redshift via `COPY` with `EmptyAsNull`, `TruncateColumns`, `TrimBlanks`,
   `AcceptAnyDate`, `DateFormat`, and `TimeFormat`, and deleted from S3 once `COPY` finishes.
 - When IAM enforcement is enabled, `ServiceAccessRoleArn` must trust `dms.amazonaws.com`
   and allow `s3:ListBucket`, `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on the
   staging bucket and objects, and `kms:GenerateDataKey` and `kms:Decrypt` on the KMS key the
-  bucket encrypts with by default, if any.
+  endpoint names or, without one, the bucket encrypts with by default, if any.
 
 ### PostgreSQL changes to Redshift
 

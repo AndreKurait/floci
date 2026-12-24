@@ -29,9 +29,15 @@ public class ServiceRoleAuthorizer {
 
     /**
      * One IAM action the role needs, on the resource it acts on. {@code region} is the Region the call is made in, for
-     * a call whose resource and source name none; null when one of them does.
+     * a call whose resource and source name none; null when one of them does. {@code requestKeys} are the condition
+     * keys the call's request carries, such as those of the encryption an S3 write names.
      */
-    public record Permission(String action, String resourceArn, String region) {
+    public record Permission(String action, String resourceArn, String region,
+                             Map<String, List<String>> requestKeys) {
+        public Permission(String action, String resourceArn, String region) {
+            this(action, resourceArn, region, Map.of());
+        }
+
         public Permission(String action, String resourceArn) {
             this(action, resourceArn, null);
         }
@@ -114,8 +120,8 @@ public class ServiceRoleAuthorizer {
         for (Permission permission : permissions) {
             String region = permission.region() != null ? permission.region()
                     : AwsArnUtils.regionOrDefault(sourceArn, null);
-            if (roleAccess.serviceCallRefusal(roleArn, permission.action(), permission.resourceArn(), region)
-                    .isPresent()) {
+            if (roleAccess.serviceCallRefusal(roleArn, permission.action(), permission.resourceArn(), region,
+                    permission.requestKeys()).isPresent()) {
                 return Optional.of("The role " + roleArn + " is not authorized to perform "
                         + permission.action() + " on " + permission.resourceArn() + ".");
             }

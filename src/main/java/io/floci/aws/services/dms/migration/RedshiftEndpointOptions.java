@@ -16,6 +16,8 @@ public record RedshiftEndpointOptions(
         long maxFileSizeBytes,
         boolean compressCsvFiles,
         String serviceAccessRoleArn,
+        String stagingEncryption,
+        String stagingKmsKeyId,
         boolean emptyAsNull,
         boolean truncateColumns,
         boolean trimBlanks,
@@ -27,6 +29,8 @@ public record RedshiftEndpointOptions(
     /** Default {@code MaxFileSize} in kilobytes (32 MiB). */
     public static final long DEFAULT_MAX_FILE_SIZE_KB = 32_768L;
     private static final long BYTES_PER_KB = 1024L;
+    private static final String SSE_KMS = "sse-kms";
+    private static final String KMS_ENCRYPTION = "aws:kms";
     private static final Pattern SAFE_BUCKET = Pattern.compile("[^/'\"\\s]+");
     private static final Pattern SAFE_FOLDER = Pattern.compile("[^'\"\\s]*");
 
@@ -55,8 +59,12 @@ public record RedshiftEndpointOptions(
         }
         long maxFileSizeBytes = effectiveKb * BYTES_PER_KB;
 
-        boolean compressCsvFiles = parseCompressCsvFiles(
-                JsonNodes.asText(targetEndpoint.path("ExtraConnectionAttributes"), null));
+        String attributes = JsonNodes.asText(targetEndpoint.path("ExtraConnectionAttributes"), null);
+        boolean compressCsvFiles = !"false".equalsIgnoreCase(extraAttribute(attributes, "compressCsvFiles"));
+        // The API reference writes the mode sse-kms and the user guide SSE_KMS.
+        String encryptionMode = settingOrAttribute(settings, "EncryptionMode", attributes);
+        boolean kms = encryptionMode != null && SSE_KMS.equalsIgnoreCase(encryptionMode.replace('_', '-'));
+        String kmsKeyId = kms ? settingOrAttribute(settings, "ServerSideEncryptionKmsKeyId", attributes) : null;
 
         String roleArn = trimToNull(JsonNodes.asText(settings.path("ServiceAccessRoleArn"), null));
         if (roleArn == null) {
@@ -72,12 +80,19 @@ public record RedshiftEndpointOptions(
         RedshiftTargetTypes.Options typeOptions = RedshiftTargetTypes.Options.from(settings);
 
         return new RedshiftEndpointOptions(bucketName, bucketFolder, maxFileSizeBytes, compressCsvFiles, roleArn,
-                emptyAsNull, truncateColumns, trimBlanks, acceptAnyDate, dateFormat, timeFormat, typeOptions);
+                kms ? KMS_ENCRYPTION : null, kmsKeyId, emptyAsNull, truncateColumns, trimBlanks, acceptAnyDate,
+                dateFormat, timeFormat, typeOptions);
     }
 
-    private static boolean parseCompressCsvFiles(String extraConnectionAttributes) {
+    private static String settingOrAttribute(JsonNode settings, String name, String extraConnectionAttributes) {
+        String setting = trimToNull(JsonNodes.asText(settings.path(name), null));
+        return setting != null ? setting : trimToNull(extraAttribute(extraConnectionAttributes, name));
+    }
+
+    /** The first value an endpoint's {@code ExtraConnectionAttributes} give {@code name}, in any case, or null. */
+    private static String extraAttribute(String extraConnectionAttributes, String name) {
         if (extraConnectionAttributes == null || extraConnectionAttributes.isBlank()) {
-            return true;
+            return null;
         }
         String[] pairs = extraConnectionAttributes.split(";");
         for (String pair : pairs) {
@@ -85,13 +100,11 @@ public record RedshiftEndpointOptions(
             if (eq <= 0) {
                 continue;
             }
-            String key = pair.substring(0, eq).trim();
-            if ("compressCsvFiles".equalsIgnoreCase(key)) {
-                String value = pair.substring(eq + 1).trim();
-                return !"false".equalsIgnoreCase(value);
+            if (name.equalsIgnoreCase(pair.substring(0, eq).trim())) {
+                return pair.substring(eq + 1).trim();
             }
         }
-        return true;
+        return null;
     }
 
     private static String trimFolder(String folder) {
