@@ -394,6 +394,50 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void restApiRetriedRollbackDoesNotPatchTheApiAgainOverWhatTheFirstOnePutBack() throws Exception {
+        StackResource attempted = updateWhoseDocumentSetsAPolicyBeforeItsReapplyFails("{\"Statement\":[]}");
+        StackResource previous = committedRestApi("api-1");
+
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+
+        // The update's own undo put the name, description and policy back. The stub still serves the policy the
+        // document set, as the API would if someone changed it again since, so a retry that patched again
+        // would take that change away. Each ContinueUpdateRollback is told again that the definition
+        // cannot be put back.
+        assertFalse(provisioner.rollbackUpdate(previous));
+        assertFalse(provisioner.rollbackUpdate(previous));
+
+        verify(api, times(1)).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", "v1"),
+                op("replace", "/policy", "{\"Statement\":[]}")));
+    }
+
+    @Test
+    void restApiRetriedRollbackPutsBackOnlyTheTagsWhoseFirstRestoreFailed() throws Exception {
+        RestApi existing = restApi("api-1", "shop", "v1", "REGIONAL");
+        existing.setTags(new HashMap<>(Map.of("team", "edge")));
+        existingApi(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+        provisioner.provision(r, props("""
+                {"Name": "shop", "Description": "v2", "Tags": [{"Key": "team", "Value": "core"}]}
+                """), ctx("api-1"));
+        RestApi live = restApi("api-1", "shop", "v2", "REGIONAL");
+        live.setTags(new HashMap<>(Map.of("team", "core")));
+        when(api.getRestApi("us-east-1", "api-1")).thenReturn(live);
+        doThrow(new AwsException("TooManyRequestsException", "Too Many Requests", 429)).doNothing()
+                .when(api).tagResource("us-east-1", "api-1", Map.of("team", "edge"));
+
+        // The patch is back when the tags fail; the retry puts the tags back and leaves the patch alone.
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(api, times(1)).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", "v1")));
+        verify(api, times(2)).tagResource("us-east-1", "api-1", Map.of("team", "edge"));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
     void restApiUpdateRollbackPutsBackThePolicyItsDocumentReplaced() throws Exception {
         StackResource r = updateWhoseDocumentSetsAPolicyBeforeItsReapplyFails("{\"Statement\":[]}");
 

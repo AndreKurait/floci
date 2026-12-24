@@ -7,6 +7,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
+import io.restassured.http.ContentType;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatcher;
@@ -55,6 +56,13 @@ class ApiGatewayRestApiCfnUpdateRollbackRetryIntegrationTest {
                   "authorizerUri":{"Fn::Sub":"arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:authorizer/invocations"}}}}},
               "paths":{"/items":{"get":{"security":[{"token":[]}],"responses":{"200":{"description":"ok"}}}}}}""";
 
+    /** A resource policy set on the API directly, as a person would while the stack waits for a retry. */
+    private static final String HAND_POLICY_PATCH = """
+            {"patchOperations":[{"op":"replace","path":"/policy","value":
+              "{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[{\\"Effect\\":\\"Allow\\",\\"Principal\\":\\"*\\",\
+            \\"Action\\":\\"execute-api:Invoke\\",\\"Resource\\":\\"*\\"}]}"}]}
+            """;
+
     @InjectSpy
     ApiGatewayService apiGatewayService;
 
@@ -89,10 +97,19 @@ class ApiGatewayRestApiCfnUpdateRollbackRetryIntegrationTest {
                     .body("endpointConfiguration.types", contains("REGIONAL"));
             assertPaths(apiId, "/", "/items");
 
+            // A change made by hand while the stack waits: the retry must not patch the API over it again.
+            given().contentType(ContentType.JSON).body(HAND_POLICY_PATCH)
+                    .when().patch("/restapis/" + apiId).then().statusCode(200);
+            given().when().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("policy", containsString("execute-api:Invoke"));
+
             CfnStackWaits.continueUpdateRollback(stack, null);
             state = CfnStackWaits.awaitTerminal(stack);
             assertEquals("UPDATE_ROLLBACK_FAILED", state.status(), state.reason());
             assertEquals("Rollback is not implemented for AWS::ApiGateway::RestApi", apiResourceReason(stack));
+            given().when().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("policy", containsString("execute-api:Invoke"))
+                    .body("description", equalTo("first"));
 
             CfnStackWaits.continueUpdateRollback(stack, null, "Api");
             state = CfnStackWaits.awaitTerminal(stack);

@@ -95,6 +95,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /** The key of an OpenAPI document that gives the API a resource policy. */
     private static final String POLICY_EXTENSION = "x-amazon-apigateway-policy";
     private static final String VPC_ENDPOINT_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
+    /** Set on a REST API update's snapshot once a rollback patched the API back, so a retry leaves it alone. */
+    private static final String PATCH_RESTORED_KEY = "patchRestored";
+    /** Set on a REST API update's snapshot once a rollback put the API's tags back. */
+    private static final String TAGS_RESTORED_KEY = "tagsRestored";
 
     private final ApiGatewayService apiGatewayService;
     private final CfnS3Documents documents;
@@ -390,7 +394,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         JsonNode snapshot = readSnapshot(resource);
-        restore(resource.getPhysicalId(), snapshot);
+        restore(resource, resource.getPhysicalId(), snapshot);
         // The settings and the policy are back; the definition an OpenAPI document replaced has no copy.
         if (JsonNodes.asBoolean(snapshot.path("body"), false)) {
             return false;
@@ -610,7 +614,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 () -> delete(REST_API, api.getId(), region),
                 () -> {
                     JsonNode snapshot = readSnapshot(r);
-                    restore(api.getId(), snapshot);
+                    restore(r, api.getId(), snapshot);
                     if (JsonNodes.asBoolean(snapshot.path("body"), false)) {
                         throw new IllegalStateException("its OpenAPI document was already applied, and the"
                                 + " update keeps no copy of the definition it replaced");
@@ -841,35 +845,55 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Patches the API back to the name, description and endpoint configuration {@code snapshot}
      * holds, and to its resource policy when the update wrote or cleared one, or applied an OpenAPI document that
-     * changed it (an empty value clears it).
+     * changed it (an empty value clears it). Each part is recorded on the resource's snapshot once it is
+     * back, so a later attempt (a retried rollback after the first could not finish) leaves it alone: the
+     * API may have been changed again by hand since, and putting the old settings back over that would
+     * undo it. A part whose restore threw is not recorded and is tried again.
      */
-    private void restore(String apiId, JsonNode snapshot) {
+    private void restore(StackResource r, String apiId, JsonNode snapshot) {
+        boolean patchPending = !JsonNodes.asBoolean(snapshot.path(PATCH_RESTORED_KEY), false);
+        boolean tagsPending = snapshot.has("tags") && !JsonNodes.asBoolean(snapshot.path(TAGS_RESTORED_KEY), false);
+        if (!patchPending && !tagsPending) {
+            return;
+        }
         String region = JsonNodes.asText(snapshot.path("region"));
-        List<String> vpcEndpointIds = new ArrayList<>();
-        snapshot.path("vpcEndpointIds").forEach(id -> vpcEndpointIds.add(JsonNodes.asText(id)));
-        List<Map<String, String>> operations = new ArrayList<>(List.of(
-                replacePatchOp("/name", JsonNodes.asText(snapshot.path("name"), null)),
-                replacePatchOp("/description", JsonNodes.asText(snapshot.path("description"), null))));
         RestApi current = apiGatewayService.getRestApi(region, apiId);
-        operations.addAll(endpointPatchOps(current.getEndpointConfiguration(),
-                JsonNodes.asText(snapshot.path("endpointType")), vpcEndpointIds));
-        // The policy the API had comes back when the update wrote or cleared one, and when its OpenAPI document
-        // was applied and changed the policy, as the document sets the one it holds whatever the stack declared.
-        String before = snapshot.path("policy").isString() ? JsonNodes.asText(snapshot.path("policy")) : "";
-        boolean documentApplied = snapshot.has("policy") && JsonNodes.asBoolean(snapshot.path("body"), false);
-        if (JsonNodes.asBoolean(snapshot.path("policyApplied"), false)
-                || documentApplied && !before.equals(Objects.toString(current.getPolicy(), ""))) {
-            operations.add(replacePatchOp("/policy", before));
+        Map<String, String> currentTags = new HashMap<>(current.getTags());
+        if (patchPending) {
+            List<String> vpcEndpointIds = new ArrayList<>();
+            snapshot.path("vpcEndpointIds").forEach(id -> vpcEndpointIds.add(JsonNodes.asText(id)));
+            List<Map<String, String>> operations = new ArrayList<>(List.of(
+                    replacePatchOp("/name", JsonNodes.asText(snapshot.path("name"), null)),
+                    replacePatchOp("/description", JsonNodes.asText(snapshot.path("description"), null))));
+            operations.addAll(endpointPatchOps(current.getEndpointConfiguration(),
+                    JsonNodes.asText(snapshot.path("endpointType")), vpcEndpointIds));
+            // The policy the API had comes back when the update wrote or cleared one, and when its OpenAPI document
+            // was applied and changed the policy, as the document sets the one it holds whatever the stack declared.
+            String before = snapshot.path("policy").isString() ? JsonNodes.asText(snapshot.path("policy")) : "";
+            boolean documentApplied = snapshot.has("policy") && JsonNodes.asBoolean(snapshot.path("body"), false);
+            if (JsonNodes.asBoolean(snapshot.path("policyApplied"), false)
+                    || documentApplied && !before.equals(Objects.toString(current.getPolicy(), ""))) {
+                operations.add(replacePatchOp("/policy", before));
+            }
+            if (snapshot.has("apiKeySource")) {
+                operations.addAll(settingRestoreOps(snapshot, current));
+            }
+            apiGatewayService.updateRestApi(region, apiId, operations);
+            markRestored(r, PATCH_RESTORED_KEY);
         }
-        if (snapshot.has("apiKeySource")) {
-            operations.addAll(settingRestoreOps(snapshot, current));
-        }
-        apiGatewayService.updateRestApi(region, apiId, operations);
-        if (snapshot.has("tags")) {
+        if (tagsPending) {
             Map<String, String> tags = new LinkedHashMap<>();
             snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-            reconcileTags(region, apiId, new HashMap<>(current.getTags()), tags);
+            reconcileTags(region, apiId, currentTags, tags);
+            markRestored(r, TAGS_RESTORED_KEY);
         }
+    }
+
+    /** Records on the update's snapshot that a rollback put back the part it names, which a retry skips. */
+    private void markRestored(StackResource r, String part) {
+        ObjectNode snapshot = (ObjectNode) readSnapshot(r);
+        snapshot.put(part, true);
+        r.getAttributes().put(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
     /**
