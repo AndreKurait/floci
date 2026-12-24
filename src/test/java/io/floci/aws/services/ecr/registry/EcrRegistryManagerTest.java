@@ -17,6 +17,7 @@ import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerConfig;
+import com.github.dockerjava.api.model.ContainerMount;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ContainerNetworkSettings;
 import com.github.dockerjava.api.model.ContainerPort;
@@ -1109,6 +1110,56 @@ class EcrRegistryManagerTest {
 
         verify(lifecycleManager).ensureOwnedVolume(anyString(), eq(Map.of()));
         verify(lifecycleManager, never()).ensureVolume(anyString());
+    }
+
+    @Test
+    void aGivenVolumeIsMountedAsItIsAndNeverRemoved() {
+        when(ecr.registryVolume()).thenReturn(Optional.of("shared-images"));
+        when(storage.pruneVolumesOnDelete()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+        manager.pruneStorage();
+
+        verify(builder).withNamedVolume("shared-images", "/var/lib/registry");
+        verify(lifecycleManager, never()).ensureOwnedVolume(anyString(), any());
+        verify(lifecycleManager).stopAndRemove("container-id", null);
+        verify(lifecycleManager, never()).removeOwnedVolume(anyString());
+    }
+
+    @Test
+    void noRepositoryIsTakenOverFromAGivenVolume() {
+        when(ecr.registryVolume()).thenReturn(Optional.of("shared-images"));
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        List<List<String>> takenOver = new ArrayList<>();
+        manager.setReconcileHook(takenOver::add);
+
+        manager.ensureStarted();
+
+        assertEquals(List.of(List.of()), takenOver);
+        assertTrue(manager.isCatalogReconciled(), "a name nobody created is unknown, not one that may still be read");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"shared-images,true", "floci-aws-ecr-registry-data,false"})
+    void aSurvivorIsAdoptedOnlyWithTheGivenVolume(String mounted, boolean adopted) {
+        when(ecr.registryVolume()).thenReturn(Optional.of("shared-images"));
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
+        when(survivor.getMounts()).thenReturn(List.of(
+                new ContainerMount().withName(mounted).withDestination("/var/lib/registry")));
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        when(lifecycleManager.adopt(anyString(), any(), any()))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        verify(lifecycleManager, times(adopted ? 1 : 0)).adopt(eq("0123456789abcdef"), any(), any());
+        verify(lifecycleManager, times(adopted ? 0 : 1)).stopAndRemove("0123456789abcdef", null);
+        verify(builder, times(adopted ? 0 : 1)).withNamedVolume("shared-images", "/var/lib/registry");
     }
 
     @Test
