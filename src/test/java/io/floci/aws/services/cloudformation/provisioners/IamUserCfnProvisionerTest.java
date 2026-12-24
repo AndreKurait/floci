@@ -40,6 +40,8 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -1034,6 +1036,281 @@ class IamUserCfnProvisionerTest {
         assertTrue(refused.getMessage().contains("replaced outside the stack"));
         verify(iam, never()).removeUserFromGroup(any(), any());
         assertNotNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    /**
+     * An adopted user that held {@code BOUNDARY_OLD}, the group {@code drop-group} and the policy
+     * {@code DROP_POLICY}, all tracked, which an update replaced with {@code BOUNDARY_NEW}, {@code new-group} and
+     * {@code NEW_POLICY}. The mocked IAM carries nothing out, so the user is left as the update would have left it.
+     */
+    private StackResource updatedUserThatHeldABoundary() {
+        StackResource r = adoptExistingUser(BOUNDARY_OLD);
+        IamUser existing = iam.getUser("my-user");
+        leave(existing, List.of("drop-group"), List.of(DROP_POLICY), Map.of(), Map.of());
+        r.getAttributes().put("__FlociGroups", "drop-group");
+        r.getAttributes().put("__FlociManagedPolicyArns", DROP_POLICY);
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "PermissionsBoundary": "%s", "Groups": ["new-group"],
+                 "ManagedPolicyArns": ["%s"]}
+                """.formatted(BOUNDARY_NEW, NEW_POLICY)), updateCtx("my-user"));
+        existing.setPermissionsBoundaryArn(BOUNDARY_NEW);
+        leave(existing, List.of("new-group"), List.of(NEW_POLICY), Map.of(), Map.of());
+        return r;
+    }
+
+    /** An adopted user without a boundary that an update gave {@code BOUNDARY_NEW}, the group ops and NEW_POLICY. */
+    private StackResource updatedUserThatGotABoundary() {
+        StackResource r = adoptExistingUser(null);
+        IamUser existing = iam.getUser("my-user");
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "PermissionsBoundary": "%s", "Groups": ["ops"],
+                 "ManagedPolicyArns": ["%s"]}
+                """.formatted(BOUNDARY_NEW, NEW_POLICY)), updateCtx("my-user"));
+        existing.setPermissionsBoundaryArn(BOUNDARY_NEW);
+        leave(existing, List.of("ops"), List.of(NEW_POLICY), Map.of(), Map.of());
+        return r;
+    }
+
+    @Test
+    void rollbackAddsNothingWhileTheBoundaryTheUserHadIsNotBack() {
+        // Catches: a rollback that attaches the policy and adds the group the user held while the boundary that
+        // capped them is still missing, or that stops taking off what the update added because that step failed.
+        StackResource r = updatedUserThatHeldABoundary();
+        doThrow(new AwsException("ServiceFailure", "boundary write failed", 500))
+                .when(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+
+        AwsException failed = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("ServiceFailure", failed.getErrorCode());
+        verify(iam).removeUserFromGroup("new-group", "my-user");
+        verify(iam).detachUserPolicy("my-user", NEW_POLICY);
+        verify(iam, never()).addUserToGroup("drop-group", "my-user");
+        verify(iam, never()).attachUserPolicy("my-user", DROP_POLICY);
+        assertNotNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    @Test
+    void rollbackPutsTheBoundaryTheUserHadBackBeforeAddingAnything() {
+        // Catches: a rollback that puts the groups and policies back before the permissions boundary.
+        StackResource r = updatedUserThatHeldABoundary();
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
+        assertNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    @Test
+    void aLaterRetryAddsWhatWasHeldBackOnceTheBoundaryIsBack() {
+        // Catches: a rollback that forgets what it held back while the boundary was missing.
+        StackResource r = updatedUserThatHeldABoundary();
+        IamUser existing = iam.getUser("my-user");
+        doThrow(new AwsException("ServiceFailure", "boundary write failed", 500))
+                .when(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        clearInvocations(iam);
+        doNothing().when(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        leave(existing, List.of(), List.of(), Map.of(), Map.of());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
+        assertEquals(Set.of("drop-group"), CfnTrackedSets.read(r, "__FlociGroups"));
+    }
+
+    @Test
+    void rollbackKeepsTheBoundaryTheUpdateAddedWhileAnyRemovalFailed() {
+        // Catches: a rollback that takes the boundary the update added off first, or after a removal failed,
+        // leaving the group and policy the update gave the user with nothing capping them.
+        StackResource r = updatedUserThatGotABoundary();
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .when(iam).detachUserPolicy("my-user", NEW_POLICY);
+
+        AwsException failed = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("ServiceFailure", failed.getErrorCode());
+        verify(iam).removeUserFromGroup("ops", "my-user");
+        verify(iam, never()).deleteUserPermissionsBoundary(any(), any());
+        assertNotNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    @Test
+    void rollbackTakesTheBoundaryTheUpdateAddedOffLastOnceEveryRemovalWorked() {
+        // Catches: a rollback that leaves the boundary the update added on the user, or removes it first.
+        StackResource r = updatedUserThatGotABoundary();
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).removeUserFromGroup("ops", "my-user");
+        order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
+        order.verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
+        assertNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    @Test
+    void aLaterRetryTakesTheBoundaryTheUpdateAddedOffOnceTheRemovalWorks() {
+        // Catches: a retry that no longer knows the update added a boundary once the first attempt failed.
+        StackResource r = updatedUserThatGotABoundary();
+        IamUser existing = iam.getUser("my-user");
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .when(iam).detachUserPolicy("my-user", NEW_POLICY);
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        clearInvocations(iam);
+        doNothing().when(iam).detachUserPolicy("my-user", NEW_POLICY);
+        leave(existing, List.of(), List.of(NEW_POLICY), Map.of(), Map.of());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
+        order.verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
+    }
+
+    /** An adopted user at {@code /} whose mocked path and ARN follow the path the update writes. */
+    private IamUser userWhoseArnFollowsItsPath() {
+        IamUser existing = new IamUser("AIDAuser", "my-user", "/", arnAt("/"));
+        when(iam.createUser(eq("my-user"), eq("/new/"), any()))
+                .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
+        when(iam.getUser("my-user")).thenReturn(existing);
+        doAnswer(call -> {
+            String path = call.getArgument(2);
+            existing.setPath(path);
+            existing.setArn(arnAt(path));
+            return null;
+        }).when(iam).updateUser(eq("my-user"), isNull(), anyString(), eq("AIDAuser"));
+        return existing;
+    }
+
+    private static String arnAt(String path) {
+        return "arn:aws:iam::" + ACCOUNT_ID + ":user" + path + "my-user";
+    }
+
+    @Test
+    void rollbackSetsTheArnAttributeAgainWithThePathTheUserHad() {
+        // Catches: a rollback that puts the path back and leaves GetAtt Arn naming the user at the path of the
+        // update that failed.
+        userWhoseArnFollowsItsPath();
+        StackResource r = resource();
+        r.setPhysicalId("my-user");
+        r.getAttributes().put("__FlociUserId", "AIDAuser");
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "Path": "/new/"}
+                """), updateCtx("my-user"));
+        assertEquals(arnAt("/new/"), r.getAttributes().get("Arn"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam).updateUser("my-user", null, "/", "AIDAuser");
+        assertEquals(arnAt("/"), r.getAttributes().get("Arn"));
+    }
+
+    @Test
+    void aFailedUpdateSetsTheArnAttributeAgainWithThePathTheUserHad() {
+        // Catches: a failed update that puts the path back and leaves GetAtt Arn naming the user at the new path.
+        userWhoseArnFollowsItsPath();
+        StackResource r = resource();
+        r.setPhysicalId("my-user");
+        r.getAttributes().put("__FlociUserId", "AIDAuser");
+        doThrow(new AwsException("NoSuchEntity", "missing policy", 404))
+                .when(iam).attachUserPolicy("my-user", NEW_POLICY);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"UserName": "my-user", "Path": "/new/", "ManagedPolicyArns": ["%s"]}
+                """.formatted(NEW_POLICY)), updateCtx("my-user")));
+
+        verify(iam).updateUser("my-user", null, "/", "AIDAuser");
+        assertEquals(arnAt("/"), r.getAttributes().get("Arn"));
+    }
+
+    /**
+     * Runs an update of the adopted user of {@link #updatedUserThatHeldABoundary()} that fails at its last step,
+     * after the boundary, the group and the policy were changed.
+     */
+    private void failUpdateOfAUserThatHeldABoundary() {
+        StackResource r = adoptExistingUser(BOUNDARY_OLD);
+        IamUser existing = iam.getUser("my-user");
+        leave(existing, List.of("drop-group"), List.of(DROP_POLICY), Map.of(), Map.of());
+        r.getAttributes().put("__FlociGroups", "drop-group");
+        r.getAttributes().put("__FlociManagedPolicyArns", DROP_POLICY);
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        doThrow(new AwsException("PasswordPolicyViolation", "reused", 400))
+                .when(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"UserName": "my-user", "PermissionsBoundary": "%s", "Groups": ["new-group"],
+                 "ManagedPolicyArns": ["%s"], "LoginProfile": {"Password": "N3w$ecret!"}}
+                """.formatted(BOUNDARY_NEW, NEW_POLICY)), updateCtx("my-user")));
+    }
+
+    @Test
+    void aFailedUpdateAddsNothingWhileTheBoundaryTheUserHadIsNotBack() {
+        // Catches: a failed update that puts the group and policy it removed back on a user whose boundary it
+        // could not restore.
+        doThrow(new AwsException("ServiceFailure", "boundary write failed", 500))
+                .when(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+
+        failUpdateOfAUserThatHeldABoundary();
+
+        verify(iam).removeUserFromGroup("new-group", "my-user");
+        verify(iam).detachUserPolicy("my-user", NEW_POLICY);
+        verify(iam, never()).addUserToGroup("drop-group", "my-user");
+        verify(iam, never()).attachUserPolicy("my-user", DROP_POLICY);
+    }
+
+    @Test
+    void aFailedUpdatePutsTheBoundaryTheUserHadBackBeforeAddingAnything() {
+        // Catches: a failed update that puts the group and policy it removed back before the boundary.
+        failUpdateOfAUserThatHeldABoundary();
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_NEW, "AIDAuser");
+        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
+    }
+
+    /** Runs an update that gives an adopted user without a boundary one, a group and a policy, then fails. */
+    private void failUpdateOfAUserThatGotABoundary() {
+        StackResource r = adoptExistingUser(null);
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        doThrow(new AwsException("PasswordPolicyViolation", "reused", 400))
+                .when(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"UserName": "my-user", "PermissionsBoundary": "%s", "Groups": ["ops"],
+                 "ManagedPolicyArns": ["%s"], "LoginProfile": {"Password": "N3w$ecret!"}}
+                """.formatted(BOUNDARY_NEW, NEW_POLICY)), updateCtx("my-user")));
+    }
+
+    @Test
+    void aFailedUpdateKeepsTheBoundaryItAddedWhileAnyRemovalFailed() {
+        // Catches: a failed update that takes the boundary it added off after a removal failed, leaving the
+        // policy it attached with nothing capping the user.
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .when(iam).detachUserPolicy("my-user", NEW_POLICY);
+
+        failUpdateOfAUserThatGotABoundary();
+
+        verify(iam).removeUserFromGroup("ops", "my-user");
+        verify(iam, never()).deleteUserPermissionsBoundary(any(), any());
+    }
+
+    @Test
+    void aFailedUpdateTakesTheBoundaryItAddedOffLast() {
+        // Catches: a failed update that takes the boundary it added off before what it attached and added.
+        failUpdateOfAUserThatGotABoundary();
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
+        order.verify(iam).removeUserFromGroup("ops", "my-user");
+        order.verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
     }
 
     @Test

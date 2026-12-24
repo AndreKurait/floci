@@ -184,11 +184,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             // changed boundary, and remove one only if the user has one and the template dropped it.
             // ID-verified like the path write, here and in the rollback restore.
             if (!createdUser && !Objects.equals(permissionsBoundary, boundaryToRestore)) {
-                if (permissionsBoundary != null) {
-                    iam.putUserPermissionsBoundary(resolvedUserName, permissionsBoundary, userIdToRestore);
-                } else {
-                    iam.deleteUserPermissionsBoundary(resolvedUserName, userIdToRestore);
-                }
+                applyPermissionsBoundary(resolvedUserName, permissionsBoundary, userIdToRestore);
                 boundaryChangedByThisAttempt = true;
             }
 
@@ -284,28 +280,24 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
 
-            for (String groupName : groupsRemovedByThisAttempt) {
-                if (!CfnRollback.attemptIamCleanup(failure,
-                        "re-add user " + resolvedUserName + " to group " + groupName,
-                        () -> iam.addUserToGroup(groupName, resolvedUserName))) {
-                    cleanupSucceeded = false;
-                }
-            }
-            for (Map.Entry<String, Runnable> detached : detachedByThisAttempt.entrySet()) {
-                String policyArn = detached.getKey();
-                if (!CfnRollback.attemptIamCleanup(failure,
-                        "reattach policy " + policyArn + " to user " + resolvedUserName,
-                        detached.getValue())) {
-                    cleanupSucceeded = false;
-                }
+            // A boundary the user had comes back before anything is added to it: a policy put back
+            // while the cap is missing would run free, so nothing is added if it cannot be put back.
+            boolean boundaryBack = !boundaryChangedByThisAttempt || boundaryToRestore == null
+                    || CfnRollback.attemptIamCleanup(failure,
+                            "restore prior permissions boundary on user " + resolvedUserName,
+                            () -> applyPermissionsBoundary(resolvedUserName, boundaryToRestore, userIdToRestore));
+            if (!boundaryBack) {
+                cleanupSucceeded = false;
             }
 
+            // What the update added comes off before what it took away goes back, which also keeps
+            // the user within its quotas while both are on.
+            boolean removalsDone = true;
             for (InlinePolicyUndo undo : inlineChanges.reversed()) {
-                String operation = undo.change().previousDocument() == null ? "remove" : "restore";
-                if (!CfnRollback.attemptIamCleanup(failure,
-                        operation + " inline policy " + undo.name() + " on user " + resolvedUserName,
+                if (undo.change().previousDocument() == null && !CfnRollback.attemptIamCleanup(failure,
+                        "remove inline policy " + undo.name() + " on user " + resolvedUserName,
                         undo.change().rollback())) {
-                    cleanupSucceeded = false;
+                    removalsDone = false;
                 }
             }
 
@@ -315,7 +307,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 String cleanupDescription = "detach policy " + policyArn + " from user " + resolvedUserName;
                 if (!CfnRollback.attemptIamCleanup(failure, cleanupDescription,
                         () -> iam.detachUserPolicy(resolvedUserName, policyArn))) {
-                    cleanupSucceeded = false;
+                    removalsDone = false;
                 }
             }
 
@@ -325,26 +317,56 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 String cleanupDescription = "remove user " + resolvedUserName + " from group " + groupName;
                 if (!CfnRollback.attemptIamCleanup(failure, cleanupDescription,
                         () -> iam.removeUserFromGroup(groupName, resolvedUserName))) {
-                    cleanupSucceeded = false;
+                    removalsDone = false;
                 }
             }
+            if (!removalsDone) {
+                cleanupSucceeded = false;
+            }
 
-            if (boundaryChangedByThisAttempt) {
-                if (!CfnRollback.attemptIamCleanup(failure,
-                        "restore prior permissions boundary on user " + resolvedUserName, () -> {
-                            if (boundaryToRestore == null) {
-                                iam.deleteUserPermissionsBoundary(resolvedUserName, userIdToRestore);
-                            } else {
-                                iam.putUserPermissionsBoundary(resolvedUserName, boundaryToRestore, userIdToRestore);
-                            }
-                        })) {
+            if (boundaryBack) {
+                for (String groupName : groupsRemovedByThisAttempt) {
+                    if (!CfnRollback.attemptIamCleanup(failure,
+                            "re-add user " + resolvedUserName + " to group " + groupName,
+                            () -> iam.addUserToGroup(groupName, resolvedUserName))) {
+                        cleanupSucceeded = false;
+                    }
+                }
+                for (Map.Entry<String, Runnable> detached : detachedByThisAttempt.entrySet()) {
+                    String policyArn = detached.getKey();
+                    if (!CfnRollback.attemptIamCleanup(failure,
+                            "reattach policy " + policyArn + " to user " + resolvedUserName,
+                            detached.getValue())) {
+                        cleanupSucceeded = false;
+                    }
+                }
+                for (InlinePolicyUndo undo : inlineChanges.reversed()) {
+                    if (undo.change().previousDocument() != null && !CfnRollback.attemptIamCleanup(failure,
+                            "restore inline policy " + undo.name() + " on user " + resolvedUserName,
+                            undo.change().rollback())) {
+                        cleanupSucceeded = false;
+                    }
+                }
+            } else {
+                LOG.warnv("Not putting policies back on user {0}: its permissions boundary could not be "
+                        + "restored first", resolvedUserName);
+            }
+
+            // A boundary the update added is taken off last, and only once everything the update
+            // attached is off the user: without the cap those would run free.
+            if (boundaryChangedByThisAttempt && boundaryToRestore == null) {
+                if (!removalsDone || !CfnRollback.attemptIamCleanup(failure,
+                        "remove the permissions boundary the update added to user " + resolvedUserName,
+                        () -> applyPermissionsBoundary(resolvedUserName, null, userIdToRestore))) {
                     cleanupSucceeded = false;
                 }
             }
 
             if (pathToRestore != null) {
-                if (!CfnRollback.attemptIamCleanup(failure, "restore prior path on user " + resolvedUserName,
-                        () -> iam.updateUser(resolvedUserName, pathToRestore, userIdToRestore))) {
+                if (!CfnRollback.attemptIamCleanup(failure, "restore prior path on user " + resolvedUserName, () -> {
+                    iam.updateUser(resolvedUserName, pathToRestore, userIdToRestore);
+                    r.getAttributes().put("Arn", iam.getUser(resolvedUserName).getArn());
+                })) {
                     cleanupSucceeded = false;
                 }
             }
@@ -524,7 +546,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 "Could not restore user " + userName + " to the state before the update");
         if (JsonNodes.asBoolean(snapshot.path("created"), false)) {
             deleteUser(userName);
-        } else if (!restoreUser(snapshot, userName, failure)) {
+        } else if (!restoreUser(resource, snapshot, userName, failure)) {
             throw CfnRollback.firstFailure(failure);
         }
         CfnTrackedSets.write(resource, GROUPS_ATTR, names(snapshot, "trackedGroups"));
@@ -534,32 +556,53 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         return true;
     }
 
-    private boolean restoreUser(JsonNode snapshot, String userName, IllegalStateException failure) {
+    /**
+     * The order keeps the user capped. A boundary the user had comes back first, and nothing is added
+     * while it is not back. What the update added comes off before what it took away returns, and a
+     * boundary the update added is taken off last, only once every removal worked.
+     */
+    private boolean restoreUser(StackResource resource, JsonNode snapshot, String userName,
+                                IllegalStateException failure) {
         String userId = CfnRollback.snapshotText(snapshot, "userId");
         IamUser current = iam.getUser(userName);
         if (!userId.equals(current.getUserId())) {
             throw new IllegalStateException("Could not restore user " + userName
                     + ": it was replaced outside the stack");
         }
+        String boundary = CfnRollback.snapshotText(snapshot, "permissionsBoundary");
         JsonNode profile = snapshot.path("loginProfile");
         boolean restored = restoreLoginProfile(profile, userName, failure);
         restored &= CfnRollback.attemptIamCleanup(failure, "restore tags on user " + userName,
                 () -> CfnRollback.reconcileTags(CfnRollback.snapshotTagKeys(snapshot),
                         CfnRollback.snapshotTags(snapshot), keys -> iam.untagUser(userName, keys),
                         tags -> iam.tagUser(userName, tags)));
-        restored &= CfnRollback.attemptIamCleanup(failure, "restore group memberships of user " + userName,
-                () -> restoreGroups(snapshot, userName, current));
-        restored &= CfnRollback.attemptIamCleanup(failure, "restore managed policies of user " + userName,
-                () -> restoreManagedPolicies(snapshot, userName, current));
-        restored &= CfnRollback.attemptIamCleanup(failure, "restore inline policies of user " + userName,
-                () -> restoreInlinePolicies(snapshot, userName, current));
-        restored &= CfnRollback.attemptIamCleanup(failure, "restore permissions boundary of user " + userName,
-                () -> restoreBoundary(snapshot, userName, userId, current));
+        boolean boundaryBack = boundary == null || CfnRollback.attemptIamCleanup(failure,
+                "restore permissions boundary of user " + userName, () -> {
+                    if (!boundary.equals(current.getPermissionsBoundaryArn())) {
+                        applyPermissionsBoundary(userName, boundary, userId);
+                    }
+                });
+        boolean removalsDone = CfnRollback.attemptIamCleanup(failure,
+                "take what the update added off user " + userName,
+                () -> takeOffWhatTheUpdateAdded(snapshot, userName, current));
+        restored &= boundaryBack && removalsDone;
+        if (boundaryBack) {
+            restored &= CfnRollback.attemptIamCleanup(failure,
+                    "put back what the update took off user " + userName,
+                    () -> putBackWhatTheUpdateTookOff(snapshot, userName, current));
+        }
+        if (boundary == null && current.getPermissionsBoundaryArn() != null) {
+            restored &= removalsDone && CfnRollback.attemptIamCleanup(failure,
+                    "remove the permissions boundary the update added to user " + userName,
+                    () -> applyPermissionsBoundary(userName, null, userId));
+        }
         restored &= CfnRollback.attemptIamCleanup(failure, "restore path of user " + userName, () -> {
             String path = CfnRollback.snapshotText(snapshot, "path");
             if (!path.equals(current.getPath())) {
                 iam.updateUser(userName, path, userId);
             }
+            // GetAtt Arn names the user at its path, which the update changed and the rollback has put back.
+            resource.getAttributes().put("Arn", iam.getUser(userName).getArn());
         });
         if (JsonNodes.asBoolean(profile.path("deleted"), false)
                 || JsonNodes.asBoolean(profile.path("passwordChanged"), false)) {
@@ -570,52 +613,56 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         return restored;
     }
 
-    private void restoreGroups(JsonNode snapshot, String userName, IamUser current) {
-        Set<String> held = names(snapshot, "groupsHeld");
+    /** Groups, managed policies and inline policies the user did not hold, under the names the update touched. */
+    private void takeOffWhatTheUpdateAdded(JsonNode snapshot, String userName, IamUser current) {
+        Set<String> heldGroups = names(snapshot, "groupsHeld");
         for (String group : names(snapshot, "groupsTouched")) {
-            boolean member = current.getGroupNames().contains(group);
-            if (held.contains(group) && !member) {
-                iam.addUserToGroup(group, userName);
-            } else if (!held.contains(group) && member) {
+            if (!heldGroups.contains(group) && current.getGroupNames().contains(group)) {
                 iam.removeUserFromGroup(group, userName);
             }
         }
-    }
-
-    private void restoreManagedPolicies(JsonNode snapshot, String userName, IamUser current) {
-        Set<String> held = names(snapshot, "managedPolicyArnsHeld");
+        Set<String> heldPolicies = names(snapshot, "managedPolicyArnsHeld");
         for (String arn : names(snapshot, "managedPolicyArnsTouched")) {
-            boolean attached = current.getAttachedPolicyArns().contains(arn);
-            if (held.contains(arn) && !attached) {
-                iam.attachUserPolicy(userName, arn);
-            } else if (!held.contains(arn) && attached) {
+            if (!heldPolicies.contains(arn) && current.getAttachedPolicyArns().contains(arn)) {
                 iam.detachUserPolicy(userName, arn);
             }
         }
-    }
-
-    private void restoreInlinePolicies(JsonNode snapshot, String userName, IamUser current) {
-        JsonNode held = snapshot.path("inlinePoliciesHeld");
+        JsonNode heldInline = snapshot.path("inlinePoliciesHeld");
         for (String name : names(snapshot, "inlinePolicyNamesTouched")) {
-            String document = CfnRollback.snapshotText(held, name);
-            String now = current.getInlinePolicies().get(name);
-            if (document != null && !document.equals(now)) {
-                iam.restoreUserPolicy(userName, name, document);
-            } else if (document == null && now != null) {
+            if (CfnRollback.snapshotText(heldInline, name) == null && current.getInlinePolicies().containsKey(name)) {
                 iam.deleteUserPolicy(userName, name);
             }
         }
     }
 
-    private void restoreBoundary(JsonNode snapshot, String userName, String userId, IamUser current) {
-        String boundary = CfnRollback.snapshotText(snapshot, "permissionsBoundary");
-        if (Objects.equals(boundary, current.getPermissionsBoundaryArn())) {
-            return;
+    /** Groups, managed policies and inline policies the user held, under the names the update touched. */
+    private void putBackWhatTheUpdateTookOff(JsonNode snapshot, String userName, IamUser current) {
+        Set<String> heldGroups = names(snapshot, "groupsHeld");
+        for (String group : names(snapshot, "groupsTouched")) {
+            if (heldGroups.contains(group) && !current.getGroupNames().contains(group)) {
+                iam.addUserToGroup(group, userName);
+            }
         }
-        if (boundary == null) {
+        Set<String> heldPolicies = names(snapshot, "managedPolicyArnsHeld");
+        for (String arn : names(snapshot, "managedPolicyArnsTouched")) {
+            if (heldPolicies.contains(arn) && !current.getAttachedPolicyArns().contains(arn)) {
+                iam.attachUserPolicy(userName, arn);
+            }
+        }
+        JsonNode heldInline = snapshot.path("inlinePoliciesHeld");
+        for (String name : names(snapshot, "inlinePolicyNamesTouched")) {
+            String document = CfnRollback.snapshotText(heldInline, name);
+            if (document != null && !document.equals(current.getInlinePolicies().get(name))) {
+                iam.restoreUserPolicy(userName, name, document);
+            }
+        }
+    }
+
+    private void applyPermissionsBoundary(String userName, String boundaryArn, String userId) {
+        if (boundaryArn == null) {
             iam.deleteUserPermissionsBoundary(userName, userId);
         } else {
-            iam.putUserPermissionsBoundary(userName, boundary, userId);
+            iam.putUserPermissionsBoundary(userName, boundaryArn, userId);
         }
     }
 
