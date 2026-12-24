@@ -96,6 +96,9 @@ public class CostReportCfnProvisioner extends InPlaceCfnLifecycle {
         ObjectNode request = take(values, "Export");
         if (creates) {
             list(request, "ResourceTags", tags);
+            // What the request needs beside its own action, which the create of any export was asked for already: an
+            // export of a Cost and Usage Report table needs cur:PutReportDefinition too.
+            ctx.requireUpdateCall(r, "bcm-data-exports:CreateExport", request);
             JsonNode made = (JsonNode) exportsApi.handle("CreateExport", request, ctx.region()).getEntity();
             r.setPhysicalId(text(made, "ExportArn"));
         } else {

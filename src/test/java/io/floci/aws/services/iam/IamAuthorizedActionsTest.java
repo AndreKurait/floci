@@ -155,6 +155,36 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The Data Exports user guide says "To create exports of the COST_AND_USAGE_REPORT or COST_AND_USAGE_DASHBOARD
+     * table resources in Data Exports, IAM users must also have permissions for the respective cur action in IAM", and
+     * its table gives CreateExport alone cur:PutReportDefinition.
+     */
+    @Test
+    void anExportOfACostAndUsageTableNeedsPutReportDefinitionOnAnyResource() {
+        List<IamAuthorizedActions.Companion> needed = IamAuthorizedActions.companions("bcm-data-exports:CreateExport");
+        assertEquals(List.of(IamAuthorizedActions.Companion.onRequestsActingOn(List.of("table/COST_AND_USAGE_DASHBOARD",
+                "table/COST_AND_USAGE_REPORT"), "cur:PutReportDefinition", Map.of())), needed);
+        IamAuthorizedActions.Companion put = needed.getFirst();
+        String tables = "arn:aws:bcm-data-exports:us-east-1:123456789012:table/";
+        assertTrue(put.actsOn(List.of("arn:aws:bcm-data-exports:us-east-1:123456789012:export/*",
+                tables + "COST_AND_USAGE_REPORT")));
+        assertFalse(put.actsOn(List.of(tables + "FOCUS_1_2_AWS")));
+        assertFalse(put.actsOn(List.of("*")));
+        assertEquals(List.of(), IamAuthorizedActions.companions("bcm-data-exports:UpdateExport"));
+
+        String base = "{\"namespaces\": {}, \"companions\": {\"bcm-data-exports\": {\"CreateExport\": ["
+                + "{\"action\": \"cur:PutReportDefinition\", ";
+        for (String companion : List.of("\"actingOn\": [], \"anyResource\": true, \"keys\": {}",
+                "\"actingOn\": [\"\"], \"anyResource\": true, \"keys\": {}",
+                "\"actingOn\": [\"table/a\"], \"keys\": {}",
+                "\"actingOn\": [\"table/a\"], \"anyResource\": true, \"keys\": {}, \"always\": true",
+                "\"actingOn\": [\"table/a\"], \"anyResource\": true, \"keys\": {}, \"member\": \"Export\"")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(base + companion + "}]}}}")), companion);
+        }
+    }
+
+    /**
      * The Bedrock user guide's trusted access programs say "For organization scope, [...] The caller needs permission
      * for organizations:DescribeOrganization": every request of an organization operation whose API page says it
      * "requires operation permission and management-account or Bedrock-specific delegated-administrator authority"

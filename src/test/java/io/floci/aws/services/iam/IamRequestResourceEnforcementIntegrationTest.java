@@ -3470,7 +3470,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "{\"Export\":" + export(name + "-other", elsewhere) + "}"), "bcm-data-exports:CreateExport");
 
         user.policy(allowOn("bcm-data-exports:CreateExport", table) + ","
-                + allowOn("bcm-data-exports:UpdateExport", arn));
+                + allowOn("cur:PutReportDefinition", "*") + "," + allowOn("bcm-data-exports:UpdateExport", arn));
         String made = send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.CreateExport", "1.1",
                 "{\"Export\":" + export(name + "-other", null) + "}").statusCode(200).extract().path("ExportArn");
         cleanup.register(() -> adminJson("bcm-data-exports", "AWSBillingAndCostManagementDataExports.DeleteExport")
@@ -3488,6 +3488,46 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "{\"Export\":" + export(name + "-third", null) + "}"), "bcm-data-exports:CreateExport");
         refusedJson(send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.UpdateExport", "1.1", update),
                 "bcm-data-exports:UpdateExport");
+    }
+
+    /**
+     * An export of a Cost and Usage table needs {@code cur:PutReportDefinition} beside Data Exports' own action, as the
+     * user guide's table of additional actions gives CreateExport for those two tables: without it, or with a Deny on
+     * it, nothing is made. An export of another table needs none, and nor does an UpdateExport.
+     */
+    @Test
+    void anExportOfACostAndUsageTableNeedsPutReportDefinitionToo() {
+        String create = "AWSBillingAndCostManagementDataExports.CreateExport";
+        String name = "res-cur-export-" + suffix();
+        String exports = allowOn("bcm-data-exports:*", "*");
+        String put = allowOn("cur:PutReportDefinition", "*");
+        User user = user("res-cur-export");
+        for (String table : List.of("COST_AND_USAGE_REPORT", "COST_AND_USAGE_DASHBOARD")) {
+            String export = "{\"Export\":" + export(name + table.substring(table.length() - 3), null)
+                    .replace("COST_AND_USAGE_REPORT", table) + "}";
+            for (String without : List.of(exports, exports + "," + allowOn("cur:DescribeReportDefinitions", "*"),
+                    exports + "," + put + "," + put.replace("\"Allow\"", "\"Deny\""))) {
+                user.policy(without);
+                refusedJson(send(user, "bcm-data-exports", create, "1.1", export), "cur:PutReportDefinition");
+            }
+            adminJson("bcm-data-exports", "AWSBillingAndCostManagementDataExports.ListExports").body("{}").post("/")
+                    .then().statusCode(200).body(not(containsString(name + table.substring(table.length() - 3))));
+            user.policy(exports + "," + put);
+            String made = madeExport(user, export);
+            user.policy(exports);
+            send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.UpdateExport", "1.1",
+                    "{\"ExportArn\":\"" + made + "\"," + export.substring(1)).statusCode(200);
+        }
+        madeExport(user, "{\"Export\":" + export(name + "-focus", null)
+                .replace("COST_AND_USAGE_REPORT", "FOCUS_1_2_AWS") + "}");
+    }
+
+    private String madeExport(User user, String export) {
+        String made = send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.CreateExport", "1.1",
+                export).statusCode(200).extract().path("ExportArn");
+        cleanup.register(() -> adminJson("bcm-data-exports", "AWSBillingAndCostManagementDataExports.DeleteExport")
+                .body("{\"ExportArn\":\"" + made + "\"}").post("/"));
+        return made;
     }
 
     /** A Pricing Calculator workload estimate is checked on {@code workload-estimate/<id>}, with no Region. */

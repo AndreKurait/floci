@@ -1,6 +1,8 @@
 package io.floci.aws.core.common;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -362,6 +364,42 @@ class RequestChecksTest {
                         Map.of("sts:AWSServiceName", List.of("codeartifact.amazonaws.com")))),
                 checks("codeartifact:GetAuthorizationToken", "{\"domain\":\"d\"}").stream()
                         .filter(check -> check.action().equals("sts:GetServiceBearerToken")).toList());
+    }
+
+    /**
+     * One the table gives for some of the resources an operation acts on is checked where it is checked on one of them:
+     * a Data Exports CreateExport of a Cost and Usage table needs {@code cur:PutReportDefinition}, one of another
+     * table does not, and nor does an UpdateExport.
+     */
+    @ParameterizedTest
+    @CsvSource({"CreateExport, COST_AND_USAGE_REPORT, true", "CreateExport, COST_AND_USAGE_DASHBOARD, true",
+            "CreateExport, FOCUS_1_2_AWS, false", "UpdateExport, COST_AND_USAGE_REPORT, false"})
+    void anActionNeededForSomeResourcesIsCheckedWhereTheOperationActsOnOne(String operation, String table,
+                                                                           boolean needed) {
+        String query = "SELECT * FROM " + table;
+        JsonNode body = MAPPER.createObjectNode().set("Export", MAPPER.createObjectNode().set("DataQuery",
+                MAPPER.createObjectNode().put("QueryStatement", query)));
+        StoredResourceArns tables = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "bcm-data-exports";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> through(String member, String value, String region) {
+                return query.equals(value) ? List.of("arn:aws:bcm-data-exports:us-east-1:123456789012:table/" + table)
+                        : List.of();
+            }
+        };
+        assertEquals(needed ? List.of(new RequestChecks.Check("cur:PutReportDefinition", "*", Map.of())) : List.of(),
+                RequestChecks.of("bcm-data-exports:" + operation, body, "aws", "us-east-1", "123456789012", tables,
+                        new PassedRoleLookups(null, List.of())).stream()
+                        .filter(check -> check.action().startsWith("cur:")).toList());
     }
 
     /**

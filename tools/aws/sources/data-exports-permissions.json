@@ -1,0 +1,40 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/cur/latest/userguide/bcm-data-exports-access.html",
+    "fetcher": "tools/aws/fetch_data_exports_permissions.py",
+    "retrieved": "2026-12-24",
+    "note": "Each row of the page's table of the actions an export of a table needs beside Data Exports' own, and what each statement of its sample policies allowing one of those actions allows it on."
+  },
+  "required": [
+    {
+      "action": "bcm-data-exports:CreateExport",
+      "tables": [
+        "COST_AND_USAGE_REPORT",
+        "COST_AND_USAGE_DASHBOARD"
+      ],
+      "needs": [
+        "cur:PutReportDefinition"
+      ]
+    }
+  ],
+  "granted": [
+    {
+      "action": "cur:PutReportDefinition",
+      "on": [
+        "*"
+      ]
+    },
+    {
+      "action": "cur:PutReportDefinition",
+      "on": [
+        "*"
+      ]
+    },
+    {
+      "action": "cur:PutReportDefinition",
+      "on": [
+        "*"
+      ]
+    }
+  ]
+}

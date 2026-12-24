@@ -88,6 +88,11 @@ A `CreateExport` is checked on the table its query selects from
 (`arn:aws:bcm-data-exports:<region>:<account>:table/<table>`), and an `UpdateExport` on that table and on the export, also
 when a stack makes them. The billing view a table configuration may name is not checked: Floci keeps no billing views.
 
+A `CreateExport` on `COST_AND_USAGE_REPORT` or `COST_AND_USAGE_DASHBOARD` also needs `cur:PutReportDefinition`, checked
+on `*`, as the user guide's
+[table of additional actions](https://docs.aws.amazon.com/cur/latest/userguide/bcm-data-exports-access.html) and its
+sample policies give it. An `UpdateExport` needs no additional action, as that table gives it none.
+
 ### `FLOCI_SERVICES_BCM_DATA_EXPORTS_EMIT_MODE`
 
 | Value | Behavior |

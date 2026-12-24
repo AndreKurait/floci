@@ -448,11 +448,13 @@ public final class RequestChecks {
      * on {@code *} is so checked, with the keys the request gives it, and one checked in the Region a value names
      * ({@link IamAuthorizedActions.Companion#regions}) on the operation's resource of its types in that Region, with
      * them too: a CreateEmailIdentity replicating a parent identity's signing key needs
-     * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent. A member a direct request sends in a header
-     * calls for it at the values the header would ({@link #setIn}). A member sent in a query parameter or a label of a
-     * URI is none the request sets, and a value only a copy's source or the caller carries is none either, nor is one
-     * a resource's record holds ({@link IamAuthorizedActions.Companion#held}), or what a companion's own service asks
-     * another for on what one holds ({@link IamAuthorizedActions.Companion#forwarded}), which only the filter reads.
+     * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent. One needed for some of the resources the
+     * operation acts on ({@link IamAuthorizedActions.Companion#actingOn}) is checked where it is checked on one of
+     * them. A member a direct request sends in a header calls for it at the values the header would ({@link #setIn}).
+     * A member sent in a query parameter or a label of a URI is none the request sets, and a value only a copy's
+     * source or the caller carries is none either, nor is one a resource's record holds ({@link
+     * IamAuthorizedActions.Companion#held}), or what a companion's own service asks another for on what one holds
+     * ({@link IamAuthorizedActions.Companion#forwarded}), which only the filter reads.
      */
     private static List<Check> companionChecks(String operation, SentRequest request,
                                                List<Map<String, List<String>>> contexts, List<String> resources,
@@ -468,7 +470,7 @@ public final class RequestChecks {
                 continue;
             }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
-                    || companion.held() != null || !setIn(companion, request)
+                    || companion.held() != null || !companion.actsOn(resources) || !setIn(companion, request)
                     || S3ObjectActions.isDefaultPrivateAcl(companion, sentHeaders(request))) {
                 continue;
             }

@@ -4,15 +4,19 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 
 /** A stack changes, tags and deletes one of these resources only for who may do that to this very one. */
 @QuarkusTest
@@ -61,7 +65,20 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
         assertCreateRefused(caller(STACKS_ONLY, statement("Allow", create, tables + "FOCUS_1_2_AWS")), first, create,
                 table);
         deleteStack(root);
-        deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", create, table)), first, "CREATE_COMPLETE");
+        // An export of this table needs an action of CUR too, before anything is made.
+        String put = "cur:PutReportDefinition";
+        assertCreateRefused(caller(STACKS_ONLY, statement("Allow", create, table)), first, put, "*");
+        cfnExports().body(not(containsString(name)));
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, statement("Allow", create, table), statement("Allow", put, "*"),
+                statement("Deny", put, "*")), first, put, "*");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", create, table), statement("Allow", put, "*")),
+                first, "CREATE_COMPLETE");
+        deleteStack(root);
+        String focus = first.replace("COST_AND_USAGE_REPORT", "FOCUS_1_2_AWS");
+        deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", create, tables + "FOCUS_1_2_AWS")), focus,
+                "CREATE_COMPLETE");
         deleteStack(root);
         onlyThisOne(type, arn("bcm-data-exports", "export/"), null, List.of(table), "bcm-data-exports:UpdateExport",
                 "bcm-data-exports:TagResource", "bcm-data-exports:DeleteExport", properties);
@@ -107,6 +124,12 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
                 "arn:aws:emr-containers:us-east-1:" + account + ":/jobtemplates/other")));
         deleteStack(caller(STACKS_ONLY, statement("Allow", "emr-containers:DeleteJobTemplate",
                 "arn:aws:emr-containers:us-east-1:" + account + ":/jobtemplates/*")));
+    }
+
+    private ValidatableResponse cfnExports() {
+        return given().header("Authorization", auth(account, "bcm-data-exports"))
+                .header("X-Amz-Target", "AWSBillingAndCostManagementDataExports.ListExports")
+                .contentType("application/x-amz-json-1.1").body("{}").post("/").then().statusCode(200);
     }
 
     private String arn(String service, String prefix) {

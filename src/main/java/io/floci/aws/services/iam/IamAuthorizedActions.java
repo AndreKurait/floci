@@ -998,12 +998,30 @@ public final class IamAuthorizedActions {
      * record of each resource the request names ({@code on}) holds: a PutSubscriptionFilter naming the secret of its
      * OTLP endpoint needs {@code secretsmanager:GetSecretValue} on the secret and {@code kms:Decrypt} on its key, which
      * Secrets Manager asks AWS KMS for.
+     *
+     * <p>With {@code actingOn}, every request of the operation that acts on one of those resources needs the action
+     * ({@link #actsOn}), each given as the resource part of its ARN: a Data Exports CreateExport whose query selects
+     * from {@code table/COST_AND_USAGE_REPORT} needs {@code cur:PutReportDefinition}, as the user guide says ("To
+     * create exports of the COST_AND_USAGE_REPORT or COST_AND_USAGE_DASHBOARD table resources in Data Exports, IAM users
+     * must also have permissions for the respective cur action in IAM").
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
-                            String held, String keyResource, Map<String, String> regions, HeldForwarded forwarded) {
+                            String held, String keyResource, Map<String, String> regions, HeldForwarded forwarded,
+                            List<String> actingOn) {
+
+        /** A companion needed whatever the operation acts on, as all but one kind are. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource, Map<String, String> regions, HeldForwarded forwarded) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions, forwarded,
+                    List.of());
+        }
 
         /** A companion whose action has its service ask nothing of another, as all but one kind are. */
         public Companion(String action, String member, String attribute, String claim, String key,
@@ -1041,6 +1059,25 @@ public final class IamAuthorizedActions {
         public static Companion onEveryRequestAnywhere(String action, Map<String, CompanionKey> keys) {
             return new Companion(action, null, null, null, null, null, false, true, List.of(), null, List.of(), false,
                     null, false, true, Map.copyOf(keys), List.of(), null, null);
+        }
+
+        /**
+         * A companion every request of an operation acting on one of {@code actingOn} needs, checked on {@code *} with
+         * each of {@code keys}.
+         */
+        public static Companion onRequestsActingOn(List<String> actingOn, String action,
+                                                   Map<String, CompanionKey> keys) {
+            return new Companion(action, null, null, null, null, null, false, true, List.of(), null, List.of(), false,
+                    null, false, true, Map.copyOf(keys), List.of(), null, null, Map.of(), null, List.copyOf(actingOn));
+        }
+
+        /**
+         * Whether a request acting on {@code resources}, the ARNs its operation is checked on, may need this companion:
+         * one of them is among {@code actingOn}, where the file names any.
+         */
+        public boolean actsOn(List<String> resources) {
+            return actingOn.isEmpty() || resources.stream().filter(AwsArnUtils::isArn)
+                    .anyMatch(arn -> actingOn.contains(AwsArnUtils.parse(arn).resource()));
         }
 
         /**
@@ -3340,6 +3377,21 @@ public final class IamAuthorizedActions {
                             List.copyOf(regions.keySet()), false, null, false, false,
                             companionKeys(namespace.getKey() + ":" + operation.getKey(), companion.path("keys")),
                             List.of(), null, null, Map.copyOf(regions)));
+                    continue;
+                }
+                if (companion.has("actingOn")) {
+                    List<String> actingOn = texts(companion.path("actingOn"));
+                    if (actingOn.isEmpty() || actingOn.contains("") || !anyResource || member != null
+                            || attribute != null || claim != null || key != null || carried != null || always
+                            || companion.has("types") || companion.has("on") || companion.has("header")
+                            || companion.has("values")) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion of requests acting on some resources that names "
+                                + "none, another source or a resource of its own");
+                    }
+                    needed.add(Companion.onRequestsActingOn(actingOn, anyAction(namespace.getKey(), operation.getKey(),
+                            companion.path("action")), companionKeys(namespace.getKey() + ":" + operation.getKey(),
+                            companion.path("keys"))));
                     continue;
                 }
                 if (always) {

@@ -917,6 +917,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // Region a value names (Companion#regions) is checked on the operation's resource of its types in that Region,
         // with the keys the request carries for it: a CreateEmailIdentity replicating a parent identity's signing key
         // needs ses:ReplicateEmailIdentityDkimSigningKey on the parent identity, with ses:ReplicaRegion its own Region.
+        // One needed for some of the resources an operation acts on (Companion#actingOn) is checked where it is checked
+        // on one of them: a CreateExport of the COST_AND_USAGE_REPORT table needs cur:PutReportDefinition.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
@@ -944,6 +946,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 continue;
             }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
+                    || !companion.actsOn(checkedOn)
                     || S3ObjectActions.isDefaultPrivateAcl(companion, ctx::getHeaderString)) {
                 continue;
             }

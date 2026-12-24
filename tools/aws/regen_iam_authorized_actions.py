@@ -228,6 +228,12 @@ the key is (`sts:DurationSeconds` is CodeArtifact's `durationSeconds`, sent as t
 the one value every example statement's `StringEquals` gives the key (`sts:AWSServiceName` is
 `codeartifact.amazonaws.com`). A key neither gives is carried by no request.
 
+The Data Exports user guide's page on identity and access management gives, in a table of its own, what making an export
+of two of its tables needs beside `bcm-data-exports:CreateExport`: `cur:PutReportDefinition`, which its sample policies
+grant on `*`. Its rows are copied into tools/aws/sources/data-exports-permissions.json by
+tools/aws/fetch_data_exports_permissions.py. A request of the operation checked on one of those tables then needs the
+other action (`companions`, `actingOn`, the resource part of each table's ARN), on `*` (`anyResource`).
+
 The Amazon Bedrock user guide's reranking permissions page gives, for each use of a reranker model, the actions the user
 needs: "To use Rerank directly with a list of sources, the user role needs permissions to use both the bedrock:Rerank
 and bedrock:InvokeModel actions", and a RetrieveAndGenerate using one bedrock:Rerank and bedrock:InvokeModel beside its
@@ -561,6 +567,9 @@ BEARER_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-bearer-token-permi
 # The user guides' sentences saying an operation needs an action beside its own, and their example policies' statements
 # granting such an action, as tools/aws/fetch_required_together_permissions.py copies them.
 REQUIRED_TOGETHER_PERMISSIONS = REPO_ROOT / "tools/aws/sources/required-together-permissions.json"
+# What an export of some of Data Exports' tables needs beside its own action, as the user guide's table gives it and
+# tools/aws/fetch_data_exports_permissions.py copies it.
+DATA_EXPORTS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/data-exports-permissions.json"
 # The Amazon Bedrock user guide's reranking permissions, by use of a reranker model, and the member of each Agents for
 # Amazon Bedrock Runtime request naming each model they are scoped to, as
 # tools/aws/fetch_bedrock_reranking_permissions.py copies them.
@@ -625,6 +634,8 @@ CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
 _MEMBER_STEP = r"[A-Za-z][A-Za-z0-9]*(?:\[[A-Za-z][A-Za-z0-9]*=/[A-Za-z][A-Za-z0-9]*])?"
 _MEMBER_PATH = rf"{_MEMBER_STEP}(?:\.(?:\*|{_MEMBER_STEP}))*"
 COMPANION_MEMBER_RE = re.compile(rf"^(?:/[A-Za-z][A-Za-z0-9_-]*|{_MEMBER_PATH}(?:#{_MEMBER_PATH})?)$")
+# The resource part of the ARN of what a companion's operation acts on (`table/COST_AND_USAGE_REPORT`).
+ACTING_ON_RE = re.compile(r"[a-z][a-z0-9-]*/[A-Za-z0-9_.-]+")
 URI_LABEL_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_-]*$")
 # A member of a request's URI query, spelled as the request condition key table spells it (`?accessSystemProfileLogs`).
 QUERY_MEMBER_RE = re.compile(r"^\?[A-Za-z][A-Za-z0-9_-]*$")
@@ -2618,6 +2629,53 @@ def required_together(documents: list[dict], source: dict | None,
                 {"action": f"{action.split(':', 1)[0]}:{listed['Name']}", "always": True, "anyResource": True,
                  "keys": keys, "callerPolicyWhenChained": False})
     return found
+
+
+def load_data_exports_permissions(source: Path = DATA_EXPORTS_PERMISSIONS) -> dict:
+    """What the Data Exports user guide says an export of a table needs. A missing file fails the generation rather than
+    leaving out the action it gives."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def data_exports_companions(documents: list[dict], source: dict | None) -> dict[str, dict[str, list[dict]]]:
+    """The actions making an export of some tables needs beside Data Exports' own, from the user guide's table of them
+    (`source`, `load_data_exports_permissions`): a CreateExport of COST_AND_USAGE_REPORT needs cur:PutReportDefinition.
+    Each is needed where the operation is checked on one of the row's tables (`actingOn`), the resource part the
+    reference's ARN format of a table gives its name, and is checked on `*`, on which every sample policy grants it: the
+    resource type the reference gives it is a report's definition, and an export names none. An action the reference
+    does not list among those the operation is authorized as, a grant on anything but `*`, or none, fails the generation:
+    the guide and the reference no longer say one thing."""
+    if not source:
+        return {}
+    documents_by_name = {document.get("Name"): document for document in documents}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for row in source["required"]:
+        namespace, name = row["action"].split(":", 1)
+        document = documents_by_name.get(namespace)
+        if document is None:
+            continue
+        page = source["_source"]["page"]
+        operation = {each.get("Name"): each for each in document.get("Operations") or []}.get(name) or {}
+        authorized = _authorized_actions(namespace, operation)
+        formats = {arn_format.split(":", 5)[5] for each in document.get("Resources") or []
+                   if each.get("Name") == "table" for arn_format in each.get("ARNFormats") or []}
+        if (namespace, name) not in authorized or len(formats) != 1 \
+                or not re.fullmatch(r"[^$]+\$\{\w+\}", next(iter(formats))):
+            raise ValueError(f"{page} gives what {row['action']} needs on a table, but the reference does not list it "
+                             f"as an operation's own action, or gives a table no one ARN: {sorted(formats)}")
+        prefix = next(iter(formats)).split("${", 1)[0]
+        for action in row["needs"]:
+            if tuple(action.split(":", 1)) not in authorized:
+                raise ValueError(f"{page} says {row['action']} needs {action}, which the reference does not list among "
+                                 f"the actions it is authorized as")
+            grants = [grant["on"] for grant in source["granted"] if grant["action"] == action]
+            if not grants or any(on != ["*"] for on in grants):
+                raise ValueError(f"{page} grants {action} on {grants}, not on * alone")
+            found.setdefault(namespace, {}).setdefault(name, []).append(
+                {"action": action, "actingOn": sorted(prefix + table for table in row["tables"]), "anyResource": True,
+                 "keys": {}, "callerPolicyWhenChained": False})
+    return found
+
 
 def load_bedrock_permissions(source: Path) -> dict:
     """A vendored Amazon Bedrock permissions source: its reranking permissions (`BEDROCK_RERANKING_PERMISSIONS`), its
@@ -6583,7 +6641,8 @@ def companions(documents: list[dict], page: dict | None,
                overrides: dict | None = None, deed: dict | None = None,
                bulk: dict | None = None, vended: dict | None = None,
                secret_keys: dict | None = None,
-               sign_in: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               sign_in: dict | None = None,
+               exports: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -6617,7 +6676,8 @@ def companions(documents: list[dict], page: dict | None,
     `DYNAMODB_REQUIRED_PERMISSIONS`, `bulk_companions`). And the read of a secret botocore says a structure of the
     request needs, with the request to AWS KMS that read makes (`secret_keys`, `SECRETSMANAGER_KMS_PERMISSIONS`,
     `secret_and_key_companions`). And what configuring a load balancer to use Amazon Cognito needs (`sign_in`,
-    `ELBV2_COGNITO_PERMISSIONS`, `load_balancer_cognito_companions`).
+    `ELBV2_COGNITO_PERMISSIONS`, `load_balancer_cognito_companions`). And what making an export of some of Data
+    Exports' tables needs (`exports`, `DATA_EXPORTS_PERMISSIONS`, `data_exports_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
     boolean member named after them, where it sets it to true (`member_flag_companions`). Each request is read in
@@ -6645,7 +6705,8 @@ def companions(documents: list[dict], page: dict | None,
                                   *load_balancer_cognito_companions(documents, sign_in, models).items(),
                                   *ses_override_companions(documents, overrides, models).items(),
                                   *ses_deed_companions(documents, deed, None, models).items(),
-                                  *bulk_companions(documents, bulk, renamed).items()]:
+                                  *bulk_companions(documents, bulk, renamed).items(),
+                                  *data_exports_companions(documents, exports).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for reading in (documented_companions, member_flag_companions):
@@ -7042,7 +7103,7 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         data_api=load_rds_data_secret_permissions(), overrides=load_ses_override_permissions(),
         deed=load_ses_deed_permissions(), bulk=load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS),
         vended=load_vended_log_delivery_permissions(), secret_keys=load_secretsmanager_kms_permissions(),
-        sign_in=load_elbv2_cognito_permissions())
+        sign_in=load_elbv2_cognito_permissions(), exports=load_data_exports_permissions())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -7729,7 +7790,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                 # A companion a request member, a key's resource or the resource's record sets may carry no key into
                 # the session; one an identity provider sets always does.
                 carries = isinstance(companion, dict) and ("carried" in companion or not {
-                    "member", "always", "held", "keyResource"} & set(companion))
+                    "member", "always", "held", "keyResource", "actingOn"} & set(companion))
                 # One checked on `*` alone may be another namespace's: CodeArtifact's GetAuthorizationToken needs
                 # sts:GetServiceBearerToken; so may one checked on what the request names, of that namespace's types:
                 # a Data API request needs secretsmanager:GetSecretValue on the secret it names.
@@ -8366,6 +8427,13 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
             and bool(types) and all(RESOURCE_TYPE_RE.match(str(kind)) for kind in types)
     if fields == {"always", "anyResource", "keys"}:
         return companion["always"] is True and _anywhere_holds(companion)
+    # Or one that acts on one of some resources, each the resource part of its ARN: a Data Exports CreateExport of the
+    # COST_AND_USAGE_REPORT table needs cur:PutReportDefinition.
+    if fields == {"actingOn", "anyResource", "keys"}:
+        acting = companion["actingOn"]
+        return _anywhere_holds(companion) and isinstance(acting, list) and bool(acting) \
+            and all(isinstance(part, str) and ACTING_ON_RE.fullmatch(part) for part in acting) \
+            and acting == sorted(set(acting))
     # One checked on the resource a key of the namespace holds the ARN of, where the request names it (a Converse
     # applying a guardrail needs bedrock:ApplyGuardrail on it).
     if fields == {"keyResource"}:
@@ -8986,6 +9054,13 @@ def main(argv: list[str] | None = None) -> int:
                 if fetch_required_together_permissions.stale(together_permissions):
                     print(f"error: {REQUIRED_TOGETHER_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
                           f"user guides do (run tools/aws/fetch_required_together_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_data_exports_permissions
+                if fetch_data_exports_permissions.stale(load_data_exports_permissions()):
+                    print(f"error: {DATA_EXPORTS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_data_exports_permissions.PAGE} does (run "
+                          f"tools/aws/fetch_data_exports_permissions.py)", file=sys.stderr)
                     return 1
             reranking_permissions = load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS)
             scope_permissions = load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS)

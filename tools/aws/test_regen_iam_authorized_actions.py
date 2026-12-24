@@ -1532,6 +1532,62 @@ def test_a_malformed_always_companion_is_rejected(companion):
     assert any("companions cloudwatch:QueryMetrics" in problem for problem in r.validate(document, []))
 
 
+# Data Exports' CreateExport and its table, as the reference gives them, and what the user guide says an export of two
+# of the tables needs beside it.
+DATA_EXPORTS = {"Name": "bcm-data-exports", "Actions": [{"Name": "CreateExport", "Resources": [{"Name": "table"}]}],
+                "Operations": [{"Name": "CreateExport", "AuthorizedActions": [
+                    {"Service": "bcm-data-exports", "Name": "CreateExport"},
+                    {"Service": "cur", "Name": "PutReportDefinition"}]}],
+                "Resources": [{"Name": "table", "ARNFormats": [
+                    "arn:${Partition}:bcm-data-exports:${Region}:${Account}:table/${Identifier}"]}]}
+DATA_EXPORTS_GUIDE = {
+    "_source": {"page": "https://docs.aws.amazon.com/cur/latest/userguide/bcm-data-exports-access.html"},
+    "required": [{"action": "bcm-data-exports:CreateExport", "needs": ["cur:PutReportDefinition"],
+                  "tables": ["COST_AND_USAGE_REPORT", "COST_AND_USAGE_DASHBOARD"]}],
+    "granted": [{"action": "cur:PutReportDefinition", "on": ["*"]}]}
+
+
+def test_an_export_of_some_tables_needs_the_action_the_guide_gives_them_on_any_resource():
+    found = r.companions([DATA_EXPORTS], None, exports=DATA_EXPORTS_GUIDE)
+    assert found == {"bcm-data-exports": {"CreateExport": [
+        {"action": "cur:PutReportDefinition",
+         "actingOn": ["table/COST_AND_USAGE_DASHBOARD", "table/COST_AND_USAGE_REPORT"], "anyResource": True,
+         "keys": {}, "callerPolicyWhenChained": False}]}}
+    document = anchored()
+    document["companions"] = found
+    assert r.validate(document, []) == []
+    # A namespace the reference gives no document for, or no source, gives nothing.
+    assert r.data_exports_companions([STS_BEARER], DATA_EXPORTS_GUIDE) == {}
+    assert r.data_exports_companions([DATA_EXPORTS], None) == {}
+
+
+@pytest.mark.parametrize("document, guide, message", [
+    ({**DATA_EXPORTS, "Operations": []}, DATA_EXPORTS_GUIDE, "does not list it as an operation's own action"),
+    ({**DATA_EXPORTS, "Resources": []}, DATA_EXPORTS_GUIDE, "gives a table no one ARN"),
+    ({**DATA_EXPORTS, "Operations": [{"Name": "CreateExport", "AuthorizedActions": [
+        {"Service": "bcm-data-exports", "Name": "CreateExport"}]}]}, DATA_EXPORTS_GUIDE, "does not list among"),
+    (DATA_EXPORTS, {**DATA_EXPORTS_GUIDE, "granted": []}, "not on \\* alone"),
+    (DATA_EXPORTS, {**DATA_EXPORTS_GUIDE, "granted": [
+        {"action": "cur:PutReportDefinition", "on": ["arn:aws:cur:*:*:definition/*"]}]}, "not on \\* alone"),
+])
+def test_a_guide_and_a_reference_that_no_longer_say_one_thing_of_an_export_fail_the_generation(document, guide,
+                                                                                                message):
+    with pytest.raises(ValueError, match=message):
+        r.data_exports_companions([document], guide)
+
+
+@pytest.mark.parametrize("change", [
+    {"actingOn": []}, {"actingOn": ["table/B", "table/A"]}, {"actingOn": ["table/*"]}, {"actingOn": "table/A"},
+    {"anyResource": False}, {"always": True}, {"carried": "aws:SourceIdentity"}, {"member": "Export"},
+])
+def test_a_malformed_companion_of_requests_acting_on_some_resources_is_rejected(change):
+    document = anchored()
+    document["companions"] = {"bcm-data-exports": {"CreateExport": [
+        {"action": "cur:PutReportDefinition", "actingOn": ["table/A"], "anyResource": True, "keys": {},
+         "callerPolicyWhenChained": False, **change}]}}
+    assert any("companions bcm-data-exports:CreateExport" in problem for problem in r.validate(document, []))
+
+
 # CodeArtifact's GetAuthorizationToken, listed with no authorized actions, and STS's bearer token action, with the keys
 # the reference lists for it and no resource type.
 CODEARTIFACT_TOKEN = {"Name": "codeartifact", "Operations": [{"Name": "GetAuthorizationToken"}],
