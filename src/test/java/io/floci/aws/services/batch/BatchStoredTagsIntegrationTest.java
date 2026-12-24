@@ -103,8 +103,7 @@ class BatchStoredTagsIntegrationTest {
             String first = registerDefinition(client, name);
             String second = registerDefinition(client, name);
             client.deregisterJobDefinition(request -> request.jobDefinition(first));
-            String latest = second.substring(0, second.lastIndexOf(':'));
-            for (String reference : List.of(first, latest)) {
+            for (String reference : List.of(first, second)) {
                 String foreign = reference.replace(ACCOUNT, OTHER_ACCOUNT);
                 assertEquals(Map.of(), lookup.storedTags(foreign));
                 assertEquals(400, assertThrows(ClientException.class,
@@ -119,12 +118,16 @@ class BatchStoredTagsIntegrationTest {
                         request.resourceArn(reference)).tags());
             }
             client.tagResource(request -> request.resourceArn(first).tags(Map.of("revision", "inactive")));
-            client.tagResource(request -> request.resourceArn(latest).tags(Map.of("revision", "latest")));
+            client.tagResource(request -> request.resourceArn(second).tags(Map.of("revision", "latest")));
             assertEquals("inactive", client.listTagsForResource(request -> request.resourceArn(first))
                     .tags().get("revision"));
             assertEquals("latest", client.listTagsForResource(request -> request.resourceArn(second))
                     .tags().get("revision"));
-            client.untagResource(request -> request.resourceArn(latest).tagKeys("revision"));
+            String latest = second.substring(0, second.lastIndexOf(':'));
+            assertEquals(400, assertThrows(ClientException.class,
+                    () -> client.untagResource(request -> request.resourceArn(latest).tagKeys("revision"))).statusCode());
+
+            client.untagResource(request -> request.resourceArn(second).tagKeys("revision"));
             assertEquals(Map.of("owner", ACCOUNT), client.listTagsForResource(request ->
                     request.resourceArn(second)).tags());
         }
