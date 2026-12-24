@@ -9,6 +9,7 @@ import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
+import com.github.dockerjava.api.command.InfoCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecCmd;
@@ -27,6 +28,7 @@ import com.github.dockerjava.api.model.AuthConfig;
 import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Network;
@@ -865,6 +867,21 @@ class ContainerLauncherTest {
         launcher.launch(fn);
 
         assertTrue(captureRealContainerSpec().linuxOptions().capDrop().contains("NET_RAW"));
+    }
+
+    /** A runtime's client gives up connecting after a second, which is when Linux repeats a lost ARP request. */
+    @Test
+    void launchHasTheContainerRepeatALostArpRequestSooner() {
+        stubDaemonVersion(dockerClient, "Docker Engine - Community", List.of());
+        when(dockerClient.versionCmd().exec().getApiVersion()).thenReturn("1.44");
+        InfoCmd infoCmd = mock(InfoCmd.class);
+        when(infoCmd.exec()).thenReturn(mock(Info.class));
+        when(dockerClient.infoCmd()).thenReturn(infoCmd);
+
+        launcher.launch(imageFunction());
+
+        assertEquals("50", captureRealContainerSpec().linuxOptions().networkSysctls()
+                .get("net.ipv4.neigh.eth0.retrans_time_ms"));
     }
 
     @Test
@@ -1773,7 +1790,6 @@ class ContainerLauncherTest {
         launcher.launch(imageFunction());
 
         assertEquals(List.of("host.docker.internal:192.0.2.10"), captureRealContainerSpec().extraHosts());
-        verify(dockerClient, never()).versionCmd();
     }
 
     @Test
@@ -1786,7 +1802,6 @@ class ContainerLauncherTest {
 
         assertEquals(List.of("host.docker.internal:192.0.2.11", "db.internal:192.0.2.12"),
                 captureRealContainerSpec().extraHosts());
-        verify(dockerClient, never()).versionCmd();
     }
 
     @Test
