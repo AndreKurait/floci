@@ -215,6 +215,74 @@ class EsmIntegrationTest {
             .statusCode(400);
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "0|1 validation error detected: Value '0' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value greater than or equal to 1",
+        "-1|1 validation error detected: Value '-1' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value greater than or equal to 1",
+        "10001|1 validation error detected: Value '10001' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value less than or equal to 10000"})
+    void createEventSourceMappingRejectsBatchSizeOutsideRange(int batchSize, String message) {
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "%s",
+                    "Enabled": false,
+                    "BatchSize": %d
+                }
+                """.formatted(FUNCTION_NAME, QUEUE_ARN, batchSize))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(message));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "0|1 validation error detected: Value '0' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value greater than or equal to 1",
+        "-1|1 validation error detected: Value '-1' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value greater than or equal to 1",
+        "10001|1 validation error detected: Value '10001' at 'batchSize' failed to satisfy constraint: "
+            + "Member must have value less than or equal to 10000"})
+    void updateEventSourceMappingRejectsBatchSizeOutsideRangeAndKeepsStoredValue(int batchSize, String message) {
+        String uuid = given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "%s",
+                    "Enabled": false,
+                    "BatchSize": 5
+                }
+                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(202)
+            .extract().path("UUID");
+
+        given()
+            .contentType("application/json")
+            .body("{\"BatchSize\": " + batchSize + "}")
+        .when()
+            .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(message));
+
+        given().get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then().statusCode(200).body("BatchSize", equalTo(5));
+
+        given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid).then().statusCode(202);
+    }
+
     @Test
     void updateEventSourceMappingReturnsFailureConfig() {
         String streamArn = "arn:aws:dynamodb:us-east-1:000000000000:table/esm-table/stream/2026-01-01T00:00:00.000";

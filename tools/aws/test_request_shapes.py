@@ -51,6 +51,7 @@ import regen_config_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
 import regen_kms_shapes
+import regen_lambda_event_source_mapping_shapes
 import regen_lambda_microvm_shapes
 import regen_organizations_shapes
 import regen_payment_cryptography_data_shapes
@@ -600,6 +601,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_bedrock_shapes,
     regen_bedrock_runtime_shapes,
     regen_lambda_microvm_shapes,
+    regen_lambda_event_source_mapping_shapes,
     regen_account_shapes,
     regen_cognito_shapes,
     regen_mwaa_shapes,
