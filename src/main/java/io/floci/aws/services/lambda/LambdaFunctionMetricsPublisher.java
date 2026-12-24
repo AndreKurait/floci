@@ -22,7 +22,9 @@ import java.util.Map;
  * Supplies the AWS/Lambda function metrics to the minute publisher: for each function that was invoked in the minute,
  * its Invocations, Errors, Throttles, Duration and ConcurrentExecutions, as the Lambda developer guide lists them,
  * under the {@code FunctionName}, {@code Resource} and {@code ExecutedVersion} dimension sets and, for all the
- * functions of the account's Region, with none. A function nothing happened to in the minute publishes nothing.
+ * functions of the account's Region, with none. A version or alias with provisioned concurrency has the four metrics of
+ * that beside them, under its {@code FunctionName} and {@code Resource}. A function nothing happened to in the minute
+ * publishes nothing.
  */
 @ApplicationScoped
 public class LambdaFunctionMetricsPublisher {
@@ -102,6 +104,8 @@ public class LambdaFunctionMetricsPublisher {
             if (snapshot.concurrent() > 0) {
                 datums.add(MetricDatum.of("ConcurrentExecutions", COUNT, snapshot.concurrent(), dimensions, timestamp));
             }
+            snapshot.provisioned().forEach((metric, samples) ->
+                    datums.add(samples.datum(metric, COUNT, dimensions, timestamp)));
         }
         return datums;
     }

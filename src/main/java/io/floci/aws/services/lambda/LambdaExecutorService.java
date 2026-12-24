@@ -704,7 +704,8 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
                                      String clientContext, String invokedQualifier,
                                      ResponseStreamListener listener, String traceId, boolean logTail,
                                      ContainerHandle provisioned) {
-        LambdaInvocationActivity.Started started = activity == null ? null : activity.started(fn, invokedQualifier);
+        LambdaInvocationActivity.Started started = activity == null ? null : activity.started(fn, invokedQualifier,
+                warmPool.configuredProvisionedConcurrency(fn, invokedQualifier), provisioned != null);
         try {
             Optional<XraySegmentRecorder.LambdaInvocation> traced = beginTrace(fn, traceId);
             String runtimeTraceId = traced.map(XraySegmentRecorder.LambdaInvocation::header).orElse(traceId);

@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.services.cloudwatch.metrics.MetricSamples;
 import io.floci.aws.services.lambda.LambdaInvocationActivity.Dimensions;
 import io.floci.aws.services.lambda.LambdaInvocationActivity.Drained;
 import io.floci.aws.services.lambda.LambdaInvocationActivity.Snapshot;
@@ -117,6 +118,36 @@ class LambdaInvocationActivityTest {
         assertEquals(0, own.durations().count());
     }
 
+    /** Two environments are configured: the first two invocations use them, and the third finds both in use. */
+    @Test
+    void anAliasWithProvisionedConcurrencyCountsWhatUsesItAtEachInvocation() {
+        Started first = activity.started(orders, "live", 2, true);
+        activity.started(orders, "live", 2, true);
+        activity.started(orders, "live", 2, false);
+        activity.released(first);
+        activity.started(orders, "live", 2, true);
+
+        Map<Dimensions, Snapshot> series = functionOf(activity.drain(), "orders").series();
+
+        Map<String, MetricSamples> provisioned = series.get(LIVE_ALIAS).provisioned();
+        assertEquals(Set.of("ProvisionedConcurrencyInvocations", "ProvisionedConcurrencySpilloverInvocations",
+                "ProvisionedConcurrentExecutions", "ProvisionedConcurrencyUtilization"), provisioned.keySet());
+        assertEquals(3, provisioned.get("ProvisionedConcurrencyInvocations").sum());
+        assertEquals(1, provisioned.get("ProvisionedConcurrencySpilloverInvocations").sum());
+        assertEquals(1 + 2 + 2 + 2, provisioned.get("ProvisionedConcurrentExecutions").sum());
+        assertEquals(0.5 + 1 + 1 + 1, provisioned.get("ProvisionedConcurrencyUtilization").sum());
+        assertEquals(4, provisioned.get("ProvisionedConcurrencyUtilization").count());
+        assertEquals(Map.of(), series.get(FUNCTION).provisioned());
+        assertEquals(Map.of(), series.get(LIVE_ALIAS_VERSION).provisioned());
+    }
+
+    @Test
+    void anAliasWithoutProvisionedConcurrencyHasNoneOfItsMetrics() {
+        activity.started(orders, "live", 0, false);
+
+        assertEquals(Map.of(), functionOf(activity.drain(), "orders").series().get(LIVE_ALIAS).provisioned());
+    }
+
     @Test
     void concurrencyIsTheMostInvocationsThatRanAtOnceAndAnInvocationInFlightCarriesOver() {
         Started first = activity.started(orders, null);
@@ -163,7 +194,7 @@ class LambdaInvocationActivityTest {
 
     @Test
     void releasingAnInvocationThatNeverStartedDoesNotGoNegative() {
-        Started never = new Started(LambdaInvocationActivity.seriesOf(orders, null));
+        Started never = new Started(LambdaInvocationActivity.seriesOf(orders, null), null);
         activity.released(never);
 
         assertTrue(activity.drain().isEmpty());

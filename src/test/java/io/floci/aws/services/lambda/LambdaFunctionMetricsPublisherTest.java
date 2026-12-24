@@ -100,6 +100,22 @@ class LambdaFunctionMetricsPublisherTest {
         assertNull(datapoint("Invocations", functionResource("orders"), tick));
     }
 
+    /** What Application Auto Scaling's target tracking reads: the average share of it in use, by alias. */
+    @Test
+    void anAliasPublishesTheUseOfItsProvisionedConcurrency() {
+        activity.released(activity.started(orders, "live", 4, true));
+        activity.started(orders, "live", 4, true);
+        activity.started(orders, "live", 4, true);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        assertEquals((1 + 1 + 2) / 4.0 / 3,
+                datapoint("ProvisionedConcurrencyUtilization", functionResource("orders:live"), tick).average(), 1e-9);
+        assertEquals(2, datapoint("ProvisionedConcurrentExecutions", functionResource("orders:live"), tick).maximum());
+        assertNull(datapoint("ProvisionedConcurrencyUtilization", functionName(), tick));
+    }
+
     @Test
     void theRegionPublishesTheMetricsOfAllItsFunctionsWithNoDimension() {
         run(null, false, 10);

@@ -34,12 +34,19 @@ public class LambdaInvocationActivity {
     record Series(Subject subject, Dimensions dimensions) {
     }
 
-    /** An invocation in flight, holding its place in the concurrency of each series it counts in. */
-    record Started(List<Series> series) {
+    /**
+     * An invocation in flight, holding its place in the concurrency of each series it counts in. {@code provisioned} is
+     * the one whose provisioned concurrency it uses, or null.
+     */
+    record Started(List<Series> series, Series provisioned) {
     }
 
-    /** What one series saw within one tick. {@code concurrent} is the most invocations that ran at once. */
-    record Snapshot(long invocations, long errors, long throttles, MetricSamples durations, long concurrent) {
+    /**
+     * What one series saw within one tick. {@code concurrent} is the most invocations that ran at once.
+     * {@code provisioned} has the metrics of provisioned concurrency by their names, none where none is configured.
+     */
+    record Snapshot(long invocations, long errors, long throttles, MetricSamples durations, long concurrent,
+                    Map<String, MetricSamples> provisioned) {
     }
 
     /** One subject's series of a tick, with the resource the subject's metrics measure. */
@@ -53,14 +60,17 @@ public class LambdaInvocationActivity {
         MetricSamples durations = new MetricSamples();
         long inFlight;
         long peak;
+        long provisionedInFlight;
+        Map<String, MetricSamples> provisioned = new LinkedHashMap<>();
 
         Snapshot take() {
-            Snapshot snapshot = new Snapshot(invocations, errors, throttles, durations, peak);
+            Snapshot snapshot = new Snapshot(invocations, errors, throttles, durations, peak, provisioned);
             invocations = 0;
             errors = 0;
             throttles = 0;
             durations = new MetricSamples();
             peak = inFlight;
+            provisioned = new LinkedHashMap<>();
             return snapshot;
         }
 
@@ -87,7 +97,31 @@ public class LambdaInvocationActivity {
                 counters.peak = Math.max(counters.peak, counters.inFlight);
             }
         }
-        return new Started(series);
+        return new Started(series, null);
+    }
+
+    /**
+     * As {@link #started(LambdaFunction, String)}, by a version or alias that has {@code configured} provisioned
+     * concurrency, 0 for none. The invocation runs {@code onProvisioned} or, with all of it in use, on demand. Lambda
+     * sends the current count, and the share of the configured one that it is, for each invocation.
+     */
+    Started started(LambdaFunction fn, String qualifier, int configured, boolean onProvisioned) {
+        Started started = started(fn, qualifier);
+        if (configured == 0) {
+            return started;
+        }
+        Series resource = started.series().get(1);
+        synchronized (this) {
+            Counters counters = existing(resource);
+            counters.provisionedInFlight += onProvisioned ? 1 : 0;
+            Map.of("ProvisionedConcurrencyInvocations", onProvisioned ? 1.0 : 0.0,
+                    "ProvisionedConcurrencySpilloverInvocations", onProvisioned ? 0.0 : 1.0,
+                    "ProvisionedConcurrentExecutions", (double) counters.provisionedInFlight,
+                    "ProvisionedConcurrencyUtilization", (double) counters.provisionedInFlight / configured)
+                    .forEach((metric, value) ->
+                            counters.provisioned.computeIfAbsent(metric, ignored -> new MetricSamples()).add(value));
+        }
+        return new Started(started.series(), onProvisioned ? resource : null);
     }
 
     /** An invocation ran to its end, with a function error or not, and took {@code durationMs} when that is known. */
@@ -112,6 +146,9 @@ public class LambdaInvocationActivity {
             for (Series each : started.series()) {
                 Counters counters = existing(each);
                 counters.inFlight = Math.max(0, counters.inFlight - 1);
+            }
+            if (started.provisioned() != null) {
+                existing(started.provisioned()).provisionedInFlight--;
             }
         }
     }
