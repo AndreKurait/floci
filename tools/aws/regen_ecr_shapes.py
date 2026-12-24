@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Vendor ECR request constraints from botocore's Apache-2.0 service model.
 
-`EcrRequestShapes` checks the registry setting, repository, template and image listing actions against
+`EcrRequestShapes` checks the registry setting, repository, template, image and layer actions against
 the vendored file through the shared `RequestConstraintCheck`: member types, required members, lengths and counts, patterns and
 enum values, as the model states them.
 
@@ -31,6 +31,12 @@ OPERATIONS = (
     "CreateRepositoryCreationTemplate", "UpdateRepositoryCreationTemplate",
     "DescribeRepositoryCreationTemplates", "DeleteRepositoryCreationTemplate",
     "ListImages", "DescribeImages",
+    "DeleteRepository", "PutImageScanningConfiguration",
+    "SetRepositoryPolicy", "GetRepositoryPolicy", "DeleteRepositoryPolicy",
+    "PutLifecyclePolicy", "GetLifecyclePolicy", "DeleteLifecyclePolicy",
+    "PutImage", "BatchGetImage", "BatchDeleteImage",
+    "BatchCheckLayerAvailability", "GetDownloadUrlForLayer",
+    "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload",
 )
 
 
