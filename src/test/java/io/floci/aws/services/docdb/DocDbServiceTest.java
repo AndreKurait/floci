@@ -26,6 +26,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -182,6 +183,8 @@ class DocDbServiceTest {
                 "cross-account ARN must not match");
         assertTrue(docDbService.listDbClusters(arn.replace("us-east-1", "eu-west-1")).isEmpty(),
                 "cross-region ARN must not match");
+        assertTrue(docDbService.listDbClusters(arn.toUpperCase(Locale.ROOT)).isEmpty(),
+                "an ARN in other letters must not match");
     }
 
     @Test
@@ -196,6 +199,8 @@ class DocDbServiceTest {
                 "cross-account ARN must not match");
         assertTrue(docDbService.listDbInstances(arn.replace("us-east-1", "eu-west-1")).isEmpty(),
                 "cross-region ARN must not match");
+        assertTrue(docDbService.listDbInstances(arn.toUpperCase(Locale.ROOT)).isEmpty(),
+                "an ARN in other letters must not match");
     }
 
     @Test

@@ -635,7 +635,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
                                               String errorCode, String message) {
         // No null allowance: a record read through getDbCluster or getDbInstance has been given
         // its ARN if it lacked one, so anything reaching here can be compared.
-        if (!requested.equalsIgnoreCase(stored)) {
+        if (!requested.equals(stored)) {
             throw new AwsException(errorCode, message, 404);
         }
     }
@@ -653,9 +653,9 @@ public class DocDbService implements Resettable, AccountPurgeable {
             return false;
         }
         return clusters.scan(k -> true).stream()
-                        .anyMatch(c -> arn.equalsIgnoreCase(c.getDbClusterArn()))
+                        .anyMatch(c -> arn.equals(c.getDbClusterArn()))
                 || instances.scan(k -> true).stream()
-                        .anyMatch(i -> arn.equalsIgnoreCase(i.getDbInstanceArn()));
+                        .anyMatch(i -> arn.equals(i.getDbInstanceArn()));
     }
 
     public boolean hasInstance(String id) {
@@ -679,7 +679,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
             if (AwsArnUtils.looksLikeArn(filterId)) {
                 return inRegion(clusters, region, DocDbCluster::getDbClusterIdentifier).stream()
                         .map(c -> filled(c, region))
-                        .filter(c -> filterId.equalsIgnoreCase(c.getDbClusterArn()))
+                        .filter(c -> filterId.equals(c.getDbClusterArn()))
                         .toList();
             }
             return findCluster(region, filterId).map(c -> List.of(filled(c, region))).orElseGet(List::of);
@@ -1589,7 +1589,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
             if (AwsArnUtils.looksLikeArn(filterId)) {
                 return inRegion(instances, region, DocDbInstance::getDbInstanceIdentifier).stream()
                         .map(i -> filled(i, region))
-                        .filter(i -> filterId.equalsIgnoreCase(i.getDbInstanceArn()))
+                        .filter(i -> filterId.equals(i.getDbInstanceArn()))
                         .toList();
             }
             return findInstance(region, filterId).map(i -> List.of(filled(i, region))).orElseGet(List::of);

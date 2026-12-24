@@ -16,6 +16,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
@@ -192,6 +193,33 @@ class AlteredResourceArnIamIntegrationTest {
                 .toString());
     }
 
+    @Test
+    void aDocumentDbClusterAnswersToItsOwnArnAlone() {
+        int port = endpoint.getPort();
+        String name = "altered-" + suffix();
+        String cluster = docDb(port, ACCOUNT, "CreateDBCluster", "DBClusterIdentifier", name, "Engine", "docdb",
+                "MasterUsername", "docdbadmin", "MasterUserPassword", "before-secret", "Tags.Tag.1.Key", "team",
+                "Tags.Tag.1.Value", "blue").then().statusCode(200).extract()
+                .path("CreateDBClusterResponse.CreateDBClusterResult.DBCluster.DBClusterArn");
+        cleanup.register(() -> docDb(port, ACCOUNT, "DeleteDBCluster", "DBClusterIdentifier", name,
+                "SkipFinalSnapshot", "true"));
+        List<Call> calls = List.of(
+                new Call("ListTagsForResource",
+                        (key, arn) -> docDb(port, key, "ListTagsForResource", "ResourceName", arn)),
+                new Call("AddTagsToResource", (key, arn) -> docDb(port, key, "AddTagsToResource", "ResourceName", arn,
+                        "Tags.Tag.1.Key", "team", "Tags.Tag.1.Value", "red")),
+                new Call("RemoveTagsFromResource", (key, arn) -> docDb(port, key, "RemoveTagsFromResource",
+                        "ResourceName", arn, "TagKeys.member.1", "team")));
+
+        assertAnswersToItsArnAlone("rds", cluster, calls, () -> docDb(port, ACCOUNT, "ListTagsForResource",
+                "ResourceName", cluster).then().statusCode(200).extract()
+                .path("ListTagsForResourceResponse.ListTagsForResourceResult").toString());
+    }
+
+    private static Response docDb(int port, String accessKeyId, String action, String... parameters) {
+        return QueryRequests.request(accessKeyId, "docdb", action, parameters).port(port).post("/");
+    }
+
     private static Response redshift(int port, String accessKeyId, String action, String... parameters) {
         return QueryRequests.request(accessKeyId, "redshift", action, parameters).port(port).post("/");
     }
@@ -212,7 +240,7 @@ class AlteredResourceArnIamIntegrationTest {
 
     /**
      * The ARN itself; it without its account, its Region, both or its partition, with another partition, service or
-     * scheme; the end of it alone; and it with something after its name.
+     * scheme, or its resource in capitals; the end of it alone; and it with something after its name.
      */
     private static List<String> altered(String arn) {
         String[] parts = arn.split(":", 6);
@@ -226,6 +254,7 @@ class AlteredResourceArnIamIntegrationTest {
                 String.join(":", "arn", "aws-cn", service, REGION, ACCOUNT, resource),
                 String.join(":", "arn", "aws", "sqs", REGION, ACCOUNT, resource),
                 String.join(":", "ARN", "aws", service, REGION, ACCOUNT, resource),
+                String.join(":", "arn", "aws", service, REGION, ACCOUNT, resource.toUpperCase(Locale.ROOT)),
                 String.join(":", service, REGION, ACCOUNT, resource), resource, arn + "/", arn + "/more");
     }
 
