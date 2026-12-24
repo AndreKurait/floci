@@ -86,9 +86,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
-import java.util.function.BiFunction;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -288,65 +286,6 @@ public class IotService {
         this.queueKeys = Objects.requireNonNull(queueKeys);
         this.topicKeys = Objects.requireNonNull(topicKeys);
         this.streamKeys = Objects.requireNonNull(streamKeys);
-        registerLegacyOwners();
-    }
-
-    /**
-     * Records saved before stores kept accounts apart sit under bare keys. Each goes to the account its ARN names (a
-     * job execution, the thing it runs on). A thing's principals, a policy's attachments, a thing group's members and a
-     * thing's shadows carry no ARN: they follow the record they belong to, which is moved after them. The retained
-     * messages name no owner and stay the default account's.
-     */
-    private void registerLegacyOwners() {
-        Function<Thing, String> thingOwner = thing -> AwsArnUtils.accountOrDefault(thing.getThingArn(), null);
-        Function<IotPolicy, String> policyOwner = policy -> AwsArnUtils.accountOrDefault(policy.getPolicyArn(), null);
-        Function<IotThingGroup, String> groupOwner =
-                group -> AwsArnUtils.accountOrDefault(group.getThingGroupArn(), null);
-        AccountAwareStorageBackend.moveLegacyFollowers(thingStore, thingOwner, thingPrincipalStore,
-                followerKey(IotResourceType.THING.stem(), "thing-principal"));
-        AccountAwareStorageBackend.registerLegacyOwner(thingPrincipalStore, principals -> null);
-        AccountAwareStorageBackend.moveLegacyFollowers(policyStore, policyOwner, policyAttachmentStore,
-                followerKey(IotResourceType.POLICY.stem(), "policy-attachment"));
-        AccountAwareStorageBackend.registerLegacyOwner(policyAttachmentStore, targets -> null);
-        AccountAwareStorageBackend.moveLegacyFollowers(thingGroupStore, groupOwner, thingGroupMembershipStore,
-                followerKey("thing-group", "thing-group-membership"));
-        AccountAwareStorageBackend.registerLegacyOwner(thingGroupMembershipStore, members -> null);
-        AccountAwareStorageBackend.registerLegacyOwnerByEntry(shadowStore,
-                (key, shadow) -> ownerOfShadow(key, shadow, thingOwner));
-        AccountAwareStorageBackend.registerLegacyOwner(thingStore, thingOwner);
-        AccountAwareStorageBackend.registerLegacyOwner(policyStore, policyOwner);
-        AccountAwareStorageBackend.registerLegacyOwner(thingGroupStore, groupOwner);
-        AccountAwareStorageBackend.registerLegacyOwner(certificateStore,
-                certificate -> AwsArnUtils.accountOrDefault(certificate.getCertificateArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(topicRuleStore,
-                rule -> AwsArnUtils.accountOrDefault(rule.getRuleArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(jobStore,
-                job -> AwsArnUtils.accountOrDefault(job.getJobArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(jobExecutionStore,
-                execution -> AwsArnUtils.accountOrDefault(execution.getThingArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(thingTypeStore,
-                type -> AwsArnUtils.accountOrDefault(type.getThingTypeArn(), null));
-    }
-
-    /** The key of a follower of the record kept under a key of {@code leaderStem}: the same Region and name. */
-    private static <L> BiFunction<String, L, String> followerKey(String leaderStem, String followerStem) {
-        String prefix = leaderStem + ":";
-        return (key, leader) -> key.startsWith(prefix) ? followerStem + ":" + key.substring(prefix.length()) : key;
-    }
-
-    /**
-     * The account of the thing a shadow saved before accounts belongs to, found among the things still saved before
-     * accounts: a shadow is kept under {@code shadow:<region>:<thing>:<shadow name>}, and its value names its thing.
-     */
-    private String ownerOfShadow(String key, IotShadow shadow, Function<Thing, String> thingOwner) {
-        String prefix = "shadow:";
-        int end = key.startsWith(prefix) ? key.indexOf(':', prefix.length()) : -1;
-        if (end < 0 || shadow.getThingName() == null
-                || !(thingStore instanceof AccountAwareStorageBackend<Thing> things)) {
-            return null;
-        }
-        return things.getLegacyForAccount(things.defaultAccountId(),
-                thingKey(key.substring(prefix.length(), end), shadow.getThingName())).map(thingOwner).orElse(null);
     }
 
     public String describeEndpoint(String endpointType) {

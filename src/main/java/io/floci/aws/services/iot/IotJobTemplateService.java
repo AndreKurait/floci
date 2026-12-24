@@ -6,7 +6,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotJob;
 import io.floci.aws.services.iot.model.IotJobTemplate;
@@ -76,8 +75,6 @@ public class IotJobTemplateService {
         this.store = store;
         this.iotService = iotService;
         this.regionResolver = regionResolver;
-        AccountAwareStorageBackend.registerLegacyOwner(store,
-                template -> AwsArnUtils.accountOrDefault(template.jobTemplateArn(), null));
     }
 
     /** The document comes from the request, or from the job named by {@code jobArn}. */

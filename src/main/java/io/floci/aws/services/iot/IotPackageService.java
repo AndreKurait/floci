@@ -79,10 +79,6 @@ public class IotPackageService {
         this.versionStore = versionStore;
         this.configurationStore = configurationStore;
         this.regionResolver = regionResolver;
-        AccountAwareStorageBackend.registerLegacyOwner(packageStore,
-                stored -> AwsArnUtils.accountOrDefault(stored.packageArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(versionStore,
-                stored -> AwsArnUtils.accountOrDefault(stored.packageVersionArn(), null));
     }
 
     public IotPackage createPackage(String packageName, JsonNode request, String region) {
