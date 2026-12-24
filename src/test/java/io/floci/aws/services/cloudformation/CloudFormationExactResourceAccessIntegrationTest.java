@@ -146,14 +146,14 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
     @Test
     void anInstanceGroupIsResizedAndDeletedOnlyByWhoMayDoItToItsCluster() {
         String modify = "elasticmapreduce:ModifyInstanceGroups";
-        deploy("CreateStack", root, instanceGroup(1), "CREATE_COMPLETE");
+        deploy("CreateStack", root, instanceGroup(1, ""), "CREATE_COMPLETE");
         String cluster = outputs().get("Cluster");
         String other = statement("Allow", modify, cluster + "-other");
-        deploy("UpdateStack", caller(STACKS_ONLY, other), instanceGroup(2), "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, other), instanceGroup(2, ""), "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                 containsString("is not authorized to perform: " + modify + " on resource: " + cluster));
         String own = statement("Allow", modify, cluster);
-        deploy("UpdateStack", caller(STACKS_ONLY, own), instanceGroup(2), "UPDATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, own), instanceGroup(2, ""), "UPDATE_COMPLETE");
         String terminate = statement("Allow", "elasticmapreduce:TerminateJobFlows", cluster);
         assertDeleteRefused(modify, cluster, other + "," + terminate);
         deleteStack(caller(STACKS_ONLY, own, terminate));
@@ -253,19 +253,42 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
                 + "\"S3_BUCKET_VERSIONING_ENABLED\"}");
     }
 
-    private String instanceGroup(int count) {
+    /** A group's scaling policy is put and removed with the id of its cluster, which the group calls a job flow. */
+    @Test
+    void anInstanceGroupGetsAndLosesItsScalingPolicyOnlyByWhoMayDoThatToItsCluster() {
+        String scaling = """
+                , "AutoScalingPolicy": {"Constraints": {"MinCapacity": 1, "MaxCapacity": 2}, "Rules": [{"Name": "out",
+                  "Action": {"SimpleScalingPolicyConfiguration": {"ScalingAdjustment": 1}},
+                  "Trigger": {"CloudWatchAlarmDefinition": {"ComparisonOperator": "LESS_THAN", "Period": 300,
+                    "MetricName": "YARNMemoryAvailablePercentage", "Threshold": 15}}}]}""";
+        deploy("CreateStack", root, instanceGroup(1, ""), "CREATE_COMPLETE");
+        String cluster = outputs().get("Cluster");
+        for (String action : List.of("PutAutoScalingPolicy", "RemoveAutoScalingPolicy")) {
+            String change = "elasticmapreduce:" + action;
+            String template = instanceGroup(1, action.startsWith("Put") ? scaling : "");
+            deploy("UpdateStack", caller(STACKS_ONLY, allow(change), statement("Deny", change, cluster)),
+                    template, "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("is not authorized to perform: " + change + " on resource: " + cluster));
+            deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", change, cluster)), template,
+                    "UPDATE_COMPLETE");
+        }
+        deleteStack(root);
+    }
+
+    private String instanceGroup(int count, String more) {
         return """
                 {"Resources": {
                   "Cluster": {"Type": "AWS::EMR::Cluster", "Properties": {"Name": "groups",
                     "ReleaseLabel": "emr-7.5.0", "JobFlowRole": "EMR_EC2_DefaultRole", "ServiceRole": "EMR_DefaultRole",
-                    "Instances": {"KeepJobFlowAliveWhenNoSteps": true,
+                    "AutoScalingRole": "EMR_AutoScaling_DefaultRole", "Instances": {"KeepJobFlowAliveWhenNoSteps": true,
                       "MasterInstanceGroup": {"InstanceCount": 1, "InstanceType": "m5.xlarge"},
                       "CoreInstanceGroup": {"InstanceCount": 1, "InstanceType": "m5.xlarge"}}}},
                   "Group": {"Type": "AWS::EMR::InstanceGroupConfig", "Properties": {"JobFlowId": {"Ref": "Cluster"},
-                    "InstanceRole": "TASK", "InstanceType": "m5.xlarge", "InstanceCount": %d}}},
+                    "InstanceRole": "TASK", "InstanceType": "m5.xlarge", "InstanceCount": %d%s}}},
                  "Outputs": {"Cluster": {"Value":
                    {"Fn::Sub": "arn:aws:elasticmapreduce:us-east-1:%s:cluster/${Cluster}"}}}}"""
-                .formatted(count, account);
+                .formatted(count, more, account);
     }
 
     private String catalog(String action, String body, String id) {

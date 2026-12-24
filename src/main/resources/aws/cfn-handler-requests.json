@@ -15868,16 +15868,23 @@
             "action": "elasticmapreduce:ModifyInstanceGroups",
             "call": "elasticmapreduce:ModifyInstanceGroups",
             "members": {
+              "ClusterId": "JobFlowId",
               "InstanceGroups[].InstanceGroupId": "InstanceGroupId"
             }
           },
           {
             "action": "elasticmapreduce:PutAutoScalingPolicy",
-            "call": "elasticmapreduce:PutAutoScalingPolicy"
+            "call": "elasticmapreduce:PutAutoScalingPolicy",
+            "members": {
+              "ClusterId": "JobFlowId"
+            }
           },
           {
             "action": "elasticmapreduce:RemoveAutoScalingPolicy",
-            "call": "elasticmapreduce:RemoveAutoScalingPolicy"
+            "call": "elasticmapreduce:RemoveAutoScalingPolicy",
+            "members": {
+              "ClusterId": "JobFlowId"
+            }
           }
         ],
         "delete": [
@@ -15900,13 +15907,19 @@
           "give": [
             {
               "action": "elasticmapreduce:PutAutoScalingPolicy",
-              "call": "elasticmapreduce:PutAutoScalingPolicy"
+              "call": "elasticmapreduce:PutAutoScalingPolicy",
+              "members": {
+                "ClusterId": "JobFlowId"
+              }
             }
           ],
           "take": [
             {
               "action": "elasticmapreduce:RemoveAutoScalingPolicy",
-              "call": "elasticmapreduce:RemoveAutoScalingPolicy"
+              "call": "elasticmapreduce:RemoveAutoScalingPolicy",
+              "members": {
+                "ClusterId": "JobFlowId"
+              }
             }
           ]
         }

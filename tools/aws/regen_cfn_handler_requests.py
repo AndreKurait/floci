@@ -826,7 +826,9 @@ PAGES = {
     ("AWS::AutoScaling::AutoScalingGroup", UPDATE): GROUP,
     ("AWS::EMR::Cluster", UPDATE): CLUSTER_POLICIES,
     # "change the number and configuration of EC2 instances for an instance group".
+    # The group's cluster is the `JobFlowId` of the type and the `ClusterId` of the policy requests.
     ("AWS::EMR::InstanceGroupConfig", UPDATE): GROUP_POLICY | {
+        "members": {"ClusterId": "JobFlowId"},
         "writes": by("elasticmapreduce:ModifyInstanceGroups", "InstanceCount")},
     # A group stays in its cluster, so a delete "change[s] the number [...] of EC2 instances for an instance group", to
     # none, and takes the policy of a group that has one besides.
