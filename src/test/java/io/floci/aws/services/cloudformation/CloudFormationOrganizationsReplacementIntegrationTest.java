@@ -11,23 +11,30 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
- * No Organizations call moves an organizational unit, so a stack update that gives one another parent makes a new unit
- * and deletes the old one, once the update is through and only when nothing is in it.
+ * No Organizations call moves an organizational unit or changes the type of a policy, so a stack update that does makes
+ * a new one and deletes the old one, once the update is through and only when nothing outside the template uses it.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
-class CloudFormationOrganizationalUnitReplacementIntegrationTest extends CloudFormationEnforcementFixture {
+class CloudFormationOrganizationsReplacementIntegrationTest extends CloudFormationEnforcementFixture {
 
     private static final String CREATE = "organizations:CreateOrganizationalUnit";
     private static final String DELETE = "organizations:DeleteOrganizationalUnit";
+    private static final String DETACH = "organizations:DetachPolicy";
+    private static final String DELETE_POLICY = "organizations:DeletePolicy";
+    private static final String SCP = "SERVICE_CONTROL_POLICY";
+    private static final String RCP = "RESOURCE_CONTROL_POLICY";
     private static final String NOT_EMPTY = "still contains accounts or other OUs";
 
     private final OrganizationsFixture organizations = new OrganizationsFixture();
@@ -40,7 +47,8 @@ class CloudFormationOrganizationalUnitReplacementIntegrationTest extends CloudFo
         organizations("CreateOrganization", "FeatureSet", "ALL");
         organizationRoot = organizations.request(account, "ListRoots", "{}").post("/").then().statusCode(200)
                 .extract().jsonPath().getString("Roots[0].Id");
-        organizations("EnablePolicyType", "RootId", organizationRoot, "PolicyType", "SERVICE_CONTROL_POLICY");
+        organizations("EnablePolicyType", "RootId", organizationRoot, "PolicyType", SCP);
+        organizations("EnablePolicyType", "RootId", organizationRoot, "PolicyType", RCP);
         first = organizations.createOu(account, organizationRoot, "First");
         second = organizations.createOu(account, organizationRoot, "Second");
     }
@@ -145,6 +153,123 @@ class CloudFormationOrganizationalUnitReplacementIntegrationTest extends CloudFo
         assertEquals(List.of(), unitsIn(second));
     }
 
+    /** The unit it is attached to is replaced in the same update, so what each policy is on differs, too. */
+    @Test
+    void aPolicyOfAnotherTypeIsPutOnTheTargetsOfTheTemplate() {
+        deploy("CreateStack", root, unitAndPolicy(first, SCP, ""), "CREATE_COMPLETE");
+        String unit = unitIn(first);
+        assertEquals(Set.of(unit, first), Set.copyOf(targetsOf(policy(SCP))));
+
+        deploy("UpdateStack", root, unitAndPolicy(second, RCP, ""), "UPDATE_COMPLETE");
+
+        assertNull(policy(SCP));
+        assertEquals(List.of(), unitsIn(first));
+        assertEquals(Set.of(unitIn(second), first), Set.copyOf(targetsOf(policy(RCP))));
+        assertThat(stackEvents(), not(containsString("DELETE_FAILED")));
+    }
+
+    @Test
+    void aFailedUpdateKeepsThePolicyWithItsTargets() {
+        deploy("CreateStack", root, unitAndPolicy(first, SCP, ""), "CREATE_COMPLETE");
+        String policy = policy(SCP);
+        List<String> targets = targetsOf(policy);
+
+        deploy("UpdateStack", root, unitAndPolicy(second, RCP, "-renamed"), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(stackEvents(), containsString("To modify the account name or account email attributes"));
+        assertEquals(policy, policy(SCP));
+        assertEquals(targets, targetsOf(policy));
+        assertNull(policy(RCP));
+    }
+
+    @Test
+    void aPolicyThatIsAttachedOutsideTheTemplateStaysThere() {
+        deploy("CreateStack", root, policyOn(first, SCP, ""), "CREATE_COMPLETE");
+        String policy = policy(SCP);
+        organizations("AttachPolicy", "PolicyId", policy, "TargetId", second);
+
+        deploy("UpdateStack", root, policyOn(first, RCP, ""), "UPDATE_COMPLETE");
+
+        assertThat(stackEvents(), containsString("The policy " + policy + " is still attached to 1 target(s)."));
+        assertEquals(List.of(second), targetsOf(policy));
+        assertEquals(List.of(first), targetsOf(policy(RCP)));
+    }
+
+    @Test
+    void aRetainedPolicyStaysOnItsTargets() {
+        String retain = "\"UpdateReplacePolicy\":\"Retain\",";
+        deploy("CreateStack", root, policyOn(first, SCP, retain), "CREATE_COMPLETE");
+
+        Map<String, String> mayNotDetach = caller(STACKS_ONLY, allow("organizations:*"),
+                statement("Deny", DETACH, "*"));
+        deploy("UpdateStack", mayNotDetach, policyOn(first, RCP, retain), "UPDATE_COMPLETE");
+
+        assertEquals(List.of(first), targetsOf(policy(SCP)));
+        assertEquals(List.of(first), targetsOf(policy(RCP)));
+    }
+
+    /** Taking the old policy off its targets lifts what it denies there, so it is asked for on each. */
+    @Test
+    void thePolicyIsReplacedOnlyByWhoMayTakeItOffItsTargetsAndDeleteIt() {
+        deploy("CreateStack", root, policyOn(first, SCP, ""), "CREATE_COMPLETE");
+        String policy = policy(SCP);
+        String policyArn = organizations("DescribePolicy", "PolicyId", policy)
+                .getString("Policy.PolicySummary.Arn");
+
+        Map<String, String> mayNotDetach = caller(STACKS_ONLY, allow("organizations:*"),
+                statement("Deny", DETACH, policyArn));
+        deploy("UpdateStack", mayNotDetach, policyOn(first, RCP, ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + DETACH + " on resource: "
+                + policyArn));
+        assertEquals(List.of(first), targetsOf(policy));
+        assertNull(policy(RCP));
+
+        Map<String, String> mayDoAll = caller(STACKS_ONLY, allow("organizations:CreatePolicy",
+                "organizations:AttachPolicy", DETACH, DELETE_POLICY));
+        deploy("UpdateStack", mayDoAll, policyOn(first, RCP, ""), "UPDATE_COMPLETE");
+        assertNull(policy(SCP));
+        assertEquals(List.of(first), targetsOf(policy(RCP)));
+
+        Map<String, String> mayNotDelete = caller(STACKS_ONLY, allow("organizations:*"),
+                statement("Deny", DELETE_POLICY, "*"));
+        String kept = policy(RCP);
+        deploy("UpdateStack", mayNotDelete, policyOn(first, SCP, ""), "UPDATE_COMPLETE");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + DELETE_POLICY));
+        assertEquals(List.of(first), targetsOf(kept));
+    }
+
+    private String policyOn(String target, String type, String policies) {
+        return "{\"Resources\":{" + policyResource("\"" + target + "\"", type, policies) + "}}";
+    }
+
+    private String policyResource(String targets, String type, String policies) {
+        return """
+                "Policy": {"Type": "AWS::Organizations::Policy", %s "Properties": {
+                 "Name": "deny-%s", "Type": "%s", "TargetIds": [%s],
+                 "Content": {"Version": "2012-10-17", "Statement": [
+                     {"Effect": "Deny", "Principal": "*", "Action": "ec2:*", "Resource": "*"}]}}}
+                """.formatted(policies, suffix, type, targets);
+    }
+
+    /** A unit, a policy on it and on the first unit, and an account that is made last. */
+    private String unitAndPolicy(String parent, String type, String lastName) {
+        return "{\"Resources\":{" + unitResource(parent, "") + ","
+                + policyResource("{\"Ref\": \"Unit\"}, \"" + first + "\"", type, "") + """
+                , "Last": {"Type": "AWS::Organizations::Account", "DeletionPolicy": "Delete",
+                 "DependsOn": "Policy", "Properties": {"AccountName": "last%s", "Email": "last-%s@example.com"}}}}
+                """.formatted(lastName, suffix);
+    }
+
+    /** The ID of the policy of the template that has {@code type}, or null when there is none. */
+    private String policy(String type) {
+        return organizations("ListPolicies", "Filter", type)
+                .getString("Policies.find { it.Name == 'deny-" + suffix + "' }?.Id");
+    }
+
+    private List<String> targetsOf(String policy) {
+        return organizations("ListTargetsForPolicy", "PolicyId", policy).getList("Targets.TargetId", String.class);
+    }
+
     private String unit(String parent, String policies) {
         return "{\"Resources\":{" + unitResource(parent, policies) + "}}";
     }
@@ -188,9 +313,7 @@ class CloudFormationOrganizationalUnitReplacementIntegrationTest extends CloudFo
     }
 
     private List<String> policyTargets() {
-        String policy = organizations("ListPolicies", "Filter", "SERVICE_CONTROL_POLICY")
-                .getString("Policies.find { it.Name == 'deny-" + suffix + "' }.Id");
-        return organizations("ListTargetsForPolicy", "PolicyId", policy).getList("Targets.TargetId", String.class);
+        return targetsOf(policy(SCP));
     }
 
     /** One Organizations call of the management account, with string parameters. */

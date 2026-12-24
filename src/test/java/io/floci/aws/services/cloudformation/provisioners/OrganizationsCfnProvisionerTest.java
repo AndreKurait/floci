@@ -800,6 +800,66 @@ class OrganizationsCfnProvisionerTest {
         verify(organizations, never()).attachPolicy(ACCOUNT, "p-abcd1234", ROOT_ID);
     }
 
+    /** An update that changes the type of a policy the template puts on the root, which makes another policy. */
+    private StackResource changePolicyType() {
+        OrganizationPolicy made = policy();
+        made.setId("p-new22222");
+        made.setArn("arn:new");
+        when(organizations.createPolicy(eq(ACCOUNT), anyString(), any(), anyString(), eq("TAG_POLICY"), any()))
+                .thenReturn(made);
+        when(organizations.listTargetsForPolicy(ACCOUNT, "p-abcd1234")).thenReturn(List.of(
+                new OrganizationsService.PolicyTarget(ROOT_ID, "arn:root", "Root", "ROOT"),
+                new OrganizationsService.PolicyTarget("ou-ab12-outside1", "arn:ou", "Outside", "ORGANIZATIONAL_UNIT")));
+        when(organizations.listTargetsForPolicy(ACCOUNT, "p-new22222")).thenReturn(List.of(
+                new OrganizationsService.PolicyTarget(ROOT_ID, "arn:root", "Root", "ROOT")));
+        for (String id : List.of("p-abcd1234", "p-new22222")) {
+            when(organizations.findManagementAccountForResource(id)).thenReturn(Optional.of(ACCOUNT));
+        }
+        StackResource previous = resource("AWS::Organizations::Policy", "Policy");
+        previous.setPhysicalId("p-abcd1234");
+        previous.getAttributes().putAll(Map.of("Id", "p-abcd1234", "Arn", "arn:old"));
+        String properties = "{\"Name\": \"n\", \"Type\": \"%s\", \"Content\": \"{}\", \"TargetIds\": [\"" + ROOT_ID
+                + "\"]}";
+        return ProvisionContexts.provisionUpdate(provisioner, previous,
+                ProvisionContexts.props(properties.formatted("TAG_POLICY")), new ProvisionContext(engine(),
+                        "us-east-1", ACCOUNT, "my-stack", "p-abcd1234", event -> { },
+                        ProvisionContexts.props(properties.formatted("SERVICE_CONTROL_POLICY"))));
+    }
+
+    @Test
+    void anotherTypeReplacesThePolicyAndTakesTheOldOneOffTheTargetsOfTheTemplateOnly() {
+        StackResource r = changePolicyType();
+
+        assertEquals("p-new22222", r.getPhysicalId());
+        assertEquals("arn:new", r.getAttributes().get("Arn"));
+        verify(organizations).attachPolicy(ACCOUNT, "p-new22222", ROOT_ID);
+        verify(organizations, never()).updatePolicy(anyString(), anyString(), any(), any(), any());
+        verify(organizations, never()).detachPolicy(anyString(), anyString(), anyString());
+
+        provisioner.completeUpdate(r);
+
+        verify(organizations).detachPolicy(ACCOUNT, "p-abcd1234", ROOT_ID);
+        verify(organizations, never()).detachPolicy(ACCOUNT, "p-abcd1234", "ou-ab12-outside1");
+        verify(organizations).deletePolicy(ACCOUNT, "p-abcd1234");
+        verify(organizations, never()).deletePolicy(ACCOUNT, "p-new22222");
+        provisioner.clearUpdate(r);
+        assertTrue(r.getAttributes().keySet().stream().noneMatch(name -> name.contains("ReplacedPolicyTargets")));
+    }
+
+    @Test
+    void aFailedStackUpdateKeepsTheOldPolicyAndDeletesItsReplacement() {
+        StackResource r = changePolicyType();
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("p-abcd1234", r.getPhysicalId());
+        assertEquals("arn:old", r.getAttributes().get("Arn"));
+        verify(organizations).detachPolicy(ACCOUNT, "p-new22222", ROOT_ID);
+        verify(organizations).deletePolicy(ACCOUNT, "p-new22222");
+        verify(organizations, never()).detachPolicy(eq(ACCOUNT), eq("p-abcd1234"), anyString());
+        verify(organizations, never()).deletePolicy(ACCOUNT, "p-abcd1234");
+    }
+
     // ──────────────────────────── Resource policy ────────────────────────────
 
     private void stubPutResourcePolicy() {

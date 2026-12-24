@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -50,6 +51,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     private static final String ATTACH = "organizations:AttachPolicy";
     private static final String DETACH = "organizations:DetachPolicy";
     private static final String SNAPSHOT = CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR;
+    /** The targets the template gave a policy an update replaced, by the ID of that policy, until it is deleted. */
+    private static final String REPLACED_TARGETS = "__FlociOrganizationsReplacedPolicyTargets";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final OrganizationsService organizationsService;
@@ -81,6 +84,11 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
+        delete(resourceType, physicalId, target -> true);
+    }
+
+    /** @param detached the targets a policy is taken off first; attached to another one, it cannot be deleted */
+    private void delete(String resourceType, String physicalId, Predicate<String> detached) {
         String owner = organizationsService.findManagementAccountForResource(physicalId).orElse(null);
         String caller = regionResolver.getAccountId();
         // DeleteOrganization and DeleteResourcePolicy name no resource, so the id of another organization would
@@ -95,7 +103,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
                 case ORGANIZATION -> organizationsService.deleteOrganization(caller);
                 case ORGANIZATIONAL_UNIT -> organizationsService.deleteOrganizationalUnit(caller, physicalId);
                 case ACCOUNT -> organizationsService.removeAccountFromOrganization(caller, physicalId);
-                case POLICY -> deletePolicy(caller, physicalId);
+                case POLICY -> deletePolicy(caller, physicalId, detached);
                 case RESOURCE_POLICY -> organizationsService.deleteResourcePolicy(caller);
                 default -> LOG.debugv("No Organizations delete for {0}", resourceType);
             }
@@ -382,13 +390,15 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * A unit an update replaced is the resource again and its replacement is deleted; what an update changed is
-     * put back. That is so even when the update that failed was of another resource, and every resource is
+     * A unit or policy an update replaced is the resource again and its replacement is deleted; what an update
+     * changed is put back. That is so even when the update that failed was of another resource, and every resource is
      * reported as restored, since one no update changed, as an organization never is, has nothing to restore.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (!CfnResourceProvisioner.super.rollbackUpdate(resource)) {
+        if (CfnResourceProvisioner.super.rollbackUpdate(resource)) {
+            resource.getAttributes().remove(REPLACED_TARGETS);
+        } else {
             restore(resource);
         }
         return true;
@@ -399,12 +409,18 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         if ("UPDATE_COMPLETE".equals(resource.getStatus())) {
             resource.getAttributes().remove(SNAPSHOT);
         }
-        return CfnResourceProvisioner.super.completeUpdate(resource);
+        return ReplacementCleanup.complete(resource, (type, physicalId, region) -> {
+            JsonNode replaced = CfnRollback.updateSnapshot(resource, REPLACED_TARGETS);
+            JsonNode targets = replaced == null ? null : replaced.get(physicalId);
+            delete(type, physicalId, target -> targets == null
+                    || targets.valueStream().anyMatch(own -> target.equals(JsonNodes.asText(own))));
+        });
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT);
+        resource.getAttributes().remove(REPLACED_TARGETS);
         CfnResourceProvisioner.super.clearUpdate(resource);
     }
 
@@ -452,8 +468,10 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = resolveTags(props, ctx);
         Set<String> desiredTargets = new LinkedHashSet<>(ctx.resolveStringList(props, "TargetIds"));
 
+        ReplacementCleanup.endRollbackRetry(r);
         OrganizationPolicy policy;
-        boolean made = r.getPhysicalId() == null;
+        boolean replaces = r.getPhysicalId() != null && ctx.changes(POLICY, props).requiresReplacement();
+        boolean made = r.getPhysicalId() == null || replaces;
         if (!made) {
             String caller = ctx.accountId();
             String id = r.getPhysicalId();
@@ -472,6 +490,9 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
                 reconcileTargets(caller, id, targets, desiredTargets);
             });
         } else {
+            if (replaces) {
+                leaveTargets(r, ctx);
+            }
             policy = organizationsService.createPolicy(ctx.accountId(), content, description, name, type, tags);
             // As above: the policy is real once createPolicy returns, so mark it stack-owned before
             // reconcileTargets gets a chance to throw.
@@ -481,13 +502,36 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         // so claim the id before reconcileTargets, whose attach/detach calls can throw.
         r.setPhysicalId(policy.getId());
         if (made) {
-            requireTargets(r, List.of(), desiredTargets, ctx);
-            reconcileTargets(ctx.accountId(), policy.getId(), List.copyOf(policy.getTargets()), desiredTargets);
+            // The stack goes back to the previous policy when an update fails here, so its replacement is removed, too.
+            CfnRollback.guarded(r, ctx, replaces, () -> delete(r, ctx.region()), () -> { }, () -> {
+                requireTargets(r, List.of(), desiredTargets, ctx);
+                reconcileTargets(ctx.accountId(), policy.getId(), List.copyOf(policy.getTargets()), desiredTargets);
+            });
         }
 
         r.getAttributes().put("Id", policy.getId());
         r.getAttributes().put("Arn", policy.getArn());
         r.getAttributes().put("AwsManaged", String.valueOf(policy.isAwsManaged()));
+    }
+
+    /**
+     * No call changes the type of a policy, so another {@code Type} makes a new one. The policy it replaces is taken
+     * off the targets the previous template gave it and deleted when the stack update is through; taking it off is
+     * asked for here, before anything is made. One that is attached elsewhere, too, was attached there outside the
+     * template: as on AWS, it stays there and is not deleted.
+     */
+    private void leaveTargets(StackResource r, ProvisionContext ctx) {
+        if ("Retain".equals(ctx.updateReplacePolicy())) {
+            return;
+        }
+        String id = r.getPhysicalId();
+        List<String> own = ctx.priorEngine().resolveStringList(ctx.priorProperties() == null ? null
+                : ctx.priorProperties().get("TargetIds"));
+        attached(ctx.accountId(), id).stream().filter(own::contains)
+                .forEach(target -> ctx.requireUpdateCall(r, DETACH, targetRequest(id, target)));
+        ObjectNode replaced = MAPPER.createObjectNode();
+        own.forEach(replaced.putArray(id)::add);
+        r.getAttributes().put(REPLACED_TARGETS, replaced.toString());
     }
 
     /**
@@ -531,9 +575,22 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void deletePolicy(String caller, String policyId) {
+    /** The targets of a policy; one that is gone has none. */
+    private List<String> attached(String caller, String policyId) {
+        try {
+            return targets(caller, policyId);
+        } catch (AwsException e) {
+            if (!isNotFound(e)) {
+                throw e;
+            }
+            return List.of();
+        }
+    }
+
+    private void deletePolicy(String caller, String policyId, Predicate<String> detached) {
         // DeletePolicy refuses while the policy is still attached, so drop the attachments first.
-        targets(caller, policyId).forEach(target -> organizationsService.detachPolicy(caller, policyId, target));
+        targets(caller, policyId).stream().filter(detached)
+                .forEach(target -> organizationsService.detachPolicy(caller, policyId, target));
         organizationsService.deletePolicy(caller, policyId);
     }
 
@@ -544,14 +601,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             return Map.of();
         }
         ArrayNode requests = MAPPER.createArrayNode();
-        try {
-            targets(regionResolver.getAccountId(), resource.getPhysicalId())
-                    .forEach(target -> requests.add(targetRequest(resource.getPhysicalId(), target)));
-        } catch (AwsException e) {
-            if (!isNotFound(e)) {
-                throw e;
-            }
-        }
+        attached(regionResolver.getAccountId(), resource.getPhysicalId())
+                .forEach(target -> requests.add(targetRequest(resource.getPhysicalId(), target)));
         return Map.of(DETACH, requests);
     }
 
