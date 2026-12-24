@@ -266,6 +266,7 @@ from pathlib import Path
 
 import fetch_apigateway_conditions
 import fetch_autoscaling_conditions
+import fetch_autoscaling_traffic_conditions
 import fetch_bedrock_agentcore_conditions
 import fetch_bedrock_conditions
 import fetch_bedrock_guardrail_conditions
@@ -488,7 +489,10 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                         "fetcher": fetch_secretsmanager_conditions}],
     "autoscaling": [{"model": "autoscaling",
                      "source": REPO_ROOT / "tools/aws/sources/autoscaling-condition-keys.json",
-                     "fetcher": fetch_autoscaling_conditions}],
+                     "fetcher": fetch_autoscaling_conditions},
+                    {"model": "autoscaling",
+                     "source": REPO_ROOT / "tools/aws/sources/autoscaling-traffic-condition-keys.json",
+                     "fetcher": fetch_autoscaling_traffic_conditions}],
     "bedrock-agentcore": [{"model": "bedrock-agentcore",
                            "source": REPO_ROOT / "tools/aws/sources/bedrock-agentcore-condition-keys.json",
                            "fetcher": fetch_bedrock_agentcore_conditions}],

@@ -117,12 +117,16 @@
     "autoscaling:AttachLoadBalancers": [
       "autoscaling:LoadBalancerNames"
     ],
+    "autoscaling:AttachTrafficSources": [
+      "autoscaling:TrafficSourceIdentifiers"
+    ],
     "autoscaling:CreateAutoScalingGroup": [
       "autoscaling:LaunchConfigurationName",
       "autoscaling:LoadBalancerNames",
       "autoscaling:MaxSize",
       "autoscaling:MinSize",
-      "autoscaling:TargetGroupARNs"
+      "autoscaling:TargetGroupARNs",
+      "autoscaling:TrafficSourceIdentifiers"
     ],
     "autoscaling:CreateLaunchConfiguration": [
       "autoscaling:ImageId",
@@ -137,6 +141,9 @@
     ],
     "autoscaling:DetachLoadBalancers": [
       "autoscaling:LoadBalancerNames"
+    ],
+    "autoscaling:DetachTrafficSources": [
+      "autoscaling:TrafficSourceIdentifiers"
     ],
     "autoscaling:PutScheduledUpdateGroupAction": [
       "autoscaling:MaxSize",
@@ -3911,6 +3918,9 @@
     "autoscaling:TargetGroupARNs": [
       "ArrayOfARN"
     ],
+    "autoscaling:TrafficSourceIdentifiers": [
+      "ArrayOfString"
+    ],
     "aws-marketplace:AgreementType": [
       "ArrayOfString"
     ],
@@ -7062,6 +7072,11 @@
         "LoadBalancerNames.member.*"
       ]
     },
+    "autoscaling:AttachTrafficSources": {
+      "autoscaling:TrafficSourceIdentifiers": [
+        "TrafficSources.member.*.Identifier"
+      ]
+    },
     "autoscaling:CreateAutoScalingGroup": {
       "autoscaling:LaunchConfigurationName": [
         "LaunchConfigurationName"
@@ -7077,6 +7092,9 @@
       ],
       "autoscaling:TargetGroupARNs": [
         "TargetGroupARNs.member.*"
+      ],
+      "autoscaling:TrafficSourceIdentifiers": [
+        "TrafficSources.member.*.Identifier"
       ]
     },
     "autoscaling:CreateLaunchConfiguration": {
@@ -7107,6 +7125,11 @@
     "autoscaling:DetachLoadBalancers": {
       "autoscaling:LoadBalancerNames": [
         "LoadBalancerNames.member.*"
+      ]
+    },
+    "autoscaling:DetachTrafficSources": {
+      "autoscaling:TrafficSourceIdentifiers": [
+        "TrafficSources.member.*.Identifier"
       ]
     },
     "autoscaling:PutScheduledUpdateGroupAction": {
@@ -13097,12 +13120,16 @@
     "autoscaling:AttachLoadBalancers": {
       "LoadBalancerNames.member.*": "XmlStringMaxLen255"
     },
+    "autoscaling:AttachTrafficSources": {
+      "TrafficSources.member.*.Identifier": "XmlStringMaxLen511"
+    },
     "autoscaling:CreateAutoScalingGroup": {
       "LaunchConfigurationName": "XmlStringMaxLen255",
       "LoadBalancerNames.member.*": "XmlStringMaxLen255",
       "MaxSize": "AutoScalingGroupMaxSize",
       "MinSize": "AutoScalingGroupMinSize",
-      "TargetGroupARNs.member.*": "XmlStringMaxLen511"
+      "TargetGroupARNs.member.*": "XmlStringMaxLen511",
+      "TrafficSources.member.*.Identifier": "XmlStringMaxLen511"
     },
     "autoscaling:CreateLaunchConfiguration": {
       "ImageId": "XmlStringMaxLen255",
@@ -13117,6 +13144,9 @@
     },
     "autoscaling:DetachLoadBalancers": {
       "LoadBalancerNames.member.*": "XmlStringMaxLen255"
+    },
+    "autoscaling:DetachTrafficSources": {
+      "TrafficSources.member.*.Identifier": "XmlStringMaxLen511"
     },
     "autoscaling:PutScheduledUpdateGroupAction": {
       "MaxSize": "AutoScalingGroupMaxSize",
@@ -15899,12 +15929,16 @@
     "autoscaling:AttachLoadBalancers": {
       "LoadBalancerNames.member.*": "string"
     },
+    "autoscaling:AttachTrafficSources": {
+      "TrafficSources.member.*.Identifier": "string"
+    },
     "autoscaling:CreateAutoScalingGroup": {
       "LaunchConfigurationName": "string",
       "LoadBalancerNames.member.*": "string",
       "MaxSize": "integer",
       "MinSize": "integer",
-      "TargetGroupARNs.member.*": "string"
+      "TargetGroupARNs.member.*": "string",
+      "TrafficSources.member.*.Identifier": "string"
     },
     "autoscaling:CreateLaunchConfiguration": {
       "ImageId": "string",
@@ -15919,6 +15953,9 @@
     },
     "autoscaling:DetachLoadBalancers": {
       "LoadBalancerNames.member.*": "string"
+    },
+    "autoscaling:DetachTrafficSources": {
+      "TrafficSources.member.*.Identifier": "string"
     },
     "autoscaling:PutScheduledUpdateGroupAction": {
       "MaxSize": "integer",
@@ -18622,15 +18659,22 @@
     "autoscaling:AttachLoadBalancers": {
       "LoadBalancerNames.member.*": "LoadBalancerNames.*"
     },
+    "autoscaling:AttachTrafficSources": {
+      "TrafficSources.member.*.Identifier": "TrafficSources.*.Identifier"
+    },
     "autoscaling:CreateAutoScalingGroup": {
       "LoadBalancerNames.member.*": "LoadBalancerNames.*",
-      "TargetGroupARNs.member.*": "TargetGroupARNs.*"
+      "TargetGroupARNs.member.*": "TargetGroupARNs.*",
+      "TrafficSources.member.*.Identifier": "TrafficSources.*.Identifier"
     },
     "autoscaling:DetachLoadBalancerTargetGroups": {
       "TargetGroupARNs.member.*": "TargetGroupARNs.*"
     },
     "autoscaling:DetachLoadBalancers": {
       "LoadBalancerNames.member.*": "LoadBalancerNames.*"
+    },
+    "autoscaling:DetachTrafficSources": {
+      "TrafficSources.member.*.Identifier": "TrafficSources.*.Identifier"
     },
     "bedrock-agentcore:CreateEvent": {
       "extractionConfig.namespaceVariables.*()": "extractionConfig.namespaceVariables"
@@ -19171,10 +19215,12 @@
     "appsync:CreateGraphqlApi": "rest-json",
     "autoscaling:AttachLoadBalancerTargetGroups": "query",
     "autoscaling:AttachLoadBalancers": "query",
+    "autoscaling:AttachTrafficSources": "query",
     "autoscaling:CreateAutoScalingGroup": "query",
     "autoscaling:CreateLaunchConfiguration": "query",
     "autoscaling:DetachLoadBalancerTargetGroups": "query",
     "autoscaling:DetachLoadBalancers": "query",
+    "autoscaling:DetachTrafficSources": "query",
     "autoscaling:PutScheduledUpdateGroupAction": "query",
     "autoscaling:UpdateAutoScalingGroup": "query",
     "aws-marketplace:ListAgreementCancellationRequests": "smithy-rpc-v2-cbor",
