@@ -293,6 +293,9 @@ final class VpcRoutingCommands {
         }
         if (frontends.size() > 1) {
             appendFrontendControls(rules, resolvers, controls, listeners);
+        } else if (instanceIngress != null) {
+            // Floci reaches them at the address that is an instance's public one to the rules below.
+            appendListeners(rules, listeners);
         }
         for (VpcFrontendIngress frontend : frontends) {
             frontend.appendIngress(rules);
@@ -399,6 +402,10 @@ final class VpcRoutingCommands {
                 }
             }
         }
+        appendListeners(rules, listeners);
+    }
+
+    private static void appendListeners(StringBuilder rules, List<ControlListener> listeners) {
         for (ControlListener listener : listeners) {
             if (!listener.controllerAddress().contains(":")) {
                 rules.append("add rule inet floci_vpc_routes ingress ip saddr ").append(listener.controllerAddress())
