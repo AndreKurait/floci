@@ -367,7 +367,6 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
      */
     @PostConstruct
     void migrateRegionalRecords() {
-        registerLegacyOwners();
         // The clusters are read once, and only when a store has records to move.
         migrateLegacyRegionalRecords(new Supplier<>() {
             private List<AccountAwareStorageBackend.AccountEntry<Cluster>> read;
@@ -380,20 +379,6 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                 return read;
             }
         });
-    }
-
-    /**
-     * Gives a snapshot, a snapshot copy or an integration saved before stores kept accounts apart to the account its
-     * ARN names. An automated snapshot stays with its cluster, which names no account and is the default account's: in
-     * another account the next sweep would remove it as one whose cluster is gone.
-     */
-    private void registerLegacyOwners() {
-        Function<Snapshot, String> ownerOfSnapshot = snapshot -> "automated".equals(snapshot.getSnapshotType())
-                ? null : AwsArnUtils.accountOrDefault(snapshot.getSnapshotArn(), null);
-        snapshots.registerLegacyOwner(ownerOfSnapshot);
-        snapshotCopies.registerLegacyOwner(ownerOfSnapshot);
-        integrations.registerLegacyOwner(integration ->
-                AwsArnUtils.accountOrDefault(integration.getIntegrationArn(), integration.getAccountId()));
     }
 
     /** Refuses new work and waits for what is under way, so that nothing starts a container or writes a dump later. */

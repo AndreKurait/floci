@@ -86,7 +86,6 @@ public class RedshiftEventService {
                 new TypeReference<Map<String, RedshiftEvent>>() { });
         this.subscriptions = storageFactory.create("redshift", "redshift-event-subscriptions.json",
                 new TypeReference<Map<String, EventSubscription>>() { });
-        this.subscriptions.registerLegacyOwner(EventSubscription::getCustomerAwsId);
         this.snsService = snsService;
         this.serviceCallAuthorizer = serviceCallAuthorizer;
         this.regionResolver = regionResolver;
