@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.marketplace.model.MarketplaceChangeSetRequest;
@@ -21,6 +22,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -30,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -40,6 +43,12 @@ public class MarketplaceService implements Resettable {
     private static final String REGION = "us-east-1"; // partition-literal: AWS Marketplace is commercial-only and AWS pins its APIs to these regions
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]{1,64}");
     private static final Pattern CHANGE_SET_NAME = Pattern.compile("[\\w\\s+=.:@-]{1,100}");
+    /** An entity's identifier as the API model gives it, {@code EntityId@RevisionId} with either part left out. */
+    private static final Pattern ENTITY_IDENTIFIER = Pattern.compile("[\\w@-]{1,255}");
+    /** What names the entity an earlier change of the request makes, by that change's name. */
+    private static final Pattern MADE_ENTITY = Pattern.compile("\\$(?<change>[a-zA-Z]{1,72})\\.Entity\\.Identifier");
+    /** An entity's type as the API model gives it, the version of {@code EntityType@Version} left out or not. */
+    private static final Pattern ENTITY_TYPE = Pattern.compile("[a-zA-Z]{1,255}(@[\\w.-]+)?");
     private static final Set<String> SUPPORTED_CHANGE_TYPES = Set.of(
             "AddDeliveryOptions", "AddDimension", "AddDimensions", "AddInstanceTypes", "AddRegions",
             "AddRepositories", "AddRevisions", "AllowProductProcurement", "AssociateAudience",
@@ -451,8 +460,17 @@ public class MarketplaceService implements Resettable {
         return out;
     }
 
+    /**
+     * The changes of a request, each with the id of the entity it is about and that entity's ARN: a new id for a
+     * change that names none ({@code @1}, or no {@code Identifier}), which a later change of the request names by the
+     * {@code ChangeName} ({@code $CreateProductChange.Entity.Identifier}), and the id alone where it names a revision
+     * too. A change of an entity stored under another type, or named under two in one request, finds none of the type
+     * it gives, as the type is part of the ARN the change is authorized on.
+     */
     private ArrayNode normalizeChanges(ArrayNode changes, String region) {
         ArrayNode out = mapper.createArrayNode();
+        Map<String, String> types = new HashMap<>();
+        Map<String, String> made = new HashMap<>();
         for (JsonNode raw : changes) {
             if (!raw.isObject()) {
                 throw validation("Each ChangeSet entry must be an object.");
@@ -467,16 +485,49 @@ public class MarketplaceService implements Resettable {
                 throw validation("Each change requires Entity.");
             }
             String type = text(entity, "Type", true);
-            String identifier = text(entity, "Identifier", false);
-            if (identifier == null || "@1".equals(identifier)) {
-                identifier = idForType(type);
-                ((ObjectNode) entity).put("Identifier", identifier);
+            if (!ENTITY_TYPE.matcher(type).matches()) {
+                throw validation("Entity Type is invalid.");
             }
+            String identifier = entityId(entity.get("Identifier"), made);
+            if (identifier.isEmpty()) {
+                identifier = idForType(type);
+                types.put(identifier, baseEntityType(type));
+                String name = text(change, "ChangeName", false);
+                if (name != null) {
+                    made.put(name, identifier);
+                }
+            } else if (!baseEntityType(type).equals(types.computeIfAbsent(identifier, id -> entities.get(id)
+                    .map(MarketplaceService::storedType).orElse(baseEntityType(type))))) {
+                throw notFound(baseEntityType(type), identifier);
+            }
+            ((ObjectNode) entity).put("Identifier", identifier);
             change.put("EntityArn", arn(region,
                     MarketplaceResourceType.CATALOG.resource(arnEntityType(type) + "/" + identifier)));
             out.add(change);
         }
         return out;
+    }
+
+    /**
+     * The id an entity's {@code Identifier} gives before its revision, or that of the entity it names among those
+     * {@code made} by earlier changes, by their names; empty for one that names none.
+     */
+    private static String entityId(JsonNode identifier, Map<String, String> made) {
+        if (identifier == null || identifier.isNull()) {
+            return "";
+        }
+        Matcher reference = MADE_ENTITY.matcher(identifier.asString(""));
+        if (reference.matches() && made.containsKey(reference.group("change"))) {
+            return made.get(reference.group("change"));
+        }
+        if (!identifier.isString() || !ENTITY_IDENTIFIER.matcher(JsonNodes.asText(identifier)).matches()) {
+            throw validation("Entity Identifier is invalid.");
+        }
+        return RequestResources.withoutVersion(JsonNodes.asText(identifier));
+    }
+
+    private static String storedType(JsonNode entity) {
+        return baseEntityType(JsonNodes.asText(entity.path("EntityType")));
     }
 
     private void validateNoDuplicateChanges(ArrayNode changes) {
@@ -490,7 +541,22 @@ public class MarketplaceService implements Resettable {
         }
     }
 
+    /**
+     * Applies a change set's changes, or none of them where another change set has stored one of its entities under
+     * another type since it was started.
+     */
     private void applyChangeSet(ObjectNode changeSet) {
+        for (JsonNode change : changeSet.path("ChangeSet")) {
+            String id = JsonNodes.asText(change.path("Entity").path("Identifier"));
+            String type = baseEntityType(JsonNodes.asText(change.path("Entity").path("Type")));
+            if (entities.get(id).filter(entity -> !storedType(entity).equals(type)).isPresent()) {
+                changeSet.put("Status", "FAILED");
+                changeSet.put("FailureCode", "CLIENT_ERROR");
+                changeSet.put("FailureDescription", type + " " + id + " was not found.");
+                changeSet.put("EndTime", Instant.now().toString());
+                return;
+            }
+        }
         changeSet.put("Status", "APPLYING");
         if (!"VALIDATE".equals(JsonNodes.asText(changeSet.path("Intent")))) {
             for (JsonNode change : changeSet.path("ChangeSet")) {
@@ -723,7 +789,8 @@ public class MarketplaceService implements Resettable {
 
     private JsonNode changeSummary(JsonNode changeSet) {
         ObjectNode out = mapper.createObjectNode();
-        for (String field : List.of("ChangeSetId", "ChangeSetArn", "ChangeSetName", "StartTime", "EndTime", "Status")) {
+        for (String field : List.of("ChangeSetId", "ChangeSetArn", "ChangeSetName", "StartTime", "EndTime", "Status",
+                "FailureCode")) {
             if (changeSet.has(field)) {
                 out.set(field, changeSet.get(field));
             }
@@ -870,8 +937,7 @@ public class MarketplaceService implements Resettable {
     }
 
     private static String baseEntityType(String type) {
-        int version = type.indexOf('@');
-        return version < 0 ? type : type.substring(0, version);
+        return RequestResources.withoutVersion(type);
     }
 
     private static String idForType(String type) {

@@ -72,7 +72,9 @@ Catalog change sets use AWS states (`PREPARING`, `APPLYING`, `SUCCEEDED`, and `C
 ### Known deviations
 
 - `ListEntities` rejects the `EntityTypeFilters` and `EntityTypeSort` request members with a `ValidationException`. AWS accepts these entity-type-specific filter and sort documents; Floci only supports the generic `FilterList` and `Sort` members.
-- Change sets do not progress asynchronously. A change set stays in `PREPARING` until it is next observed through `DescribeChangeSet` or `ListChangeSets`, at which point Floci applies it and moves it straight to `SUCCEEDED` in the same call. The `APPLYING` state is never returned, and change sets never reach `FAILED`; `CancelChangeSet` only succeeds while a change set is still unobserved.
+- Change sets do not progress asynchronously. A change set stays in `PREPARING` until it is next observed through `DescribeChangeSet` or `ListChangeSets`, at which point Floci applies it and moves it straight to `SUCCEEDED` in the same call. The `APPLYING` state is never returned, and a change set only reaches `FAILED` when another one has stored one of its entities under another type since it started; `CancelChangeSet` only succeeds while a change set is still unobserved.
+- A change whose `Type` is not the one its entity is stored with answers `ResourceNotFoundException`. AWS documents no answer for it.
+- A change can name the entity an earlier change of the request makes in its `Identifier`, as `$CreateProductChange.Entity.Identifier`. Such a name in a change's details, as an offer's `ProductId`, is stored as it is.
 - The Marketplace Catalog API is served only in `us-east-1`, matching the single AWS endpoint. Requests signed for any other region are rejected with a `ValidationException` instead of being routed to a regional endpoint.
 
 ## Marketplace Agreement
@@ -117,7 +119,8 @@ Marketplace Discovery reads the shared Marketplace Catalog entity backend and ex
 
 With IAM enforcement on (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`), each Catalog, Deployment, Discovery and Reporting
 request is checked as the action AWS checks for its operation, on the resources it names, from the generated tables: a
-change set by its catalog and id, an entity by its catalog and id (under the ARN the catalog minted it with, its entity
+change set by its catalog and id, a `StartChangeSet` on the entity each of its changes names and on the change set it
+makes (`AWSMarketplace/ChangeSet/*`), an entity by its catalog and id (under the ARN the catalog minted it with, its entity
 type included), a deployment configuration by its catalog, product and delivery option, a deployment parameter under the product its path gives, a listing, an offer, an offer set or a
 product by its id in the `AWSMarketplace` catalog (`catalog/AWSMarketplace/listing/<id>`), and a dashboard or a resource policy's entity by the ARN the request gives. An `aws:ResourceTag`
 condition reads the tags Floci holds on a catalog entity, a change set or a deployment parameter. A `StartChangeSet`
@@ -133,8 +136,22 @@ answers the others. `SearchListings` and `SearchFacets` are checked on
 `catalog/AWSMarketplace/listing/*` and `ListPurchaseOptions` on `catalog/AWSMarketplace/purchaseOption/*`, the ARNs the
 Discovery API's access control page gives them, as they "do not support scoping to a single resource".
 
-Not checked yet: the entities a `StartChangeSet`'s changes act on are not named, so it is checked on any entity of its
-catalog; and the tags a `StartChangeSet` carries are not checked for `aws-marketplace:TagResource`.
+A `StartChangeSet` needs its action on both, as the Catalog API's [access control
+page](https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html) says: "To specify
+granular, resource-level permissions with actions that create new change sets, you need to also include a ChangeSet ARN
+to the list of resources."
+
+- An entity's ARN has the change's `Type` without its version and its `Identifier` without its revision:
+  `AmiProduct@1.0` with `prod-1@3` is `AWSMarketplace/AmiProduct/prod-1`.
+- A change that names no entity yet, with no `Identifier` or with `@1`, is checked on every entity of its type
+  (`AWSMarketplace/AmiProduct/*`). A later change of the request that names it by the change
+  (`$CreateProductChange.Entity.Identifier`) needs the same.
+- Every change's type must be allowed on every entity the request names. A policy that allows one change type on one
+  entity and another type on another refuses a request with both changes, so send them apart.
+- The `ChangeSetTags` need `aws-marketplace:TagResource` on `AWSMarketplace/ChangeSet/*`. A change's `EntityTags` are
+  not kept on its entity, and are not checked.
+- `aws:ResourceTag` gives the tags of an entity Floci holds. The new change set and a new entity have none there, so an
+  allow that requires one refuses the request; AWS compares it with the tags the request gives them.
 
 ## Configuration
 

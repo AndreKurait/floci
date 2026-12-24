@@ -135,6 +135,8 @@ final class RequestResourceMembers {
     private static final Pattern ROUTE = Pattern.compile("(/[a-z0-9_]+)+");
     /** The keys a resource found by members does not take: it is read no other way. */
     private static final List<String> FOUND_ONLY = List.of("arnOf", "fixed");
+    /** The keys of a resource several fields of each of a list's structures fill the variables of. */
+    private static final Set<String> EACH_STRUCTURE_KEYS = Set.of("type", "fill", "fixed", "made", "apis");
     /** The keys of a resource read from a member holding its ARN. */
     private static final Set<String> ARN_KEYS = Set.of("types", "arn", "made", "endpoint", "inItsAccount");
     /** The keys of a resource whose format's variables members fill, or its service finds by them. */
@@ -219,14 +221,17 @@ final class RequestResourceMembers {
      * (a Distributed Map child's labelled execution ARN given as an execution's); {@code
      * withoutLeadingSlash} the variables a request's value fills without one leading {@code /} (an SSM service
      * setting's {@code /ssm/x} is {@code servicesetting/ssm/x}); {@code lowercased} the variables a request's name
-     * fills in lower case, as its service stores the value (an RDS subnet group {@code PROD} is {@code prod}).
+     * fills in lower case, as its service stores the value (an RDS subnet group {@code PROD} is {@code prod});
+     * {@code versioned} the variables a request's value fills up to its {@code @}, past which it gives a version (a
+     * Marketplace change's {@code AmiProduct@1.0} is of the type {@code AmiProduct}).
      */
     record ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted, Pattern integers,
                      String mintedSuffix, Pattern lowercase, Set<String> narrower, Set<String> checkedNarrower,
-                     Set<String> withoutLeadingSlash, Set<String> lowercased) {
+                     Set<String> withoutLeadingSlash, Set<String> lowercased, Set<String> versioned) {
 
         ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted) {
-            this(format, pattern, unqualified, minted, null, null, null, Set.of(), Set.of(), Set.of(), Set.of());
+            this(format, pattern, unqualified, minted, null, null, null, Set.of(), Set.of(), Set.of(), Set.of(),
+                    Set.of());
         }
 
         ArnFormat(String format, Pattern pattern, boolean unqualified) {
@@ -454,6 +459,15 @@ final class RequestResourceMembers {
                     Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
                     boolean accountOnly, Catalog catalog, boolean used, String described, boolean inItsAccount,
                     boolean unqualified, String route, Map<String, List<String>> oneOf, boolean elseAny) {
+        /**
+         * The list several of its variables are each filled from a field of the structures of, each structure naming
+         * one resource (a Marketplace change, by its entity's type and identifier); null for none.
+         */
+        String eachStructure() {
+            List<String> lists = fill.values().stream().filter(Member::inEachElement).map(Member::name).toList();
+            return lists.size() > 1 ? lists.getFirst() : null;
+        }
+
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                  Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
                  Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
@@ -1083,6 +1097,7 @@ final class RequestResourceMembers {
         validateVariables("lowercaseVariables", document.path("lowercaseVariables"), document.path("arnFormats"));
         validateVariables("withoutLeadingSlash", document.path("withoutLeadingSlash"), document.path("arnFormats"));
         validateVariables("lowercasedVariables", document.path("lowercasedVariables"), document.path("arnFormats"));
+        validateVariables("versionedVariables", document.path("versionedVariables"), document.path("arnFormats"));
         Map<String, Map<String, ArnFormat>> formats = new LinkedHashMap<>();
         // A route type the developer guide gives a path of is a resource type as the Service Reference's are, and so is
         // the resource of no type AWS is recorded to refuse an operation on.
@@ -1113,6 +1128,8 @@ final class RequestResourceMembers {
                             names(document.path("checkedNarrower").path(namespace.getKey()).path(type.getKey())),
                             names(document.path("withoutLeadingSlash").path(namespace.getKey()).path(type.getKey())),
                             names(document.path("lowercasedVariables").path(namespace.getKey())
+                                    .path(type.getKey())),
+                            names(document.path("versionedVariables").path(namespace.getKey())
                                     .path(type.getKey()))));
                 });
                 formats.put(namespace.getKey(), Map.copyOf(types));
@@ -2265,7 +2282,11 @@ final class RequestResourceMembers {
                     + resource.path("find") + ", no members of one value each or one list, or beside members reading "
                     + "it otherwise");
         }
-        if (fill.values().stream().filter(member -> member.list() || member.map()).count() > 1) {
+        // Several fields of each of one list's structures name one resource for each of them (eachStructure).
+        List<Member> lists = fill.values().stream().filter(member -> member.list() || member.map()).toList();
+        if (lists.size() > 1 && (!lists.stream().allMatch(member -> member.inEachElement()
+                && member.name().equals(lists.getFirst().name())) || resource.properties().stream()
+                        .map(Map.Entry::getKey).anyMatch(key -> !EACH_STRUCTURE_KEYS.contains(key)))) {
             throw new IllegalStateException(RESOURCE_NAME + " fills " + type + " for " + operation
                     + " from more than one list");
         }
@@ -2727,8 +2748,8 @@ final class RequestResourceMembers {
     }
 
     /**
-     * Reject a section naming variables of each type ({@code integerVariables}, {@code lowercaseVariables}, {@code withoutLeadingSlash}) that does
-     * not identify a resource variable in a known ARN format.
+     * Reject a section naming variables of each type ({@code integerVariables}, {@code lowercaseVariables}, {@code withoutLeadingSlash},
+     * {@code versionedVariables}) that does not identify a resource variable in a known ARN format.
      */
     private static void validateVariables(String section, JsonNode values, JsonNode formats) {
         if (values.isMissingNode()) {

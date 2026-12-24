@@ -3491,8 +3491,8 @@ an `aws:ResourceTag` condition reads the tags Marketplace holds on a catalog ent
 parameter, and an entity named by its id alone is checked under the ARN Marketplace minted it with; a
 `BatchDescribeEntities` is checked as `DescribeEntity` on each entity it lists, a Discovery request in the
 `AWSMarketplace` catalog it leaves unnamed, and a search on every listing or purchase option of that catalog
-(`catalog/AWSMarketplace/listing/*`); the entities a `StartChangeSet` acts on are not checked yet, it is checked once for
-each change with that change's `catalog:ChangeType`, while the role an AMI change's details name is passed to Marketplace, as the passed roles below say. IAM Identity
+(`catalog/AWSMarketplace/listing/*`); a `StartChangeSet` is checked on the entity each of its changes names and on
+`AWSMarketplace/ChangeSet/*`, once for each change with that change's `catalog:ChangeType`, while the role an AMI change's details name is passed to Marketplace, as the passed roles below say. IAM Identity
 Center OIDC's and AWS
 Sign-In's routes are checked the same way, each as the action AWS checks for its operation; the ones AWS serves
 without credentials stay unsigned and unchecked. SageMaker Runtime's `InvokeEndpoint` is checked the same way, as

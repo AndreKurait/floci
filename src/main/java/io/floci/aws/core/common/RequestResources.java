@@ -1048,13 +1048,8 @@ public final class RequestResources {
                     continue;
                 }
                 for (JsonNode element : body.path(each.name())) {
-                    // The request with this element alone in its list, sharing the body's other members: nothing is
-                    // copied but the body's top level.
-                    ObjectNode alone = JsonNodeFactory.instance.objectNode();
-                    alone.setAll((ObjectNode) body);
-                    alone.putArray(each.name()).add(element);
-                    List<String> arns = named(operation, List.of(resource), formats, form, alone, partition, region,
-                            accountId, stored);
+                    List<String> arns = named(operation, List.of(resource), formats, form,
+                            alone(body, each.name(), element), partition, region, accountId, stored);
                     if (!arns.isEmpty()) {
                         found.add(new Target(action, arns, partOf(element, each.field())));
                     }
@@ -1062,6 +1057,17 @@ public final class RequestResources {
             }
         });
         return List.copyOf(found);
+    }
+
+    /**
+     * The request with {@code element} alone in its {@code list}, sharing the body's other members: nothing is copied
+     * but the body's top level.
+     */
+    private static JsonNode alone(JsonNode body, String list, JsonNode element) {
+        ObjectNode alone = JsonNodeFactory.instance.objectNode();
+        alone.setAll((ObjectNode) body);
+        alone.putArray(list).add(element);
+        return alone;
     }
 
     /**
@@ -1574,6 +1580,13 @@ public final class RequestResources {
                 // The one its service acts on for a request naming none, as it finds it; none when it has none.
                 if (stored != null) {
                     stored.findDefault(resource.types().getFirst(), region).ifPresent(arns::add);
+                }
+            } else if (resource.eachStructure() != null && body != null
+                    && body.path(resource.eachStructure()).isArray() && !body.path(resource.eachStructure()).isEmpty()) {
+                // One resource for each structure, by its own fields, never one's type with another's identifier.
+                for (JsonNode element : body.path(resource.eachStructure())) {
+                    fill(operation, arns, resource, formats, form, alone(body, resource.eachStructure(), element),
+                            partition, region, accountId, stored);
                 }
             } else {
                 fill(operation, arns, resource, formats, form, body, partition, region, accountId, stored);
@@ -2512,6 +2525,17 @@ public final class RequestResources {
         return isNull(body, member) ? List.of() : values(form, body, member);
     }
 
+    /**
+     * Whether the one structure of its list a resource is named by ({@code eachStructure}) gives the member a JSON
+     * null, and so names none by it, as its handler reads it: a Marketplace change of a new entity.
+     */
+    private static boolean nullInStructure(RequestResourceMembers.Resource resource, JsonNode body,
+                                           RequestResourceMembers.Member member) {
+        return member.inEachElement() && resource.eachStructure() != null && body != null
+                && body.path(member.name()).size() == 1
+                && nullOnPath(body.path(member.name()).get(0), member.field());
+    }
+
     /** The format of the type whose ARN a member of the resource may give instead of its name; null for none. */
     private static RequestResourceMembers.ArnFormat arnOf(RequestResourceMembers.Resource resource, String member,
                                                           Map<String, RequestResourceMembers.ArnFormat> formats) {
@@ -2571,7 +2595,8 @@ public final class RequestResources {
      * {@code servicesetting/ssm/x}. A name filling a variable its service stores in lower case ({@code lowercased}) fills
      * it so, an RDS {@code PROD} as {@code prod}, unless {@code stored} holds the resource under the name as given
      * ({@link #inStoredCase}); an ARN a request gives keeps its
-     * spelling, so one for the name as an older build stored it still names that. A value rendered past a type's format, when its service checks
+     * spelling, so one for the name as an older build stored it still names that. One filling a variable its member
+     * gives a version of ({@code versioned}) is read up to its {@code @}. A value rendered past a type's format, when its service checks
      * the type without a qualifier, is cut where the format ends, as an ARN given is. A variable no member fills
      * takes the value the resource gives it {@code fixed}. A type
      * whose service mints an id after its name is the caller's resource {@code stored} finds under that name, or
@@ -2598,7 +2623,8 @@ public final class RequestResources {
         // with a null ClusterId names no cluster of its own.
         boolean given = false;
         for (Map.Entry<String, RequestResourceMembers.Member> variable : resource.fill().entrySet()) {
-            List<String> values = namingNoneWhenNull(form, body, variable.getValue()).stream()
+            List<String> values = (nullInStructure(resource, body, variable.getValue()) ? Stream.<String>empty()
+                    : namingNoneWhenNull(form, body, variable.getValue()).stream())
                     .map(value -> variable.getKey().endsWith(WITHOUT_LEADING_SLASH)
                             ? asVariable(variable.getKey(), value)
                             : format != null && format.withoutLeadingSlash().contains(variable.getKey())
@@ -2607,6 +2633,12 @@ public final class RequestResources {
                             && !AwsArnUtils.isArn(value) ? inStoredCase(format, variable.getKey(), value, partition,
                                     region, account, stored)
                             : withoutTypePath(value, resource.types().getFirst()))
+                    // A value giving a version past the variable's names the resource without it; one giving nothing
+                    // before it names none, as a member left out.
+                    .map(value -> format != null && format.versioned().contains(variable.getKey())
+                            ? withoutVersion(value) : value)
+                    .filter(value -> format == null || !format.versioned().contains(variable.getKey())
+                            || !value.isEmpty())
                     // A variable named Encoded and the shape its member holds is in the ARN as its service encodes it.
                     .map(value -> !variable.getKey().startsWith(ENCODED) ? value
                             : stored != null ? stored.encoded(variable.getKey(), value)
@@ -2703,6 +2735,12 @@ public final class RequestResources {
                         resource.inItsAccount(), partition, region, accountId, stored);
             }
         }
+    }
+
+    /** A value up to its first {@code @}, past which it gives a version: {@code AmiProduct} of {@code AmiProduct@1.0}. */
+    public static String withoutVersion(String value) {
+        int at = value.indexOf('@');
+        return at < 0 ? value : value.substring(0, at);
     }
 
     /**

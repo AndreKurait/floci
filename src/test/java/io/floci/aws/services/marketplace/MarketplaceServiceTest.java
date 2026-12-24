@@ -232,6 +232,99 @@ class MarketplaceServiceTest {
         assertEquals("ValidationException", error.getErrorCode());
     }
 
+    /** An identifier is an entity's id and, past an {@code @}, a revision, so a change of one is a change of the entity. */
+    @Test
+    void aChangeNamingARevisionChangesTheEntity() throws Exception {
+        String product = createProduct("First");
+        JsonNode changeSet = applied(start(update("SaaSProduct@1.0", product + "@3", "Second")));
+
+        assertEquals("SUCCEEDED", changeSet.path("Status").asString());
+        assertEquals(product, changeSet.path("ChangeSet").get(0).path("Entity").path("Identifier").asString());
+        assertEquals("Second", title(product));
+        assertEquals(1, entityEntries.keys().size());
+    }
+
+    /** The type a change gives is part of the ARN of its entity, so another one than the stored entity's finds none. */
+    @Test
+    void aChangeNamesTheEntityAnEarlierOneOfItsRequestMakes() throws Exception {
+        String named = "$CreateProductChange.Entity.Identifier";
+        String made = named("CreateProductChange", update("SaaSProduct@1.0", "@1", "First")
+                .replace("UpdateInformation", "CreateProduct"));
+        JsonNode changes = applied(start(made, update("SaaSProduct@1.0", named, "Second"))).path("ChangeSet");
+
+        String product = changes.get(0).path("Entity").path("Identifier").asString();
+        assertTrue(product.startsWith("prod-"), product);
+        assertEquals(product, changes.get(1).path("Entity").path("Identifier").asString());
+        assertEquals("Second", title(product));
+        assertEquals(1, entityEntries.keys().size());
+
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> start(made, update("AmiProduct@1.0", named, "Third"))).getErrorCode());
+        String third = update("SaaSProduct@1.0", named, "Third");
+        String ofStored = named("CreateProductChange", update("SaaSProduct@1.0", product, "Third"));
+        for (String[] unmade : new String[][] {{third}, {third, made}, {ofStored, third}}) {
+            assertEquals("ValidationException",
+                    assertThrows(AwsException.class, () -> start(unmade)).getErrorCode());
+        }
+        assertEquals("Second", title(product));
+    }
+
+    @Test
+    void aChangeGivingAnotherTypeThanTheStoredEntitysFindsNone() throws Exception {
+        String product = createProduct("First");
+        for (String[] changes : new String[][] {{update("AmiProduct@1.0", product, "Second")},
+                {update("AmiProduct@1.0", product + "@3", "Second")},
+                {update("SaaSProduct@1.0", product, "Second"), update("AmiProduct@1.0", product, "Third")},
+                {update("AmiProduct@1.0", "prod-new", "Second"), update("SaaSProduct@1.0", "prod-new", "Third")}}) {
+            assertEquals("ResourceNotFoundException",
+                    assertThrows(AwsException.class, () -> start(changes)).getErrorCode());
+        }
+        assertEquals("First", title(product));
+        for (String[] invalid : new String[][] {{"SaaSProduct/other", product}, {"@1.0", product},
+                {"SaaSProduct@1.0", product + "/x"}, {"SaaSProduct@1.0", "*"}}) {
+            assertEquals("ValidationException", assertThrows(AwsException.class,
+                    () -> start(update(invalid[0], invalid[1], "Second"))).getErrorCode());
+        }
+    }
+
+    /** Of two change sets making one entity with different types, the one applied last fails and changes nothing. */
+    @Test
+    void aChangeSetFailsWhoseEntityWasStoredUnderAnotherTypeSinceItStarted() throws Exception {
+        String first = start(update("SaaSProduct@1.0", "prod-new", "First"));
+        String second = start(update("SaaSProduct@1.0", "prod-other", "Other"),
+                update("AmiProduct@1.0", "prod-new", "Second"));
+
+        assertEquals("SUCCEEDED", applied(first).path("Status").asString());
+        JsonNode failed = applied(second);
+        assertEquals("FAILED", failed.path("Status").asString());
+        assertEquals("CLIENT_ERROR", failed.path("FailureCode").asString());
+        assertEquals("First", title("prod-new"));
+        assertEquals(1, entityEntries.keys().size());
+    }
+
+    private static String update(String type, String identifier, String title) {
+        return "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"" + type + "\",\"Identifier\":\""
+                + identifier + "\"},\"DetailsDocument\":{\"ProductTitle\":\"" + title + "\"}}";
+    }
+
+    private static String named(String name, String change) {
+        return change.replace("{\"ChangeType\"", "{\"ChangeName\":\"" + name + "\",\"ChangeType\"");
+    }
+
+    private String start(String... changes) {
+        return service.startChangeSet(mapper.readTree("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":["
+                + String.join(",", changes) + "]}"), "us-east-1").path("ChangeSetId").asString();
+    }
+
+    private JsonNode applied(String changeSet) {
+        return service.describeChangeSet("AWSMarketplace", changeSet, "us-east-1");
+    }
+
+    private String title(String product) {
+        return service.describeEntity("AWSMarketplace", product, "us-east-1").path("DetailsDocument")
+                .path("ProductTitle").asString();
+    }
+
     private String createProduct(String title) throws Exception {
         JsonNode request = mapper.readTree("""
                 {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",

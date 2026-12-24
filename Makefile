@@ -1411,6 +1411,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_sqs_redrive_permissions.py \
 	tools/aws/sources/resource-explorer-permissions.json tools/aws/fetch_resource_explorer_permissions.py \
 	tools/aws/test_fetch_resource_explorer_permissions.py \
+	tools/aws/sources/aws-marketplace-change-permissions.json tools/aws/fetch_marketplace_change_permissions.py \
+	tools/aws/test_fetch_marketplace_change_permissions.py \
 	tools/aws/sources/smithy-required-actions.json tools/aws/fetch_smithy_required_actions.py \
 	tools/aws/test_fetch_smithy_required_actions.py \
 	tools/aws/sources/sqs-owner-accounts.json tools/aws/fetch_sqs_owner_accounts.py \

@@ -1,0 +1,63 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html",
+    "fetcher": "tools/aws/fetch_marketplace_change_permissions.py",
+    "retrieved": "2026-12-24",
+    "note": "What the page says a request changing entities is also authorized on, the ARNs its sample policies allow it on, and its sample requests without the details of their changes."
+  },
+  "changes": {
+    "action": "aws-marketplace:StartChangeSet",
+    "made": {
+      "type": "ChangeSet",
+      "sentence": "To specify granular, resource-level permissions with actions that create new change sets, you need to also include a ChangeSet ARN to the list of resources. The ChangeSet ARN must include the wildcard ( /* ) to match any new change set ID that's created as shown."
+    },
+    "allowed": [
+      "arn:aws:aws-marketplace:us-east-1:123456789012:AWSMarketplace/AmiProduct/example1-abcd-1234-5ef6-7890abcdef12",
+      "arn:aws:aws-marketplace:us-east-1:123456789012:AWSMarketplace/ChangeSet/*",
+      "arn:aws:aws-marketplace:us-east-1:123456789012:AWSMarketplace/Experience/exp-example12345"
+    ],
+    "requests": [
+      {
+        "Catalog": "AWSMarketplace",
+        "ChangeSet": [
+          {
+            "ChangeType": "UpdateInformation",
+            "Entity": {
+              "Identifier": "example1-abcd-1234-5ef6-7890abcdef12",
+              "Type": "AmiProduct@1.0"
+            }
+          }
+        ],
+        "ChangeSetTags": [
+          {
+            "Key": "product-team",
+            "Value": "team-xyz"
+          }
+        ]
+      },
+      {
+        "Catalog": "AWSMarketplace",
+        "ChangeSet": [
+          {
+            "ChangeType": "CreateExperience",
+            "Entity": {
+              "Type": "Experience@1.0"
+            },
+            "EntityTags": [
+              {
+                "Key": "product-team",
+                "Value": "team-xyz"
+              }
+            ]
+          }
+        ],
+        "ChangeSetTags": [
+          {
+            "Key": "product-team",
+            "Value": "team-xyz"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -300,6 +300,8 @@ whose variable holds an id it lists with that `/` (SSM's `SettingId`: the exampl
 documentation says the value is stored as a lowercase string (RDS's `DBSubnetGroupName`) or, as Glue's `DatabaseName`
 and a table's `Name`, that "this name is entirely lowercase", which a request's name fills in lower case, as the service
 finds the resource it stored; a whole ARN a request gives keeps its spelling.
+`versionedVariables` records the variables whose member gives a version past an `@`, as botocore documents its shape
+("in the format of EntityType@Version"), which the reader fills without it.
 `headerArns` records the ARN members a header of the request's raw message stands in for when the request leaves the
 member out, as the member's botocore documentation says (SES's SendRawEmail: "Instead of using this parameter, you can
 use the X-header X-SES-SOURCE-ARN in the raw message of the email"; v2's SendEmail: "For Raw emails, the
@@ -539,6 +541,7 @@ import fetch_iam_identifiers
 import fetch_kms_api_permissions
 import fetch_kms_conditions
 import fetch_lambda_permissions
+import fetch_marketplace_change_permissions
 import fetch_mwaa_airflow_roles
 import fetch_rds_cluster_group_permissions
 import fetch_rds_conditions
@@ -891,7 +894,12 @@ PATH_SOURCES: dict[str, Path] = {
 # Resource Explorer API reference gives each operation's minimum permissions, each action with its resource ("Action:
 # resource-explorer-2:GetView Resource: the ARN of each view you want to retrieve");
 # tools/aws/fetch_resource_explorer_permissions.py vendors each operation's list and `minimum_permission_resources`
-# checks an action beside the operation's own on each ARN of the type the words name its request gives. Each
+# checks an action beside the operation's own on each ARN of the type the words name its request gives. The AWS
+# Marketplace guide's page on access control for the Catalog API gives what a request changing entities is authorized
+# on: a policy allowing it on an entity's ARN beside the request changing that entity, and the change set it makes ("you
+# need to also include a ChangeSet ARN to the list of resources. The ChangeSet ARN must include the wildcard (/*)");
+# tools/aws/fetch_marketplace_change_permissions.py vendors them and `changed_entity_resources` reads which member of
+# each change gives which part of the entity's ARN. Each
 # file is written by its own script from the pages, unchanged, and the generator only reads it: nothing about an
 # operation is stated here.
 # ---------------------------------------------------------------------------------------------------------------------
@@ -907,6 +915,7 @@ PERMISSION_SOURCES: dict[str, Path] = {
     "rds": REPO_ROOT / "tools/aws/sources/rds-cluster-group-permissions.json",
     "verifiedpermissions": REPO_ROOT / "tools/aws/sources/verifiedpermissions-alias-permissions.json",
     "resource-explorer-2": REPO_ROOT / "tools/aws/sources/resource-explorer-permissions.json",
+    "aws-marketplace": REPO_ROOT / "tools/aws/sources/aws-marketplace-change-permissions.json",
 }
 # The script that writes each namespace's permission source, whose pages `verify_sources` reads it against.
 PERMISSION_FETCHERS = {
@@ -921,6 +930,7 @@ PERMISSION_FETCHERS = {
     "rds": fetch_rds_cluster_group_permissions,
     "verifiedpermissions": fetch_verifiedpermissions_alias_permissions,
     "resource-explorer-2": fetch_resource_explorer_permissions,
+    "aws-marketplace": fetch_marketplace_change_permissions,
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -6519,6 +6529,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
                 raise ValueError(f"{operation}: checked as {sorted(actions)} already, and as an alias's action too")
             resources, actions = alias_resources(operation, upstream["action"], resources, source["aliases"], known,
                                                  models)
+        if source is not None and "changes" in source:
+            resources = changed_entity_resources(upstream["action"], resources, types, source["changes"], formats)
         if source is not None and "arnExamples" in source:
             resources = with_empty_variables(resources, source["arnExamples"], formats)
         omitted = member_sentences(operation, "omitted")
@@ -6607,6 +6619,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
         alias_members(models, operation.split(":", 1)[1]), models, upstream["action"]), operation), operation)
     makes = makes or made_for_companions(operation, types, formats, models, companions_of(operation))
+    # A resource its documentation says it is authorized on too is named among them, made (`changed_entity_resources`).
+    also_made = {resource["type"] for resource in resources if resource.get("made") and resource.get("type") not in types}
+    makes = [made for made in makes or [] if made["type"] not in also_made]
     if makes:
         entry["makes"] = makes
     named = _named(resources) | _named(creates) | _named(makes)
@@ -8250,6 +8265,54 @@ def alias_resources(operation: str, checked_as: str, resources: list[dict], alia
     return ([{**resource, "action": checked_as} for resource in resources]
             + [{"types": [alias], "through": path, "action": row["action"]} for path in paths],
             {checked_as: known[checked_as], row["action"]: known[row["action"]]})
+
+
+def arn_variables(arn_format: str, arn: str) -> dict[str, str] | None:
+    """What an ARN gives each variable of a format, each a part of its own; None for an ARN of another format."""
+    pattern = "".join(f"(?P<{part}>[^:/]+)" if index % 2 else re.escape(part)
+                      for index, part in enumerate(VARIABLE_RE.split(arn_format)))
+    match = re.fullmatch(pattern, arn)
+    return match.groupdict() if match else None
+
+
+def changed_entity_resources(action: str, resources: list[dict], types: list[str], changes: dict,
+                             formats: dict[str, str]) -> list[dict]:
+    """The resources of a request changing entities, as the vendored guide (`changes`) gives them: for its action, the
+    entity each change names, and what the request makes. The guide allows the action on an entity's ARN and shows a
+    request changing that entity, so the member of each change that holds a part of that ARN fills it: the last part,
+    `example1-abcd-1234-5ef6-7890abcdef12`, is the change's `Entity.Identifier`, and the one before it, `AmiProduct`,
+    its `Entity.Type`, whose value gives a version past it (`AmiProduct@1.0`). What the request makes is named by the
+    members that name the entity outside the changes, its id open, as the guide says of a new change set's
+    ("The ChangeSet ARN must include the wildcard ( /* )")."""
+    if action != changes["action"]:
+        return resources
+    if len(types) != 1 or len(resources) != 1 or resources[0].get("type") != types[0] \
+            or set(resources[0]) != {"type", "fill"} or any("[]" in path for path in resources[0]["fill"].values()):
+        raise ValueError(f"{action}: the rules read {resources!r}, not the one entity the vendored guide's requests "
+                         f"name")
+    entity, own, made = formats[types[0]], resources[0]["fill"], changes["made"]["type"]
+    found: dict[str, set[str]] = {}
+    for named in [change["Entity"] for request in changes["requests"] for change in request["ChangeSet"]]:
+        for parts in [arn_variables(entity, arn) for arn in changes["allowed"]]:
+            if parts is None or named.get("Identifier") not in parts.values():
+                continue
+            for variable in set(parts) - KNOWN_VARIABLES - set(own):
+                found.setdefault(variable, set()).update(f"ChangeSet[].Entity.{member}" for member, value
+                                                         in named.items() if value.split("@", 1)[0] == parts[variable])
+    if set(found) | set(own) != set(VARIABLE_RE.findall(entity)) - KNOWN_VARIABLES \
+            or not all(len(paths) == 1 for paths in found.values()):
+        raise ValueError(f"{action}: the vendored guide's requests give {found!r}, not one member of a change for each "
+                         f"other part of the ARN of the entity it changes")
+    last = VARIABLE_RE.findall(formats[made])[-1]
+    if not any(parts and parts[last] == "*" for parts in (arn_variables(formats[made], arn)
+                                                          for arn in changes["allowed"])):
+        raise ValueError(f"{action}: no ARN the vendored guide allows it on is every {made}'s, which its sentence says "
+                         f"the request is authorized on too")
+    return [{"type": types[0], "fill": dict(sorted({**own, **{variable: paths.pop() for variable, paths
+                                                              in found.items()}}.items()))},
+            {"type": made, "fill": {variable: path for variable, path in own.items()
+                                    if variable in VARIABLE_RE.findall(formats[made]) and variable != last},
+             "made": True}]
 
 
 def check_authorized_against(documents: list[dict], covered: dict[str, dict]) -> None:
@@ -12289,6 +12352,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "lowercaseVariables": lowercase_variables(formats),
         "withoutLeadingSlash": without_leading_slash(operations, namespaces, data, formats),
         "lowercasedVariables": lowercased_variables(operations, namespaces, data, formats),
+        "versionedVariables": versioned_variables(operations, namespaces, data),
         "headerArns": header_arns(operations, namespaces, data),
         "keyResources": key_resources(operations, namespaces, data, formats),
         "alternateFormats": alternates,
@@ -12697,6 +12761,53 @@ def lowercased_variables(operations: dict[str, dict], namespaces: dict[str, list
             for namespace, types in sorted(found.items())}
 
 
+# The wording botocore gives a member whose value is a name and a version of it: "in the format of EntityType@Version".
+VERSIONED_RE = re.compile(r"\bin the format of \w+@\w+")
+
+
+def versioned_variables(operations: dict[str, dict], namespaces: dict[str, list[str]],
+                        data: Path) -> dict[str, dict[str, list[str]]]:
+    """The ARN variables of each type a field of each of a list's structures fills with a value that gives a version
+    past an `@`: those whose member's botocore shape is one a member of its API is documented to hold "in the format
+    of" (Marketplace Catalog's `EntityType`, "in the format of EntityType@Version", and `Identifier`, "in the format
+    of EntityId@RevisionId", the shapes of the `Type` and the `Identifier` of a change's entity)."""
+    found: dict[str, dict[str, set[str]]] = {}
+    loaded: dict[str, tuple[dict[str, dict], set[str]]] = {}
+    for operation, entry in operations.items():
+        namespace, name = operation.split(":", 1)
+        for resource in entry["resources"]:
+            fields = {variable: path for variable, path in (resource.get("fill") or {}).items() if "[]." in path}
+            if not fields:
+                continue
+            if namespace not in loaded:
+                models = load_models(data, set(namespaces[namespace]))
+                loaded[namespace] = models, {member["shape"] for model in models.values()
+                                             for shape in model["shapes"].values()
+                                             for member in (shape.get("members") or {}).values()
+                                             if VERSIONED_RE.search(re.sub(r"<[^>]+>", "",
+                                                                           member.get("documentation") or ""))}
+            models, versioned = loaded[namespace]
+            for variable, path in fields.items():
+                if versioned and shapes_at(models, name, path) & versioned:
+                    found.setdefault(namespace, {}).setdefault(resource["type"], set()).add(variable)
+    return {namespace: {kind: sorted(variables) for kind, variables in sorted(types.items())}
+            for namespace, types in sorted(found.items())}
+
+
+def shapes_at(models: dict[str, dict], operation: str, path: str) -> set[str]:
+    """The name of the shape each of the models gives the member at a path of an operation's request."""
+    found = set()
+    for model in models.values():
+        spec = model["operations"].get(operation) or {}
+        shape = (spec.get("input") or {}).get("shape")
+        for step in path.split("."):
+            shape = ((model["shapes"].get(shape) or {}).get("members") or {}).get(step.rstrip("[]"), {}).get("shape")
+            if step.endswith("[]"):
+                shape = ((model["shapes"].get(shape) or {}).get("member") or {}).get("shape")
+        found |= {shape} - {None}
+    return found
+
+
 def _slashed(documentation: str, arn_format: str, variable: str) -> bool:
     """Whether the documentation gives an example ARN of the format whose variable holds an id it lists with one
     leading `/` more."""
@@ -12875,7 +12986,7 @@ def render(document: dict) -> str:
                 "inheritedKeys", "inheritedAs",
                 "routes", "accessPoints", "unqualified", "mintedIds", "mintedSuffixes",
                 "integerVariables", "lowercaseVariables", "withoutLeadingSlash", "lowercasedVariables",
-                "headerArns", "keyResources",
+                "versionedVariables", "headerArns", "keyResources",
                 "alternateFormats", "narrowerFormats", "checkedNarrower", "tagParents",
                 "forwardedActions",
                 "statementActions", "statements"):
@@ -12931,6 +13042,8 @@ FILL_PATH_RE = re.compile(r"^" + IN_STRUCTURE
                           + r"[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*"
                           r"|\[](\.[A-Za-z][A-Za-z0-9_]*(\[]|\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\{}"
                           r"|\{}\.[A-Za-z][A-Za-z0-9_]*|\.[A-Za-z][A-Za-z0-9_]*(\[]|\.[A-Za-z][A-Za-z0-9_]*(\[])?)?)?$")
+# A field, any deep, of each of a list's structures.
+EACH_FIELD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\[](\.[A-Za-z][A-Za-z0-9_]*)+")
 # ARN paths can traverse structures, array elements ([]), map values ({}) and a structure's own kind any deep (**).
 ARN_PATH_RE = re.compile(r"^(?:" + ANY_DEPTH + r"|[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)?"
                          r"|[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){2}"
@@ -13030,7 +13143,8 @@ def validate(document: dict) -> list[str]:
                         "resource instead with the place of the value each covers, the APIs it is read for, and what "
                         "it records by default that a request leaving a member out uses, of a type the operation acts "
                         "on")
-    for section in ("integerVariables", "lowercaseVariables", "withoutLeadingSlash", "lowercasedVariables"):
+    for section in ("integerVariables", "lowercaseVariables", "withoutLeadingSlash", "lowercasedVariables",
+                    "versionedVariables"):
         named = document.get(section, {})
         if not isinstance(named, dict):
             return [f"{section} is not an object"]
@@ -13403,6 +13517,10 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     named = resource.get("types") or [resource.get("type")]
     kinds = _kinds(resource)
     corrected = corrected_logs_source_read(operation, types, formats, resource)
+    if resource.get("made") and not types.issuperset(named):
+        # A guide says a request is authorized on what it makes too (`changed_entity_resources`).
+        changes = (load_permission_source(namespace_of(operation)) or {}).get("changes")
+        types = {*types, *([changes["made"]["type"]] if changes else [])}
     if len(kinds) != len(named) or not all((kind in types or corrected) and kind in formats for kind in kinds):
         return [f"{operation} names {named}, not resource types its action acts on with an ARN format"]
     if "arn" in resource:
@@ -13431,7 +13549,11 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     if not isinstance(fill, dict) or set(fill) - variables or not all(
             isinstance(path, str) and FILL_PATH_RE.match(path) for path in fill.values()):
         return [f"{operation} fills {fill!r}, which are no variables of {kinds[0]}'s ARN by members"]
-    if sum("[]" in path or "{}" in path for path in fill.values()) > 1:
+    lists = [path for path in fill.values() if "[]" in path or "{}" in path]
+    # Several fields of each of one list's structures name one resource for each of them.
+    if len(lists) > 1 and (not all(EACH_FIELD_RE.fullmatch(path) for path in lists)
+                           or len({path.split("[]", 1)[0] for path in lists}) != 1
+                           or set(resource) - {"type", "fill", "fixed", "made", "apis"}):
         return [f"{operation} fills {kinds[0]} from more than one list"]
     fixed = resource.get("fixed", {})
     if not isinstance(fixed, dict) or set(fixed) - variables or set(fixed) & set(fill) or not all(
@@ -13592,6 +13714,9 @@ def derive(document: dict, data: Path) -> list[str]:
     lowered = lowercased_variables(document["operations"], document["namespaces"], data, document["arnFormats"])
     if document.get("lowercasedVariables", {}) != lowered:
         problems.append(f"lowercasedVariables differs from botocore: expected {json.dumps(lowered)}")
+    versioned = versioned_variables(document["operations"], document["namespaces"], data)
+    if document.get("versionedVariables", {}) != versioned:
+        problems.append(f"versionedVariables differs from botocore: expected {json.dumps(versioned)}")
     headers = header_arns(document["operations"], document["namespaces"], data)
     if document.get("headerArns", {}) != headers:
         problems.append(f"headerArns differ from botocore: expected {json.dumps(headers)}")

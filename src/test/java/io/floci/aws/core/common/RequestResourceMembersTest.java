@@ -790,6 +790,40 @@ class RequestResourceMembersTest {
         }
     }
 
+    /**
+     * Fields of each of one list's structures fill several variables of a type, one resource for each structure; fields
+     * of two lists, a list's own values or a further condition do not. A variable whose value gives a version is one of
+     * its type's.
+     */
+    @Test
+    void fieldsOfOneListsStructuresFillSeveralVariablesOfAType() throws Exception {
+        String document = """
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "thing": "arn:${Partition}:example:${Region}:${Account}:${Kind}/${Name}"
+                  }},
+                  "versionedVariables": {"example": {"thing": ["Kind"]}},
+                  "operations": {"example:Change": {"action": "example:Change", "types": ["thing"], "resources": [
+                    {"type": "thing", "fill": {"Kind": "Changes[].Thing.Kind", "Name": "Changes[].Thing.Name"}}]}}
+                }
+                """;
+        RequestResourceMembers.Table table = parse(document);
+        assertEquals("Changes", table.operations().get("example:Change").getFirst().eachStructure());
+        assertEquals(Set.of("Kind"), table.formats().get("example").get("thing").versioned());
+        for (String[] change : new String[][] {{"\"Changes[].Thing.Name\"}", "\"Others[].Thing.Name\"}"},
+                {"\"Changes[].Thing.Name\"}", "\"Names[]\"}"},
+                {"\"Changes[].Thing.Name\"}", "\"Changes[].Thing.Name\"}, \"when\": {\"Mode\": [\"one\"]}"}}) {
+            assertTrue(document.contains(change[0]));
+            IllegalStateException failure = assertThrows(IllegalStateException.class,
+                    () -> parse(document.replace(change[0], change[1])));
+            assertTrue(failure.getMessage().contains("from more than one list"), failure.getMessage());
+        }
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> parse(document.replace("[\"Kind\"]", "[\"Other\"]")));
+        assertTrue(failure.getMessage().contains("versionedVariables"), failure.getMessage());
+    }
+
     @Test
     void generatedIdTargetsValidateTheirMemberWireNameAndDiscriminators() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();

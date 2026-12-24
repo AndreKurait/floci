@@ -1930,6 +1930,34 @@ class RequestResourcesTest {
                         "000000000000", Map.of()));
     }
 
+    /**
+     * A Marketplace change names its entity by a type and an identifier of its own, each up to its version, and never
+     * by another change's; one with no identifier, or none before its revision, is on every entity of its type. The
+     * change set the request makes is a resource of it too.
+     */
+    @Test
+    void eachMarketplaceChangeNamesItsOwnEntityBesideTheChangeSet() {
+        String prefix = "arn:aws:aws-marketplace:us-east-1:000000000000:AWSMarketplace/";
+        String changes = "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[%s]}";
+        String ami = "{\"Entity\":{\"Type\":\"AmiProduct@1.0\",\"Identifier\":\"prod-a@3\"}}";
+        String offer = "{\"Entity\":{\"Type\":\"Offer@1.0\",\"Identifier\":\"offer-b\"}}";
+
+        assertEquals(List.of(prefix + "AmiProduct/prod-a", prefix + "Offer/offer-b", prefix + "ChangeSet/*"),
+                changed(changes.formatted(ami + "," + offer)));
+        for (String unnamed : List.of("", ",\"Identifier\":\"@1\"", ",\"Identifier\":null", ",\"Identifier\":\"\"")) {
+            assertEquals(List.of(prefix + "Offer/offer-b", prefix + "AmiProduct/*", prefix + "ChangeSet/*"),
+                    changed(changes.formatted(offer + ",{\"Entity\":{\"Type\":\"AmiProduct@1.0\"" + unnamed + "}}")));
+        }
+        // What the service refuses names no entity, so it is on every one.
+        for (String none : List.of("", "{}", "{\"Entity\":\"prod-a\"}", "7")) {
+            assertEquals(List.of(prefix + "*/*", prefix + "ChangeSet/*"), changed(changes.formatted(none)), none);
+        }
+    }
+
+    private static List<String> changed(String body) {
+        return RequestResources.of("aws-marketplace:StartChangeSet", json(body), "aws", "us-east-1", "000000000000");
+    }
+
     /** A namespace's stored ARNs that find nothing, and act on the resource {@code arn} names in its own account. */
     private static StoredResourceArns reaching(String namespace, String arn) {
         return new StoredResourceArns() {

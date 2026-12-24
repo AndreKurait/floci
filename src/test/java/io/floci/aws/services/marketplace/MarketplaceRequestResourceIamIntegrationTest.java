@@ -26,7 +26,7 @@ import static org.hamcrest.Matchers.hasKey;
 
 /**
  * AWS Marketplace requests are checked on what they act on where the request does not write all of it: each entity of a
- * batch, the one catalog a Discovery request leaves unnamed, and every listing or purchase option for a search.
+ * batch and of a change set, the one catalog a Discovery request leaves unnamed, and every listing or purchase option for a search.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -34,6 +34,11 @@ class MarketplaceRequestResourceIamIntegrationTest {
 
     private static final String ACCOUNT = "000000000492";
     private static final String DISCOVERY = "arn:aws:aws-marketplace:::catalog/";
+    private static final String START = "aws-marketplace:StartChangeSet";
+    private static final String CHANGE_SETS = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT
+            + ":AWSMarketplace/ChangeSet/*";
+    private static final String NEW = "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+            + "\"Identifier\":\"@1\"},\"DetailsDocument\":{}}";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -91,6 +96,87 @@ class MarketplaceRequestResourceIamIntegrationTest {
                 + statement("Deny", "aws-marketplace:" + action, mine));
         discover(caller, path, body).statusCode(403);
         discover(caller, path, body.replace("mine", "other")).statusCode(404);
+    }
+
+    /**
+     * AWS: "To specify granular, resource-level permissions with actions that create new change sets, you need to also
+     * include a ChangeSet ARN to the list of resources." Each change is checked on its own entity, the version of its
+     * type and the revision of its identifier left out, so one entity not granted refuses the request wherever it is.
+     */
+    @Test
+    void aChangeSetIsCheckedOnTheEntityOfEachChangeAndOnTheChangeSetItMakes() {
+        String mine = entity();
+        String other = entity();
+        String user = uniqueName("marketplace-change");
+        String caller = user(user);
+        String onChangeSets = statement("Allow", START, CHANGE_SETS);
+
+        policy(user, statement("Allow", START, mine) + "," + onChangeSets);
+        change(caller, on(mine)).statusCode(200);
+        change(caller, on(mine).replace("\"}", "@7\"}")).statusCode(200);
+        for (String[] changes : new String[][] {{on(other)}, {on(other).replace("\"}", "@7\"}")},
+                {on(mine), on(other)}, {on(other), on(mine)}, {NEW}}) {
+            change(caller, changes).statusCode(403).body(containsString(START));
+        }
+
+        policy(user, statement("Allow", START, "*") + "," + statement("Deny", START, other));
+        change(caller, on(mine), NEW).statusCode(200);
+        change(caller, on(mine), on(other)).statusCode(403);
+
+        for (String alone : new String[] {statement("Allow", START, mine), onChangeSets}) {
+            policy(user, alone);
+            change(caller, on(mine)).statusCode(403).body(containsString(START));
+        }
+    }
+
+    /** A change that makes an entity names none yet, so it is checked on every entity of the type it gives. */
+    @Test
+    void aChangeMakingAnEntityIsCheckedOnEveryOneOfItsType() {
+        String user = uniqueName("marketplace-new");
+        String caller = user(user);
+        String entities = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT + ":AWSMarketplace/";
+        String unnamed = NEW.replace(",\"Identifier\":\"@1\"", "");
+
+        policy(user, statement("Allow", START, entities + "SaaSProduct/*") + "," + statement("Allow", START, CHANGE_SETS));
+        change(caller, NEW).statusCode(200);
+        change(caller, unnamed).statusCode(200);
+        change(caller, NEW.replace("SaaSProduct", "AmiProduct")).statusCode(403);
+        // A later change of the request names what this one makes by its name.
+        String named = NEW.replace("{\"ChangeType\"", "{\"ChangeName\":\"CreateProductChange\",\"ChangeType\"");
+        String later = on(entities + "SaaSProduct/$CreateProductChange.Entity.Identifier");
+        change(caller, named, later).statusCode(200);
+        change(caller, named, later.replace("SaaSProduct", "AmiProduct")).statusCode(403);
+
+        policy(user, statement("Allow", START, entities + "SaaSProduct/prod-one") + ","
+                + statement("Allow", START, CHANGE_SETS));
+        change(caller, NEW).statusCode(403);
+        change(caller, unnamed).statusCode(403);
+        change(caller, named, later).statusCode(403);
+    }
+
+    /** An entity's type is part of its ARN, so a change giving another one than it is stored with finds no entity. */
+    @Test
+    void aChangeGivingAnotherTypeThanItsEntityHasFindsNone() {
+        String stored = entity();
+        String user = uniqueName("marketplace-type");
+        String caller = user(user);
+
+        policy(user, statement("Allow", START, "arn:aws:aws-marketplace:*:*:AWSMarketplace/AmiProduct/*") + ","
+                + statement("Allow", START, CHANGE_SETS));
+        change(caller, on(stored)).statusCode(403);
+        change(caller, on(stored).replace("SaaSProduct", "AmiProduct")).statusCode(404)
+                .body(containsString("ResourceNotFoundException"));
+    }
+
+    /** A change of the entity {@code arn} names, by its type with a version and its id. */
+    private static String on(String arn) {
+        return "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\""
+                + id(arn) + "\"},\"DetailsDocument\":{}}";
+    }
+
+    private ValidatableResponse change(String principal, String... changes) {
+        return as(principal).body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + String.join(",", changes) + "]}")
+                .post("/StartChangeSet").then();
     }
 
     /**

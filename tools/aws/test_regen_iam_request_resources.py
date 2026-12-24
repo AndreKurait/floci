@@ -7142,6 +7142,80 @@ def test_a_cluster_group_s_create_is_checked_on_any_resource_as_the_aurora_user_
 
 
 # --------------------------------------------------------------------------- #
+# PERMISSION_SOURCES: the vendored AWS Marketplace guide's changes of entities
+# --------------------------------------------------------------------------- #
+MARKET = "arn:${Partition}:svc:${Region}:${Account}:"
+MARKET_FORMATS = {"Entity": MARKET + "${Catalog}/${EntityType}/${ResourceId}",
+                  "ChangeSet": MARKET + "${Catalog}/ChangeSet/${ResourceId}"}
+MARKET_ARN = "arn:aws:svc:us-east-1:123456789012:Market/"
+
+
+def market_changes(**changed) -> dict:
+    return {"action": "svc:Change", "made": {"type": "ChangeSet", "sentence": "Include a ChangeSet ARN."},
+            "allowed": [MARKET_ARN + "Product/one", MARKET_ARN + "ChangeSet/*"],
+            "requests": [{"Catalog": "Market", "ChangeSet": [{"Entity": {"Identifier": "one", "Type": "Product@1.0"}},
+                                                             {"Entity": {"Type": "Product@1.0"}}]}], **changed}
+
+
+def test_a_change_names_its_entity_by_the_members_the_guides_request_gives_the_parts_of_its_arn_in():
+    entity = {"type": "Entity", "fill": {"Catalog": "Catalog"}}
+
+    def changed(resources=(entity,), action: str = "svc:Change", types=("Entity",), **said) -> list[dict]:
+        return r.changed_entity_resources(action, list(resources), list(types), market_changes(**said), MARKET_FORMATS)
+
+    assert changed() == [
+        {"type": "Entity", "fill": {"Catalog": "Catalog", "EntityType": "ChangeSet[].Entity.Type",
+                                    "ResourceId": "ChangeSet[].Entity.Identifier"}},
+        {"type": "ChangeSet", "fill": {"Catalog": "Catalog"}, "made": True}]
+    # Another action's resources stay as they are.
+    assert changed(action="svc:Read") == [entity]
+    for said, message in (({"requests": []}, "not one member of a change for each"),
+                          ({"allowed": [MARKET_ARN + "Product/one"]}, "is every ChangeSet's"),
+                          ({"allowed": [MARKET_ARN + "Offer/one", MARKET_ARN + "ChangeSet/*"]}, "not one member"),
+                          ({"resources": [entity, entity]}, "not the one entity"),
+                          ({"types": ["Entity", "ChangeSet"]}, "not the one entity")):
+        with pytest.raises(ValueError, match=message):
+            changed(**said)
+
+
+def test_a_change_sets_resources_are_built_checked_and_filled_without_their_versions(isolated, tmp_path):
+    """The whole table for a request changing entities: the entity each change names beside the change set it makes, no
+    longer named as one of its tags' resources alone, and the variables botocore documents with a version past an @."""
+    api = model({"Change": {"Catalog": "String", "ChangeSet": "Changes"}, "Read": {"Catalog": "String"}}, "rest-json")
+    api["shapes"].update({
+        "Changes": {"type": "list", "member": {"shape": "Change"}},
+        "Change": {"type": "structure", "members": {"Entity": {"shape": "Entity"}}},
+        "Entity": {"type": "structure", "members": {"Type": {"shape": "EntityType"},
+                                                    "Identifier": {"shape": "Identifier"}}},
+        "EntityType": {"type": "string"}, "Identifier": {"type": "string"},
+        "Described": {"type": "structure", "members": {
+            "EntityType": {"shape": "EntityType", "documentation":
+                           "<p>The named type of the entity, in the format of <code>EntityType@Version</code>.</p>"},
+            "EntityIdentifier": {"shape": "Identifier"}}}})
+    write_models(tmp_path, {"svc": api})
+    source = tmp_path / "svc.json"
+    source.write_text(json.dumps({"_source": {}, "changes": market_changes()}))
+    isolated.setattr(r, "PERMISSION_SOURCES", {"svc": source})
+    document = r.build([reference("svc", {"Change": ["Entity"]}, MARKET_FORMATS)], "test", tmp_path, "botocore test")
+
+    entry = document["operations"]["svc:Change"]
+    assert [(row["type"], row["fill"], row.get("made")) for row in entry["resources"]] == [
+        ("Entity", {"Catalog": "Catalog", "EntityType": "ChangeSet[].Entity.Type",
+                    "ResourceId": "ChangeSet[].Entity.Identifier"}, None),
+        ("ChangeSet", {"Catalog": "Catalog"}, True)]
+    assert "makes" not in entry
+    # The identifier's shape is documented with no format here, so its value is one name.
+    assert document["versionedVariables"] == {"svc": {"Entity": ["EntityType"]}}
+    assert r.validate(document) == []
+    assert r.derive(document, tmp_path) == []
+    document["versionedVariables"] = {}
+    assert any("versionedVariables differs from botocore" in problem for problem in r.derive(document, tmp_path))
+    # The type it makes is one of its resources by the guide alone.
+    isolated.setattr(r, "PERMISSION_SOURCES", {})
+    assert any("not resource types its action acts on" in problem for problem in r.validate(document))
+
+
+# --------------------------------------------------------------------------- #
 # PERMISSION_SOURCES: the vendored DynamoDB permissions
 # --------------------------------------------------------------------------- #
 TABLES_FORMATS = {"table": "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}",
