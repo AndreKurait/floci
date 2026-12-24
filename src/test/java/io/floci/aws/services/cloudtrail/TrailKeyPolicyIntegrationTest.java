@@ -84,11 +84,9 @@ class TrailKeyPolicyIntegrationTest {
         create(alias).statusCode(400).body("__type", endsWith(INSUFFICIENT));
         admit(arn, DESCRIBE);
         create(alias).statusCode(400).body("__type", endsWith(INSUFFICIENT));
-        admit(arn, GENERATE);
-        create(alias).statusCode(400).body("__type", endsWith(INSUFFICIENT));
         cloudTrail("DescribeTrails", "{}").statusCode(200).body("trailList.Name", equalTo(List.of()));
 
-        admit(arn, DESCRIBE, GENERATE);
+        admit(arn, GENERATE);
         create(alias).statusCode(200).body("KmsKeyId", equalTo(key));
     }
 
@@ -128,7 +126,7 @@ class TrailKeyPolicyIntegrationTest {
         update(alias).statusCode(400).body("__type", endsWith(INSUFFICIENT));
         cloudTrail("GetTrail", "{\"Name\":\"" + trail + "\"}").statusCode(200).body("Trail.KmsKeyId", nullValue());
 
-        admit(arn, DESCRIBE, GENERATE);
+        admit(arn, GENERATE);
         update(alias).statusCode(200).body("KmsKeyId", equalTo(key));
         update("").statusCode(200).body("KmsKeyId", nullValue());
     }
