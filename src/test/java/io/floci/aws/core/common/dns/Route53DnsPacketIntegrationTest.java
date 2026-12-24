@@ -199,6 +199,40 @@ class Route53DnsPacketIntegrationTest {
         assertPrivateHeader(query(DnsTestQuery.query("absent." + zone, 33, 0x1234), origin), 3, 0);
     }
 
+    @Test
+    void aPrivateZoneForARangeNamesItsAddressesAcrossTheWire() throws Exception {
+        String range = "77.10.in-addr.arpa";
+        String id = route53.createHostedZone(range, UUID.randomUUID().toString(), null,
+                new VpcAssociation("vpc-reverse-zone", "us-east-1")).zone().getId();
+        zoneIds.add(id);
+        String name = "23.1." + range;
+        change(id, "CREATE", record(name, "PTR", 17, "db.corp.internal."));
+        change(id, "CREATE", record("24.1." + range, "TXT", 17, "\"no name\""));
+
+        DnsClientVpcSource.ClientVpc origin = new DnsClientVpcSource.ClientVpc(
+                config.defaultAccountId(), "us-east-1", "vpc-reverse-zone");
+        assertPointer(query(DnsTestQuery.query(name, 12, 0x1234), origin), name, 17, "db.corp.internal");
+        assertPrivateHeader(query(DnsTestQuery.query("24.1." + range, 12, 0x1234), origin), 0, 0);
+        assertPrivateHeader(query(DnsTestQuery.query("1." + range, 12, 0x1234), origin), 0, 0);
+        assertPrivateHeader(query(DnsTestQuery.query("25.1." + range, 12, 0x1234), origin), 3, 0);
+
+        DnsClientVpcSource.ClientVpc elsewhere = new DnsClientVpcSource.ClientVpc(
+                config.defaultAccountId(), "us-east-1", "vpc-other");
+        assertPointer(query(DnsTestQuery.query(name, 12, 0x1234), elsewhere), name, 300, "ip-10-77-1-23.ec2.internal");
+    }
+
+    private static void assertPointer(byte[] response, String name, int ttl, String target) {
+        assertPrivateHeader(response, 0, 1);
+        ByteBuffer packet = ByteBuffer.wrap(response);
+        packet.position(DnsTestQuery.query(name, 12, 0x1234).length);
+        assertEquals(name, EmbeddedDnsServer.readName(packet, response));
+        assertEquals(12, packet.getShort());
+        assertEquals(1, packet.getShort());
+        assertEquals(ttl, packet.getInt());
+        packet.getShort(); // the length of the target's name
+        assertEquals(target, EmbeddedDnsServer.readName(packet, response));
+    }
+
     @ParameterizedTest
     @CsvSource({"1,1", "2,1", "1,28", "2,28"})
     void privateCnamePreservesMissingTargetResponseAcrossTheWire(int depth, int type) throws Exception {
