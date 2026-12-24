@@ -398,7 +398,11 @@ service-only option; `TASK_DEFINITION` copies the task definition's tags onto ea
 request's own `tags`, the request's value winning on a key in both; a request whose tasks would carry more than
 50 tags that way is refused with `InvalidParameterException` before any task is launched. Under IAM enforcement only the request's
 `tags` are checked (`aws:RequestTag`, `aws:TagKeys` and `ecs:TagResource`), not the propagated ones.
-`StartTask` requires the `containerInstances` it places onto, at most 10 of them.
+`StartTask` requires the `containerInstances` it places onto, at most 10 of them. It starts a task on each
+one that can take it and reports every other in `failures`, by its ARN without the cluster's name:
+`MISSING` for one the cluster does not have, `INACTIVE` for a deregistered one, `DRAINING` for a draining one
+and `AGENT` for one whose agent is disconnected. An ARN that names another cluster, and an ID that is not
+32 or 36 characters long, refuse the whole request before any task starts.
 
 `RunTask` and `StartTask` answer before the task's images are pulled, as AWS does. An `awsvpc` task
 comes back `PROVISIONING` with its ENI attachment `PRECREATED`, and any other task `PENDING`, each

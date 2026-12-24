@@ -8,10 +8,12 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerInstance;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
+import io.floci.aws.services.ecs.model.Failure;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.RegisterContainerInstanceRequest;
+import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.ecs.model.ServiceEvent;
 import org.junit.jupiter.api.Test;
 
@@ -74,6 +76,14 @@ class EcsServiceEc2InstancesTest {
         app.setName("app");
         app.setImage("app:1");
         service.registerTaskDefinition("app", List.of(app), null, null, null, null, null, List.of("EC2"), REGION);
+    }
+
+    private static EcsService.StartTaskResult startOn(EcsService service, ContainerInstance host) {
+        RunTaskRequest request = new RunTaskRequest();
+        request.setCluster(CLUSTER);
+        request.setTaskDefinition("app");
+        request.setContainerInstances(List.of(host.getContainerInstanceArn()));
+        return service.startTaskDetailed(request, REGION);
     }
 
     /** A task of the definition, once it runs. */
@@ -204,6 +214,7 @@ class EcsServiceEc2InstancesTest {
         assertEquals("ACTIVE", host.getStatus());
         assertEquals("No Container Instances were found in your cluster.",
                 assertThrows(AwsException.class, () -> run(service)).getMessage());
+        assertEquals(List.of("AGENT"), startOn(service, host).failures().stream().map(Failure::reason).toList());
 
         connect(service, instance);
 

@@ -1996,10 +1996,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         request.setGroup(group);
         request.setStartedBy(startedBy);
         request.setContainerInstances(containerInstanceRefs);
-        return startTask(request, region);
+        return startTaskDetailed(request, region).tasks();
     }
 
-    public List<EcsTask> startTask(RunTaskRequest request, String region) {
+    /** The tasks StartTask started, and a failure for each container instance it could not start one on. */
+    public record StartTaskResult(List<EcsTask> tasks, List<Failure> failures) {}
+
+    public StartTaskResult startTaskDetailed(RunTaskRequest request, String region) {
         List<String> instanceRefs = request.getContainerInstances() != null
                 ? request.getContainerInstances() : List.of();
         // StartTask places onto instances the caller names, so naming none is a malformed request,
@@ -2015,17 +2018,59 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
         checkTaskTagCount(taskDef, request);
-        List<EcsTask> result = new ArrayList<>();
+        instanceRefs.forEach(ref -> checkStartTaskInstance(cluster, ref));
+        List<EcsTask> started = new ArrayList<>();
+        List<Failure> failures = new ArrayList<>();
         // StartTask places one task onto each named container instance, which is EC2 by definition.
         request.setCount(1);
         request.setLaunchType(LaunchType.EC2);
         request.setCapacityProviderStrategy(null);
         for (String instanceRef : instanceRefs) {
-            ContainerInstance instance = resolveContainerInstanceOrThrow(cluster.getClusterArn(), instanceRef);
-            result.addAll(launchTasks(cluster, taskDef, request,
-                    instance.getContainerInstanceArn(), null, false, region));
+            ContainerInstance instance = resolveContainerInstance(cluster.getClusterArn(), instanceRef);
+            if (instance != null && acceptsTasks(instance)) {
+                started.addAll(launchTasks(cluster, taskDef, request,
+                        instance.getContainerInstanceArn(), null, false, region));
+            } else {
+                failures.add(new Failure(shortContainerInstanceArn(instanceRef, region), startRefusal(instance), null));
+            }
         }
-        return result;
+        return new StartTaskResult(started, failures);
+    }
+
+    /** Refuses a reference that StartTask answers with an error instead of a failure, before any task has started. */
+    private void checkStartTaskInstance(EcsCluster cluster, String ref) {
+        if (resolveContainerInstance(cluster.getClusterArn(), ref) != null) {
+            return;
+        }
+        String id = ref;
+        if (AwsArnUtils.isArn(ref)) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(ref);
+            String[] clusterAndId = arn.resourceAfterType().split("/", 2);
+            if (clusterAndId.length == 2 && !clusterAndId[0].equals(cluster.getClusterName())) {
+                throw invalidParameter("Invalid identifier: cluster identifiers mismatch");
+            }
+            id = arn.resourceId();
+        }
+        if (id.length() != 32 && id.length() != 36) {
+            throw invalidParameter("instanceId length should be one of [32,36]");
+        }
+    }
+
+    private static String startRefusal(ContainerInstance instance) {
+        if (instance == null) {
+            return "MISSING";
+        }
+        return STATUS_ACTIVE.equals(instance.getStatus()) ? "AGENT" : instance.getStatus();
+    }
+
+    /** The ARN without the cluster's name, the form in which StartTask names an instance it could not use. */
+    private String shortContainerInstanceArn(String ref, String region) {
+        String resource = EcsResourceType.CONTAINER_INSTANCE.prefix() + id(ref);
+        if (!AwsArnUtils.isArn(ref)) {
+            return regionResolver.buildArn("ecs", region, resource);
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(ref);
+        return new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(), resource).toString();
     }
 
     /**

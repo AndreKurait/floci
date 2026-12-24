@@ -444,13 +444,13 @@ public class EcsJsonHandler {
     private Response handleStartTask(JsonNode req, String region) {
         RunTaskRequest request = parseRunTaskRequest(req);
         request.setContainerInstances(jsonArrayToList(req.path("containerInstances")));
-        List<EcsTask> launched = service.startTask(request, region);
+        EcsService.StartTaskResult result = service.startTaskDetailed(request, region);
 
         ObjectNode resp = objectMapper.createObjectNode();
-        ArrayNode arr = objectMapper.createArrayNode();
-        launched.forEach(t -> arr.add(writer.taskNode(t)));
-        resp.set("tasks", arr);
-        resp.set("failures", objectMapper.createArrayNode());
+        ArrayNode started = resp.putArray("tasks");
+        result.tasks().forEach(task -> started.add(writer.taskNode(task)));
+        ArrayNode failures = resp.putArray("failures");
+        result.failures().forEach(failure -> failures.add(writer.failureNode(failure)));
         return Response.ok(resp).build();
     }
 
