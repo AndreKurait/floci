@@ -96,14 +96,14 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
             return;
         }
         ctx.requireDelete(r);
-        String snapshotId = displacedSnapshotId(prior);
+        String snapshotId = clusterSnapshotId(prior);
         if (snapshotId != null) {
             ctx.requireUpdateCall(r, "rds:CreateDBClusterSnapshot", MAPPER.createObjectNode()
                     .put("DBClusterIdentifier", prior).put("DBClusterSnapshotIdentifier", snapshotId));
         }
     }
 
-    private String displacedSnapshotId(String clusterId) {
+    private String clusterSnapshotId(String clusterId) {
         return CfnClusterSnapshots.idOf(clusterId, () -> docDb.getDbCluster(clusterId).getDbClusterResourceId());
     }
 
@@ -118,21 +118,19 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
             return super.displacedDeleter(resource);
         }
         return (resourceType, physicalId, region) -> {
-            if (DB_CLUSTER.equals(resourceType)) {
-                snapshotCluster(physicalId);
+            String snapshotId = DB_CLUSTER.equals(resourceType) ? clusterSnapshotId(physicalId) : null;
+            if (snapshotId != null) {
+                snapshotCluster(physicalId, snapshotId);
             }
             delete(resourceType, physicalId, region);
         };
     }
 
-    private void snapshotCluster(String clusterId) {
-        String snapshotId = displacedSnapshotId(clusterId);
-        if (snapshotId != null) {
-            CfnClusterSnapshots.take("DocumentDB", clusterId, snapshotId,
-                    () -> docDb.createDbClusterSnapshot(snapshotId, clusterId, Map.of()),
-                    () -> "deleting".equals(docDb.getDbCluster(clusterId).getStatus()),
-                    () -> docDb.deleteDbClusterSnapshot(snapshotId));
-        }
+    private void snapshotCluster(String clusterId, String snapshotId) {
+        CfnClusterSnapshots.take("DocumentDB", clusterId, snapshotId,
+                () -> docDb.createDbClusterSnapshot(snapshotId, clusterId, Map.of()),
+                () -> "deleting".equals(docDb.getDbCluster(clusterId).getStatus()),
+                () -> docDb.deleteDbClusterSnapshot(snapshotId));
     }
 
     private void createCluster(String name, JsonNode values, Map<String, String> tags) {
@@ -268,6 +266,32 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     void untag(String arn, List<String> keys, String region) {
         docDb.removeTagsFromResource(arn, keys);
+    }
+
+    /**
+     * Deletes the cluster or instance of the stack. {@code DeletionPolicy: Snapshot}: a cluster is deleted only once
+     * its snapshot exists, and a snapshot that cannot be taken fails the delete and keeps it.
+     */
+    @Override
+    public void delete(StackResource resource, String region) {
+        String id = resource.getPhysicalId();
+        String snapshotId = finalSnapshotId(resource);
+        if (snapshotId != null) {
+            CfnFinalSnapshots.take("DocumentDB cluster", id, snapshotId, () -> snapshotCluster(id, snapshotId));
+        }
+        delete(resource.getResourceType(), id, region);
+    }
+
+    @Override
+    public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        String snapshotId = finalSnapshotId(resource);
+        return snapshotId == null ? Map.of() : CfnClusterSnapshots.request(resource.getPhysicalId(), snapshotId);
+    }
+
+    /** The id of the snapshot the stack's delete of {@code resource} takes first, or null when it takes none. */
+    private String finalSnapshotId(StackResource resource) {
+        return DB_CLUSTER.equals(resource.getResourceType()) && CfnFinalSnapshots.owed(resource)
+                ? clusterSnapshotId(resource.getPhysicalId()) : null;
     }
 
     @Override

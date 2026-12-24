@@ -2,7 +2,10 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -115,25 +118,12 @@ class CfnClusterSnapshotsTest {
     }
 
     @Test
-    void aFinalSnapshotAlreadyTakenIsKeptWhileTheClusterIsBeingDeleted() {
-        AtomicInteger attempts = new AtomicInteger();
+    void theRequestForAClusterSnapshotNamesTheClusterAndTheSnapshot() {
+        Map<String, JsonNode> request = CfnClusterSnapshots.request("orders", "orders-abc");
 
-        assertDoesNotThrow(() -> CfnClusterSnapshots.takeFinal("DB", "orders", "orders-abc", alreadyTaken(attempts),
-                () -> true, NO_DISCARD));
-
-        assertEquals(1, attempts.get());
-    }
-
-    @Test
-    void aFinalSnapshotThatCannotBeTakenFailsTheDeleteWithTheReasonAndItsId() {
-        AwsException failure = assertThrows(AwsException.class,
-                () -> CfnClusterSnapshots.takeFinal("Neptune", "orders", "orders-abc", () -> {
-                    throw new AwsException("InvalidDBClusterStateFault", "not available", 400);
-                }, () -> true, NO_DISCARD));
-
-        assertEquals("InvalidDBClusterStateFault", failure.getErrorCode());
-        assertEquals(400, failure.getHttpStatus());
-        assertEquals("Could not take the final snapshot orders-abc of Neptune cluster orders, so it was not "
-                + "deleted: not available", failure.getMessage());
+        assertEquals(Set.of("rds:CreateDBClusterSnapshot"), request.keySet());
+        JsonNode members = request.get("rds:CreateDBClusterSnapshot");
+        assertEquals("orders", members.path("DBClusterIdentifier").asString());
+        assertEquals("orders-abc", members.path("DBClusterSnapshotIdentifier").asString());
     }
 }

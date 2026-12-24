@@ -18,6 +18,7 @@ import io.floci.aws.services.redshift.model.Parameter;
 import io.floci.aws.services.redshift.model.Snapshot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -54,6 +55,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -1097,6 +1099,133 @@ class RedshiftClusterCfnProvisionerTest {
         assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
         verify(service, never()).createSnapshot(anyString(), anyString());
         verify(service, never()).deleteCluster(anyString());
+    }
+
+    private static final String FINAL_SNAPSHOT = "old-name-0123456789abcdef0123456789abcdef";
+
+    /** A service that has {@code old-name} on file in {@code status}. */
+    private RedshiftService serviceHolding(String status) {
+        RedshiftService service = service();
+        Cluster cluster = availableCluster("old-name");
+        cluster.setClusterStatus(status);
+        cluster.setSnapshotGeneration("01234567-89ab-cdef-0123-456789abcdef");
+        when(service.describeClusters("old-name")).thenReturn(List.of(cluster));
+        return service;
+    }
+
+    /** A stack's delete of {@code old-name} by a caller whose policy allows {@code actions} alone. */
+    private void deleteAs(RedshiftService service, String deletionPolicy, String... actions) {
+        String policy = """
+                {"Statement": {"Effect": "Allow", "Resource": "*", "Action": [%s]}}""".formatted(
+                Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(",")));
+        StackResource resource = cluster("W");
+        resource.setPhysicalId("old-name");
+        resource.setDeletionPolicy(deletionPolicy);
+        new CfnResourceDispatcher(MAPPER, new CloudFormationResourceRegistry(List.of(provisioner(service))),
+                mock(CfnDynamicReferences.class), null, CfnResourceAccesses.enforcing(policy))
+                .delete(resource, "us-east-1");
+    }
+
+    @Test
+    void aStackDeleteUnderSnapshotSnapshotsTheClusterBeforeItIsDeleted() {
+        RedshiftService service = serviceHolding("available");
+
+        deleteAs(service, "Snapshot", "redshift:DeleteCluster", "redshift:CreateClusterSnapshot");
+
+        InOrder order = inOrder(service);
+        order.verify(service).createSnapshot(FINAL_SNAPSHOT, "old-name");
+        order.verify(service).deleteCluster("old-name");
+    }
+
+    @Test
+    void aStackDeleteKeepsAClusterWhoseSnapshotCannotBeTaken() {
+        RedshiftService service = serviceHolding("paused");
+        doThrow(new AwsException("InvalidClusterState", "paused", 400))
+                .when(service).createSnapshot(anyString(), eq("old-name"));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> deleteAs(service, "Snapshot", "redshift:DeleteCluster", "redshift:CreateClusterSnapshot"));
+
+        assertEquals("Could not take the final snapshot " + FINAL_SNAPSHOT + " of Redshift cluster old-name, "
+                + "so it was not deleted: paused", failure.getMessage());
+        verify(service, never()).deleteCluster(anyString());
+    }
+
+    /** Whichever name the snapshot of the failed attempt has, the fresh one takes one that is free. */
+    @ParameterizedTest
+    @CsvSource({FINAL_SNAPSHOT + "," + FINAL_SNAPSHOT + "-2", FINAL_SNAPSHOT + "-2," + FINAL_SNAPSHOT})
+    void aRetriedStackDeleteTakesAFreshSnapshotAndOnlyThenRemovesTheEarlierOne(String earlier, String fresh) {
+        RedshiftService service = serviceHolding("available");
+        Snapshot theUsers = snapshot("old-name-before-the-migration");
+        when(service.describeSnapshots(null, "old-name")).thenReturn(List.of(theUsers, snapshot(earlier)));
+
+        deleteAs(service, "Snapshot", "redshift:DeleteCluster", "redshift:CreateClusterSnapshot");
+
+        InOrder order = inOrder(service);
+        order.verify(service).createSnapshot(fresh, "old-name");
+        order.verify(service).deleteSnapshot(earlier, "old-name");
+        order.verify(service).deleteCluster("old-name");
+        verify(service, never()).deleteSnapshot(theUsers.getSnapshotIdentifier(), "old-name");
+    }
+
+    @Test
+    void aRetriedStackDeleteThatCannotTakeAFreshSnapshotKeepsTheClusterAndTheEarlierOne() {
+        RedshiftService service = serviceHolding("available");
+        when(service.describeSnapshots(null, "old-name")).thenReturn(List.of(snapshot(FINAL_SNAPSHOT)));
+        doThrow(new AwsException("InternalFailure", "no container", 500))
+                .when(service).createSnapshot(anyString(), eq("old-name"));
+
+        assertThrows(AwsException.class,
+                () -> deleteAs(service, "Snapshot", "redshift:DeleteCluster", "redshift:CreateClusterSnapshot"));
+
+        verify(service, never()).deleteSnapshot(anyString(), anyString());
+        verify(service, never()).deleteCluster(anyString());
+    }
+
+    @Test
+    void aRetriedStackDeleteOfAClusterBeingDeletedKeepsItsSnapshotAndTakesNoSecondOne() {
+        RedshiftService service = serviceHolding("deleting");
+        when(service.describeSnapshots(null, "old-name")).thenReturn(List.of(snapshot(FINAL_SNAPSHOT)));
+
+        deleteAs(service, "Snapshot", "redshift:DeleteCluster");
+
+        verify(service, never()).createSnapshot(anyString(), anyString());
+        verify(service, never()).deleteSnapshot(anyString(), anyString());
+        verify(service).deleteCluster("old-name");
+    }
+
+    private static Snapshot snapshot(String id) {
+        Snapshot snapshot = new Snapshot();
+        snapshot.setSnapshotIdentifier(id);
+        return snapshot;
+    }
+
+    @Test
+    void aStackDeleteOfAClusterAlreadyGoneTakesNoSnapshotAndAsksForNone() {
+        RedshiftService service = service();
+        when(service.describeClusters("old-name")).thenThrow(new AwsException("ClusterNotFound", "gone", 404));
+
+        deleteAs(service, "Snapshot", "redshift:DeleteCluster");
+
+        verify(service, never()).createSnapshot(anyString(), anyString());
+        verify(service).deleteCluster("old-name");
+    }
+
+    @Test
+    void aStackDeleteIsRefusedBeforeTheSnapshotWhenTheCallerMayNotTakeIt() {
+        RedshiftService service = serviceHolding("available");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> deleteAs(service, "Snapshot", "redshift:DeleteCluster"));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("redshift:CreateClusterSnapshot"), refused.getMessage());
+        verify(service, never()).deleteCluster(anyString());
+
+        deleteAs(service, "Delete", "redshift:DeleteCluster");
+        deleteAs(service, null, "redshift:DeleteCluster");
+        verify(service, times(2)).deleteCluster("old-name");
+        verify(service, never()).createSnapshot(anyString(), anyString());
     }
 
     @Test

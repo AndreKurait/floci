@@ -15,6 +15,7 @@ import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
 import io.floci.aws.services.redshift.model.ClusterSubnetGroup;
 import io.floci.aws.services.redshift.model.Parameter;
+import io.floci.aws.services.redshift.model.Snapshot;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -636,6 +637,47 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         String id = ctx.stablePhysicalName(null, r.getLogicalId(), METADATA_NAME_MAX_LENGTH, false);
         r.setPhysicalId(id);
         r.getAttributes().put("Id", id);
+    }
+
+    /**
+     * Deletes the resource of the stack. {@code DeletionPolicy: Snapshot}: a cluster is deleted only once its snapshot
+     * exists, and a snapshot that cannot be taken fails the delete and keeps it.
+     */
+    @Override
+    public void delete(StackResource resource, String region) {
+        String id = resource.getPhysicalId();
+        CfnFinalSnapshots.Numbered snapshot = finalSnapshot(resource);
+        if (snapshot != null) {
+            snapshot.take("Redshift cluster", id, snapshotId -> redshiftService.createSnapshot(snapshotId, id),
+                    snapshotId -> redshiftService.deleteSnapshot(snapshotId, id));
+        }
+        delete(resource.getResourceType(), id, region);
+    }
+
+    @Override
+    public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        CfnFinalSnapshots.Numbered snapshot = finalSnapshot(resource);
+        return snapshot == null ? Map.of() : Map.of("redshift:CreateClusterSnapshot", MAPPER.createObjectNode()
+                .put("ClusterIdentifier", resource.getPhysicalId()).put("SnapshotIdentifier", snapshot.id()));
+    }
+
+    /**
+     * The snapshot the stack's delete of {@code resource} takes first, or null when it takes none: another policy or
+     * type, a cluster already gone, or one being deleted whose snapshot is taken. It is named after the cluster and what
+     * tells it from another of the same name.
+     */
+    private CfnFinalSnapshots.Numbered finalSnapshot(StackResource resource) {
+        String clusterId = resource.getPhysicalId();
+        Cluster cluster = CLUSTER.equals(resource.getResourceType()) && CfnFinalSnapshots.owed(resource)
+                ? findExistingCluster(clusterId) : null;
+        if (cluster == null) {
+            return null;
+        }
+        String generation = cluster.getSnapshotGeneration();
+        CfnFinalSnapshots.Numbered next = CfnFinalSnapshots.Numbered.next(
+                clusterId + "-" + (generation == null ? "final" : generation.replace("-", "")),
+                redshiftService.describeSnapshots(null, clusterId).stream().map(Snapshot::getSnapshotIdentifier));
+        return !next.earlier().isEmpty() && "deleting".equals(cluster.getClusterStatus()) ? null : next;
     }
 
     @Override

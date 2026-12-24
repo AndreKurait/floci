@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
 import software.amazon.awssdk.services.neptune.model.DBCluster;
 import software.amazon.awssdk.services.neptune.model.DBClusterRole;
+import software.amazon.awssdk.services.neptune.model.DBClusterSnapshot;
 import software.amazon.awssdk.services.neptune.model.DBInstance;
 import software.amazon.awssdk.services.neptune.model.NeptuneException;
 import software.amazon.awssdk.services.neptune.model.Parameter;
@@ -101,6 +102,21 @@ class CloudFormationNeptuneIntegrationTest {
             neptune().deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(source));
             neptune().deleteDBCluster(request -> request.dbClusterIdentifier(source).skipFinalSnapshot(true));
         }
+    }
+
+    @Test
+    void aStackDeleteUnderSnapshotLeavesASnapshotOfTheClusterItDeletes() {
+        stack.create(alone("\"BackupRetentionPeriod\": 7")
+                .replace("\"Properties\"", "\"DeletionPolicy\": \"Snapshot\", \"Properties\""));
+
+        CfnStackWaits.deleteStack(stack.name());
+
+        assertThrows(NeptuneException.class, this::cluster);
+        List<DBClusterSnapshot> snapshots = neptune().describeDBClusterSnapshots(request -> request.dbClusterIdentifier(stack.name()))
+                .dbClusterSnapshots();
+        assertEquals(1, snapshots.size());
+        neptune().deleteDBClusterSnapshot(request -> request
+                .dbClusterSnapshotIdentifier(snapshots.getFirst().dbClusterSnapshotIdentifier()));
     }
 
     private void assertOld() {

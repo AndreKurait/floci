@@ -2,8 +2,11 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -80,15 +83,11 @@ final class CfnClusterSnapshots {
     }
 
     /**
-     * As {@link #take}, for the snapshot a delete takes first: one that cannot be taken fails the delete, with the
-     * reason in the message ({@link CfnFinalSnapshots#refused}).
+     * The request that takes the snapshot of an RDS-family cluster, by its action, for the check of whether the caller
+     * may: the engines share the {@code rds} actions.
      */
-    static void takeFinal(String kind, String clusterId, String snapshotId, Runnable create, BooleanSupplier deleting,
-                          Runnable discardOld) {
-        try {
-            take(kind, clusterId, snapshotId, create, deleting, discardOld);
-        } catch (AwsException failure) {
-            throw CfnFinalSnapshots.refused(kind + " cluster", clusterId, snapshotId, failure);
-        }
+    static Map<String, JsonNode> request(String clusterId, String snapshotId) {
+        return Map.of("rds:CreateDBClusterSnapshot", JsonNodeFactory.instance.objectNode()
+                .put("DBClusterIdentifier", clusterId).put("DBClusterSnapshotIdentifier", snapshotId));
     }
 }

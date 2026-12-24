@@ -347,9 +347,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 ? Map.of("rds:CreateDBSnapshot", MAPPER.createObjectNode()
                         .put("DBInstanceIdentifier", snapshot.entityId())
                         .put("DBSnapshotIdentifier", snapshot.snapshotId()))
-                : Map.of("rds:CreateDBClusterSnapshot", MAPPER.createObjectNode()
-                        .put("DBClusterIdentifier", snapshot.entityId())
-                        .put("DBClusterSnapshotIdentifier", snapshot.snapshotId()));
+                : CfnClusterSnapshots.request(snapshot.entityId(), snapshot.snapshotId());
     }
 
     /**
@@ -372,18 +370,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void takeFinalSnapshot(FinalSnapshot snapshot, String region) {
+        String id = snapshot.entityId();
+        String snapshotId = snapshot.snapshotId();
         if (snapshot.instance()) {
-            try {
-                takeInstanceSnapshot(snapshot.entityId(), snapshot.snapshotId(), region);
-            } catch (AwsException failure) {
-                throw CfnFinalSnapshots.refused("DB instance", snapshot.entityId(), snapshot.snapshotId(), failure);
-            }
+            CfnFinalSnapshots.take("DB instance", id, snapshotId, () -> takeInstanceSnapshot(id, snapshotId, region));
         } else {
-            CfnClusterSnapshots.takeFinal("DB", snapshot.entityId(), snapshot.snapshotId(),
-                    () -> rdsService.createDbClusterSnapshot(snapshot.snapshotId(), snapshot.entityId(), Map.of(),
-                            region),
-                    () -> clusterDeleting(snapshot.entityId(), region),
-                    () -> rdsService.deleteDbClusterSnapshot(snapshot.snapshotId(), region));
+            CfnFinalSnapshots.take("DB cluster", id, snapshotId, () -> takeClusterSnapshot(id, snapshotId, region));
         }
     }
 
@@ -517,11 +509,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private void snapshotDisplacedCluster(String clusterId, String region) {
         String snapshotId = clusterSnapshotId(clusterId, region);
         if (snapshotId != null) {
-            CfnClusterSnapshots.take("DB", clusterId, snapshotId,
-                    () -> rdsService.createDbClusterSnapshot(snapshotId, clusterId, Map.of(), region),
-                    () -> clusterDeleting(clusterId, region),
-                    () -> rdsService.deleteDbClusterSnapshot(snapshotId, region));
+            takeClusterSnapshot(clusterId, snapshotId, region);
         }
+    }
+
+    private void takeClusterSnapshot(String clusterId, String snapshotId, String region) {
+        CfnClusterSnapshots.take("DB", clusterId, snapshotId,
+                () -> rdsService.createDbClusterSnapshot(snapshotId, clusterId, Map.of(), region),
+                () -> clusterDeleting(clusterId, region),
+                () -> rdsService.deleteDbClusterSnapshot(snapshotId, region));
     }
 
     @Override

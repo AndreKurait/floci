@@ -22,6 +22,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -237,5 +238,81 @@ class DocDbCfnProvisionerTest {
 
         verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
         verify(service, never()).deleteDbCluster(anyString());
+    }
+
+    /** A stack's delete of {@code old-name} under {@code deletionPolicy}, by a caller {@code access} decides on. */
+    private void deleteWithStack(String deletionPolicy, CfnResourceAccess access) {
+        StackResource resource = new StackResource();
+        resource.setLogicalId("W");
+        resource.setResourceType(TYPE);
+        resource.setPhysicalId("old-name");
+        resource.setDeletionPolicy(deletionPolicy);
+        dispatcher(access).delete(resource, "us-east-1");
+    }
+
+    @Test
+    void aStackDeleteUnderSnapshotSnapshotsTheClusterBeforeItIsDeleted() {
+        deleteWithStack("Snapshot", CfnResourceAccesses.unchecked());
+
+        InOrder order = inOrder(service);
+        order.verify(service).createDbClusterSnapshot("old-name-abcdefghijklmnopqrstuvwx", "old-name", Map.of());
+        order.verify(service).deleteDbCluster("old-name");
+    }
+
+    @Test
+    void aStackDeleteKeepsAClusterWhoseSnapshotCannotBeTaken() {
+        doThrow(new AwsException("InvalidDBClusterStateFault", "not available", 400))
+                .when(service).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> deleteWithStack("Snapshot", CfnResourceAccesses.unchecked()));
+
+        assertEquals("Could not take the final snapshot old-name-abcdefghijklmnopqrstuvwx of DocumentDB cluster old-name, "
+                + "so it was not deleted: not available", failure.getMessage());
+        verify(service, never()).deleteDbCluster(anyString());
+    }
+
+    @Test
+    void aRetriedStackDeleteKeepsTheSnapshotOfAClusterBeingDeletedAndReplacesAnyOther() {
+        doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400)).doReturn(null)
+                .when(service).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
+        deleteWithStack("Snapshot", CfnResourceAccesses.unchecked());
+        verify(service).deleteDbClusterSnapshot("old-name-abcdefghijklmnopqrstuvwx");
+        verify(service, times(2)).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
+
+        service.getDbCluster("old-name").setStatus("deleting");
+        doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400))
+                .when(service).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
+        deleteWithStack("Snapshot", CfnResourceAccesses.unchecked());
+
+        verify(service, times(1)).deleteDbClusterSnapshot(anyString());
+        verify(service, times(2)).deleteDbCluster("old-name");
+    }
+
+    @Test
+    void aStackDeleteOfAClusterAlreadyGoneTakesNoSnapshot() {
+        when(service.getDbCluster("old-name")).thenThrow(new AwsException("DBClusterNotFoundFault", "gone", 404));
+
+        deleteWithStack("Snapshot", CfnResourceAccesses.enforcing(policyDenying("rds:CreateDBClusterSnapshot")));
+
+        verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
+        verify(service).deleteDbCluster("old-name");
+    }
+
+    @Test
+    void aStackDeleteIsRefusedBeforeTheSnapshotWhenTheCallerMayNotTakeIt() {
+        CfnResourceAccess noSnapshot = CfnResourceAccesses.enforcing(policyDenying("rds:CreateDBClusterSnapshot"));
+
+        AwsException refused = assertThrows(AwsException.class, () -> deleteWithStack("Snapshot", noSnapshot));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("rds:CreateDBClusterSnapshot"), refused.getMessage());
+        verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
+        verify(service, never()).deleteDbCluster(anyString());
+
+        deleteWithStack("Delete", noSnapshot);
+        deleteWithStack(null, noSnapshot);
+        verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
+        verify(service, times(2)).deleteDbCluster("old-name");
     }
 }

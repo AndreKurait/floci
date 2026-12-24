@@ -10,6 +10,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.docdb.DocDbClient;
 import software.amazon.awssdk.services.docdb.model.DBCluster;
+import software.amazon.awssdk.services.docdb.model.DBClusterSnapshot;
 import software.amazon.awssdk.services.docdb.model.DBInstance;
 import software.amazon.awssdk.services.docdb.model.DBSubnetGroup;
 import software.amazon.awssdk.services.docdb.model.DocDbException;
@@ -122,6 +123,21 @@ class CloudFormationDocDbIntegrationTest {
             docDb().deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(source));
             docDb().deleteDBCluster(request -> request.dbClusterIdentifier(source).skipFinalSnapshot(true));
         }
+    }
+
+    @Test
+    void aStackDeleteUnderSnapshotLeavesASnapshotOfTheClusterItDeletes() {
+        stack.create(alone(CREDENTIALS)
+                .replace("\"Properties\"", "\"DeletionPolicy\": \"Snapshot\", \"Properties\""));
+
+        CfnStackWaits.deleteStack(stack.name());
+
+        assertThrows(DocDbException.class, this::cluster);
+        List<DBClusterSnapshot> snapshots = docDb().describeDBClusterSnapshots(request -> request.dbClusterIdentifier(stack.name()))
+                .dbClusterSnapshots();
+        assertEquals(1, snapshots.size());
+        docDb().deleteDBClusterSnapshot(request -> request
+                .dbClusterSnapshotIdentifier(snapshots.getFirst().dbClusterSnapshotIdentifier()));
     }
 
     @Test

@@ -93,6 +93,11 @@ concurrent native client writes. Snapshots are limited to 64 MiB of GraphSON. Ne
 automated backups, point-in-time recovery and snapshot sharing are not implemented. Listing returns
 the stored manual snapshots; pagination and additional snapshot filters are not modeled.
 
+A stack that asks for a snapshot of its cluster before deleting it (`DeletionPolicy: Snapshot` or
+`UpdateReplacePolicy: Snapshot` of an `AWS::Neptune::DBCluster`) keeps a cluster on the Neo4j backend,
+since none can be taken. Set the policy to `Delete` before deleting the stack, or delete the stack
+again with `RetainResources` naming the cluster and then delete the cluster itself.
+
 Snapshot identifiers and ARNs are scoped to the caller's account and region. RDS-family requests
 select the store that owns the snapshot; ambiguous identifiers in legacy stores are refused.
 The snapshot retains backup, placement, encryption and log settings. Restore request values can
