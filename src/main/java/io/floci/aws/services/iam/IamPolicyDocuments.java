@@ -272,8 +272,10 @@ final class IamPolicyDocuments {
             // refuses. Either spelling of the element is one: the IAM reference puts them in one
             // sentence, "You cannot use the NotPrincipal element in an IAM identity-based policy
             // nor in an IAM role trust policy", and the recorded sentence is this package's answer
-            // to both, the one AWS gives for the element it was recorded on.
-            if (statement.has("Principal") || statement.has("NotPrincipal")) {
+            // to both, the one AWS gives for the element it was recorded on. A "Principal": {} names
+            // nobody: tools that write the element into every statement send it, and IAM takes it.
+            boolean emptyPrincipal = statement.path("Principal").isObject() && statement.path("Principal").isEmpty();
+            if (statement.has("Principal") && !emptyPrincipal || statement.has("NotPrincipal")) {
                 throw malformed(IDENTITY_WITH_PRINCIPAL);
             }
             for (String action : elementValues(statement, "Action", "NotAction")) {

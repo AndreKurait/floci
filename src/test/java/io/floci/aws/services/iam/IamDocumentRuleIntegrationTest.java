@@ -131,6 +131,24 @@ class IamDocumentRuleIntegrationTest {
                 IDENTITY_PRINCIPAL);
     }
 
+    /** An empty element names nobody, so the document is stored, and it still grants. */
+    @Test
+    void anIdentityPolicyMayHoldAnEmptyPrincipal() {
+        String document = IDENTITY.replace("\"Action\"", "\"Principal\":{},\"Action\"");
+        String roleName = createRole();
+        iam("PutRolePolicy").formParam("RoleName", roleName)
+                .formParam("PolicyName", "inline").formParam("PolicyDocument", document)
+                .when().post("/").then().statusCode(200);
+        cleanup.register(() -> iam("DeleteRolePolicy").formParam("RoleName", roleName)
+                .formParam("PolicyName", "inline").when().post("/").then().statusCode(200));
+
+        iam("SimulatePrincipalPolicy")
+                .formParam("PolicySourceArn", "arn:aws:iam::000000000000:role/" + roleName)
+                .formParam("ActionNames.member.1", "s3:GetObject")
+                .when().post("/").then().statusCode(200)
+                .body("**.find { it.name() == 'EvalDecision' }", equalTo("allowed"));
+    }
+
     /** A trust policy has to name a principal, on the create and on the update alike. */
     @Test
     void aTrustPolicyHasToNameAPrincipal() {
