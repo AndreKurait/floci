@@ -449,9 +449,10 @@ The messages go out as the group's service-linked role: the `ServiceLinkedRoleAR
 account's `AWSServiceRoleForAutoScaling`, which Floci makes the first time it is needed while IAM enforcement
 is on. Under enforcement the role is checked as a hook's role is: it has to belong to the group's account,
 trust Auto Scaling, and be allowed `sns:Publish` on the topic by its policies (the service role policy
-`AutoScalingServiceRolePolicy` allows it on all resources). A topic encrypted with a customer managed KMS key
-also needs a key policy statement that allows the role `kms:GenerateDataKey*` and `kms:Decrypt`. The topic's
-own policy is not consulted.
+`AutoScalingServiceRolePolicy` allows it on all resources) and by the topic's own policy and the account's
+service control policies: a Deny in the topic's policy stops the message, and a topic of another account
+needs an Allow in its policy. A topic encrypted with a customer managed KMS key also needs a key policy
+statement that allows the role `kms:GenerateDataKey*` and `kms:Decrypt`.
 
 A message is sent best effort, through the same bounded in-memory queue and SNS publish path as the
 messages of a lifecycle hook above. A message that is refused, that cannot be published (a topic that does
@@ -461,11 +462,10 @@ discarded.
 
 What the guide does not settle, and Floci therefore decides for itself: what AWS does with a topic that does
 not exist or that the role may not publish to, both when it is put and when an event happens (Floci accepts
-the put and logs the failed message); whether the topic's policy has a say (Floci does not look at it); the
-Region a topic in another Region is published to (Floci publishes to the Region the topic ARN names, where a
-hook's target has to be in the group's); the `Origin` and `Destination` of a termination (Floci sends
-`AutoScalingGroup` and `EC2`, the mirror of a launch); and the exact text of an error message beyond what the
-activity records.
+the put and logs the failed message); the Region a topic in another Region is published to (Floci publishes
+to the Region the topic ARN names, where a hook's target has to be in the group's); the `Origin` and
+`Destination` of a termination (Floci sends `AutoScalingGroup` and `EC2`, the mirror of a launch); and the
+exact text of an error message beyond what the activity records.
 
 ### Scaling Policies
 
