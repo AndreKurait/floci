@@ -1,0 +1,170 @@
+package io.floci.aws.services.ec2;
+
+import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
+import io.floci.aws.testing.DockerAvailability;
+import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** What an instance reads in the kernel's files on the whole machine, once files of its own lie over them. */
+@QuarkusTest
+class Ec2OwnUsageDockerIntegrationTest {
+
+    private static final String BUSY = "while :; do :; done";
+    private static final String IDLE = "exec sleep 600";
+
+    @Inject
+    Ec2OwnUsage usage;
+    @Inject
+    ContainerLifecycleManager lifecycle;
+    @Inject
+    ContainerBuilder builder;
+    @Inject
+    DockerClient docker;
+    @Inject
+    EmulatorConfig config;
+
+    private final List<Guest> guests = new ArrayList<>();
+
+    private record Guest(String instance, String container, ContainerSpec spec) {}
+
+    @BeforeEach
+    void needsDockerOnCgroupV2() throws InterruptedException {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker must be available");
+        Assumptions.assumeTrue(Files.exists(Path.of("/sys/fs/cgroup/cgroup.controllers")), "needs cgroup v2");
+    }
+
+    @AfterEach
+    void removeTheGuests() {
+        guests.forEach(guest -> {
+            lifecycle.removeIfExistsStrict(guest.container());
+            usage.forget(guest.instance());
+        });
+        usage.stopManagedContainers();
+    }
+
+    @Test
+    void eachInstanceSeesItsOwnUseOfItsOwnSize() throws InterruptedException {
+        String busy = start(create("i-" + UUID.randomUUID(), BUSY));
+        String idle = start(create("i-" + UUID.randomUUID(), IDLE));
+        Thread.sleep(1_000);
+        long[] busyBefore = cpuTicks(busy);
+        long[] idleBefore = cpuTicks(idle);
+        Thread.sleep(6_000);
+
+        // One of its two CPUs, whatever the other guest does.
+        assertEquals(50, percentUsed(busyBefore, cpuTicks(busy)), 20);
+        assertEquals(0, percentUsed(idleBefore, cpuTicks(idle)), 10);
+        for (String guest : List.of(busy, idle)) {
+            assertEquals(List.of("cpu", "cpu0", "cpu1"), read(guest, "/proc/stat").lines()
+                    .map(line -> line.split(" ")[0]).filter(name -> name.startsWith("cpu")).toList());
+            assertTrue(read(guest, "/proc/meminfo").startsWith("MemTotal:         262144 kB\nMemFree: "));
+        }
+        double busyLoad = Double.parseDouble(read(busy, "/proc/loadavg").split(" ")[0]);
+        assertTrue(busyLoad > 0 && busyLoad <= 2, "load " + busyLoad);
+        assertEquals("0.00", read(idle, "/proc/loadavg").split(" ")[0]);
+
+        // The same files serve a container that starts again, and a helper that had to be replaced.
+        docker.restartContainerCmd(idle).withTimeout(0).exec();
+        String helper = docker.listContainersCmd().withLabelFilter(Map.of("io.floci.service", "ec2-usage")).exec()
+                .getFirst().getId();
+        docker.killContainerCmd(helper).exec();
+        usage.resume();
+        Thread.sleep(1_000);
+        idleBefore = cpuTicks(idle);
+        Thread.sleep(3_000);
+        assertEquals(0, percentUsed(idleBefore, cpuTicks(idle)), 10);
+    }
+
+    /** As when a root volume is replaced: the new container is made while the old one still runs, with new files. */
+    @Test
+    void anotherContainerOfTheSameInstanceIsFollowedInstead() throws InterruptedException {
+        String instance = "i-" + UUID.randomUUID();
+        String old = start(create(instance, IDLE));
+        Guest replacement = create(instance, BUSY);
+        Thread.sleep(1_000);
+        docker.stopContainerCmd(old).withTimeout(0).exec();
+        String busy = start(replacement);
+        Thread.sleep(1_000);
+        long[] before = cpuTicks(busy);
+        Thread.sleep(3_000);
+        assertEquals(50, percentUsed(before, cpuTicks(busy)), 20);
+    }
+
+    /** As a guest under {@code systemd-v1}: its processes count from its own start, so its boot time does, too. */
+    @Test
+    void anInstanceWithAClockOfItsOwnHasBootedWhenItStarted() throws InterruptedException {
+        Guest guest = create("i-" + UUID.randomUUID(), IDLE);
+        usage.follow(guest.instance(), guest.container(), true);
+        long started = Instant.now().getEpochSecond();
+        lifecycle.startCreated(guest.container(), guest.spec());
+        Thread.sleep(2_000);
+
+        long boot = read(guest.container(), "/proc/stat").lines().filter(line -> line.startsWith("btime "))
+                .mapToLong(line -> Long.parseLong(line.substring("btime ".length()))).findFirst().orElseThrow();
+        assertEquals(started, boot, 3);
+        assertTrue(cpuTicks(guest.container())[3] < 2 * 100 * 60, "idle since its own start, not since the host's");
+    }
+
+    /** As {@link Ec2ContainerManager} makes one. */
+    private Guest create(String instance, String command) {
+        CatalogInstanceType type = new CatalogInstanceType();
+        type.vcpu = 2;
+        type.memoryMib = 256;
+        ContainerBuilder.Builder container = builder.newContainer(config.services().ec2().metadataHelperImage())
+                .withName("floci-own-usage-" + UUID.randomUUID()).withDockerNetwork(Optional.empty())
+                .withNetworkMode("none").withCpuUnits(type.vcpu * 1024).withMemoryMb(type.memoryMib)
+                .withEntrypoint(List.of("/bin/sh", "-c")).withCmd(List.of(command));
+        Map<String, String> files = usage.files(instance, type);
+        assertEquals(3, files.size());
+        files.forEach(container::withReadOnlyBind);
+        ContainerSpec spec = container.build();
+        guests.add(new Guest(instance, lifecycle.create(spec), spec));
+        return guests.getLast();
+    }
+
+    private String start(Guest guest) {
+        usage.follow(guest.instance(), guest.container(), false);
+        lifecycle.startCreated(guest.container(), guest.spec());
+        return guest.container();
+    }
+
+    private String read(String guest, String file) {
+        ContainerExec.Result result = ContainerExec.run(docker, guest, new String[] {"cat", file}, 10);
+        assertEquals(0, result.exitCode(), result.summary());
+        return result.stdout();
+    }
+
+    /** The numbers of the first line: user, nice, system and idle come first. */
+    private long[] cpuTicks(String guest) {
+        return Arrays.stream(read(guest, "/proc/stat").lines().findFirst().orElseThrow().split(" +")).skip(1)
+                .mapToLong(Long::parseLong).toArray();
+    }
+
+    private static double percentUsed(long[] before, long[] after) {
+        long idle = after[3] - before[3];
+        return 100.0 * (1 - (double) idle / (Arrays.stream(after).sum() - Arrays.stream(before).sum()));
+    }
+}

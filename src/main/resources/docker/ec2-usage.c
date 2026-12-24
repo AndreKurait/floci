@@ -1,0 +1,314 @@
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+/*
+ * The kernel's /proc/stat, /proc/loadavg and /proc/meminfo are those of the whole machine, so a program that watches
+ * its EC2 instance would take what all containers use for the instance's own. Floci makes a directory here for each
+ * instance, with the three files that Docker lays over the kernel's, and a file that names the instance's container.
+ * This program keeps them current from the cgroup v2 of that container, the first ten times a second.
+ */
+#define INSTANCES "/instances"
+#define IDENTIFIER 64
+#define HEXADECIMAL "0123456789abcdef"
+
+struct instance {
+    struct instance *next;
+    char name[NAME_MAX + 1];
+    int present, files[3], lengths[3];
+    /* The cgroup's files, or -1 while the container does not run. */
+    int cpu_max, cpu_stat, memory_max, memory_current, memory_stat;
+    long boot_time;
+    double booted, averages[3], counted_at, counted_use;
+    unsigned long long cpus, idle;
+};
+
+static long clock_ticks;
+/* Counts the rounds of a second. */
+static int beat;
+
+/* What a file holds now, or nothing if it cannot be read. */
+static const char *contents(int file, char *text, size_t size) {
+    ssize_t length = pread(file, text, size - 1, 0);
+    text[length < 0 ? 0 : length] = '\0';
+    return text;
+}
+
+static const char *contents_of(int directory, const char *name, char *text, size_t size) {
+    int file = openat(directory, name, O_RDONLY | O_CLOEXEC);
+    contents(file, text, size);
+    if (file >= 0) {
+        close(file);
+    }
+    return text;
+}
+
+/* The number behind a name that starts a line, as in "usage_usec 1234", or 0. */
+static unsigned long long number(const char *text, const char *name) {
+    size_t length = strlen(name);
+    for (const char *line = text; line != NULL; line = strchr(line, '\n')) {
+        line += *line == '\n';
+        if (strncmp(line, name, length) == 0 && line[length] == ' ') {
+            return strtoull(line + length, NULL, 10);
+        }
+    }
+    return 0;
+}
+
+static double seconds(clockid_t clock) {
+    struct timespec now;
+    clock_gettime(clock, &now);
+    return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
+}
+
+/* What the instance's CPUs did not use of the time since boot is idle. */
+static int cpu_times(struct instance *instance, char *text, size_t size) {
+    char read[4096];
+    unsigned long long quota, period, tick = 1000000ULL / (unsigned long long)clock_ticks;
+    unsigned long long cpus = (unsigned long long)sysconf(_SC_NPROCESSORS_ONLN);
+    /* Docker sets the limits a moment after it has made the cgroup. */
+    if (sscanf(contents(instance->cpu_max, read, sizeof(read)), "%llu %llu", &quota, &period) == 2) {
+        cpus = (quota + period - 1) / period;
+    }
+    if (instance->cpus != cpus) {
+        instance->cpus = cpus;
+        instance->idle = 0;
+    }
+    const char *used = contents(instance->cpu_stat, read, sizeof(read));
+    unsigned long long user = number(used, "user_usec") / tick, system = number(used, "system_usec") / tick;
+    unsigned long long all = (unsigned long long)((seconds(CLOCK_BOOTTIME) - instance->booted)
+                                                  * (double)cpus * (double)clock_ticks);
+    /* An instance can use a little more than its share for a moment. Idle time never goes back all the same. */
+    instance->idle = all > user + system + instance->idle ? all - user - system : instance->idle;
+    int length = snprintf(text, size, "cpu  %llu 0 %llu %llu 0 0 0 0 0 0\n", user, system, instance->idle);
+    for (unsigned long long cpu = 0; cpu < cpus; cpu++) {
+        length += snprintf(text + length, size - (size_t)length, "cpu%llu %llu 0 %llu %llu 0 0 0 0 0 0\n",
+                           cpu, user / cpus, system / cpus, instance->idle / cpus);
+    }
+    return length + snprintf(text + length, size - (size_t)length,
+                             "intr 0\nctxt 0\nbtime %ld\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n",
+                             instance->boot_time);
+}
+
+/* The kernel averages every five seconds how many tasks run or wait. No cgroup counts them, so the CPUs in use do. */
+static int load_averages(struct instance *instance, char *text, size_t size) {
+    static const double kept[] = {0.9200444146, 0.9834714538, 0.9944598480};
+    double now = seconds(CLOCK_BOOTTIME), since = now - instance->counted_at;
+    if (since >= 5) {
+        char read[4096];
+        double use = (double)number(contents(instance->cpu_stat, read, sizeof(read)), "usage_usec") / 1e6;
+        for (int each = 0; each < 3; each++) {
+            instance->averages[each] *= kept[each];
+            instance->averages[each] += (use - instance->counted_use) / since * (1 - kept[each]);
+        }
+        instance->counted_at = now;
+        instance->counted_use = use;
+    }
+    return snprintf(text, size, "%.2f %.2f %.2f 1/1 1\n", instance->averages[0], instance->averages[1],
+                    instance->averages[2]);
+}
+
+static unsigned long long machine_memory(void) {
+    return (unsigned long long)sysconf(_SC_PHYS_PAGES) * (unsigned long long)sysconf(_SC_PAGESIZE);
+}
+
+static int memory_sizes(struct instance *instance, char *text, size_t size) {
+    char read[8192];
+    unsigned long long limit = strtoull(contents(instance->memory_max, read, sizeof(read)), NULL, 10);
+    unsigned long long total = limit != 0 ? limit : machine_memory();
+    unsigned long long used = strtoull(contents(instance->memory_current, read, sizeof(read)), NULL, 10);
+    unsigned long long unused = total > used ? total - used : 0;
+    const char *kinds = contents(instance->memory_stat, read, sizeof(read));
+    unsigned long long active_file = number(kinds, "active_file"), inactive_file = number(kinds, "inactive_file");
+    unsigned long long reclaimable = number(kinds, "slab_reclaimable");
+    const struct { const char *name; unsigned long long bytes; } lines[] = {
+        {"MemTotal:", total},
+        {"MemFree:", unused},
+        {"MemAvailable:", unused + active_file + inactive_file + reclaimable},
+        {"Buffers:", 0},
+        {"Cached:", number(kinds, "file")},
+        {"SwapCached:", 0},
+        {"Active:", number(kinds, "active_anon") + active_file},
+        {"Inactive:", number(kinds, "inactive_anon") + inactive_file},
+        {"SwapTotal:", 0},
+        {"SwapFree:", 0},
+        {"Dirty:", number(kinds, "file_dirty")},
+        {"AnonPages:", number(kinds, "anon")},
+        {"Mapped:", number(kinds, "file_mapped")},
+        {"Shmem:", number(kinds, "shmem")},
+        {"Slab:", number(kinds, "slab")},
+        {"SReclaimable:", reclaimable},
+    };
+    int length = 0;
+    for (size_t each = 0; each < sizeof(lines) / sizeof(lines[0]); each++) {
+        length += snprintf(text + length, size - (size_t)length, "%-15s %8llu kB\n", lines[each].name,
+                           lines[each].bytes / 1024);
+    }
+    return length;
+}
+
+static const struct {
+    const char *name;
+    int (*write)(struct instance *, char *, size_t);
+} own_files[3] = {{"stat", cpu_times}, {"loadavg", load_averages}, {"meminfo", memory_sizes}};
+
+/*
+ * Goes to the cgroup of a container and returns whether there is one, as there is while the container runs. Docker
+ * names the cgroups of all its containers alike, so it is this program's own with the other identifier in it.
+ */
+static int enter_cgroup(const char *container) {
+    char own[PATH_MAX], *identifier = NULL;
+    contents_of(AT_FDCWD, "/proc/self/cgroup", own, sizeof(own));
+    own[strcspn(own, "\n")] = '\0';
+    for (char *at = own; *at != '\0'; at++) {
+        identifier = strspn(at, HEXADECIMAL) == IDENTIFIER ? at : identifier;
+    }
+    if (identifier == NULL || strncmp(own, "0::/", 4) != 0 || chdir("/sys/fs/cgroup") != 0) {
+        fprintf(stderr, "No cgroup v2 that names this program's container: %s\n", own);
+        exit(EXIT_FAILURE);
+    }
+    if (container != NULL) {
+        memcpy(identifier, container, IDENTIFIER);
+    }
+    return chdir(own + 4) == 0;
+}
+
+static int find_cgroup(struct instance *instance, int directory) {
+    char container[IDENTIFIER + 16];
+    contents_of(directory, "container", container, sizeof(container));
+    if (strspn(container, HEXADECIMAL) != IDENTIFIER || !enter_cgroup(container)) {
+        return 0;
+    }
+    instance->cpu_max = open("cpu.max", O_RDONLY | O_CLOEXEC);
+    instance->cpu_stat = open("cpu.stat", O_RDONLY | O_CLOEXEC);
+    instance->memory_max = open("memory.max", O_RDONLY | O_CLOEXEC);
+    instance->memory_current = open("memory.current", O_RDONLY | O_CLOEXEC);
+    instance->memory_stat = open("memory.stat", O_RDONLY | O_CLOEXEC);
+    /* A guest with a clock of its own has booted now. The processes of any other count from the machine's boot. */
+    double now = seconds(CLOCK_BOOTTIME);
+    instance->booted = strstr(container, " own-clock") != NULL ? now : 0;
+    instance->boot_time = (long)(seconds(CLOCK_REALTIME) - now + instance->booted);
+    instance->cpus = 0;
+    memset(instance->averages, 0, sizeof(instance->averages));
+    instance->counted_at = now;
+    instance->counted_use = 0;
+    return instance->cpu_stat >= 0;
+}
+
+/* In place and in one call, so that no reader finds half of it. Empty lines fill up what the last one had more. */
+static void refresh(struct instance *instance, int each) {
+    static char text[65536];
+    int length = own_files[each].write(instance, text, sizeof(text));
+    while (length < instance->lengths[each]) {
+        text[length++] = '\n';
+    }
+    if (pwrite(instance->files[each], text, (size_t)length, 0) == length) {
+        instance->lengths[each] = length;
+    }
+}
+
+static void close_all(struct instance *instance) {
+    int *const files[] = {&instance->files[0], &instance->files[1], &instance->files[2], &instance->cpu_max,
+                          &instance->cpu_stat, &instance->memory_max, &instance->memory_current,
+                          &instance->memory_stat};
+    for (size_t each = 0; each < sizeof(files) / sizeof(files[0]); each++) {
+        if (*files[each] >= 0) {
+            close(*files[each]);
+        }
+        *files[each] = -1;
+    }
+}
+
+static void keep_current(struct instance *instance, int directory) {
+    struct stat found;
+    char first;
+    if (instance->cpu_stat >= 0 && pread(instance->cpu_stat, &first, 1, 0) != 1) {
+        /* The container has stopped. The next one gets another cgroup, and other files if Floci made it anew. */
+        close_all(instance);
+    }
+    for (int each = 0; each < 3; each++) {
+        if (instance->files[each] < 0) {
+            instance->files[each] = openat(directory, own_files[each].name, O_WRONLY | O_CLOEXEC);
+            if (instance->files[each] < 0 || fstat(instance->files[each], &found) != 0) {
+                return;
+            }
+            instance->lengths[each] = (int)found.st_size;
+        }
+    }
+    int started = instance->cpu_stat < 0;
+    if (!started || find_cgroup(instance, directory)) {
+        for (int each = 0; each < 3; each++) {
+            /* A program compares the CPUs' times over a moment. The other two are averages and sizes. */
+            if (each == 0 || beat == 0 || started) {
+                refresh(instance, each);
+            }
+        }
+    }
+}
+
+static struct instance *remembered(struct instance **instances, const char *name) {
+    for (struct instance *each = *instances; each != NULL; each = each->next) {
+        if (strcmp(each->name, name) == 0) {
+            return each;
+        }
+    }
+    struct instance *added = calloc(1, sizeof(*added));
+    if (added == NULL) {
+        perror("Cannot keep the usage of another instance");
+        exit(EXIT_FAILURE);
+    }
+    snprintf(added->name, sizeof(added->name), "%s", name);
+    added->files[0] = added->files[1] = added->files[2] = -1;
+    added->cpu_max = added->cpu_stat = added->memory_max = added->memory_current = added->memory_stat = -1;
+    added->next = *instances;
+    return *instances = added;
+}
+
+int main(int count, char **arguments) {
+    struct instance *instances = NULL;
+    if (count == 2 && strcmp(arguments[1], "check") == 0) {
+        /* Whether it works on this machine, and the size of an instance that has no limits. */
+        printf("%ld %llu\n", sysconf(_SC_NPROCESSORS_ONLN), machine_memory() / 1024);
+        return enter_cgroup(NULL) ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    signal(SIGTERM, _exit);
+    clock_ticks = sysconf(_SC_CLK_TCK);
+    DIR *all = opendir(INSTANCES);
+    if (all == NULL) {
+        perror("Cannot list the instances");
+        return EXIT_FAILURE;
+    }
+    for (;;) {
+        rewinddir(all);
+        for (struct dirent *entry = readdir(all); entry != NULL; entry = readdir(all)) {
+            if (entry->d_name[0] != '.') {
+                remembered(&instances, entry->d_name)->present = 1;
+            }
+        }
+        for (struct instance **link = &instances; *link != NULL;) {
+            struct instance *instance = *link;
+            int directory = instance->present
+                    ? openat(dirfd(all), instance->name, O_PATH | O_DIRECTORY | O_CLOEXEC) : -1;
+            instance->present = 0;
+            if (directory >= 0) {
+                keep_current(instance, directory);
+                close(directory);
+                link = &instance->next;
+            } else {
+                *link = instance->next;
+                close_all(instance);
+                free(instance);
+            }
+        }
+        beat = (beat + 1) % 10;
+        usleep(100000);
+    }
+}
