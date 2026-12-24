@@ -84,6 +84,19 @@ class SnsCrossAccountPublishSdkIntegrationTest {
         }
     }
 
+    /** Both policies are asked about the topic that the request names, which is in its owner's account. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void thePublishersOwnPolicyMayNameTheOtherAccountsTopic(boolean batch) {
+        try (SnsClient owner = sns(TOPIC_OWNER)) {
+            String topic = topic(owner);
+            grantPublish(owner, topic, "\"AWS\":\"arn:aws:iam::" + PUBLISHER + ":root\"");
+            try (SnsClient publisher = publisher(PUBLISH_ALLOWED.replace("\"*\"", "\"" + topic + "\""))) {
+                publish(publisher, topic, batch);
+            }
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void withoutTheTopicsGrantAnotherAccountsPublishIsRefusedAndNothingIsDelivered(boolean batch) {
