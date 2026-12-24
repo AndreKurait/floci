@@ -94,6 +94,7 @@ public class CognitoUserPoolGroupCfnProvisioner implements CfnResourceProvisione
         }
         boolean replaced = poolChanged || !ctx.reusesPriorEntity(groupName);
         if (replaced) {
+            ctx.requireCreate(r, props);
             cognitoService.createGroup(userPoolId, groupName, description, precedence, roleArn);
         } else {
             cognitoService.updateGroup(userPoolId, groupName, description, precedence, roleArn);

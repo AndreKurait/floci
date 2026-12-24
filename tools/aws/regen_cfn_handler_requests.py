@@ -118,9 +118,9 @@ CREATE, UPDATE, DELETE = "create", "update", "delete"
 OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 ASSUMES = "sts:AssumeRole"
 # The services whose types' needs are given so far; the others follow.
-SERVICES = ("Backup", "DSQL", "DocDB", "DynamoDB", "EC2", "ECR", "EFS", "ElastiCache", "KMS", "Kinesis", "Logs",
-            "Neptune", "OpenSearchService", "RDS", "Redshift", "RedshiftServerless", "S3", "S3Tables", "S3Vectors",
-            "SNS", "SQS", "SSM", "SecretsManager", "WAFv2")
+SERVICES = ("Backup", "Cognito", "Config", "DSQL", "DocDB", "DynamoDB", "EC2", "ECR", "EFS", "ElastiCache", "Events",
+            "EventsV2", "IoT", "KMS", "Kinesis", "Logs", "Neptune", "OpenSearchService", "RDS", "Redshift",
+            "RedshiftServerless", "S3", "S3Tables", "S3Vectors", "SNS", "SQS", "SSM", "SecretsManager", "WAFv2")
 
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
 VERBS = {
@@ -143,6 +143,8 @@ UNTAGGING = ("Untag", "Remove", "Delete")
 GIVING, TAKING = ("Put", "Set", "Update", "Modify"), ("Delete", "Remove")
 # What a property may be named after that, for the form it has: `RepositoryPolicyText`, for SetRepositoryPolicy.
 FORMS = ("document", "text", "configuration")
+# What everything has, whatever it is.
+BARE = ("arn", "id", "name")
 # What joins two things, which a type names by the noun and an action by the verb.
 JOINING = {"Association": {CREATE: "Associate", DELETE: "Disassociate"},
            "Attachment": {CREATE: "Attach", DELETE: "Detach"}}
@@ -188,6 +190,11 @@ GATEWAY = {
 ENDPOINT_PERMISSIONS = {
     "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpcEndpointServicePermissions.html",
     "needs": "ec2:ModifyVpcEndpointServicePermissions"}
+BUS_POLICY = {
+    # "Running PutPermission permits the specified AWS account or AWS organization to put events to the specified event
+    # bus", with a "Policy" for "A JSON string that describes the permission policy statement".
+    "page": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutPermission.html",
+    "own": {"Policy": ("events:PutPermission", "events:RemovePermission")}}
 WAF_ACCESS = "https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html"
 TRANSIT_GATEWAY_ATTACHMENT = {
     # "Id": "The ID of the attachment", which "TransitGatewayAttachmentId" is in the requests on it.
@@ -233,6 +240,12 @@ PAGES = {
     ("AWS::EC2::VPCEndpointServicePermissions", DELETE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCGatewayAttachment", CREATE): GATEWAY,
     ("AWS::EC2::VPCGatewayAttachment", UPDATE): GATEWAY,
+    ("AWS::Events::EventBus", CREATE): BUS_POLICY,
+    ("AWS::Events::EventBus", UPDATE): BUS_POLICY,
+    # "To update a policy, create a new policy version."
+    ("AWS::IoT::Policy", UPDATE): {
+        "page": "https://docs.aws.amazon.com/iot/latest/apireference/API_CreatePolicyVersion.html",
+        "own": {"PolicyDocument": ("iot:CreatePolicyVersion",)}},
     ("AWS::Lambda::Url", CREATE): FUNCTION_URL,
     ("AWS::Lambda::Url", UPDATE): FUNCTION_URL,
     # "Permissions for AssociateWebACL": the Resource of wafv2:AssociateWebACL is the web ACL, whatever it protects.
@@ -565,8 +578,10 @@ def from_another(name: str, type_name: str) -> bool:
 
 def by_step(members: dict[str, str]) -> dict[str, str]:
     """The members, one inside a structure given by the property its last step names (`Configuration.ResourceArn`)."""
-    return {member: member.rsplit(".", 1)[1] if member == variable and "." in member else variable
-            for member, variable in members.items()}
+    steps = {member: member.rsplit(".", 1)[1] if member == variable and "." in member else variable
+             for member, variable in members.items()}
+    # Each of a list has its own: `Targets[].Arn` is no rule's `Arn`.
+    return {member: step for member, step in steps.items() if "[]." not in member or step.lower() not in BARE}
 
 
 def joins(action: str, type_name: str, operation: str) -> bool:

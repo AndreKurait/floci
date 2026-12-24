@@ -18,6 +18,8 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
+import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBParameterGroup;
@@ -37,7 +39,7 @@ import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** A stack makes, changes and deletes what holds data or lets traffic in only as the caller of its operation may. */
+/** A stack makes, changes and deletes its resources only as the caller of its operation may. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class CloudFormationDataStoreAccessIntegrationTest {
@@ -107,7 +109,25 @@ class CloudFormationDataStoreAccessIntegrationTest {
                                 .securityGroupRules().getFirst().groupId();
                         ec2.revokeSecurityGroupIngress(request -> request.groupId(group).securityGroupRuleIds(id));
                     }
-                });
+                }),
+        EVENT_BUS("AWS::Events::EventBus", "\"Name\": \"store-access\"",
+                "\"Name\": \"store-access\", \"LogConfig\": {\"Level\": \"INFO\"}", "events:CreateEventBus",
+                "events:UpdateEventBus", "events:DeleteEventBus", id -> {
+                    try (EventBridgeClient events = AwsTestClients.create(EventBridgeClient.builder(), "test",
+                            Region.US_EAST_1)) {
+                        events.deleteEventBus(request -> request.name(id));
+                    }
+                }),
+        DEVICE_ENDPOINT("AWS::IoT::DomainConfiguration", "\"DomainConfigurationStatus\": \"DISABLED\"",
+                "\"DomainConfigurationStatus\": \"ENABLED\"", "iot:CreateDomainConfiguration",
+                "iot:UpdateDomainConfiguration", "iot:DeleteDomainConfiguration", id -> {
+                    try (IotClient iot = AwsTestClients.create(IotClient.builder(), "test", Region.US_EAST_1)) {
+                        iot.deleteDomainConfiguration(request -> request.domainConfigurationName(id));
+                    }
+                }),
+        USER_POOL("AWS::Cognito::UserPool", "\"DeletionProtection\": \"INACTIVE\"", """
+                "DeletionProtection": "INACTIVE", "UserPoolAddOns": {"AdvancedSecurityMode": "OFF"}""",
+                "cognito-idp:CreateUserPool", "cognito-idp:UpdateUserPool", "cognito-idp:DeleteUserPool", null);
 
         private final String before;
         private final String after;
@@ -175,7 +195,7 @@ class CloudFormationDataStoreAccessIntegrationTest {
     }
 
     @ParameterizedTest
-    @EnumSource(Store.class)
+    @EnumSource(value = Store.class, mode = EnumSource.Mode.EXCLUDE, names = "USER_POOL")
     void isMadeAgainOnlyByWhoMayCreateIt(Store store) {
         CfnStackWaits.createStack(root, stack, store.before, "CREATE_COMPLETE");
         store.remove.accept(root.describeStackResource(request -> request.stackName(stack).logicalResourceId("Store"))
@@ -212,6 +232,34 @@ class CloudFormationDataStoreAccessIntegrationTest {
         String opened = account + ", \"arn:aws:iam::" + ACCOUNT + ":user/" + user + "\"";
         assertOwnAction("AWS::KMS::Key", keyPolicy(account), keyPolicy(opened), "kms:UpdateKeyDescription",
                 "kms:PutKeyPolicy");
+    }
+
+    /** What a device may do is what the default version of its policy says. */
+    @Test
+    void whatDevicesMayDoIsChangedOnlyByWhoMayWriteAVersion() {
+        assertOwnAction("AWS::IoT::Policy", devicePolicy("iot:Connect"), devicePolicy("iot:*"),
+                "iot:SetDefaultPolicyVersion", "iot:CreatePolicyVersion");
+    }
+
+    private static String devicePolicy(String action) {
+        return """
+                "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                    {"Effect": "Allow", "Action": "%s", "Resource": "*"}]}""".formatted(action);
+    }
+
+    @Test
+    void aBusIsMadeOpenOnlyByWhoMayPutItsPolicy() {
+        String open = template("AWS::Events::EventBus", """
+                "Name": "store-access-open", "Policy": {"Version": "2012-10-17", "Statement": [
+                    {"Sid": "a", "Effect": "Allow", "Principal": "*", "Action": "events:PutEvents", "Resource":
+                     {"Fn::Sub": "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/*"}}]}""");
+        grant("events:CreateEventBus", "events:DeleteEventBus");
+        CfnStackWaits.createStack(deployer, stack, open, "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "events:PutPermission");
+        CfnStackWaits.deleteStack(root, stack);
+
+        grant("events:CreateEventBus", "events:PutPermission");
+        CfnStackWaits.createStack(deployer, stack, open, "CREATE_COMPLETE");
     }
 
     private static String keyPolicy(String principals) {

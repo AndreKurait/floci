@@ -34,7 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class CloudFormationEventRuleKeyIamIntegrationTest {
 
-    private static final String STACKS = statement("Allow", "cloudformation:*", "*");
+    private static final String STACKS = statement("Allow", "cloudformation:*", "*") + ","
+            + statement("Allow", "events:*", "*");
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();

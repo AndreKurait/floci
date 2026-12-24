@@ -601,8 +601,8 @@ A role the template gives to a resource of another service needs
 - `AWS::Cognito::UserPoolUser` needs none, though its schema lists the permission: neither the type nor
   `AdminCreateUser` names a role.
 
-The types of the services that hold data need what their handlers cannot do without, as do those of Amazon EC2 and AWS
-WAF: `Backup`, `DSQL`, `DocDB`, `DynamoDB`, `EC2`, `ECR`, `EFS`, `ElastiCache`, `KMS`, `Kinesis`, `Logs`, `Neptune`,
+The types of these services need what their handlers cannot do without: `Backup`, `Cognito`, `Config`, `DSQL`, `DocDB`,
+`DynamoDB`, `EC2`, `ECR`, `EFS`, `ElastiCache`, `Events`, `EventsV2`, `IoT`, `KMS`, `Kinesis`, `Logs`, `Neptune`,
 `OpenSearchService`, `RDS`, `Redshift`, `RedshiftServerless`, `S3`, `S3Tables`, `S3Vectors`, `SNS`, `SQS`, `SSM`,
 `SecretsManager` and `WAFv2`. The [resource policy types](#resource-policy-types), `AWS::SNS::TopicPolicy` and
 `AWS::SNS::Subscription` need what each of their requests does instead. The permissions a

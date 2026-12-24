@@ -56,6 +56,7 @@ public class CognitoResourceServerCfnProvisioner implements CfnResourceProvision
                 && (!current.poolId().equals(poolId) || !current.name().equals(identifier));
         Identity target = current;
         if (current == null || replacement) {
+            ctx.requireCreate(resource, properties);
             cognitoService.createResourceServer(poolId, identifier, name, scopes);
             target = new Identity(poolId, identifier);
         } else {

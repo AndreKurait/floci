@@ -131,6 +131,7 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
                 ArrayNode tagList = declared.putArray("tags");
                 tags.forEach((key, value) -> tagList.addObject().put("Key", key).put("Value", value));
             }
+            ctx.requireCreate(r, props);
             authorizer = authorizerService.createAuthorizer(name, declared, ctx.region());
         }
         r.setPhysicalId(name);

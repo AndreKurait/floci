@@ -445,6 +445,665 @@
         }
       }
     },
+    "AWS::Cognito::IdentityPool": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-identity:CreateIdentityPool",
+            "call": "cognito-identity:CreateIdentityPool",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-identity:UpdateIdentityPool",
+            "call": "cognito-identity:UpdateIdentityPool",
+            "members": {
+              "OpenIdConnectProviderARNs[]": "OpenIdConnectProviderARNs",
+              "SamlProviderARNs[]": "SamlProviderARNs",
+              "IdentityPoolId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-identity:DeleteIdentityPool",
+            "call": "cognito-identity:DeleteIdentityPool",
+            "members": {
+              "IdentityPoolId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "cognito-identity:TagResource",
+            "call": "cognito-identity:TagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "cognito-identity:UntagResource",
+            "call": "cognito-identity:UntagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::IdentityPoolPrincipalTag": {
+      "identifier": [
+        "IdentityPoolId",
+        "IdentityProviderName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-identity:SetPrincipalTagAttributeMap",
+            "call": "cognito-identity:SetPrincipalTagAttributeMap"
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-identity:SetPrincipalTagAttributeMap",
+            "call": "cognito-identity:SetPrincipalTagAttributeMap"
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-identity:SetPrincipalTagAttributeMap",
+            "call": "cognito-identity:SetPrincipalTagAttributeMap"
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::IdentityPoolRoleAttachment": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-identity:SetIdentityPoolRoles",
+            "call": "cognito-identity:SetIdentityPoolRoles"
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-identity:SetIdentityPoolRoles",
+            "call": "cognito-identity:SetIdentityPoolRoles"
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-identity:SetIdentityPoolRoles",
+            "call": "cognito-identity:SetIdentityPoolRoles"
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::ManagedLoginBranding": {
+      "identifier": [
+        "UserPoolId",
+        "ManagedLoginBrandingId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:CreateManagedLoginBranding",
+            "call": "cognito-idp:CreateManagedLoginBranding",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-idp:UpdateManagedLoginBranding",
+            "call": "cognito-idp:UpdateManagedLoginBranding",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:DeleteManagedLoginBranding",
+            "call": "cognito-idp:DeleteManagedLoginBranding",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::UserPool": {
+      "identifier": [
+        "UserPoolId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:CreateUserPool",
+            "call": "cognito-idp:CreateUserPool",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-idp:UpdateUserPool",
+            "call": "cognito-idp:UpdateUserPool",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          },
+          {
+            "action": "cognito-idp:SetUserPoolMfaConfig",
+            "call": "cognito-idp:SetUserPoolMfaConfig",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          },
+          {
+            "action": "cognito-idp:AddCustomAttributes",
+            "call": "cognito-idp:AddCustomAttributes",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:DeleteUserPool",
+            "call": "cognito-idp:DeleteUserPool",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "cognito-idp:UntagResource",
+            "call": "cognito-idp:UntagResource",
+            "members": {
+              "ResourceArn": "UserPoolId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "cognito-idp:TagResource",
+            "call": "cognito-idp:TagResource",
+            "members": {
+              "ResourceArn": "UserPoolId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::UserPoolClient": {
+      "identifier": [
+        "UserPoolId",
+        "ClientId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:CreateUserPoolClient",
+            "call": "cognito-idp:CreateUserPoolClient",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-idp:UpdateUserPoolClient",
+            "call": "cognito-idp:UpdateUserPoolClient",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:DeleteUserPoolClient",
+            "call": "cognito-idp:DeleteUserPoolClient",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::UserPoolDomain": {
+      "identifier": [
+        "UserPoolId",
+        "Domain"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:CreateUserPoolDomain",
+            "call": "cognito-idp:CreateUserPoolDomain",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-idp:UpdateUserPoolDomain",
+            "call": "cognito-idp:UpdateUserPoolDomain",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:DeleteUserPoolDomain",
+            "call": "cognito-idp:DeleteUserPoolDomain",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::UserPoolGroup": {
+      "identifier": [
+        "UserPoolId",
+        "GroupName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:CreateGroup",
+            "call": "cognito-idp:CreateGroup",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-idp:UpdateGroup",
+            "call": "cognito-idp:UpdateGroup",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:DeleteGroup",
+            "call": "cognito-idp:DeleteGroup",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::UserPoolIdentityProvider": {
+      "identifier": [
+        "UserPoolId",
+        "ProviderName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:CreateIdentityProvider",
+            "call": "cognito-idp:CreateIdentityProvider",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-idp:UpdateIdentityProvider",
+            "call": "cognito-idp:UpdateIdentityProvider",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:DeleteIdentityProvider",
+            "call": "cognito-idp:DeleteIdentityProvider",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::UserPoolResourceServer": {
+      "identifier": [
+        "UserPoolId",
+        "Identifier"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:CreateResourceServer",
+            "call": "cognito-idp:CreateResourceServer",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-idp:UpdateResourceServer",
+            "call": "cognito-idp:UpdateResourceServer",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:DeleteResourceServer",
+            "call": "cognito-idp:DeleteResourceServer",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::UserPoolUser": {
+      "identifier": [
+        "UserPoolId",
+        "Username"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:AdminCreateUser",
+            "call": "cognito-idp:AdminCreateUser",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:AdminDeleteUser",
+            "call": "cognito-idp:AdminDeleteUser",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::UserPoolUserToGroupAttachment": {
+      "identifier": [
+        "UserPoolId",
+        "GroupName",
+        "Username"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:AdminAddUserToGroup",
+            "call": "cognito-idp:AdminAddUserToGroup",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:AdminRemoveUserFromGroup",
+            "call": "cognito-idp:AdminRemoveUserFromGroup",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Config::AggregationAuthorization": {
+      "identifier": [
+        "AuthorizedAccountId",
+        "AuthorizedAwsRegion"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "config:PutAggregationAuthorization",
+            "call": "config:PutAggregationAuthorization",
+            "members": {
+              "AuthorizedAccountId": "AuthorizedAccountId",
+              "AuthorizedAwsRegion": "AuthorizedAwsRegion"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "config:DeleteAggregationAuthorization",
+            "call": "config:DeleteAggregationAuthorization"
+          }
+        ],
+        "tag": [
+          {
+            "action": "config:TagResource",
+            "call": "config:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "config:UntagResource",
+            "call": "config:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::Config::ConfigRule": {
+      "identifier": [
+        "ConfigRuleName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "config:PutConfigRule",
+            "call": "config:PutConfigRule",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "config:PutConfigRule",
+            "call": "config:PutConfigRule"
+          }
+        ],
+        "delete": [
+          {
+            "action": "config:DeleteConfigRule",
+            "call": "config:DeleteConfigRule",
+            "members": {
+              "ConfigRuleName": "ConfigRuleName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Config::ConfigurationAggregator": {
+      "identifier": [
+        "ConfigurationAggregatorName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "config:PutConfigurationAggregator",
+            "call": "config:PutConfigurationAggregator",
+            "members": {
+              "ConfigurationAggregatorName": "ConfigurationAggregatorName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "config:PutConfigurationAggregator",
+            "call": "config:PutConfigurationAggregator",
+            "members": {
+              "ConfigurationAggregatorName": "ConfigurationAggregatorName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "config:DeleteConfigurationAggregator",
+            "call": "config:DeleteConfigurationAggregator",
+            "members": {
+              "ConfigurationAggregatorName": "ConfigurationAggregatorName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "config:TagResource",
+            "call": "config:TagResource",
+            "members": {
+              "ResourceArn": "ConfigurationAggregatorName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "config:UntagResource",
+            "call": "config:UntagResource",
+            "members": {
+              "ResourceArn": "ConfigurationAggregatorName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Config::ConfigurationRecorder": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "config:PutConfigurationRecorder",
+            "call": "config:PutConfigurationRecorder",
+            "requestTags": true
+          },
+          {
+            "action": "config:StartConfigurationRecorder",
+            "call": "config:StartConfigurationRecorder"
+          }
+        ],
+        "update": [
+          {
+            "action": "config:PutConfigurationRecorder",
+            "call": "config:PutConfigurationRecorder"
+          }
+        ],
+        "delete": [
+          {
+            "action": "config:DeleteConfigurationRecorder",
+            "call": "config:DeleteConfigurationRecorder",
+            "members": {
+              "ConfigurationRecorderName": "Name"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Config::ConformancePack": {
+      "identifier": [
+        "ConformancePackName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "config:PutConformancePack",
+            "call": "config:PutConformancePack",
+            "members": {
+              "ConformancePackName": "ConformancePackName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "config:PutConformancePack",
+            "call": "config:PutConformancePack",
+            "members": {
+              "ConformancePackName": "ConformancePackName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "config:DeleteConformancePack",
+            "call": "config:DeleteConformancePack",
+            "members": {
+              "ConformancePackName": "ConformancePackName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "config:TagResource",
+            "call": "config:TagResource",
+            "members": {
+              "ResourceArn": "ConformancePackName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "config:UntagResource",
+            "call": "config:UntagResource",
+            "members": {
+              "ResourceArn": "ConformancePackName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Config::DeliveryChannel": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "config:PutDeliveryChannel",
+            "call": "config:PutDeliveryChannel"
+          }
+        ],
+        "update": [
+          {
+            "action": "config:PutDeliveryChannel",
+            "call": "config:PutDeliveryChannel"
+          }
+        ],
+        "delete": [
+          {
+            "action": "config:DeleteDeliveryChannel",
+            "call": "config:DeleteDeliveryChannel"
+          }
+        ]
+      }
+    },
     "AWS::DSQL::Cluster": {
       "identifier": [
         "Identifier"
@@ -4287,6 +4946,395 @@
         ]
       }
     },
+    "AWS::Events::ApiDestination": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "events:CreateApiDestination",
+            "call": "events:CreateApiDestination",
+            "members": {
+              "ConnectionArn": "ConnectionArn",
+              "Name": "Name"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "events:UpdateApiDestination",
+            "call": "events:UpdateApiDestination",
+            "members": {
+              "Name": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "events:DeleteApiDestination",
+            "call": "events:DeleteApiDestination",
+            "members": {
+              "Name": "Name"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Events::Archive": {
+      "identifier": [
+        "ArchiveName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "events:CreateArchive",
+            "call": "events:CreateArchive",
+            "members": {
+              "ArchiveName": "ArchiveName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "events:UpdateArchive",
+            "call": "events:UpdateArchive",
+            "members": {
+              "ArchiveName": "ArchiveName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "events:DeleteArchive",
+            "call": "events:DeleteArchive",
+            "members": {
+              "ArchiveName": "ArchiveName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Events::Connection": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "events:CreateConnection",
+            "call": "events:CreateConnection",
+            "members": {
+              "Name": "Name"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "events:UpdateConnection",
+            "call": "events:UpdateConnection",
+            "members": {
+              "Name": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "events:DeleteConnection",
+            "call": "events:DeleteConnection",
+            "members": {
+              "Name": "Name"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Events::EventBus": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "events:CreateEventBus",
+            "call": "events:CreateEventBus",
+            "members": {
+              "Name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "events:PutPermission",
+            "call": "events:PutPermission"
+          },
+          {
+            "action": "events:UpdateEventBus",
+            "call": "events:UpdateEventBus",
+            "members": {
+              "Name": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "events:DeleteEventBus",
+            "call": "events:DeleteEventBus",
+            "members": {
+              "Name": "Name"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "events:UntagResource",
+            "call": "events:UntagResource"
+          }
+        ],
+        "tag": [
+          {
+            "action": "events:TagResource",
+            "call": "events:TagResource"
+          }
+        ]
+      },
+      "granting": {
+        "Policy": {
+          "create": [
+            {
+              "action": "events:PutPermission",
+              "call": "events:PutPermission"
+            }
+          ],
+          "give": [
+            {
+              "action": "events:PutPermission",
+              "call": "events:PutPermission"
+            }
+          ],
+          "take": [
+            {
+              "action": "events:RemovePermission",
+              "call": "events:RemovePermission"
+            }
+          ]
+        }
+      }
+    },
+    "AWS::Events::EventBusPolicy": {
+      "identifier": [
+        "EventBusName",
+        "StatementId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "events:PutPermission",
+            "call": "events:PutPermission"
+          }
+        ],
+        "update": [
+          {
+            "action": "events:PutPermission",
+            "call": "events:PutPermission"
+          }
+        ],
+        "delete": [
+          {
+            "action": "events:RemovePermission",
+            "call": "events:RemovePermission"
+          }
+        ]
+      }
+    },
+    "AWS::Events::Rule": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "events:PutRule",
+            "call": "events:PutRule",
+            "members": {
+              "EventBusName": "EventBusName",
+              "Name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "events:PutRule",
+            "call": "events:PutRule",
+            "members": {
+              "EventBusName": "EventBusName",
+              "Name": "Name"
+            }
+          },
+          {
+            "action": "events:RemoveTargets",
+            "call": "events:RemoveTargets",
+            "members": {
+              "EventBusName": "EventBusName"
+            }
+          },
+          {
+            "action": "events:PutTargets",
+            "call": "events:PutTargets",
+            "members": {
+              "EventBusName": "EventBusName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "events:DeleteRule",
+            "call": "events:DeleteRule"
+          }
+        ],
+        "untag": [
+          {
+            "action": "events:UntagResource",
+            "call": "events:UntagResource"
+          }
+        ],
+        "tag": [
+          {
+            "action": "events:TagResource",
+            "call": "events:TagResource"
+          }
+        ]
+      }
+    },
+    "AWS::EventsV2::EventBus": {
+      "identifier": [
+        "EventBusArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "events:CreateEventBus",
+            "call": "events:CreateEventBus",
+            "members": {
+              "Name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "events:UpdateEventBus",
+            "call": "events:UpdateEventBus",
+            "members": {
+              "EventBusArn": "EventBusArn",
+              "Name": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "events:DeleteEventBus",
+            "call": "events:DeleteEventBus",
+            "members": {
+              "EventBusArn": "EventBusArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "events:TagResource",
+            "call": "events:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "events:UntagResource",
+            "call": "events:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::EventsV2::ResourcePolicy": {
+      "identifier": [
+        "EventBusArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "events:PutResourcePolicy",
+            "call": "events:PutResourcePolicy"
+          }
+        ],
+        "update": [
+          {
+            "action": "events:PutResourcePolicy",
+            "call": "events:PutResourcePolicy",
+            "members": {
+              "ResourceArn": "EventBusArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "events:DeleteResourcePolicy",
+            "call": "events:DeleteResourcePolicy",
+            "members": {
+              "ResourceArn": "EventBusArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EventsV2::Subscriber": {
+      "identifier": [
+        "SubscriberArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "events:CreateSubscriber",
+            "call": "events:CreateSubscriber",
+            "members": {
+              "EventBusArn": "EventBusArn",
+              "Name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "events:UpdateSubscriber",
+            "call": "events:UpdateSubscriber",
+            "members": {
+              "SubscriberArn": "SubscriberArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "events:DeleteSubscriber",
+            "call": "events:DeleteSubscriber",
+            "members": {
+              "SubscriberArn": "SubscriberArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "events:TagResource",
+            "call": "events:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "events:UntagResource",
+            "call": "events:UntagResource"
+          }
+        ]
+      }
+    },
     "AWS::IAM::ManagedPolicy": {
       "identifier": [
         "PolicyArn"
@@ -4304,6 +5352,293 @@
             "PolicyArn": "PolicyArn"
           }
         }
+      }
+    },
+    "AWS::IoT::Authorizer": {
+      "identifier": [
+        "AuthorizerName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:CreateAuthorizer",
+            "call": "iot:CreateAuthorizer",
+            "members": {
+              "authorizerFunctionArn": "AuthorizerFunctionArn",
+              "authorizerName": "AuthorizerName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:UpdateAuthorizer",
+            "call": "iot:UpdateAuthorizer",
+            "members": {
+              "authorizerFunctionArn": "AuthorizerFunctionArn",
+              "authorizerName": "AuthorizerName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeleteAuthorizer",
+            "call": "iot:DeleteAuthorizer",
+            "members": {
+              "authorizerName": "AuthorizerName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "iot:TagResource",
+            "call": "iot:TagResource",
+            "members": {
+              "resourceArn": "AuthorizerName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "iot:UntagResource",
+            "call": "iot:UntagResource",
+            "members": {
+              "resourceArn": "AuthorizerName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::IoT::DomainConfiguration": {
+      "identifier": [
+        "DomainConfigurationName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:CreateDomainConfiguration",
+            "call": "iot:CreateDomainConfiguration",
+            "members": {
+              "domainConfigurationName": "DomainConfigurationName"
+            },
+            "conditions": {
+              "domainName": "DomainName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:UpdateDomainConfiguration",
+            "call": "iot:UpdateDomainConfiguration",
+            "members": {
+              "domainConfigurationName": "DomainConfigurationName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeleteDomainConfiguration",
+            "call": "iot:DeleteDomainConfiguration",
+            "members": {
+              "domainConfigurationName": "DomainConfigurationName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "iot:TagResource",
+            "call": "iot:TagResource",
+            "members": {
+              "resourceArn": "DomainConfigurationName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "iot:UntagResource",
+            "call": "iot:UntagResource",
+            "members": {
+              "resourceArn": "DomainConfigurationName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::IoT::Policy": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:CreatePolicy",
+            "call": "iot:CreatePolicy",
+            "members": {
+              "policyName": "PolicyName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:CreatePolicyVersion",
+            "call": "iot:CreatePolicyVersion",
+            "members": {
+              "policyName": "Id"
+            }
+          },
+          {
+            "action": "iot:DeletePolicyVersion",
+            "call": "iot:DeletePolicyVersion",
+            "members": {
+              "policyName": "Id"
+            }
+          },
+          {
+            "action": "iot:SetDefaultPolicyVersion",
+            "call": "iot:SetDefaultPolicyVersion",
+            "members": {
+              "policyName": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeletePolicy",
+            "call": "iot:DeletePolicy",
+            "members": {
+              "policyName": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "iot:TagResource",
+            "call": "iot:TagResource",
+            "members": {
+              "resourceArn": "Id"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "iot:UntagResource",
+            "call": "iot:UntagResource",
+            "members": {
+              "resourceArn": "Id"
+            }
+          }
+        ]
+      },
+      "granting": {
+        "PolicyDocument": {
+          "give": [
+            {
+              "action": "iot:CreatePolicyVersion",
+              "call": "iot:CreatePolicyVersion",
+              "members": {
+                "policyName": "Id"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "iot:CreatePolicyVersion",
+              "call": "iot:CreatePolicyVersion",
+              "members": {
+                "policyName": "Id"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AWS::IoT::Thing": {
+      "identifier": [
+        "ThingName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:CreateThing",
+            "call": "iot:CreateThing",
+            "members": {
+              "thingName": "ThingName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:UpdateThing",
+            "call": "iot:UpdateThing",
+            "members": {
+              "thingName": "ThingName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeleteThing",
+            "call": "iot:DeleteThing",
+            "members": {
+              "thingName": "ThingName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::IoT::TopicRule": {
+      "identifier": [
+        "RuleName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:CreateTopicRule",
+            "call": "iot:CreateTopicRule",
+            "members": {
+              "ruleName": "RuleName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:ReplaceTopicRule",
+            "call": "iot:ReplaceTopicRule",
+            "members": {
+              "ruleName": "RuleName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeleteTopicRule",
+            "call": "iot:DeleteTopicRule",
+            "members": {
+              "ruleName": "RuleName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "iot:UntagResource",
+            "call": "iot:UntagResource",
+            "members": {
+              "resourceArn": "RuleName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "iot:TagResource",
+            "call": "iot:TagResource",
+            "members": {
+              "resourceArn": "RuleName"
+            }
+          }
+        ]
       }
     },
     "AWS::KMS::Alias": {
@@ -9127,6 +10462,7 @@
     "provider queue_policies.rs QueuePolicyProvider": "names its resource type by no constant"
   },
   "unasked": {
+    "AWS::Config::AggregationAuthorization update": "its handler lists no action that changes something",
     "AWS::EC2::CustomerGateway update": "its handler lists no action that changes something",
     "AWS::EC2::DHCPOptions update": "its handler lists no action that changes something",
     "AWS::EC2::EgressOnlyInternetGateway update": "its handler lists no action that changes something",

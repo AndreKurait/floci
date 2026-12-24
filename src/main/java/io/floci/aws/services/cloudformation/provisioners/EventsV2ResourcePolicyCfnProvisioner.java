@@ -65,6 +65,11 @@ public class EventsV2ResourcePolicyCfnProvisioner implements CfnResourceProvisio
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         resource.getAttributes().remove(SNAPSHOT);
         JsonNode resolved = CfnPropertyTypes.readValidated(TYPE, props, ctx.engine());

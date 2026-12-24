@@ -117,6 +117,7 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
             thing = iotService.updateThing(name, attributes, null, region);
         } else {
             replacementCreated = !thingExists(name, region);
+            ctx.requireCreate(r, props);
             thing = iotService.createThing(name, attributes, region);
         }
         r.setPhysicalId(name);
@@ -160,6 +161,7 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
             recordPolicy(r, name, policy.getPolicyArn());
             return new ProvisionResult(false, false);
         }
+        ctx.requireCreate(r, props);
         IotPolicy policy = iotService.createPolicy(name, document, region);
         recordPolicy(r, name, policy.getPolicyArn());
         finishCreate(r, ctx, () -> applyTags(policy.getPolicyArn(), tags));
@@ -216,6 +218,7 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
             recordTopicRule(r, name, rule.getRuleArn());
             return new ProvisionResult(false, false);
         }
+        ctx.requireCreate(r, props);
         IotTopicRule rule = iotService.createTopicRule(name, payload, region);
         recordTopicRule(r, name, rule.getRuleArn());
         finishCreate(r, ctx, () -> applyTags(rule.getRuleArn(), tags));

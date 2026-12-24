@@ -90,6 +90,7 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
         }
         List<String> desiredDeliveryMediums = new ArrayList<>();
         resolved.path("DesiredDeliveryMediums").forEach(medium -> desiredDeliveryMediums.add(JsonNodes.asText(medium)));
+        ctx.requireCreate(r, props);
         CognitoUser user = cognitoService.adminCreateUser(userPoolId, name, userAttributes, null, messageAction,
                 Boolean.parseBoolean(text(resolved, "ForceAliasCreation")), desiredDeliveryMediums,
                 attributeMap(resolved.path("ValidationData")), clientMetadata);

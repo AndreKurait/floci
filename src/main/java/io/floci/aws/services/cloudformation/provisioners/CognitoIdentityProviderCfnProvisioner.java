@@ -75,6 +75,7 @@ public class CognitoIdentityProviderCfnProvisioner implements CfnResourceProvisi
                 && (!current.poolId().equals(poolId) || !current.name().equals(providerName));
         Identity target = current;
         if (current == null || replacement) {
+            ctx.requireCreate(resource, properties);
             cognitoService.createIdentityProvider(poolId, providerName, providerType, providerDetails,
                     attributeMapping, idpIdentifiers);
             target = new Identity(poolId, providerName);

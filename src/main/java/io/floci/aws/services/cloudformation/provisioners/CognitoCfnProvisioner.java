@@ -391,6 +391,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                     refreshTokenRotation, enableTokenRevocation, authSessionValidity,
                     enablePropagateAdditionalUserContextData);
         } else {
+            ctx.requireCreate(r, props);
             Supplier<UserPoolClient> create = () -> cognitoService.createUserPoolClient(
                     userPoolId, clientName, generateSecret, allowedOAuthFlowsUserPoolClient,
                     allowedOAuthFlows, allowedOAuthScopes, analyticsConfiguration, callbackURLs,
@@ -447,6 +448,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         if (existing != null && ctx.reusesPriorEntity(domain) && userPoolId.equals(existing.getUserPoolId())) {
             provisioned = cognitoService.updateUserPoolDomain(domain, userPoolId, customDomainConfig, managedLoginVersion);
         } else {
+            ctx.requireCreate(r, props);
             provisioned = cognitoService.createUserPoolDomain(domain, userPoolId, customDomainConfig, managedLoginVersion);
             if (existing != null) {
                 deleteDomain(existing.getDomain(), existing.getUserPoolId());

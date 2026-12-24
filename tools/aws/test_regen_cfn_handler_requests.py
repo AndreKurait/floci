@@ -360,6 +360,14 @@ def test_an_update_reads_the_identifier_for_what_is_named_after_the_type_and_for
     assert needed["update"][0]["members"] == {"ThingName": "Name", "KeyId": "KeyId"}
 
 
+def test_what_each_of_a_list_has_is_not_given_by_what_the_type_has():
+    fills = {"test:ModifyThing": [{"type": "thing", "arn": "Targets[].Arn"}, {"type": "thing", "arn": "Thing.Arn"},
+                                  {"type": "thing", "arn": "Rules[].ThingArn"}]}
+    needed, _ = needs({"update": ["test:ModifyThing"]}, identifier=("Arn", "ThingArn"), operations=fills)
+
+    assert needed["update"][0]["members"] == {"Thing.Arn": "Arn", "Rules[].ThingArn": "ThingArn"}
+
+
 def test_a_page_says_what_gives_a_member_named_apart_and_the_other_request_is_as_good_where_none_does(monkeypatch):
     monkeypatch.setitem(r.PAGES, (THING, r.DELETE), {"page": "", "members": {"Target": "ThingArn"}})
     monkeypatch.setitem(r.EITHER, (THING, r.DELETE), ("test:RemovePart",))

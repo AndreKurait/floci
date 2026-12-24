@@ -113,6 +113,7 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
                 ? service.findEventBus(ctx.priorPhysicalId(), ctx.region()) : Optional.empty();
         EventBusV2KeyAuthorizer.Checks checks = busKeys.by(operationCaller.caller(ctx.region()));
         if (prior.isEmpty() || !prior.get().getName().equals(name)) {
+            ctx.requireCreate(r, props);
             publishBusAttributes(r, service.createEventBus(request, ctx.region(), checks));
             return;
         }
@@ -163,8 +164,10 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
                 subscriber = prior.get();
             }
         } else {
+            ctx.requireCreate(r, props);
             request.remove("ResumePosition");
             if (prior.isPresent() && prior.get().getName().equals(JsonNodes.asText(request.path("Name")))) {
+                ctx.requireDelete(r);
                 r.getAttributes().put(DELETED_PRIOR_ATTR, writeSnapshot(prior.get()));
                 service.deleteSubscriber(prior.get().getArn(), ctx.region());
             }

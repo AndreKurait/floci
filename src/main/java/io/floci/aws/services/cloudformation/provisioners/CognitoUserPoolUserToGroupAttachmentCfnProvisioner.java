@@ -72,6 +72,7 @@ public class CognitoUserPoolUserToGroupAttachmentCfnProvisioner implements CfnRe
                 throw new AwsException("AlreadyExists",
                         "User with name " + member + " already exists in Group " + groupName + ".", 400);
             }
+            ctx.requireCreate(r, props);
             cognitoService.adminAddUserToGroup(userPoolId, groupName, username);
         }
         r.setPhysicalId(change.name());

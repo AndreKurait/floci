@@ -99,6 +99,7 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
             archive = eventBridgeService.updateArchive(name, description, eventPattern, kmsKeyIdentifier,
                     retentionDays, ctx.region());
         } else {
+            ctx.requireCreate(r, props);
             archive = eventBridgeService.createArchive(name, sourceArn, description, eventPattern,
                     retentionDays == null ? 0 : retentionDays, kmsKeyIdentifier, ctx.region());
         }

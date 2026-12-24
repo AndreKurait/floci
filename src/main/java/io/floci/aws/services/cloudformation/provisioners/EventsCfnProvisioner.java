@@ -261,6 +261,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         boolean settled = !replaced && !ctx.writes(r.getResourceType(), props)
                 && eventBridgeService.ruleExists(ruleName, busName, ctx.region());
         Rule rule = settled ? eventBridgeService.describeRule(ruleName, busName, ctx.region()) : null;
+        if (rule == null && !eventBridgeService.ruleExists(ruleName, busName, ctx.region())) {
+            ctx.requireCreate(r, props);
+        }
         // CloudFormation makes no call for a rule the update leaves as it is, so its role is not checked again.
         // A value the template reads from another resource can change with the template unchanged.
         if (rule == null || !holds(rule, eventPattern, scheduleExpression, state, description, roleArn)) {
@@ -642,6 +645,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String deadLetterConfig = eventBusConfiguration(props, "DeadLetterConfig", EVENT_BUS_DEAD_LETTER_MEMBERS, ctx);
         String logConfig = eventBusConfiguration(props, "LogConfig", EVENT_BUS_LOG_MEMBERS, ctx);
 
+        if (ctx.isUpdate() && !eventBusExists(busName, ctx.region())) {
+            ctx.requireCreate(r, props);
+        }
         EventBus bus;
         boolean createdBus = false;
         try {
@@ -684,6 +690,17 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         // mutations transactionally.
         if (createdBus && !policy.isNull()) {
             eventBridgeService.putPermission(busName, null, null, null, null, policy.toString(), ctx.region());
+        }
+    }
+
+    private boolean eventBusExists(String busName, String region) {
+        try {
+            return eventBridgeService.describeEventBus(busName, region) != null;
+        } catch (AwsException e) {
+            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return false;
         }
     }
 
@@ -1277,6 +1294,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             destination = eventBridgeService.updateApiDestination(
                     name, description, connectionArn, invocationEndpoint, httpMethod, rateLimit, ctx.region());
         } else {
+            ctx.requireCreate(r, props);
             destination = eventBridgeService.createApiDestination(
                     name, description, connectionArn, invocationEndpoint, httpMethod, rateLimit, ctx.region());
         }
@@ -1390,6 +1408,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             connection = eventBridgeService.updateConnection(name, description, authorizationType,
                     authParameters, connectivityParameters, kmsKeyIdentifier, cleared, ctx.region());
         } else {
+            ctx.requireCreate(r, props);
             connection = eventBridgeService.createConnection(name, description, authorizationType,
                     authParameters, connectivityParameters, kmsKeyIdentifier, ctx.region());
         }
