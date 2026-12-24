@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.UUID;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -700,6 +702,40 @@ class RamIntegrationTest {
             .body("resources[0].arn", equalTo(tgwArn))
             .body("resources[0].type", equalTo("ec2:TransitGateway"))
             .body("resources[0].resourceShareArn", equalTo(shareArn));
+    }
+
+    /** RAM creates a share that allows external principals unless the request says it does not. */
+    @Test
+    void aShareMadeWithoutAllowExternalPrincipalsAllowsThem() {
+        assertSharesExternalPrincipals("", true);
+        assertSharesExternalPrincipals(", \"allowExternalPrincipals\": null", true);
+        assertSharesExternalPrincipals(", \"allowExternalPrincipals\": true", true);
+        assertSharesExternalPrincipals(", \"allowExternalPrincipals\": false", false);
+    }
+
+    private static void assertSharesExternalPrincipals(String member, boolean expected) {
+        String name = "external-" + UUID.randomUUID();
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{ \"name\": \"" + name + "\", \"resourceArns\": "
+                    + "[\"arn:aws:ec2:us-east-1:000000000000:transit-gateway/tgw-0external\"]" + member + " }")
+        .when()
+            .post("/createresourceshare")
+        .then()
+            .statusCode(200)
+            .body("resourceShare.allowExternalPrincipals", equalTo(expected));
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{ \"resourceOwner\": \"SELF\", \"name\": \"" + name + "\" }")
+        .when()
+            .post("/getresourceshares")
+        .then()
+            .statusCode(200)
+            .body("resourceShares.size()", equalTo(1))
+            .body("resourceShares[0].allowExternalPrincipals", equalTo(expected));
     }
 
     @Test

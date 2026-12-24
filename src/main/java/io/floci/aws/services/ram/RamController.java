@@ -93,7 +93,8 @@ public class RamController {
     public Response createResourceShare(@Context HttpHeaders headers, String body) {
         JsonNode request = readTree(body);
         String name = JsonNodes.asText(request.path("name"));
-        boolean allowExternalPrincipals = allowsExternalPrincipals(request);
+        boolean allowExternalPrincipals = !request.hasNonNull("allowExternalPrincipals")
+                || allowsExternalPrincipals(request);
         ResourceShare share = service.createResourceShare(
                 name,
                 stringList(request.path("principals")),

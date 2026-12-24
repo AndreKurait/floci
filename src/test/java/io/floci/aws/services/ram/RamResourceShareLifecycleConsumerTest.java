@@ -53,14 +53,14 @@ class RamResourceShareLifecycleConsumerTest {
             .contentType("application/json")
             .header("Authorization", AUTH_HEADER)
             .body("""
-                { "resourceShareArn": "%s", "name": "renamed-share", "allowExternalPrincipals": true }
+                { "resourceShareArn": "%s", "name": "renamed-share", "allowExternalPrincipals": false }
                 """.formatted(arn))
         .when()
             .post("/updateresourceshare")
         .then()
             .statusCode(200)
             .body("resourceShare.name", equalTo("renamed-share"))
-            .body("resourceShare.allowExternalPrincipals", equalTo(true));
+            .body("resourceShare.allowExternalPrincipals", equalTo(false));
     }
 
     @Test
