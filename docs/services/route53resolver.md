@@ -15,13 +15,13 @@
 | `GetResolverEndpoint` | Returns a resolver endpoint by id. |
 | `ListResolverEndpoints` | Lists the region's resolver endpoints, filtered by `Filters` (`CreatorRequestId`, `Direction`, `HostVPCId`, `IpAddressCount`, `Name`, `SecurityGroupIds`, `Status`) and paginated by `MaxResults` (default and maximum 100) and `NextToken`. A `SecurityGroupIds` value matches an endpoint that has that group. |
 | `ListResolverEndpointIpAddresses` | Lists a resolver endpoint's IP addresses, each `ATTACHED`, with the address of the network interface behind it; an address in a subnet EC2 does not know keeps the requested `Ip`, or none. Not paginated. |
-| `UpdateResolverEndpoint` | Updates a resolver endpoint's `Name` and `ResolverEndpointType`; `IpAddresses` changes are not modelled. |
+| `UpdateResolverEndpoint` | Updates a resolver endpoint's `Name`, `ResolverEndpointType`, `Protocols` and the settings of its metrics, DNS64 and IPv6 internet access, which are kept and returned but change nothing else; `UpdateIpAddresses` is not modelled. |
 | `CreateResolverRule` | Creates a resolver rule, returned immediately as `COMPLETE`; `ResolverEndpointId` is not validated against an existing endpoint. |
 | `DeleteResolverRule` | Deletes a resolver rule and returns its final description. |
 | `GetResolverRule` | Returns a resolver rule by id. |
 | `ListResolverRules` | Lists the region's resolver rules, filtered by `Filters` and paginated by `MaxResults` (default and maximum 100) and `NextToken`. |
 | `UpdateResolverRule` | Updates a resolver rule's mutable configuration. |
-| `AssociateResolverRule` | Associates a resolver rule with a VPC, returned immediately as `COMPLETE`. |
+| `AssociateResolverRule` | Associates a resolver rule with a VPC, returned immediately as `COMPLETE`; a VPC the rule is associated with already is refused with `ResourceExistsException`. |
 | `DisassociateResolverRule` | Removes the association between a resolver rule and a VPC. |
 | `GetResolverRuleAssociation` | Returns a resolver rule association by id. |
 | `ListResolverRuleAssociations` | Lists the region's resolver rule associations, filtered by `Filters` (`Name`, `ResolverRuleId`, `Status`, `VPCId`) and paginated by `MaxResults` (default and maximum 100) and `NextToken`. |

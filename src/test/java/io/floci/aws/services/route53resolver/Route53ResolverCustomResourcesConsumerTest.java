@@ -7,6 +7,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -691,6 +692,41 @@ class Route53ResolverCustomResourcesConsumerTest {
         .then()
             .statusCode(200)
             .body("ResolverRuleAssociation.Id", equalTo(associationId));
+    }
+
+    @Test
+    void associateResolverRule_sameVpcAgain_returnsResourceExists() {
+        String association = "{\"ResolverRuleId\":\"" + createRule("ab-assoc-twice", "ab-twice.example.com.")
+                + "\",\"VPCId\":\"vpc-twice\"}";
+        call("AssociateResolverRule", association).then().statusCode(200);
+
+        call("AssociateResolverRule", association)
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ResourceExistsException"));
+    }
+
+    @Test
+    void resolverEndpoint_withoutNameKeepsTheSettingsItIsGiven() {
+        String endpointId = call("CreateResolverEndpoint", "{\"CreatorRequestId\":\"ab-settings\","
+                + "\"Direction\":\"INBOUND\",\"SecurityGroupIds\":[\"sg-abc123\"],\"Protocols\":[\"Do53\"],"
+                + "\"RniEnhancedMetricsEnabled\":true,\"ResolverEndpointType\":\"IPV4\","
+                + "\"IpAddresses\":[{\"SubnetId\":\"subnet-0\"},{\"SubnetId\":\"subnet-1\"}]}")
+        .then()
+            .statusCode(200)
+            .body("ResolverEndpoint.Protocols", contains("Do53"))
+            .body("ResolverEndpoint.ResolverEndpointType", equalTo("IPV4"))
+            .extract().path("ResolverEndpoint.Id");
+
+        call("UpdateResolverEndpoint", "{\"ResolverEndpointId\":\"" + endpointId
+                + "\",\"Protocols\":[\"Do53\",\"DoH\"]}")
+        .then().statusCode(200);
+
+        call("GetResolverEndpoint", "{\"ResolverEndpointId\":\"" + endpointId + "\"}")
+        .then()
+            .statusCode(200)
+            .body("ResolverEndpoint.Protocols", contains("Do53", "DoH"))
+            .body("ResolverEndpoint.RniEnhancedMetricsEnabled", equalTo(true));
     }
 
     @Test

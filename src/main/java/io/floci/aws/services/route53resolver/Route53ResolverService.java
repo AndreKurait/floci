@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BiConsumer;
@@ -121,6 +122,10 @@ public class Route53ResolverService {
 
     /** botocore {@code ResolverEndpointType}. */
     private static final List<String> ENDPOINT_TYPES = List.of("IPV6", "IPV4", "DUALSTACK");
+    /** The settings of an endpoint that UpdateResolverEndpoint changes, besides its addresses. */
+    private static final String[] ENDPOINT_SETTINGS = {"Name", "ResolverEndpointType", "Protocols",
+            "RniEnhancedMetricsEnabled", "TargetNameServerMetricsEnabled", "Dns64Enabled",
+            "Ipv6InternetAccessEnabled"};
 
     public record FirewallDomainList(String id, String arn, String name, String managedOwnerName) {
     }
@@ -329,25 +334,12 @@ public class Route53ResolverService {
     // ---------- Resolver endpoints ----------
 
     public synchronized ObjectNode createResolverEndpoint(JsonNode request, String region, String accountId) {
-        requireText(request, "Name", INVALID_PARAMETER);
         String direction = requireText(request, "Direction", INVALID_PARAMETER);
+        requireEndpointType(request);
         String idPrefix = endpointIdPrefix(direction);
         JsonNode ipAddresses = ipAddressesOf(request);
         JsonNode tags = validatedTags(request.get("Tags"), INVALID_PARAMETER);
-        if (!ipAddresses.isArray() || ipAddresses.isEmpty()) {
-            throw new AwsException(INVALID_PARAMETER, "IpAddresses is required", 400);
-        }
-        // IpAddresses is modeled list min 2 / max 20: a resolver endpoint needs at
-        // least two addresses for redundancy.
-        int ipAddressCount = ipAddresses.size();
-        if (ipAddressCount < 2) {
-            throw new AwsException(INVALID_PARAMETER,
-                    "IpAddresses must contain at least two IP addresses.", 400);
-        }
-        if (ipAddressCount > 20) {
-            throw new AwsException(INVALID_PARAMETER,
-                    "IpAddresses must contain at most twenty IP addresses.", 400);
-        }
+        requireIpAddressCount(ipAddresses);
         Optional<ObjectNode> replay = replayOf(endpointStore, request, region);
         if (replay.isPresent()) {
             ObjectNode existing = replay.get();
@@ -361,6 +353,8 @@ public class Route53ResolverService {
         endpoint.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId,
                 Route53ResolverResourceType.RESOLVER_ENDPOINT.prefix() + id).toString());
         endpoint.put("Name", text(request, "Name"));
+        copyIfPresent(request, endpoint, ENDPOINT_SETTINGS);
+        copyIfPresent(request, endpoint, "OutpostArn", "PreferredInstanceType");
         endpoint.put("Direction", direction);
         endpoint.set("SecurityGroupIds", request.path("SecurityGroupIds").deepCopy());
         endpoint.put("IpAddressCount", ipAddresses.size());
@@ -393,6 +387,23 @@ public class Route53ResolverService {
         endpointIpRequestStore.put(id, record);
         putTags(endpoint, tags);
         return endpoint.deepCopy();
+    }
+
+    private static void requireIpAddressCount(JsonNode ipAddresses) {
+        if (!ipAddresses.isArray() || ipAddresses.isEmpty()) {
+            throw new AwsException(INVALID_PARAMETER, "IpAddresses is required", 400);
+        }
+        // IpAddresses is modeled list min 2 / max 20: a resolver endpoint needs at
+        // least two addresses for redundancy.
+        int ipAddressCount = ipAddresses.size();
+        if (ipAddressCount < 2) {
+            throw new AwsException(INVALID_PARAMETER,
+                    "IpAddresses must contain at least two IP addresses.", 400);
+        }
+        if (ipAddressCount > 20) {
+            throw new AwsException(INVALID_PARAMETER,
+                    "IpAddresses must contain at most twenty IP addresses.", 400);
+        }
     }
 
     private Map<String, Subnet> subnetsOf(JsonNode requests, String region) {
@@ -586,14 +597,90 @@ public class Route53ResolverService {
 
     public ObjectNode updateResolverEndpoint(String id, JsonNode request, String region) {
         ObjectNode endpoint = require(endpointStore, id, "resolver endpoint", region);
+        requireEndpointType(request);
+        copyIfPresent(request, endpoint, ENDPOINT_SETTINGS);
+        endpoint.put("ModificationTime", Instant.now().toString());
+        endpointStore.put(id, endpoint);
+        return endpoint.deepCopy();
+    }
+
+    private void requireEndpointType(JsonNode request) {
         String endpointType = text(request, "ResolverEndpointType");
         if (endpointType != null) {
             requireEnum(endpointType, "ResolverEndpointType", ENDPOINT_TYPES, INVALID_PARAMETER);
         }
-        copyIfPresent(request, endpoint, "Name", "ResolverEndpointType");
+    }
+
+    /** The addresses the endpoint was asked for, as {@link #setResolverEndpointIpAddresses} takes them. */
+    public JsonNode requestedIpAddresses(String id, String region) {
+        require(endpointStore, id, "resolver endpoint", region);
+        return endpointIpRequestStore.get(id).map(record -> record.path("IpAddressRequests").deepCopy())
+                .orElseGet(objectMapper::createArrayNode);
+    }
+
+    /**
+     * Gives the endpoint the addresses {@code ipAddresses} asks for. An address it was already asked for keeps its
+     * network interface; the interfaces of the others go once those of the new addresses are there.
+     */
+    public synchronized void setResolverEndpointIpAddresses(String id, JsonNode ipAddresses, String region) {
+        ObjectNode endpoint = require(endpointStore, id, "resolver endpoint", region);
+        requireIpAddressCount(ipAddresses);
+        ObjectNode record = endpointIpRequestStore.get(id).map(ObjectNode::deepCopy)
+                .orElseGet(objectMapper::createObjectNode);
+        ArrayNode requests = normalizedIpRequests(ipAddresses);
+        List<JsonNode> held = new ArrayList<>();
+        record.path("IpAddressRequests").forEach(held::add);
+        List<JsonNode> heldInterfaces = new ArrayList<>();
+        for (int i = 0; i < held.size(); i++) {
+            heldInterfaces.add(record.path("NetworkInterfaces").path(i));
+        }
+        ArrayNode interfaces = objectMapper.createArrayNode();
+        ArrayNode added = objectMapper.createArrayNode();
+        List<Integer> addedAt = new ArrayList<>();
+        for (JsonNode request : requests) {
+            int kept = held.stream().map(Route53ResolverService::canonicalKey).toList().indexOf(canonicalKey(request));
+            if (kept < 0) {
+                addedAt.add(interfaces.size());
+                added.add(request);
+                interfaces.addNull();
+            } else {
+                held.remove(kept);
+                JsonNode heldInterface = heldInterfaces.remove(kept);
+                if (heldInterface.isObject()) {
+                    interfaces.add(heldInterface);
+                } else {
+                    interfaces.addNull();
+                }
+            }
+        }
+        ArrayNode made = createEndpointInterfaces(id, added, subnetsOf(added, region), securityGroupIdsOf(endpoint),
+                region);
+        for (int i = 0; i < made.size(); i++) {
+            interfaces.set(addedAt.get(i), made.get(i));
+        }
+        record.set("IpAddressRequests", requests);
+        record.put("Region", region);
+        record.set("NetworkInterfaces", interfaces);
+        endpointIpRequestStore.put(id, record);
+        endpoint.put("IpAddressCount", requests.size());
         endpoint.put("ModificationTime", Instant.now().toString());
         endpointStore.put(id, endpoint);
-        return endpoint.deepCopy();
+        deleteEndpointInterfaces(region, heldInterfaces.stream().map(eni -> text(eni, "NetworkInterfaceId"))
+                .filter(Objects::nonNull).toList());
+    }
+
+    /** Puts back {@code earlier}, an endpoint or a rule as it was before an update; its addresses stay. */
+    public synchronized void restoreSettings(ObjectNode earlier, String region) {
+        String id = text(earlier, "Id");
+        if (endpointStore.get(id).isPresent()) {
+            ObjectNode restored = earlier.deepCopy();
+            ObjectNode endpoint = require(endpointStore, id, "resolver endpoint", region);
+            restored.set("IpAddressCount", endpoint.get("IpAddressCount"));
+            endpointStore.put(id, restored);
+        } else {
+            require(ruleStore, id, "resolver rule", region);
+            ruleStore.put(id, earlier.deepCopy());
+        }
     }
 
     // ---------- Resolver rules ----------
@@ -626,6 +713,7 @@ public class Route53ResolverService {
         rule.put("RuleType", text(request, "RuleType"));
         rule.put("Name", text(request, "Name"));
         rule.set("TargetIps", request.path("TargetIps").deepCopy());
+        copyIfPresent(request, rule, "DelegationRecord");
         rule.put("ResolverEndpointId", text(request, "ResolverEndpointId"));
         rule.put("OwnerId", accountId);
         rule.put("ShareStatus", "NOT_SHARED");
@@ -677,7 +765,7 @@ public class Route53ResolverService {
 
     public ObjectNode updateResolverRule(String id, JsonNode config, String region) {
         ObjectNode rule = require(ruleStore, id, "resolver rule", region);
-        copyIfPresent(config, rule, "Name", "TargetIps", "ResolverEndpointId");
+        copyIfPresent(config, rule, "Name", "TargetIps", "ResolverEndpointId", "DelegationRecord");
         rule.put("ModificationTime", Instant.now().toString());
         ruleStore.put(id, rule);
         return rule.deepCopy();
@@ -689,6 +777,10 @@ public class Route53ResolverService {
         String ruleId = requireText(request, "ResolverRuleId", INVALID_PARAMETER);
         String vpcId = requireText(request, "VPCId", INVALID_PARAMETER);
         require(ruleStore, ruleId, "resolver rule", region);
+        if (findRuleAssociation(ruleId, vpcId, region).isPresent()) {
+            throw new AwsException("ResourceExistsException",
+                    "Resolver rule " + ruleId + " is already associated with VPC " + vpcId + ".", 400);
+        }
         String id = id("rslvr-rrassoc");
         ObjectNode association = objectMapper.createObjectNode();
         association.put("Id", id);
@@ -703,16 +795,20 @@ public class Route53ResolverService {
     public ObjectNode disassociateResolverRule(JsonNode request, String region) {
         String ruleId = requireText(request, "ResolverRuleId", INVALID_PARAMETER);
         String vpcId = requireText(request, "VPCId", INVALID_PARAMETER);
-        ObjectNode association = ruleAssociationStore.scan(key -> true).stream()
-                .filter(a -> ruleId.equals(text(a, "ResolverRuleId")) && vpcId.equals(text(a, "VPCId")))
-                .filter(a -> inRegion(a, region))
-                .findFirst()
+        ObjectNode association = findRuleAssociation(ruleId, vpcId, region)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "No association between resolver rule " + ruleId + " and VPC " + vpcId, 400));
         ruleAssociationStore.delete(text(association, "Id"));
         ObjectNode result = association.deepCopy();
         result.put("Status", "DELETING");
         return result;
+    }
+
+    private Optional<ObjectNode> findRuleAssociation(String ruleId, String vpcId, String region) {
+        return ruleAssociationStore.scan(key -> true).stream()
+                .filter(a -> ruleId.equals(text(a, "ResolverRuleId")) && vpcId.equals(text(a, "VPCId")))
+                .filter(a -> inRegion(a, region))
+                .findFirst();
     }
 
     public ObjectNode getResolverRuleAssociation(String id, String region) {
@@ -753,6 +849,12 @@ public class Route53ResolverService {
         config.put("ValidationStatus", validationStatus);
         dnssecConfigStore.put(key, config);
         return config.deepCopy();
+    }
+
+    /** The DNSSEC validation configuration {@code id} of the Region, whichever VPC it is for. */
+    public Optional<ObjectNode> findResolverDnssecConfig(String id, String region) {
+        return dnssecConfigStore.scan(key -> key.startsWith(region + "::")).stream()
+                .filter(config -> id.equals(text(config, "Id"))).findFirst().map(ObjectNode::deepCopy);
     }
 
     public synchronized ObjectNode getResolverDnssecConfig(String resourceId, String region) {
