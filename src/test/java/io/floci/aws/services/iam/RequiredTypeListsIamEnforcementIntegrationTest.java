@@ -48,6 +48,10 @@ class RequiredTypeListsIamEnforcementIntegrationTest {
                 request -> request.contentType("application/json").body("{}")
                         .post("/identities/ListApiKeyCredentialProviders"),
                 AGENTCORE + "token-vault/default/apikeycredentialprovider/*", AGENTCORE + "token-vault/default"),
+        OAUTH2_PROVIDERS("bedrock-agentcore", "ListOauth2CredentialProviders",
+                request -> request.contentType("application/json").body("{}")
+                        .post("/identities/ListOauth2CredentialProviders"),
+                AGENTCORE + "token-vault/default/oauth2credentialprovider/*", AGENTCORE + "token-vault/default"),
         WORKLOAD_IDENTITIES("bedrock-agentcore", "ListWorkloadIdentities",
                 request -> request.contentType("application/json").body("{}")
                         .post("/identities/ListWorkloadIdentities"),
