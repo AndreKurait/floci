@@ -7,6 +7,7 @@ import io.floci.aws.testing.EcrRequests;
 import io.floci.aws.testing.EcrTestImages;
 import io.floci.aws.testing.EksTestNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -43,7 +44,11 @@ import java.util.concurrent.TimeUnit;
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 class EksEcrMirrorNightlyIntegrationTest {
 
-    /** EKS runs its clusters for real, and Floci listens on the port its registry mirror names. */
+    /**
+     * EKS runs its clusters for real, and Floci listens on the port its registry mirror names. The port is part of the
+     * owner Floci labels its Docker networks with, so the registry and its network have names of their own and go at
+     * shutdown: another class's may still be there under the default names, on the default port.
+     */
     public static final class Profile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
@@ -51,7 +56,9 @@ class EksEcrMirrorNightlyIntegrationTest {
                     "floci.services.eks.mock", "false",
                     "quarkus.http.test-port", String.valueOf(PORT),
                     "floci.port", String.valueOf(PORT),
-                    "floci.base-url", "http://localhost:" + PORT);
+                    "floci.base-url", "http://localhost:" + PORT,
+                    "floci.docker.resource-namespace", SidecarContainersProfile.namespace(),
+                    "floci.services.ecr.keep-running-on-shutdown", "false");
         }
     }
 
