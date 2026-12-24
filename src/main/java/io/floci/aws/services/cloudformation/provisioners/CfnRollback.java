@@ -111,7 +111,7 @@ public final class CfnRollback {
     public static final String SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR = "__FlociSnsPriorInlineSubscriptions";
 
     /**
-     * What an update that adopted an existing SNS topic changed on it: the topic ARN and region, the
+     * What an SNS topic adoption or in-place key update changed: the topic ARN and region, the
      * attributes it wrote with their prior values (null when absent) and the ARNs of the inline
      * subscriptions it created, so a failed stack update can put the topic back. Written and spent
      * by {@code SnsCfnProvisioner}.
@@ -221,6 +221,9 @@ public final class CfnRollback {
      * and spent by {@code ApiGatewayRestApiCfnProvisioner}.
      */
     public static final String APIGW_AUTHORIZER_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayAuthorizerUpdateSnapshot";
+
+    /** The complete API Gateway method before an in-place CloudFormation update rewrites it. */
+    public static final String APIGW_METHOD_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayMethodUpdateSnapshot";
 
     /**
      * The deployment id and description an API Gateway stage carried before an in-place update, the
@@ -342,6 +345,15 @@ public final class CfnRollback {
      * {@code LambdaResourcePolicyCfnProvisioner}.
      */
     public static final String CREATE_UNDO_SNAPSHOT_ATTR = "__FlociCreateUndoSnapshot";
+
+    /**
+     * Holds what an update that kept an IAM managed policy changed on it: the document of the
+     * default version it replaced, the principals it attached and detached with their IDs, and the
+     * targets the stack recorded before, so a failed stack update can put them back. Written by
+     * {@code IamManagedPolicyCfnProvisioner} once its update is applied and spent by its
+     * {@code rollbackUpdate}, retained across a failed put back.
+     */
+    public static final String MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociManagedPolicyUpdateSnapshot";
 
     /**
      * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
@@ -497,6 +509,13 @@ public final class CfnRollback {
      * nested stack, whose other attributes are outputs.
      */
     public static final String USES_ATTR_PREFIX = "__FlociUses";
+
+    /**
+     * Holds what an update did to the inline policies of an {@code AWS::IAM::Policy}: the documents each
+     * touched principal had before and after it, or none, and the attributes the resource had before, so a failed stack update can put them back. Written by {@code IamPolicyCfnProvisioner} after its
+     * last IAM call, or when its own undo did not complete, and spent by its {@code rollbackUpdate}.
+     */
+    public static final String INLINE_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociInlinePolicyUpdateSnapshot";
 
     /**
      * Holds the tags, stream setting and time-to-live setting a DynamoDB table carried before an

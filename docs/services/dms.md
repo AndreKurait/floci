@@ -222,7 +222,9 @@ Redshift target (see the sections below). Every other pair takes the first path 
   - A `full-load` task that has loaded every table it selects is `stopped` with
     `Stop Reason FULL_LOAD_ONLY_FINISHED`, even when some tables failed to load. A
     `full-load-and-cdc` task stays `running` after its full load, and a `cdc` task loads
-    nothing. Changes are not replicated yet.
+    nothing. A worker that replicates changes (see
+    [PostgreSQL changes to Redshift](#postgresql-changes-to-redshift)) keeps applying them until
+    the task is stopped; any other worker leaves such a task `running` without moving a change.
   - A failure the task cannot get past, such as an unreachable source, makes it `failed` with
     `Stop Reason FATAL_ERROR` and the cause in `LastFailureMessage`.
   - `StopReplicationTask` makes it `stopping` until the table being loaded is abandoned, and
@@ -234,8 +236,9 @@ Redshift target (see the sections below). Every other pair takes the first path 
   - `start-replication` and `reload-target` load every table again. `resume-processing` keeps
     the tables an earlier run completed and loads the rest, and starts a task that never ran
     afresh. Tables the mappings no longer select are dropped from the statistics. A task whose
-    `TargetMetadata.TargetSchema` changed since its last run cannot resume, as its tables are
-    in the old schema: it returns `InvalidResourceStateFault` and needs `reload-target`.
+    `TargetMetadata.TargetSchema` or transformation rules changed since its last run cannot
+    resume, as its tables are in the old schema or under old names: it returns
+    `InvalidResourceStateFault` and needs `reload-target`.
   - `ReloadTables` loads the named tables again, with the task's `TargetTablePrepMode`, and
     only a `running` task takes it: any other returns `InvalidResourceStateFault`. Each named
     table the task has statistics for reports `Table is being reloaded` and
@@ -297,6 +300,58 @@ For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
   and allow `s3:ListBucket`, `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on the
   staging bucket and objects.
 
+### PostgreSQL changes to Redshift
+
+A `cdc` or `full-load-and-cdc` task from a `postgres` or `aurora-postgresql` source to a `redshift`
+target replicates the changes made to the source, after the full load for `full-load-and-cdc`:
+
+- The source needs `wal_level = logical`, which `rds.logical_replication` turns on in RDS. A task on
+  a source without it fails with `Stop Reason FATAL_ERROR` and says so in `LastFailureMessage`.
+- Floci reads changes through a `pgoutput` logical replication slot and a publication of the
+  selected tables, both named after the task and created in the source database before the full
+  load, so no change made during the load is lost. A source endpoint's `PostgreSQLSettings.SlotName`
+  names a slot to read instead; Floci creates it when the task has no `CdcStartPosition`, and
+  never drops it. Any other slot and the publication are dropped by `DeleteReplicationTask`.
+  `PluginName` is not read: Floci always decodes with `pgoutput`.
+- Whole source transactions are applied together. The net change of each row in a batch is staged
+  as CSV in S3, loaded into a work table with `COPY`, and applied in one Redshift transaction:
+  rows with a changed key are deleted and inserted again, and deleted keys are deleted. Only then
+  does the slot move past the batch, so a restart resumes at the first batch the target did not
+  confirm, and a batch applied twice leaves the same rows.
+- `DescribeTableStatistics` counts `Inserts`, `Updates` and `Deletes` as the source made them,
+  with the matching `Applied` counters; a table that had no row yet is `Table completed`.
+  `RecoveryCheckpoint` on the task is the log position the slot has confirmed.
+- `CdcStartPosition` is a log sequence number such as `0/16B3748`. As AWS requires for PostgreSQL,
+  the slot must already exist and be named in `SlotName`; the task starts at the position when it
+  is not behind the slot's own, and fails otherwise. `CdcStartTime` fails the task, as AWS does not
+  support it for a PostgreSQL source.
+- `CdcStopPosition` is `server_time:2018-02-09T12:12:12` or `commit_time:2018-02-09T12:12:12`, in UTC.
+  The task is `stopped` with `Stop Reason STOPPED_AT_SERVER_TIME` once Floci's clock reaches the
+  time, or `Stop Reason STOPPED_AT_COMMIT_TIME` before the first transaction committed after it.
+- `ReloadTables` on a running task loads the tables again and then goes on with the changes.
+- After a restart of Floci, a `running` task resumes from the slot's confirmed position. When the
+  slot is gone from the source the task fails; start it again with `reload-target`.
+- A table without a primary key on the source is loaded but its changes are not replicated, which
+  is logged: PostgreSQL refuses updates and deletes of a published table that has no key. A table
+  whose key column a transformation rule removes is treated the same way.
+- `TRUNCATE` empties the target table. DDL changes are not replicated, so `Ddls` stays 0.
+- A table that failed its full load is skipped by the changes. A partitioned table is published through its root.
+  Each task owns a publication named after the task, so tasks sharing a `SlotName` do not drop each other's tables.
+- A TOASTed value an update leaves unchanged is taken from the target row the update replaces, never from the
+  source, so a stopped task holds no change committed after its stop position.
+- A NULL value is replicated as NULL whatever `EmptyAsNull` is set to.
+- The task records `RecoveryCheckpoint` as soon as it creates its slot. A restarted task without one creates the
+  slot; with one, a missing slot fails the task.
+- Each batch records, in the same Redshift transaction as its changes, the position its changes end at in an
+  `awsdms_txn_state` control table. It lives in `ControlTablesSettings.ControlSchema`, which is created when missing,
+  or in `public` when none is set. Its columns are Floci's own (`task_arn`, `checkpoint`), not those AWS DMS writes
+  when `TaskRecoveryTableEnabled` is set, and it is kept whatever that setting is. After a restart, a transaction the
+  target already holds is not applied again. A resumed task finds its position in the control table of any schema,
+  so changing `ControlSchema` keeps it, and moves it into the current one. A table's change counters are saved with the position they count
+  through, so no change is counted twice or left uncounted.
+- Each batch's changed rows are loaded into an `awsdms_changes...` work table in the table's target schema, which is
+  dropped when the batch ends.
+
 ### MySQL and MariaDB to Redshift full load
 
 For `mysql`, `mariadb` and `aurora` (Aurora MySQL) sources paired with a `redshift` target,
@@ -330,13 +385,49 @@ the load runs as it does for PostgreSQL, with these differences:
 - Invisible columns are not migrated, as in DMS. Neither are the `AUTO_INCREMENT` attribute
   and indexes other than the primary key.
 
+### Transformation rules
+
+A Redshift full load applies the `transformation` rules of `TableMappings` to the target, for
+both the PostgreSQL and the MySQL and MariaDB sources:
+
+- `rename`, `convert-lowercase`, `convert-uppercase` and the `add-`, `remove-` and
+  `replace-` prefix and suffix actions rename schemas, tables and columns. `remove-column` and
+  `include-column` choose the columns that reach the target, `add-column` adds one, and
+  `change-data-type` sets a column's type on Redshift. Of several rules that change the same
+  thing, the one with the higher `rule-id` wins.
+- `DescribeTableStatistics` keeps reporting each table under its source schema and name.
+- `TargetMetadata.TargetSchema`, when set, replaces the schema of every target table that a
+  schema rule does not rename: as the guide says, a schema-rename transformation rule takes
+  precedence over the setting.
+- Two source tables that load into one target table are refused, and the task fails before
+  anything is written.
+- `define-primary-key` sets the primary key of the target table, in the order its `columns`
+  gives, naming each column by its source name or its name on the target. Of several rules for
+  one table the higher `rule-id` wins, and a column the target table does not have fails the
+  task. Redshift does not enforce a key and a PostgreSQL-backed table cannot say so, so the key
+  is recorded as the table's comment and no constraint is created: rows that repeat a key still
+  load. The comment is written only on a table this run creates: `DO_NOTHING` and
+  `TRUNCATE_BEFORE_LOAD` leave an existing table's metadata alone. A `primary-key-def` whose
+  `origin` is `unique-index` defines a unique index, not the key, so it is ignored and the
+  source's key stays. A key taken from the source stays a `PRIMARY KEY`. Without such a rule, a table that
+  loses a primary key column to `remove-column` is created without a primary key, since the
+  remaining columns need not identify a row.
+- A table the rules leave with no column to read fails the task before anything is written.
+- `add-before-image-columns`, the data-masking actions and tablespace rules are accepted and
+  change nothing a full load writes.
+- **An `add-column` rule with an `expression` fails the task.** Floci does not evaluate
+  expressions, and loading `NULL` in their place would pass for success. Without an
+  `expression`, the added column is created and holds `NULL`.
+
 ## Limitations
 
 - **Serverless replications do not run a migration.** `StartReplication` moves a config's replication to
   `running` and it stays so until stopped; only replication tasks use migration workers.
-- **Only RDS/Aurora PostgreSQL, MySQL and MariaDB to Redshift full loads move data.** Other
-  source and target pairs have no migration worker yet, so a started task stays `running`
-  until stopped and has no `ReplicationTaskStats` or table statistics.
+- **Only RDS/Aurora PostgreSQL, MySQL and MariaDB to Redshift full loads move data, and only
+  PostgreSQL replicates changes.** Other source and target pairs have no migration worker yet, so a
+  started task stays `running` until stopped and has no `ReplicationTaskStats` or table
+  statistics. A MySQL or MariaDB task of type `cdc` or `full-load-and-cdc` loads its tables and
+  then stays `running` without moving a change.
 - **A MySQL source endpoint's `SslMode` is not read.** Floci always uses TLS to MySQL and never
   to MariaDB, whatever the endpoint asks for, and checks no CA certificate.
 - **`RedshiftSettings.BucketName` is required.** AWS DMS creates a default staging bucket
@@ -345,9 +436,10 @@ the load runs as it does for PostgreSQL, with these differences:
   `EngineDisplayName`, `ExternalId` or the settings structure AWS derives from top-level
   connection fields, and a task without `ReplicationTaskSettings` reports none rather than
   the AWS defaults. Instances report no private or public IP addresses.
-- **`CdcStartTime` is ignored.** `CreateReplicationTask`, `ModifyReplicationTask` and
-  `StartReplicationTask` accept it, but it is not stored or returned. `CdcStartPosition` and
-  `CdcStopPosition` are stored by create and modify, and ignored by `StartReplicationTask`.
+- **`CdcStartTime` is not stored or returned.** `CreateReplicationTask`, `ModifyReplicationTask` and
+  `StartReplicationTask` accept it; only a task of a worker that replicates changes reads it, and a
+  PostgreSQL source fails the task. `CdcStartPosition` and `CdcStopPosition` are stored by create,
+  modify and start, and a start overrides what the task was created with.
 - **Not implemented:** `TestConnection`, `DescribeConnections`, `MoveReplicationTask`,
   `DescribeEndpointTypes`, `DescribeOrderableReplicationInstances`, event subscriptions and the
   `WithoutSettings` flag of `DescribeReplicationTasks`.

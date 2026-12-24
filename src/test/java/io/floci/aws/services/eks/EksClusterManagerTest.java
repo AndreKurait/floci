@@ -656,8 +656,12 @@ class EksClusterManagerTest {
         assertEquals(List.of("floci-k3s", "server"), cmdCaptor.getValue().subList(0, 2));
     }
 
+    /**
+     * The manifest installs the CSIDriver as AWS does, and keeps the local-path provisioner, under a name of its own,
+     * for the volumes it made before Floci ran the driver.
+     */
     @Test
-    void theBlockStorageManifestRunsTheConfiguredImagesUnderTheAutoModeProvisionerName() {
+    void theBlockStorageManifestHasTheCsiDriverAndKeepsTheLocalPathProvisionerUnderItsOwnName() {
         EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         when(config.services().eks().blockStorageProvisionerImage()).thenReturn("mirror.test/local-path:v1");
         when(config.services().eks().blockStorageHelperImage()).thenReturn("mirror.test/busybox:v2");
@@ -670,7 +674,8 @@ class EksClusterManagerTest {
 
         assertTrue(manifest.contains("image: \"mirror.test/local-path:v1\""), manifest);
         assertTrue(manifest.contains("image: \"mirror.test/busybox:v2\""), manifest);
-        assertTrue(manifest.contains("- --provisioner-name\n        - ebs.csi.eks.amazonaws.com\n"), manifest);
+        assertTrue(manifest.contains("- --provisioner-name\n        - floci.io/auto-mode-local-path\n"), manifest);
+        assertTrue(manifest.contains("kind: CSIDriver\nmetadata:\n  name: ebs.csi.eks.amazonaws.com\n"), manifest);
         assertFalse(manifest.contains("%"), manifest);
         assertFalse(manifest.contains("kind: StorageClass"), manifest);
     }
@@ -5661,6 +5666,232 @@ class EksClusterManagerTest {
             verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
         }
 
+        @Test
+        void aClusterWithTheVpcCniAddonGetsTheEniConfigKindAndLosesItOnceTheAddonIsGone() throws Exception {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            Cluster cluster = cluster();
+            Path localCopy = tempDir.resolve("addons/000000000000/us-east-1/demo")
+                    .resolve(EksClusterManager.VPC_CNI_MANIFEST_FILE);
+
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            manager.applyVpcCni("container-1", cluster);
+
+            assertEquals(manager.vpcCniManifest(), Files.readString(localCopy));
+            assertTrue(manager.vpcCniManifest().contains("name: eniconfigs.crd.k8s.amazonaws.com"));
+            assertTrue(manager.vpcCniManifest().contains("kind: ENIConfig"));
+
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(false);
+            manager.applyVpcCni("container-1", cluster);
+
+            assertEquals(EksClusterManager.VPC_CNI_MANIFEST_REMOVED, Files.readString(localCopy));
+            verify(dockerClient, Mockito.times(2)).copyArchiveToContainerCmd("container-1");
+        }
+
+        @Test
+        void aClusterThatNeverHadTheVpcCniAddonGetsNoCopy() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+
+            manager.applyVpcCni("container-1", cluster());
+
+            verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+        }
+
+        @Test
+        void anAddonStoreThatCannotBeReadLeavesTheNodeAsItIs() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            Cluster cluster = cluster();
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenThrow(new IllegalStateException("store"));
+
+            manager.applyVpcCni("container-1", cluster);
+
+            verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+        }
+
+        @Test
+        void creatingTheVpcCniAddonInstallsTheKindWithoutAskingTheNode() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+
+            assertTrue(spied.vpcCniChanged(cluster));
+
+            verify(spied, never()).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        @Test
+        void theKindIsServedOnceTheNodeReportsItEstablished() {
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            doReturn(new ContainerExec.Result(0, "", "", false))
+                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
+
+            assertTrue(spied.vpcCniKindServed(cluster));
+
+            verify(spied, Mockito.times(1)).execInContainerForResult(eq("container-1"),
+                    argThat(cmd -> cmd != null && List.of(cmd).contains("crd/" + EksClusterManager.VPC_CNI_KIND_CRD)),
+                    anyInt());
+        }
+
+        @Test
+        void theKindIsNotServedWhileTheNodeDoesNotHaveItYet() {
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            doReturn(new ContainerExec.Result(1, "", "not found", false))
+                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+        }
+
+        @Test
+        void theKindIsNotServedWhenTheNodeCannotBeAsked() {
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            doThrow(new IllegalStateException("container is not running"))
+                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+        }
+
+        @Test
+        void aNodeThatStartedAgainIsNotAskedForTheKindBeforeItsApiServerAnswered() {
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            spied.deferGuestSetup("container-1", false);
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+
+            verify(spied, never()).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        @Test
+        void aClusterWithoutANodeServesNoKind() {
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId(null);
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+
+            verify(spied, never()).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        @Test
+        void deletingTheVpcCniAddonDoesNotAskTheNodeForTheKind() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            spied.applyVpcCni("container-1", cluster);
+            Mockito.clearInvocations(spied);
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(false);
+
+            assertFalse(spied.vpcCniChanged(cluster));
+
+            verify(spied, never()).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        @Test
+        void theVpcCniAddonIsNotReadyWhenTheCopyFailed() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            doReturn(false).when(spied).applyVpcCni("container-1", cluster);
+
+            assertTrue(spied.vpcCniChanged(cluster));
+        }
+
+        @Test
+        void aFailedCopyOfTheKindIsTriedAgainWhenTheNodeIsAskedForIt() throws Exception {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            doReturn(new ContainerExec.Result(1, "", "not found", false))
+                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
+            doThrow(new RuntimeException("Docker copy failed")).when(copyCmd).exec();
+            assertFalse(spied.applyVpcCni("container-1", cluster));
+            Mockito.doNothing().when(copyCmd).exec();
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+            assertFalse(spied.vpcCniKindServed(cluster));
+
+            // the first call above copied again, and the copy that worked is not repeated by the second
+            verify(spied, Mockito.times(2)).applyVpcCni("container-1", cluster);
+        }
+
+        @Test
+        void aCopyThatWorkedIsNotRepeatedWhenTheNodeIsAskedForTheKind() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            doReturn(new ContainerExec.Result(1, "", "not found", false))
+                    .when(spied).execInContainerForResult(eq("container-1"), any(), anyInt());
+            assertTrue(spied.applyVpcCni("container-1", cluster));
+
+            assertFalse(spied.vpcCniKindServed(cluster));
+
+            verify(spied, Mockito.times(1)).applyVpcCni("container-1", cluster);
+        }
+
+        @Test
+        void theVpcCniAddonIsNotReadyWhileTheNodeIsStillStarting() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            EksClusterManager spied = Mockito.spy(manager);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+            spied.deferGuestSetup("container-1", false);
+
+            assertTrue(spied.vpcCniChanged(cluster));
+
+            verify(spied, never()).execInContainerForResult(anyString(), any(), anyInt());
+        }
+
+        @Test
+        void aVpcCniAddonStoreThatCannotBeReadIsNotReported() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            Cluster cluster = cluster();
+            cluster.setContainerId("container-1");
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenThrow(new IllegalStateException("store"));
+
+            assertFalse(manager.vpcCniChanged(cluster));
+        }
+
+        @Test
+        void aVpcCniChangeOnAClusterWithoutANodeTouchesNothing() {
+            EksAddonService addons = Mockito.mock(EksAddonService.class);
+            manager.setAddonService(addons);
+            Cluster cluster = cluster();
+            cluster.setContainerId(null);
+            when(addons.isInstalled(cluster, EksClusterManager.VPC_CNI_ADDON)).thenReturn(true);
+
+            manager.vpcCniChanged(cluster);
+
+            Mockito.verifyNoInteractions(addons);
+            verify(dockerClient, never()).copyArchiveToContainerCmd(any());
+        }
+
         private Path blockStorageCopy() {
             return tempDir.resolve("auto-mode/000000000000/us-east-1/demo")
                     .resolve(EksClusterManager.BLOCK_STORAGE_MANIFEST_FILE);
@@ -8557,6 +8788,219 @@ class EksClusterManagerTest {
 
             realEc2Service.detachContainerFromVpc("000000000000", "us-east-1", "vpc-1", "cid-1");
             verify(vpcNetworkManager).detach("000000000000", "us-east-1", "vpc-1", "cid-1");
+        }
+    }
+
+    /** One try of the Auto Mode block storage driver's reconcile, against a node whose commands all succeed. */
+    @Nested
+    class ReconcileBlockStorageDriver {
+
+        private EksClusterManager manager;
+        private Cluster cluster;
+
+        @BeforeEach
+        void setUp() {
+            EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+            manager = Mockito.spy(EksClusterManagers.create(
+                    Mockito.mock(ContainerBuilder.class), Mockito.mock(ContainerLifecycleManager.class),
+                    Mockito.mock(ContainerDetector.class), Mockito.mock(PortAllocator.class),
+                    Mockito.mock(DockerHostResolver.class), Mockito.mock(EcrRegistryManager.class),
+                    config, Mockito.mock(RegionResolver.class), null));
+            Mockito.doReturn(new ContainerExec.Result(0, "", "", false))
+                    .when(manager).execInContainerForResult(anyString(), any(String[].class), anyInt());
+            cluster = new Cluster();
+            cluster.setName("ebs");
+            cluster.setContainerId("cid");
+            cluster.setStorageConfig(new StorageConfig(new BlockStorage(true)));
+            manager.markRunning(cluster);
+        }
+
+        /**
+         * The local-path volumes the provisioner made under the driver's name are relabelled even when the driver's
+         * image can't be built or pulled: the manifest has renamed the provisioner already, which would otherwise
+         * stop serving and deleting them.
+         */
+        @Test
+        void aDriverImageThatFailsStillHandsTheOldVolumesToTheirProvisioner() {
+            Mockito.doThrow(new IllegalStateException("build failed")).when(manager).blockStorageDriverDockerImage();
+
+            assertFalse(manager.reconcileBlockStorageDriverOnce(cluster, "cid", null));
+
+            Mockito.verify(manager).execInContainerForResult(eq("cid"),
+                    eq(EksAutoModeBlockStorageDriver.relabelCommand()), anyInt());
+        }
+
+        /** Block storage turned off revokes the controller's token even when the node has restarted since. */
+        @Test
+        void blockStorageTurnedOffRevokesTheTokenWhateverTheNodesState() {
+            EksBlockStorageCredentials credentials = new EksBlockStorageCredentials();
+            EksClusterManager withCredentials = Mockito.spy(EksClusterManagers.create(
+                    Mockito.mock(ContainerBuilder.class), Mockito.mock(ContainerLifecycleManager.class),
+                    Mockito.mock(ContainerDetector.class), Mockito.mock(PortAllocator.class),
+                    Mockito.mock(DockerHostResolver.class), Mockito.mock(EcrRegistryManager.class),
+                    Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS), Mockito.mock(RegionResolver.class),
+                    null, credentials));
+            withCredentials.markRunning(cluster);
+            String token = credentials.mint(withCredentials.blockStorageClusterRef(cluster));
+            withCredentials.deferGuestSetup("cid", false);
+            Long before = withCredentials.containerStart("cid");
+            withCredentials.deferGuestSetup("cid", false);
+            cluster.setStorageConfig(new StorageConfig(new BlockStorage(false)));
+
+            assertTrue(withCredentials.reconcileBlockStorageDriverOnce(cluster, "cid", before));
+
+            assertTrue(credentials.clusterFor(token).isEmpty());
+        }
+
+        /** A task queued for one boot of the node does nothing on the next, though Docker keeps the container's ID. */
+        @Test
+        void aTaskQueuedBeforeTheNodeRestartedDoesNothing() {
+            manager.deferGuestSetup("cid", false);
+            manager.abandonGuestSetup("cid", "answered");
+            Long before = manager.containerStart("cid");
+            manager.deferGuestSetup("cid", false);
+            manager.abandonGuestSetup("cid", "answered");
+
+            assertTrue(manager.reconcileBlockStorageDriverOnce(cluster, "cid", before));
+
+            Mockito.verify(manager, Mockito.never()).execInContainerForResult(anyString(), any(String[].class),
+                    anyInt());
+        }
+
+        /** Nothing runs in a node whose API hasn't answered since it started: the try counts as failed, to retry. */
+        @Test
+        void aNodeWhoseApiHasNotAnsweredGetsNothingYet() {
+            manager.deferGuestSetup("cid", false);
+
+            assertFalse(manager.reconcileBlockStorageDriverOnce(cluster, "cid", manager.containerStart("cid")));
+
+            Mockito.verify(manager, Mockito.never()).execInContainerForResult(anyString(), any(String[].class),
+                    anyInt());
+        }
+    }
+
+    /** The block storage driver's node part in Auto Mode's worker instances, whose kubelet registered a Ready node. */
+    @Nested
+    class ReconcileBlockStorageWorkers {
+
+        private EksClusterManager manager;
+        private Cluster cluster;
+        private Instance worker;
+        private Map<Instance, String> workers;
+
+        @BeforeEach
+        void setUp(@TempDir Path dataPath) {
+            EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+            // Where a cluster whose driver ran keeps its manifest; none here.
+            when(config.services().eks().dataPath()).thenReturn(dataPath.toString());
+            manager = Mockito.spy(EksClusterManagers.create(
+                    Mockito.mock(ContainerBuilder.class), Mockito.mock(ContainerLifecycleManager.class),
+                    Mockito.mock(ContainerDetector.class), Mockito.mock(PortAllocator.class),
+                    Mockito.mock(DockerHostResolver.class), Mockito.mock(EcrRegistryManager.class),
+                    config, Mockito.mock(RegionResolver.class), null));
+            cluster = new Cluster();
+            cluster.setName("ebs");
+            cluster.setContainerId("cid");
+            cluster.setStorageConfig(new StorageConfig(new BlockStorage(true)));
+            worker = new Instance();
+            worker.setInstanceId("i-0worker");
+            worker.setOwnerId("000000000000");
+            worker.setRegion("us-east-1");
+            worker.setDockerContainerId("worker-cid");
+            workers = Map.of(worker, "i-0worker.ec2.internal");
+        }
+
+        /** Reconciles the workers and waits for the task it queued, if any, to finish. */
+        private void reconcile() {
+            manager.reconcileBlockStorageWorkers(cluster, "us-east-1", workers);
+            await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(20))
+                    .until(() -> !manager.blockStorageWorkerTaskQueued(worker));
+        }
+
+        /** A worker gets the node part once in each boot: again after it starts again or reboots, not on every pass. */
+        @Test
+        void aWorkerGetsTheNodePartOnceInEachBoot() {
+            doReturn(true).when(manager).reconcileBlockStorageWorker(any(), anyString(), any(), anyString(),
+                    Mockito.anyBoolean());
+
+            reconcile();
+            reconcile();
+            verify(manager, times(1)).reconcileBlockStorageWorker(cluster, "us-east-1", worker,
+                    "i-0worker.ec2.internal", true);
+
+            manager.instanceNetworkGone(worker);
+            manager.instanceNetworkReady(worker, "10.0.0.1");
+            reconcile();
+            verify(manager, times(2)).reconcileBlockStorageWorker(cluster, "us-east-1", worker,
+                    "i-0worker.ec2.internal", true);
+        }
+
+        /** A start that failed is tried again on the next pass. */
+        @Test
+        void aStartThatFailedIsTriedAgain() {
+            doReturn(false).when(manager).reconcileBlockStorageWorker(any(), anyString(), any(), anyString(),
+                    Mockito.anyBoolean());
+
+            reconcile();
+            reconcile();
+
+            verify(manager, times(2)).reconcileBlockStorageWorker(cluster, "us-east-1", worker,
+                    "i-0worker.ec2.internal", true);
+        }
+
+        /** Block storage turned off stops the node part in a worker that ran it, and only once. */
+        @Test
+        void blockStorageTurnedOffStopsTheNodePart() {
+            doReturn(true).when(manager).reconcileBlockStorageWorker(any(), anyString(), any(), anyString(),
+                    Mockito.anyBoolean());
+            reconcile();
+            cluster.setStorageConfig(new StorageConfig(new BlockStorage(false)));
+
+            reconcile();
+            reconcile();
+
+            verify(manager, times(1)).reconcileBlockStorageWorker(cluster, "us-east-1", worker,
+                    "i-0worker.ec2.internal", false);
+        }
+
+        /** A cluster whose driver never ran asks no worker anything while block storage is off. */
+        @Test
+        void aClusterWhoseDriverNeverRanAsksNoWorker() {
+            cluster.setStorageConfig(new StorageConfig(new BlockStorage(false)));
+
+            reconcile();
+
+            verify(manager, never()).reconcileBlockStorageWorker(any(), anyString(), any(), anyString(),
+                    Mockito.anyBoolean());
+        }
+
+        /** A worker's start imports the driver's image and starts the node part alone, named as its node. */
+        @Test
+        void aWorkersStartRunsTheNodePartAlone() throws Exception {
+            doReturn("floci/ebs:local").when(manager).blockStorageDriverDockerImage();
+            doReturn("docker.io/floci/ebs:local").when(manager).importBlockStorageDriverImage("worker-cid",
+                    "floci/ebs:local");
+            Mockito.doReturn(new ContainerExec.Result(0, "", "", false))
+                    .when(manager).execInContainerForResult(anyString(), any(String[].class), anyInt());
+
+            assertTrue(manager.reconcileBlockStorageWorker(cluster, "us-east-1", worker, "i-0worker.ec2.internal",
+                    true));
+
+            verify(manager).execInContainerForResult(eq("worker-cid"), eq(EksAutoModeBlockStorageDriver
+                    .workerStartCommand("docker.io/floci/ebs:local", "us-east-1", "i-0worker.ec2.internal")), anyInt());
+        }
+
+        /** A stop asks the worker first, and stops nothing in one that runs none of the driver's containers. */
+        @Test
+        void aStopInAWorkerRunningNoneOfTheDriverStopsNothing() {
+            Mockito.doReturn(new ContainerExec.Result(1, "", "", false)).when(manager).execInContainerForResult(
+                    eq("worker-cid"), eq(EksAutoModeBlockStorageDriver.presentCommand()), anyInt());
+
+            assertTrue(manager.reconcileBlockStorageWorker(cluster, "us-east-1", worker, "i-0worker.ec2.internal",
+                    false));
+
+            verify(manager, never()).execInContainerForResult(eq("worker-cid"),
+                    eq(EksAutoModeBlockStorageDriver.stopCommand()), anyInt());
         }
     }
 }

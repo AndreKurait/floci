@@ -1464,7 +1464,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (nextAutoMode != null && StorageConfig.blockStorageOn(nextAutoMode.storage()) != blockStorageWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
             // The running node gets the block storage provisioner, or loses it, as it would when it next starts.
-            clusterManager.applyBlockStorage(cluster.getContainerId(), requireClusterInRequestRegion(name));
+            Cluster updated = requireClusterInRequestRegion(name);
+            clusterManager.applyBlockStorage(cluster.getContainerId(), updated);
+            clusterManager.blockStorageDriverChanged(updated);
         }
         if (nextAutoMode != null && ElasticLoadBalancing.loadBalancingOn(nextAutoMode.loadBalancing()) != loadBalancingWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
@@ -1554,6 +1556,22 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     && findClusterForAccount(cluster.getAccountId(), clusterKey(cluster)).isPresent()) {
                 makeAutoModeNodeEntry(cluster);
             }
+        }
+    }
+
+    /**
+     * Makes the STANDARD access entry an AWS service makes for its own service-linked role {@code roleArn} on
+     * {@code accountId}'s {@code cluster}, read again under the lock a delete removes entries under, as the node role's
+     * is: a cluster being deleted, or gone, gets none, so no entry outlives its cluster.
+     */
+    public void ensureServiceLinkedRoleEntry(String accountId, Cluster cluster, String roleArn) {
+        if (accessEntries == null) {
+            return;
+        }
+        synchronized (clustersBeingDeleted) {
+            findClusterForAccount(accountId, clusterKey(cluster))
+                    .filter(current -> !isClusterDeleting(accountId, current))
+                    .ifPresent(current -> accessEntries.ensureServiceLinkedRoleEntry(current, roleArn));
         }
     }
 

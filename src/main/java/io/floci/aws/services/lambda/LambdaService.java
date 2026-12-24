@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CustomResourceLiveness;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JacksonConfig;
@@ -146,6 +147,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final int LIST_FUNCTIONS_PAGE_SIZE = 50;
     private static final int FUNCTION_URL_CONFIGS_PAGE_SIZE = 50;
     private static final int MAX_LIST_FUNCTIONS_ITEMS = 10_000;
+    private static final String LIST_ALL_FUNCTION_VERSIONS = "ALL";
     private static final int LIST_ESM_PAGE_SIZE = 100;
     private static final int MAX_LIST_ESM_ITEMS = 10_000;
     private static final int MAX_ENVIRONMENT_BYTES = 4096;
@@ -259,6 +261,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final RoleResourceAccessAuthorizer roleAccess;
     private Map<String, Integer> versionCounters = new ConcurrentHashMap<>();
     private Map<String, FunctionEventInvokeConfig> eventInvokeConfigs = new ConcurrentHashMap<>();
+    private final Set<String> creatingFunctions = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, Object> policyMutationLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Object> versionCounterLocks = new ConcurrentHashMap<>();
     private final SignedMarkers listFunctionMarkers = new SignedMarkers();
@@ -705,10 +708,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         @SuppressWarnings("unchecked")
         Map<String, String> tags = (Map<String, String>) request.get("Tags");
         validateTagKeys(tags);
-        if (functionStore.get(region, functionName).isPresent()) {
-            throw new AwsException("ResourceConflictException",
-                    "Function already exist: " + functionName, 409);
-        }
         List<String> architectures = validateArchitectures(request.get("Architectures"));
 
         LambdaFunction fn = new LambdaFunction();
@@ -797,7 +796,32 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             }
         }
 
-        // Handle code deployment
+        // Claim the canonical ARN before touching its code directory. A competing create must
+        // fail even while the first package is extracting and the store has no entry yet.
+        if (!creatingFunctions.add(fn.getFunctionArn())) {
+            throw functionAlreadyExists(functionName);
+        }
+        try {
+            if (functionStore.get(region, functionName).isPresent()) {
+                throw functionAlreadyExists(functionName);
+            }
+            deployFunctionCode(fn, code, region);
+            saveHoldingSubnets(region, fn, vpcConfig != null);
+        } finally {
+            creatingFunctions.remove(fn.getFunctionArn());
+        }
+        LOG.infov("Created Lambda function: {0} in region {1}", functionName, region);
+        if (Boolean.TRUE.equals(request.get("Publish"))) {
+            return publishVersion(region, functionName, null);
+        }
+        return fn;
+    }
+
+    private static AwsException functionAlreadyExists(String functionName) {
+        return new AwsException("ResourceConflictException", "Function already exist: " + functionName, 409);
+    }
+
+    private void deployFunctionCode(LambdaFunction fn, Map<String, Object> code, String region) {
         if (code != null) {
             String imageUri = (String) code.get("ImageUri");
             if (imageUri != null) {
@@ -820,13 +844,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 }
             }
         }
-
-        saveHoldingSubnets(region, fn, vpcConfig != null);
-        LOG.infov("Created Lambda function: {0} in region {1}", functionName, region);
-        if (Boolean.TRUE.equals(request.get("Publish"))) {
-            return publishVersion(region, functionName, null);
-        }
-        return fn;
     }
 
     public LambdaFunction getFunction(String region, String functionName) {
@@ -1063,11 +1080,36 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return functionStore.list(region);
     }
 
-    public PaginatedResult<LambdaFunction> listFunctions(String region, String maxItems, String marker) {
-        Integer requested = LambdaPagination.requireMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS);
+    /**
+     * ListFunctions: each function's {@code $LATEST}, or with {@code FunctionVersion} ALL every published version
+     * beside it. The two listings page apart, so a marker from one is refused by the other.
+     */
+    public PaginatedResult<LambdaFunction> listFunctions(String region, String functionVersion, String maxItems,
+                                                         String marker) {
+        List<String> errors = new ArrayList<>();
+        Integer requested = LambdaPagination.parseMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS, errors);
+        if (functionVersion != null && !LIST_ALL_FUNCTION_VERSIONS.equals(functionVersion)) {
+            errors.add(SmithyValidationErrors.notInEnum(functionVersion, "functionVersion",
+                    List.of(LIST_ALL_FUNCTION_VERSIONS)));
+        }
+        if (!errors.isEmpty()) {
+            throw SmithyValidationErrors.validationException(errors);
+        }
         String scope = regionResolver.getAccountId() + "\n" + region + "\n";
-        return LambdaPagination.paginate(listFunctions(region), LambdaFunction::getFunctionName,
-                requested, LIST_FUNCTIONS_PAGE_SIZE, marker, listFunctionMarkers, scope);
+        if (functionVersion == null) {
+            return LambdaPagination.paginate(listFunctions(region), LambdaFunction::getFunctionName,
+                    requested, LIST_FUNCTIONS_PAGE_SIZE, marker, listFunctionMarkers, scope);
+        }
+        List<LambdaFunction> versions = functionStore.listWithVersionsForAccount(regionResolver.getAccountId(), region);
+        return LambdaPagination.paginate(versions, LambdaService::versionCursor, requested, LIST_FUNCTIONS_PAGE_SIZE,
+                marker, listFunctionMarkers, LIST_ALL_FUNCTION_VERSIONS + "\n" + scope);
+    }
+
+    /** Orders a function's {@code $LATEST} ahead of its published versions, and those by number. */
+    private static String versionCursor(LambdaFunction fn) {
+        String version = fn.getVersion();
+        return fn.getFunctionName() + "\n"
+                + ("$LATEST".equals(version) ? "" : "%020d".formatted(Long.parseLong(version)));
     }
 
     public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request) {
@@ -2457,7 +2499,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         // Lambda speaks restJson1, whose timestamps are (possibly fractional) epoch seconds - the
         // same convention buildEsmResponse already uses for LastModified on the way back out.
-        return new StartingPositionSpec(position, Math.round(timestamp.doubleValue() * 1000.0));
+        return new StartingPositionSpec(position, EpochSeconds.toMillis(timestamp.doubleValue()));
     }
 
     /**

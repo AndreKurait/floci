@@ -27,6 +27,11 @@ public interface CfnResourceProvisioner {
 
     Set<String> resourceTypes();
 
+    /** Opt in only when creation may overlap other independent resources in the same stack. */
+    default boolean createsInParallel(String resourceType) {
+        return false;
+    }
+
     /** GetAtt attributes the registry schema types as integers, by resource type. */
     default Map<String, Set<String>> integerAttributes() {
         return Map.of();
@@ -50,6 +55,14 @@ public interface CfnResourceProvisioner {
             }
         }
         return StringNode.valueOf(value);
+    }
+
+    /**
+     * The name a resource of {@code properties} that give it none is created under, made of {@code generated}, the one
+     * the stack generates for it.
+     */
+    default String generatedName(String resourceType, JsonNode properties, String generated) {
+        return generated;
     }
 
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);

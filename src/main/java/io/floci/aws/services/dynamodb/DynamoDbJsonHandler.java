@@ -41,14 +41,17 @@ public class DynamoDbJsonHandler {
         this.regionResolver = regionResolver;
     }
 
-    public Response handle(String action, JsonNode request, String region) throws Exception {
+    public Response handle(String action, JsonNode input, String region) throws Exception {
+        JsonNode request = DynamoDbLoneSurrogates.replace(input);
         Scope scope = new Scope(regionResolver.getAccountId(),
                 region != null ? region : regionResolver.getDefaultRegion());
         if (CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action) && request != null) {
             DynamoDbTableNames.requireTableCallArn(JsonNodes.asText(request.path("TableName"), null),
                     scope.region(), regionResolver.partitionForRegion(scope.region()), scope.accountId());
         }
-        if ("BatchWriteItem".equals(action) && request != null) {
+        // Null writes make DynamoDB check the account ahead of the request's other faults.
+        if ("BatchWriteItem".equals(action) && request != null
+                && DynamoDbBatchRequestItems.holdsNullWrites(request.path("RequestItems"))) {
             Collection<String> tables = request.path("RequestItems").propertyNames();
             DynamoDbTableNames.requireOneAccount(tables, scope.accountId());
             for (String table : tables) {
@@ -61,7 +64,8 @@ public class DynamoDbJsonHandler {
     public Response handleLegacy(String action, JsonNode request, String region) throws Exception {
         Scope scope = new Scope(regionResolver.getAccountId(),
                 region != null ? region : regionResolver.getDefaultRegion());
-        return toResponse(new DynamoDbLegacyProtocol(operations, scope).execute(action, request));
+        return toResponse(new DynamoDbLegacyProtocol(operations, scope)
+                .execute(action, DynamoDbLoneSurrogates.replace(request)));
     }
 
     static Response toResponse(Reply reply) {

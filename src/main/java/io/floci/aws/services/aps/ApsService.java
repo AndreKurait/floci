@@ -26,6 +26,7 @@ import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.aws.services.aps.model.WorkspacePolicy;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -71,6 +72,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private static final int MAX_NAMESPACE_NAME_LENGTH = 128;
     private static final Pattern NAMESPACE_NAME = Pattern.compile(".*[0-9A-Za-z][-.0-9A-Z_a-z]*.*");
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]{1,64}");
+    /** AMP's IAM namespace, which its ARNs name too. */
+    static final String NAMESPACE = "aps";
     private static final String WORKSPACE_PREFIX = "workspace/";
     /**
      * The start of the key of a CreateWorkspace answer kept for its client token, in the workspaces' store. Request
@@ -120,6 +123,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private final BiPredicate<String, String> logGroups;
     private final CortexAdminClient cortex;
     private final Supplier<String> flociEndpoint;
+    /** The keys standing for AMP acting for a workspace, which its Alertmanager signs SNS publishes with. */
+    private final ServicePrincipalKeys servicePrincipalKeys;
     /** The generation of the Cortex last handed everything stored; -1 when the current one is still to be. */
     private volatile long synced = -1;
     /**
@@ -139,9 +144,10 @@ public class ApsService implements TagHandler, StoredResourceArns {
                       TlsCertificateManager certificates, CortexAdminClient cortex,
                       ContainerReachableEndpoint flociEndpoint, ApsLoggingStore logging,
                       CloudWatchLogsService logsService, ApsScraperStore scrapers,
-                      ApsAnomalyDetectorStore detectors) {
+                      ApsAnomalyDetectorStore detectors, ApsAlertManagerKeys servicePrincipalKeys) {
         this(storageFactory, regionResolver, ApsEndpointFormatter.from(config), certificates, cortex,
-                flociEndpoint::baseUrl, logging, logsService::logGroupExists, scrapers, detectors);
+                flociEndpoint::baseUrl, logging, logsService::logGroupExists, scrapers, detectors,
+                servicePrincipalKeys);
     }
 
     /**
@@ -178,6 +184,15 @@ public class ApsService implements TagHandler, StoredResourceArns {
                TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint,
                ApsLoggingStore logging, BiPredicate<String, String> logGroups, ApsScraperStore scrapers,
                ApsAnomalyDetectorStore detectors) {
+        this(storageFactory, regionResolver, endpoints, certificates, cortex, flociEndpoint, logging, logGroups,
+                scrapers, detectors, new ServicePrincipalKeys());
+    }
+
+    /** As the one above, with the keys AMP's Alertmanager signs with in {@code servicePrincipalKeys}. */
+    ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
+               TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint,
+               ApsLoggingStore logging, BiPredicate<String, String> logGroups, ApsScraperStore scrapers,
+               ApsAnomalyDetectorStore detectors, ServicePrincipalKeys servicePrincipalKeys) {
         this.storage = storageFactory.create("aps", "aps-workspaces.json",
                 new TypeReference<Map<String, PrometheusWorkspace>>() {});
         this.namespaceStorage = storageFactory.create("aps", "aps-rule-groups-namespaces.json",
@@ -201,6 +216,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         this.certificates = certificates;
         this.cortex = cortex;
         this.flociEndpoint = flociEndpoint;
+        this.servicePrincipalKeys = servicePrincipalKeys;
     }
 
     public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
@@ -210,7 +226,18 @@ public class ApsService implements TagHandler, StoredResourceArns {
 
     public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
                                                String kmsKeyArn, String clientToken) {
-        PrometheusWorkspace workspace = recordWorkspace(region, alias, tags, kmsKeyArn, clientToken);
+        return createWorkspace(region, alias, tags, kmsKeyArn, clientToken, () -> () -> { });
+    }
+
+    /**
+     * As above, running {@code created} for a workspace about to be stored, after a retry of an earlier create has been
+     * answered and right before the workspace is stored, so it runs once for each workspace and one it refuses stores
+     * nothing: the requests AMP makes to AWS KMS for a workspace's customer managed key, the grant among them. What it
+     * answers undoes what it made, and runs if the workspace cannot be stored.
+     */
+    public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
+                                               String kmsKeyArn, String clientToken, Supplier<Runnable> created) {
+        PrometheusWorkspace workspace = recordWorkspace(region, alias, tags, kmsKeyArn, clientToken, created);
         coverEndpointHost(region);
         return workspace;
     }
@@ -228,7 +255,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
 
     // ponytail: serialize token claims; use per-token locks if workspace-create throughput matters.
     private synchronized PrometheusWorkspace recordWorkspace(String region, String alias, Map<String, String> tags,
-                                                             String kmsKeyArn, String clientToken) {
+                                                             String kmsKeyArn, String clientToken,
+                                                             Supplier<Runnable> created) {
         if (clientToken != null && !CLIENT_TOKEN.matcher(clientToken).matches()) {
             throw new AwsException("ValidationException",
                     "clientToken must contain 1 to 64 printable ASCII characters without spaces.", 400);
@@ -263,12 +291,23 @@ public class ApsService implements TagHandler, StoredResourceArns {
         workspace.setTags(tags);
 
         PrometheusWorkspace response = clientToken != null ? copyWorkspace(workspace) : workspace;
-        if (clientToken != null) {
-            // One commit keeps the receipt and resource together in snapshots and WAL replay.
-            storage.putAllAtomically(Map.of(key(region, workspaceId), workspace,
-                    workspaceRequestKey(region, clientToken), response));
-        } else {
-            storage.put(key(region, workspaceId), workspace);
+        // Made last, so nothing but the store follows it, and undone if the store fails.
+        Runnable undo = created.get();
+        try {
+            if (clientToken != null) {
+                // One commit keeps the receipt and resource together in snapshots and WAL replay.
+                storage.putAllAtomically(Map.of(key(region, workspaceId), workspace,
+                        workspaceRequestKey(region, clientToken), response));
+            } else {
+                storage.put(key(region, workspaceId), workspace);
+            }
+        } catch (RuntimeException e) {
+            try {
+                undo.run();
+            } catch (RuntimeException undone) {
+                e.addSuppressed(undone);
+            }
+            throw e;
         }
         LOG.infov("Created AMP workspace: {0} in {1}", workspaceId, region);
         return clientToken != null ? copyWorkspace(response) : workspace;
@@ -347,6 +386,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         receipts.deleteAllAtomically(receipts.keys().stream().filter(k -> k.startsWith(receiptPrefix))
                 .collect(Collectors.toSet()));
         storage.delete(key(region, workspaceId));
+        servicePrincipalKeys.revoke(workspace.getArn(), AwsArnUtils.parse(workspace.getArn()).accountId());
         LOG.infov("Deleted AMP workspace: {0} in {1}", workspaceId, region);
         if (!cortex.isStarted()) {
             return;
@@ -1022,7 +1062,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             try {
                 refusal = cortex.putAlertManagerDefinition(url, tenant,
                         ApsAlertManagerDefinitionFile.forCortex(decode(definition.getEncodedData()),
-                                flociEndpoint.get(), entry.accountId()));
+                                flociEndpoint.get(), workspaceKey(entry.accountId(), entry.key())));
             } catch (AwsException e) {
                 if (!"ValidationException".equals(e.getErrorCode())) {
                     throw e;
@@ -1259,7 +1299,22 @@ public class ApsService implements TagHandler, StoredResourceArns {
             throw invalid("data must not be empty.");
         }
         return ApsAlertManagerDefinitionFile.forCortex(decode(encodedData), flociEndpoint.get(),
-                AwsArnUtils.parse(workspace.getArn()).accountId());
+                workspaceKey(workspace));
+    }
+
+    /** The key standing for AMP acting for {@code workspace}, which its Alertmanager signs SNS publishes with. */
+    private ServicePrincipalKeys.Key workspaceKey(PrometheusWorkspace workspace) {
+        return servicePrincipalKeys.issue("aps", workspace.getArn(), AwsArnUtils.parse(workspace.getArn()).accountId());
+    }
+
+    /**
+     * As the one above, for the workspace a definition is stored under {@code key} for in {@code accountId}: the
+     * workspace's own key, {@code <region>::<workspaceId>} (see {@link #key}).
+     */
+    private ServicePrincipalKeys.Key workspaceKey(String accountId, String key) {
+        String[] parts = key.split("::", 2);
+        return servicePrincipalKeys.issue("aps",
+                regionResolver.buildArn("aps", parts[0], accountId, WORKSPACE_PREFIX + parts[1]), accountId);
     }
 
     /** The namespace's rules file, checked as AMP checks it before Cortex reads it. */
@@ -1476,7 +1531,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
 
     @Override
     public String namespace() {
-        return "aps";
+        return NAMESPACE;
     }
 
     /**
@@ -1505,10 +1560,25 @@ public class ApsService implements TagHandler, StoredResourceArns {
     }
 
     /**
-     * The tags of the workspace or the rule groups namespace whose ARN is {@code arn}, read in place under its key in
-     * the Region the ARN names, in the request's account, where the handlers read: an ARN of another account names
-     * none. A tag change stores a whole new map in a volatile field, so the read, which takes no lock, is of one
-     * whole set.
+     * The resource policy of the workspace {@code workspaceArn} names, read in the account and Region the ARN names, as
+     * PutResourcePolicy stored it; none when the workspace does not exist there or has none. IAM reads it for a
+     * request on the workspace from that account or another.
+     */
+    public Optional<String> resourcePolicyOf(String workspaceArn) {
+        if (!workspaceExists(workspaceArn)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(workspaceArn);
+        return AccountAwareStorageBackend.readInAccount(policyStorage, parsed.accountId(),
+                        key(parsed.region(), resourceIds(parsed.resource()).getFirst()))
+                .map(WorkspacePolicy::getPolicyDocument);
+    }
+
+    /**
+     * The tags of the workspace, rule groups namespace, scraper or anomaly detector whose ARN is {@code arn}, read in
+     * place under its key in the Region the ARN names, in the request's account, where the handlers read: an ARN of
+     * another account names none. A tag change stores a whole new map in a volatile field, so the read, which takes no
+     * lock, is of one whole set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -1521,26 +1591,44 @@ public class ApsService implements TagHandler, StoredResourceArns {
         }
         if (ApsScraperStore.SCRAPER_TYPE.equals(parsed.resourceType())) {
             return scrapers.scraperIn(parsed.accountId(), parsed.region(), parsed.resourceId())
-                    .filter(scraper -> arn.equals(scraper.getArn()) && scraper.getTags() != null)
-                    .<Map<String, String>>map(scraper -> new LinkedHashMap<>(scraper.getTags()))
-                    .orElse(Map.of());
+                    .map(scraper -> tagsOf(arn, scraper.getArn(), scraper.getTags())).orElse(Map.of());
+        }
+        if (ApsAnomalyDetectorStore.DETECTOR_TYPE.equals(parsed.resourceType())) {
+            // anomalydetector/<workspaceId>/<anomalyDetectorId>
+            String[] detector = parsed.resource().split("/", -1);
+            return detector.length != 3 ? Map.of() : detectors.detectorIn(parsed.accountId(),
+                            ApsAnomalyDetectorStore.key(parsed.region(), detector[1], detector[2]))
+                    .map(stored -> tagsOf(arn, stored.getArn(), stored.getTags())).orElse(Map.of());
         }
         List<String> ids = resourceIds(parsed.resource());
         if (ids.size() == 1) {
             return AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(),
                             key(parsed.region(), ids.get(0)))
-                    .filter(workspace -> arn.equals(workspace.getArn()))
-                    .<Map<String, String>>map(workspace -> new LinkedHashMap<>(workspace.getTags()))
-                    .orElse(Map.of());
+                    .map(workspace -> tagsOf(arn, workspace.getArn(), workspace.getTags())).orElse(Map.of());
         }
         if (ids.size() != 2) {
             return Map.of();
         }
         return AccountAwareStorageBackend.readInAccount(namespaceStorage, parsed.accountId(),
                         namespaceKey(parsed.region(), ids.get(0), ids.get(1)))
-                .filter(namespace -> arn.equals(namespace.getArn()))
-                .<Map<String, String>>map(namespace -> new LinkedHashMap<>(namespace.getTags()))
-                .orElse(Map.of());
+                .map(namespace -> tagsOf(arn, namespace.getArn(), namespace.getTags())).orElse(Map.of());
+    }
+
+    /**
+     * A copy of a stored resource's tags, when its ARN, {@code storedArn}, is the one {@code arn} names: none for a
+     * resource stored under the key with another ARN, or with no tags.
+     */
+    private static Map<String, String> tagsOf(String arn, String storedArn, Map<String, String> tags) {
+        return arn.equals(storedArn) && tags != null ? new LinkedHashMap<>(tags) : Map.of();
+    }
+
+    /**
+     * The id of the workspace an AMP ARN's resource names, read as {@link #resourceIds} reads it; none for a rule
+     * groups namespace's or anything else.
+     */
+    static Optional<String> workspaceIdOf(String resource) {
+        List<String> ids = resourceIds(resource);
+        return ids.size() == 1 ? Optional.of(ids.getFirst()) : Optional.empty();
     }
 
     /**

@@ -1101,6 +1101,31 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String scraperImage();
 
         /**
+         * The OpenTelemetry collector image the collector of a scraper writing to a CloudWatch dataset runs, AWS's ADOT
+         * build, started when such a scraper is created. An exact version on purpose: a cached {@code :latest} is never
+         * re-pulled.
+         * Env: FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
+         */
+        @WithDefault("public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0") // partition-literal: configurable; ECR Public exists only in the commercial partition
+        String cloudwatchCollectorImage();
+
+        /**
+         * The kafka_exporter image a scraper's managed Kafka exporter runs, started with the collector of a scraper that
+         * has one. An exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
+         */
+        @WithDefault("danielqsj/kafka-exporter:v1.12.0")
+        String kafkaExporterImage();
+
+        /**
+         * The elasticsearch_exporter image a scraper's managed OpenSearch exporter runs, started with the collector
+         * of a scraper that has one. An exact version on purpose: a cached {@code :latest} is never re-pulled.
+         * Env: FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE
+         */
+        @WithDefault("prometheuscommunity/elasticsearch-exporter:v1.11.0")
+        String opensearchExporterImage();
+
+        /**
          * When set, anomaly detectors are scored by the Random Cut Forest sidecar at this URL, and Floci manages no
          * sidecar container.
          * Env: FLOCI_SERVICES_APS_RCF_URL
@@ -1801,7 +1826,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int vectorIndexBackfillSeconds();
 
         /**
-         * Milliseconds CreateTable keeps a table CREATING. 0 makes it ACTIVE at once.
+         * Milliseconds CreateTable or a restore keeps a table CREATING. 0 makes it ACTIVE at once.
          * Env: FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS
          */
         @WithDefault("0")
@@ -2008,6 +2033,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         @WithDefault("redpandadata/redpanda:v26.3.1")
         String defaultImage();
+
+        /**
+         * The Prometheus node exporter a cluster's brokers run on port 11002 when its open monitoring enables
+         * {@code nodeExporter}, as MSK's Open Monitoring does. Env: FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE
+         */
+        @WithDefault("prom/node-exporter:v1.13.1")
+        String nodeExporterImage();
 
         @WithDefault("9300")
         int kafkaHostPortBase();
@@ -3150,6 +3182,25 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /** External key stores ({@code EXTERNAL_KEY_STORE} custom key stores). */
         KmsXksConfig xks();
+
+        /** The attestation documents a request's {@code Recipient} carries. */
+        KmsAttestationConfig attestation();
+    }
+
+    interface KmsAttestationConfig {
+        /**
+         * A PEM file of root certificates trusted beside the AWS Nitro Attestation PKI's, for attestation documents
+         * made where there is no Nitro hardware. Unset, KMS takes AWS's own documents alone, as AWS does. Env:
+         * {@code FLOCI_SERVICES_KMS_ATTESTATION_TRUSTED_ROOT_CERTIFICATES_PATH}
+         */
+        Optional<String> trustedRootCertificatesPath();
+
+        /**
+         * The AWS service {@code kms:RecipientAttestation:PCR8:ServiceName} holds for each value of an enclave's PCR8,
+         * in hexadecimal, such as {@code ecs.amazonaws.com}. Empty by default: AWS keeps this mapping and publishes no
+         * value of it.
+         */
+        Map<String, String> pcr8ServiceNames();
     }
 
     interface KmsXksConfig {
@@ -3650,6 +3701,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         BedrockProxyConfig proxy();
 
         BedrockCliConfig cli();
+
+        BedrockGuardrailsConfig guardrails();
+    }
+
+    interface BedrockGuardrailsConfig {
+        /** Applies a Converse request's {@code guardrailConfig} and an InvokeModel request's guardrail headers. */
+        @WithDefault("false")
+        boolean enabled();
     }
 
     interface BedrockCliConfig {
@@ -4709,8 +4768,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean volumeBlockDevices();
 
-        /** Image used for the helper container that manages volume loop devices and storage. */
-        @WithDefault("alpine:3.21")
+        /**
+         * Image used for the helper container that manages volume loop devices and storage. Floci builds its own,
+         * {@code floci/ec2-volume-helper:local}, from alpine with zstd; an image without zstd keeps EBS snapshots
+         * without data.
+         */
+        @WithDefault("floci/ec2-volume-helper:local")
         String volumeHelperImage();
 
         /** When true, instances go straight to RUNNING without launching Docker containers. */
@@ -5058,13 +5121,20 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean defaultStorageClass();
 
         /**
-         * The local-path provisioner image that serves EKS Auto Mode block storage: while a cluster's
-         * {@code storageConfig.blockStorage} is enabled, claims of a StorageClass whose provisioner is
-         * {@code ebs.csi.eks.amazonaws.com} are provisioned from the node's disk by it. The default is the version
-         * k3s v1.36.0+k3s1 bundles.
+         * The local-path provisioner image that serves the EKS Auto Mode block storage volumes Floci made from the node's
+         * disk before it ran {@link #blockStorageDriverImage()}, until they are deleted; new claims get EC2 volumes. The
+         * default is the version k3s v1.36.0+k3s1 bundles.
          */
         @WithDefault("rancher/local-path-provisioner:v0.0.35")
         String blockStorageProvisionerImage();
+
+        /**
+         * The image of EKS Auto Mode's EBS CSI driver, which backs claims of {@code ebs.csi.eks.amazonaws.com} with EC2
+         * volumes. Floci builds its default from the upstream driver's source under that name; another image must hold
+         * the same binaries ({@code aws-ebs-csi-driver} and the CSI sidecars under {@code /bin}).
+         */
+        @WithDefault("floci/eks-auto-mode-ebs-csi:local")
+        String blockStorageDriverImage();
 
         /** The image of the helper pods that {@link #blockStorageProvisionerImage()} runs to create and remove volumes. */
         @WithDefault("rancher/mirrored-library-busybox:1.37.0")
@@ -5164,13 +5234,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** Airflow versions environments may request. Combined with the image tag
          *  {@code apache/airflow:<version>-<pythonTag>}, where the Python tag matches the
          *  version real Amazon MWAA runs for that Airflow version: see
-         *  {@code MwaaEnvironmentManager.pythonTagFor}. The default is every Airflow 2.x version
+         *  {@code MwaaEnvironmentManager.pythonTagFor}. The default is every Airflow version
          *  Amazon MWAA offers, plus 2.10.5, 2.9.3 and 2.8.4, which Floci offered first. */
-        @WithDefault("2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2")
+        @WithDefault("3.3.1,3.2.1,3.0.6,2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2")
         List<String> supportedVersions();
 
-        /** Airflow version used when {@code CreateEnvironment} omits {@code AirflowVersion}. */
-        @WithDefault("2.10.5")
+        /** Airflow version used when {@code CreateEnvironment} omits {@code AirflowVersion}: the latest one Amazon
+         *  MWAA offers, as there. When {@link #supportedVersions} leaves it out, the latest one listed. */
+        @WithDefault("3.3.1")
         String defaultVersion();
 
         /** Base port of the web/CLI proxy port range. First environment gets this port. */
@@ -5199,6 +5270,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
          *  and on every DAG-sync pass in which the requirements file's ETag changed. */
         @WithDefault("true")
         boolean installRequirements();
+
+        /**
+         * Publish the AmazonMWAA and AWS/MWAA CloudWatch metrics of every running environment once a minute.
+         * Env: FLOCI_SERVICES_MWAA_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
     }
 
     /** Core's init-hook keys; {@code init-hooks.dir} defaults to {@code /etc/floci/init}. */
@@ -5353,6 +5431,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * RDS's {@code InsufficientDBInstanceCapacity}). A service not listed is not limited; none is by default.
          */
         Map<String, Integer> serviceMaxContainers();
+
+        /**
+         * The memory limit of each container a service runs, in MiB, keyed by its {@code io.floci.service} label
+         * ({@code rds}, {@code msk}, {@code mwaa}, {@code emr}, ...), so one container that grows is killed alone rather
+         * than by the Docker host running out of memory. A container whose request sets its own limit, such as a Lambda
+         * function's or an ECS task's, keeps it. A service not listed is not limited; none is by default.
+         */
+        Map<String, Integer> serviceMemoryMb();
 
         /**
          * Milliseconds between the reads of a long-lived service container's log (a database, a broker, a

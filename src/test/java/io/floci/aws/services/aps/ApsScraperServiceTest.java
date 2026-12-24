@@ -12,6 +12,7 @@ import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.aps.model.ScraperLoggingConfiguration;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,9 +24,12 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -39,9 +43,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -56,12 +65,23 @@ class ApsScraperServiceTest {
     private static final String OTHER_WORKSPACE = "arn:aws:aps:us-east-1:000000000000:workspace/ws-2";
     private static final String GROUP_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:scrapers:*";
     private static final String MISSING_GROUP_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:missing:*";
+    private static final String KAFKA_CLUSTER = "arn:aws:kafka:us-east-1:000000000000:cluster/orders/abcd-1";
+    private static final String KAFKA_CONFIGURATION = Base64.getEncoder().encodeToString(
+            "scrape_configs:\n  - job_name: kafka-exporter\n".getBytes(StandardCharsets.UTF_8));
+    private static final String DOMAIN = "arn:aws:es:us-east-1:000000000000:domain/logs";
+    private static final String OPENSEARCH_CONFIGURATION = Base64.getEncoder().encodeToString(
+            "scrape_configs:\n  - job_name: opensearch-exporter\n".getBytes(StandardCharsets.UTF_8));
     private static final String CONFIGURATION = Base64.getEncoder().encodeToString(
             "global:\n  scrape_interval: 30s\nscrape_configs: []\n".getBytes(StandardCharsets.UTF_8));
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final String ROLE_PREFIX = "AWSServiceRoleForAmazonPrometheusScraper_";
+    private static final String ROLE_ID_PREFIX = "AROASCRAPER";
 
     private final FakeCollectors collectors = new FakeCollectors();
+    private final ScraperAccessEntries accessEntries = Mockito.mock(ScraperAccessEntries.class);
     private final Queue<Runnable> pending = new ArrayDeque<>();
+    /** The MSK clusters the service finds, by ARN. */
+    private final Map<String, MskCluster> mskClusters = new HashMap<>();
     private IamService iam;
     private ApsScraperStore store;
     private ApsScraperService service;
@@ -77,13 +97,15 @@ class ApsScraperServiceTest {
         when(iam.ensureServiceLinkedRole(anyString(), anyString(), isNull())).thenAnswer(invocation -> {
             IamRole role = new IamRole();
             role.setArn("arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/"
-                    + "AWSServiceRoleForAmazonPrometheusScraper_" + invocation.getArgument(1));
+                    + ROLE_PREFIX + invocation.getArgument(1));
+            role.setRoleId(ROLE_ID_PREFIX + invocation.getArgument(1));
             return role;
         });
         store = new ApsScraperStore(storageFactory);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        service = new ApsScraperService(store, regionResolver, iam, collectors,
+        service = new ApsScraperService(store, regionResolver, iam, collectors, accessEntries,
                 (name, region) -> "scrapers".equals(name) && REGION.equals(region),
+                (accountId, clusterArn) -> Optional.ofNullable(mskClusters.get(clusterArn)),
                 task -> {
                     if (runAtOnce) {
                         task.run();
@@ -123,7 +145,7 @@ class ApsScraperServiceTest {
         String suffix = created.getScraperId().substring(2, 17);
         verify(iam).ensureServiceLinkedRole(eq("scraper.aps.amazonaws.com"), eq(suffix), isNull());
         assertTrue(service.describeScraper(REGION, created.getScraperId()).getRoleArn()
-                .endsWith("/AWSServiceRoleForAmazonPrometheusScraper_" + suffix));
+                .endsWith("/" + roleName(created.getScraperId())));
     }
 
     @Test
@@ -138,16 +160,232 @@ class ApsScraperServiceTest {
     }
 
     @Test
-    void aVpcSourceFailsTheCreationWithoutACollector() {
-        ObjectNode request = request(CLUSTER, WORKSPACE, null);
-        request.putObject("source").putObject("vpcConfiguration").putArray("subnetIds").add("subnet-1");
+    void aCreatedScraperGetsItsAccessEntryOnceActiveAndItsDeleteRemovesIt() {
+        runAtOnce = false;
+        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
+        verify(accessEntries, never()).grant(anyString(), anyString(), any());
+
+        runPending();
+        String role = "/" + roleName(scraperId);
+        verify(accessEntries).grant(eq(ACCOUNT), eq(REGION), argThat(scraper -> scraperId.equals(scraper.getScraperId())
+                && scraper.getRoleArn().endsWith(role)));
+        service.updateScraper(REGION, scraperId, JSON.createObjectNode()
+                .set("destination", destination(OTHER_WORKSPACE)));
+        runPending();
+        verify(accessEntries, never()).revoke(anyString(), anyString(), any());
+
+        service.deleteScraper(REGION, scraperId, null);
+        runPending();
+        verify(accessEntries).revoke(eq(ACCOUNT), eq(REGION),
+                argThat(scraper -> scraperId.equals(scraper.getScraperId())));
+        // The update that settled ACTIVE again asked for the entry again, which keeps the one the role has.
+        verify(accessEntries, times(2)).grant(anyString(), anyString(), any());
+    }
+
+    @Test
+    void aScraperWhoseCreationFailedGetsItsAccessEntryOnceAnUpdateMakesItActive() {
+        collectors.failure = "The workspace " + WORKSPACE + " does not exist.";
+        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
+        verify(accessEntries, never()).grant(anyString(), anyString(), any());
+        collectors.failure = null;
+
+        service.updateScraper(REGION, scraperId, JSON.createObjectNode()
+                .set("destination", destination(OTHER_WORKSPACE)));
+
+        assertEquals("ACTIVE", service.describeScraper(REGION, scraperId).getStatus());
+        verify(accessEntries).grant(eq(ACCOUNT), eq(REGION),
+                argThat(scraper -> scraperId.equals(scraper.getScraperId())));
+    }
+
+    @Test
+    void anAccessEntryNotMadeLeavesTheScraperCreatingUntilTheNextTickMakesIt() {
+        doThrow(new IllegalStateException("storage")).doNothing().when(accessEntries)
+                .grant(anyString(), anyString(), any());
+
+        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
+
+        assertEquals("CREATING", service.describeScraper(REGION, scraperId).getStatus());
+        service.reconcile();
+        assertEquals("ACTIVE", service.describeScraper(REGION, scraperId).getStatus());
+        verify(accessEntries, times(2)).grant(eq(ACCOUNT), eq(REGION),
+                argThat(scraper -> scraperId.equals(scraper.getScraperId())));
+    }
+
+    @Test
+    void anAccessEntryNotDeletedKeepsTheScraperDeletingAndTheOthersAreStillReconciled() {
+        String failing = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
+        String other = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
+        // Both deletes are left to the next pass, as after a restart.
+        runAtOnce = false;
+        service.deleteScraper(REGION, failing, null);
+        service.deleteScraper(REGION, other, null);
+        pending.clear();
+        runAtOnce = true;
+        doThrow(new IllegalStateException("storage")).doNothing().when(accessEntries)
+                .revoke(eq(ACCOUNT), eq(REGION), argThat(scraper -> failing.equals(scraper.getScraperId())));
+
+        service.reconcile();
+
+        assertEquals("DELETING", service.describeScraper(REGION, failing).getStatus());
+        assertThrows(AwsException.class, () -> service.describeScraper(REGION, other));
+        service.reconcile();
+        assertThrows(AwsException.class, () -> service.describeScraper(REGION, failing));
+    }
+
+    @Test
+    void aDeletedScrapersServiceLinkedRoleIsDeletedWithItOnceItsCollectorIsGone() {
+        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
+        collectors.failedStops = 1;
+
+        service.deleteScraper(REGION, scraperId, null);
+
+        verify(iam, never()).deleteServiceLinkedRoleIfPresent(anyString(), any());
+        service.reconcile();
+        // Only the role its create got: one made since under the same name has another id, and IAM leaves it.
+        verify(iam).deleteServiceLinkedRoleIfPresent(roleName(scraperId), ROLE_ID_PREFIX + scraperId.substring(2, 17));
+        verify(iam, never()).deleteServiceLinkedRoleIfPresent(anyString());
+    }
+
+    @Test
+    void aScraperStoredBeforeItsRolesIdWasKeptLeavesTheRoleAsItIs() {
+        when(iam.ensureServiceLinkedRole(anyString(), anyString(), isNull())).thenAnswer(invocation -> {
+            IamRole role = new IamRole();
+            role.setArn("arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/"
+                    + ROLE_PREFIX + invocation.getArgument(1));
+            return role;
+        });
+        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
+
+        service.deleteScraper(REGION, scraperId, null);
+
+        assertThrows(AwsException.class, () -> service.describeScraper(REGION, scraperId));
+        verify(iam, never()).deleteServiceLinkedRoleIfPresent(anyString(), any());
+        verify(iam, never()).deleteServiceLinkedRoleIfPresent(anyString());
+    }
+
+    @Test
+    void aServiceLinkedRoleNotDeletedKeepsTheScraperDeletingUntilTheNextPass() {
+        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
+        doThrow(new IllegalStateException("storage")).doNothing().when(iam)
+                .deleteServiceLinkedRoleIfPresent(eq(roleName(scraperId)), anyString());
+
+        service.deleteScraper(REGION, scraperId, null);
+
+        assertEquals("DELETING", service.describeScraper(REGION, scraperId).getStatus());
+        service.reconcile();
+        assertThrows(AwsException.class, () -> service.describeScraper(REGION, scraperId));
+    }
+
+    @Test
+    void aScraperThatFailsToBeCreatedGetsNoAccessEntry() {
+        collectors.failure = "The Amazon EKS cluster " + CLUSTER + " does not exist.";
+
+        service.createScraper(REGION, request(CLUSTER, WORKSPACE, null));
+
+        verify(accessEntries, never()).grant(anyString(), anyString(), any());
+    }
+
+    @Test
+    void aScraperWhoseCollectorDockerDidNotRemoveKeepsItsAccessEntryUntilItIsGone() {
+        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
+        collectors.failedStops = 1;
+
+        service.deleteScraper(REGION, scraperId, null);
+
+        verify(accessEntries, never()).revoke(anyString(), anyString(), any());
+        service.reconcile();
+        verify(accessEntries).revoke(eq(ACCOUNT), eq(REGION), any());
+    }
+
+    @Test
+    void aVpcSourceRunsItsCollector() {
+        ObjectNode request = kafkaRequest(CONFIGURATION, null);
+        request.remove("exporters");
 
         Scraper created = service.createScraper(REGION, request);
 
-        Scraper described = service.describeScraper(REGION, created.getScraperId());
-        assertEquals("CREATION_FAILED", described.getStatus());
-        assertTrue(described.getStatusReason().contains("vpcConfiguration"), described.getStatusReason());
-        assertTrue(collectors.started.isEmpty());
+        assertEquals("ACTIVE", service.describeScraper(REGION, created.getScraperId()).getStatus());
+        assertEquals(List.of(created.getScraperId()), collectors.started);
+    }
+
+    @Test
+    void aKafkaExporterOfAClusterThatMeetsThePrerequisitesRuns() {
+        mskClusters.put(KAFKA_CLUSTER, kafkaCluster());
+
+        Scraper created = service.createScraper(REGION, kafkaRequest(KAFKA_CONFIGURATION, "^orders.*$"));
+
+        assertEquals("ACTIVE", service.describeScraper(REGION, created.getScraperId()).getStatus());
+    }
+
+    // Catches: a scraper accepted for a Kafka exporter that can never collect, where AWS validates the cluster, its
+    // filters and the configuration's job when the scraper is created.
+    @Test
+    void aKafkaExporterThatCannotRunIsAValidationExceptionAndMakesNoScraper() {
+        AwsException missing = assertThrows(AwsException.class,
+                () -> service.createScraper(REGION, kafkaRequest(KAFKA_CONFIGURATION, null)));
+        mskClusters.put(KAFKA_CLUSTER, kafkaCluster());
+        AwsException unanchored = assertThrows(AwsException.class,
+                () -> service.createScraper(REGION, kafkaRequest(KAFKA_CONFIGURATION, "orders")));
+        AwsException withoutJob = assertThrows(AwsException.class,
+                () -> service.createScraper(REGION, kafkaRequest(CONFIGURATION, null)));
+
+        assertEquals("ValidationException", missing.getErrorCode());
+        assertTrue(missing.getMessage().endsWith("does not exist."), missing.getMessage());
+        assertTrue(unanchored.getMessage().startsWith("kafkaConfiguration.topicFilter"), unanchored.getMessage());
+        assertTrue(withoutJob.getMessage().contains("kafka-exporter"), withoutJob.getMessage());
+        assertTrue(service.listScrapers(REGION, Map.of(), null, null).items().isEmpty());
+    }
+
+    // Catches: an update of the alias alone accepted while the exporter's cluster is gone, where AWS validates the
+    // cluster on every update.
+    @Test
+    void anyUpdateChecksTheExporterTheScraperKeeps() {
+        mskClusters.put(KAFKA_CLUSTER, kafkaCluster());
+        String scraperId = service.createScraper(REGION, kafkaRequest(KAFKA_CONFIGURATION, null)).getScraperId();
+        mskClusters.clear();
+        ObjectNode alias = JSON.createObjectNode().put("alias", "renamed");
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.updateScraper(REGION, scraperId, alias));
+        ObjectNode removal = JSON.createObjectNode();
+        removal.putArray("exporters");
+        removal.putObject("scrapeConfiguration").put("configurationBlob", CONFIGURATION);
+        service.updateScraper(REGION, scraperId, removal);
+
+        assertTrue(refused.getMessage().endsWith("does not exist."), refused.getMessage());
+        assertEquals("ACTIVE", service.describeScraper(REGION, scraperId).getStatus());
+    }
+
+    // Catches: an update that drops the kafka-exporter job while the scraper keeps its exporter, which the guide
+    // says an update without exporters does.
+    @Test
+    void anUpdateKeepsTheExporterItDoesNotNameSoTheJobMustStayUntilTheExportersAreEmptied() {
+        mskClusters.put(KAFKA_CLUSTER, kafkaCluster());
+        String scraperId = service.createScraper(REGION, kafkaRequest(KAFKA_CONFIGURATION, null)).getScraperId();
+        ObjectNode withoutJob = JSON.createObjectNode();
+        withoutJob.putObject("scrapeConfiguration").put("configurationBlob", CONFIGURATION);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.updateScraper(REGION, scraperId, withoutJob));
+        withoutJob.putArray("exporters");
+        service.updateScraper(REGION, scraperId, withoutJob);
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        Scraper updated = service.describeScraper(REGION, scraperId);
+        assertEquals("ACTIVE", updated.getStatus());
+        assertEquals("[]", updated.getExporters());
+    }
+
+    @Test
+    void aScraperWritingToACloudWatchDatasetRunsItsCollector() {
+        ObjectNode request = request(CLUSTER, WORKSPACE, null);
+        request.putObject("destination").putObject("cloudWatchConfiguration")
+                .put("datasetArn", "arn:aws:cloudwatch:" + REGION + ":000000000000:dataset/default");
+
+        Scraper created = service.createScraper(REGION, request);
+        runPending();
+
+        assertEquals("ACTIVE", service.describeScraper(REGION, created.getScraperId()).getStatus());
+        assertEquals(List.of(created.getScraperId()), collectors.started);
     }
 
     @Test
@@ -315,6 +553,8 @@ class ApsScraperServiceTest {
         runPending();
         assertThrows(AwsException.class, () -> service.describeScraper(REGION, scraperId));
         assertEquals(List.of(scraperId), collectors.stopped);
+        // The scraper its delete took first gets no access entry, so none outlives it.
+        verify(accessEntries, never()).grant(anyString(), anyString(), any());
     }
 
     @Test
@@ -369,17 +609,33 @@ class ApsScraperServiceTest {
         assertEquals("ACTIVE", service.describeScraper(REGION, scraperId).getStatus());
     }
 
+    // Catches: a scraper accepted with an OpenSearch exporter its configuration never scrapes: "A configuration that
+    // does not contain a job named opensearch-exporter is rejected".
     @Test
-    void anUpdateFlociCannotRunStopsTheCollectorItReplaces() {
-        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
-        ObjectNode cloudWatch = JSON.createObjectNode();
-        cloudWatch.putObject("cloudWatchConfiguration");
+    void anOpenSearchExporterWithoutItsJobIsRejected() {
+        ObjectNode withoutJob = openSearchRequest(CONFIGURATION);
 
-        service.updateScraper(REGION, scraperId, JSON.createObjectNode().set("destination", cloudWatch));
+        AwsException refused = assertThrows(AwsException.class, () -> service.createScraper(REGION, withoutJob));
 
-        assertEquals("UPDATE_FAILED", service.describeScraper(REGION, scraperId).getStatus());
-        assertEquals(List.of(scraperId), collectors.stopped);
-        assertTrue(collectors.running.isEmpty());
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("The scrape configuration must have a scrape_configs job named opensearch-exporter for the "
+                + "managed OpenSearch exporter.", refused.getMessage());
+        assertTrue(collectors.started.isEmpty());
+    }
+
+    // Catches: an update that keeps the domain resolved before it, so a recreated domain is never collected from,
+    // where the guide says to "update the existing one with UpdateScraper to collect from it".
+    @Test
+    void anUpdateResolvesTheOpenSearchDomainAnew() {
+        String scraperId = service.createScraper(REGION, openSearchRequest(OPENSEARCH_CONFIGURATION)).getScraperId();
+        assertEquals(Instant.EPOCH.plusSeconds(1),
+                service.describeScraper(REGION, scraperId).getOpenSearchDomainCreatedAt());
+
+        service.updateScraper(REGION, scraperId, JSON.createObjectNode().put("alias", "renamed"));
+
+        assertEquals(Arrays.asList(null, null), collectors.domainsAtStart);
+        assertEquals(Instant.EPOCH.plusSeconds(2),
+                service.describeScraper(REGION, scraperId).getOpenSearchDomainCreatedAt());
     }
 
     @Test
@@ -483,7 +739,7 @@ class ApsScraperServiceTest {
     void stoppingEndsTheLifecycleThread() {
         ExecutorService lifecycle = Executors.newSingleThreadExecutor();
         ApsScraperService stopping = new ApsScraperService(store, new RegionResolver(REGION, ACCOUNT), iam, collectors,
-                (name, region) -> false, lifecycle, true);
+                accessEntries, (name, region) -> false, (accountId, clusterArn) -> Optional.empty(), lifecycle, true);
 
         stopping.onStop(null);
 
@@ -534,11 +790,48 @@ class ApsScraperServiceTest {
         assertEquals(Map.of("k", "v"), aps.listTags(REGION, created.getArn()));
     }
 
+    /** The service-linked role a scraper's create gets: AMP's role name with the scraper's id as its suffix. */
+    private static String roleName(String scraperId) {
+        return ROLE_PREFIX + scraperId.substring(2, 17);
+    }
+
     private void runPending() {
         runAtOnce = true;
         while (!pending.isEmpty()) {
             pending.poll().run();
         }
+    }
+
+    /** A scraper of a VPC source with a managed OpenSearch exporter of {@link #DOMAIN}. */
+    private static ObjectNode openSearchRequest(String configurationBlob) {
+        ObjectNode request = request(CLUSTER, WORKSPACE, null);
+        request.putObject("scrapeConfiguration").put("configurationBlob", configurationBlob);
+        ObjectNode vpc = request.putObject("source").putObject("vpcConfiguration");
+        vpc.putArray("subnetIds").add("subnet-1").add("subnet-2");
+        vpc.putArray("securityGroupIds").add("sg-1");
+        request.putArray("exporters").addObject().putObject("openSearchConfiguration").put("domainArn", DOMAIN);
+        return request;
+    }
+
+    /** A scraper of a VPC source with a managed Kafka exporter of {@link #KAFKA_CLUSTER}. */
+    private static ObjectNode kafkaRequest(String configurationBlob, String topicFilter) {
+        ObjectNode request = request(CLUSTER, WORKSPACE, null);
+        request.putObject("scrapeConfiguration").put("configurationBlob", configurationBlob);
+        ObjectNode vpc = request.putObject("source").putObject("vpcConfiguration");
+        vpc.putArray("subnetIds").add("subnet-1").add("subnet-2");
+        vpc.putArray("securityGroupIds").add("sg-1");
+        ObjectNode kafka = request.putArray("exporters").addObject().putObject("kafkaConfiguration");
+        kafka.put("clusterArn", KAFKA_CLUSTER);
+        if (topicFilter != null) {
+            kafka.put("topicFilter", topicFilter);
+        }
+        return request;
+    }
+
+    private static MskCluster kafkaCluster() {
+        MskCluster cluster = KafkaExporterTest.cluster();
+        cluster.setClusterArn(KAFKA_CLUSTER);
+        return cluster;
     }
 
     private static ObjectNode request(String clusterArn, String workspaceArn, String clientToken) {
@@ -576,6 +869,8 @@ class ApsScraperServiceTest {
         final List<String> started = new ArrayList<>();
         final List<String> stopped = new ArrayList<>();
         final Set<String> running = new HashSet<>();
+        /** The OpenSearch domain each start was given as resolved, by its creation time; null to resolve anew. */
+        final List<Instant> domainsAtStart = new ArrayList<>();
         /** Why the next start fails, or null for a start that succeeds. */
         String failure;
         /** Runs while a collector starts, as a request racing the start does. */
@@ -600,6 +895,14 @@ class ApsScraperServiceTest {
             }
             running.add(scraper.getArn());
             scraper.setCollectorSubnetId("subnet-1");
+            if (ManagedExporter.of(scraper.getExporters()) != null && ManagedExporter.of(scraper.getExporters()).kind()
+                    == ManagedExporter.Kind.OPENSEARCH) {
+                domainsAtStart.add(scraper.getOpenSearchDomainCreatedAt());
+                if (scraper.getOpenSearchDomainCreatedAt() == null) {
+                    // As the manager resolves it: once per create or update.
+                    scraper.setOpenSearchDomainCreatedAt(Instant.EPOCH.plusSeconds(domainsAtStart.size()));
+                }
+            }
             return Optional.empty();
         }
 

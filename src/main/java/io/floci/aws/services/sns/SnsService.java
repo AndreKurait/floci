@@ -3,6 +3,7 @@ package io.floci.aws.services.sns;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -101,7 +102,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
-public class SnsService implements Resettable, ResourceProvider {
+public class SnsService implements Resettable, ResourceProvider, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(SnsService.class);
     private static final Duration FIFO_DEDUP_WINDOW = Duration.ofMinutes(5);
@@ -153,11 +154,6 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Set<String> SNS_POLICY_ACTIONS_LOWER_CASE = SNS_POLICY_ACTIONS.stream()
             .map(action -> action.toLowerCase(Locale.ROOT))
             .collect(Collectors.toUnmodifiableSet());
-    /** What the default statement of a topic's policy grants its owner. */
-    private static final List<String> DEFAULT_TOPIC_POLICY_ACTIONS = List.of(
-            "SNS:GetTopicAttributes", "SNS:SetTopicAttributes", "SNS:AddPermission",
-            "SNS:RemovePermission", "SNS:DeleteTopic", "SNS:Subscribe",
-            "SNS:ListSubscriptionsByTopic", "SNS:Publish");
     /** Includes the original send and two immediate retries for local SQS fan-out. */
     private static final int SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS = 3;
     private static final String SUBSCRIPTION_REDRIVE_POLICY = "RedrivePolicy";
@@ -222,6 +218,8 @@ public class SnsService implements Resettable, ResourceProvider {
     private final Set<PendingRetry> pendingRetries = ConcurrentHashMap.newKeySet();
     // Bumped by reset: a delivery started before it is dropped instead of posted, retried or dead-lettered.
     private final AtomicLong deliveryEpoch = new AtomicLong();
+    // Accounts purged since the last reset, whose deliveries still in flight are dropped the same way.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     private static final HexFormat HEX = HexFormat.of();
     
     @Inject
@@ -449,6 +447,25 @@ public class SnsService implements Resettable, ResourceProvider {
         pushCapture.clear();
         fifoDeduplicationCache.clear();
         cancelPendingRetries();
+        purgedAccounts.clear();
+    }
+
+    /**
+     * Drops the account's captured pushes, the deduplication ids of its topics and its HTTP and HTTPS retries, those
+     * its deliveries still in flight would schedule included.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        pushCapture.removeIf(push -> accountId.equals(AwsArnUtils.accountOrDefault(push.endpointArn(), null)));
+        // A key is a topic ARN with the deduplication id after it, so it parses as an ARN of the topic's account.
+        fifoDeduplicationCache.keySet()
+                .removeIf(key -> accountId.equals(AwsArnUtils.accountOrDefault(key, null)));
+        purgedAccounts.add(accountId);
+        for (PendingRetry retry : pendingRetries) {
+            if (accountId.equals(retry.delivery.accountId())) {
+                retry.cancel();
+            }
+        }
     }
 
     @PreDestroy
@@ -826,23 +843,28 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * The policy a topic has until one is set, as AWS returns it for a new topic: its owner may
-     * manage it, subscribe to it and publish to it.
+     * The key the topic an ARN names is encrypted under, read in the account and Region the ARN names rather than the
+     * caller's: its {@code KmsMasterKeyId} attribute, a key id, alias name or key or alias ARN as it was set. Empty when
+     * there is no such topic, or it is not encrypted.
      */
-    private ObjectNode defaultTopicPolicy(String topicArn, String ownerAccountId) {
-        ObjectNode policy = objectMapper.createObjectNode();
-        policy.put("Version", "2008-10-17");
-        policy.put("Id", "__default_policy_ID");
-        ObjectNode statement = policy.putArray("Statement").addObject();
-        statement.put("Sid", "__default_statement_ID");
-        statement.put("Effect", "Allow");
-        statement.putObject("Principal").put("AWS", "*");
-        ArrayNode actions = statement.putArray("Action");
-        DEFAULT_TOPIC_POLICY_ACTIONS.forEach(actions::add);
-        statement.put("Resource", topicArn);
-        statement.putObject("Condition").putObject("StringEquals")
-                .put("AWS:SourceOwner", ownerAccountId);
-        return policy;
+    public Optional<String> findTopicKey(String topicArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(topicArn);
+        String key = topicKey(arn.region(), topicArn);
+        Optional<Topic> topic = topicStore instanceof AccountAwareStorageBackend<Topic> aware
+                ? aware.getForAccountMigratingLegacy(arn.accountId(), key,
+                        stored -> topicArn.equals(stored.getTopicArn()))
+                : topicStore.get(key);
+        return topic.map(stored -> stored.getAttributes().get("KmsMasterKeyId"))
+                .filter(keyId -> !keyId.isBlank());
+    }
+
+    /**
+     * The policy a topic has until one is set, as AWS returns it for a new topic: the one the Amazon SNS
+     * developer guide's get-topic-attributes example prints ({@link SnsDefaultTopicPolicy}), naming this
+     * topic and its owner.
+     */
+    private static ObjectNode defaultTopicPolicy(String topicArn, String ownerAccountId) {
+        return SnsDefaultTopicPolicy.policy(topicArn, ownerAccountId);
     }
 
     public synchronized void setTopicAttributes(String topicArn, String attributeName,
@@ -1969,8 +1991,7 @@ public class SnsService implements Resettable, ResourceProvider {
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         if (tags != null) {
             Map<String, String> merged = new LinkedHashMap<>(topic.getTags());
             merged.putAll(tags);
@@ -1983,8 +2004,7 @@ public class SnsService implements Resettable, ResourceProvider {
     public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         if (tagKeys != null) {
             Map<String, String> remaining = new LinkedHashMap<>(topic.getTags());
             tagKeys.forEach(remaining::remove);
@@ -2006,8 +2026,7 @@ public class SnsService implements Resettable, ResourceProvider {
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         return new LinkedHashMap<>(topic.getTags());
     }
 
@@ -3640,8 +3659,8 @@ public class SnsService implements Resettable, ResourceProvider {
 
     /**
      * Schedules a retry. Like AWS, retries are bounded only per message, by the delivery policy; a reset, a
-     * shutdown or deleting the subscription cancels them. A scheduler already shut down drops the retry, as the
-     * emulator is stopping.
+     * shutdown, deleting the subscription or purging its account cancels them. A scheduler already shut down drops
+     * the retry, as the emulator is stopping.
      */
     private void scheduleRetry(HttpDelivery delivery, int retriesDone, Duration delay) {
         PendingRetry retry = new PendingRetry(delivery, retriesDone);
@@ -3654,7 +3673,7 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     private boolean current(HttpDelivery delivery) {
-        return delivery.epoch() == deliveryEpoch.get();
+        return delivery.epoch() == deliveryEpoch.get() && !purgedAccounts.contains(delivery.accountId());
     }
 
     // A retry stops once its subscription is deleted, with the subscription or with its topic.

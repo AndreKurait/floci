@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.QueryTimestamps;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.backup.model.BackupJob;
 import io.floci.aws.services.backup.model.BackupPlan;
@@ -488,9 +489,17 @@ public class BackupController {
                                     @QueryParam("state") String byState,
                                     @QueryParam("resourceArn") String byResourceArn,
                                     @QueryParam("resourceType") String byResourceType,
+                                    @QueryParam("createdAfter") String createdAfter,
+                                    @QueryParam("createdBefore") String createdBefore,
+                                    @QueryParam("completeAfter") String completeAfter,
+                                    @QueryParam("completeBefore") String completeBefore,
                                     @QueryParam("maxResults") String maxResults,
                                     @QueryParam("nextToken") String nextToken) {
         PaginatedResult<BackupJob> page = service.listBackupJobs(byVaultName, byState, byResourceArn, byResourceType,
+                QueryTimestamps.parse("InvalidParameterValueException", "createdAfter", createdAfter),
+                QueryTimestamps.parse("InvalidParameterValueException", "createdBefore", createdBefore),
+                QueryTimestamps.parse("InvalidParameterValueException", "completeAfter", completeAfter),
+                QueryTimestamps.parse("InvalidParameterValueException", "completeBefore", completeBefore),
                 Pagination.parseMaxResults(maxResults, "InvalidParameterValueException"), nextToken);
         ObjectNode out = objectMapper.createObjectNode();
         ArrayNode list = out.putArray("BackupJobs");
@@ -807,31 +816,31 @@ public class BackupController {
     public Response untagResource(@PathParam("resourceArn") String resourceArn,
                                    String body) throws IOException {
         JsonNode req = objectMapper.readTree(body);
-        if (BackupAuditService.isAuditArn(resourceArn)) {
-            checkAuditUntag(req);
-        }
+        checkUntag(req);
         List<String> tagKeys = readStringList(req.path("TagKeyList"));
         if (BackupAuditService.isAuditArn(resourceArn)) {
-            // AWS answers 200 with an empty body here, where the vault and plan untag answers 204.
             audit.untagResource(resourceArn, tagKeys);
-            return Response.ok().build();
+        } else {
+            service.untagResource(resourceArn, tagKeys);
         }
-        service.untagResource(resourceArn, tagKeys);
-        return Response.noContent().build();
+        // 200 with an empty body on every Backup resource, as AWS answers (probed).
+        return Response.ok().build();
     }
 
-    /** A framework or report plan untag, checked as AWS checked it (probed). Vault and plan untags are not. */
-    private static void checkAuditUntag(JsonNode req) {
+    /** An untag of any Backup resource, checked as AWS checked it on each of them (probed). */
+    private static void checkUntag(JsonNode req) {
         BackupRequestShapes.check("UntagResource", req);
         JsonNode keys = req.path("TagKeyList");
         if (keys.isMissingNode() || keys.isNull()) {
-            throw BackupAuditException.tagging("MissingParameterValueException", "Tags is null", "ERROR_4905");
+            throw BackupTagRefusals.missing(BackupTagRefusals.UNTAG_MISSING);
         }
         for (JsonNode key : keys) {
             if (key.isNull()) {
-                throw BackupAuditException.tagging("InvalidParameterValueException",
-                        "Invalid tag key, tag keys must be non-null", "ERROR_3027");
+                throw BackupTagRefusals.nullKey();
             }
+        }
+        if (keys.isEmpty()) {
+            throw BackupTagRefusals.empty(BackupTagRefusals.UNTAG_EMPTY);
         }
     }
 

@@ -41,8 +41,72 @@ SES = """<pre class="programlisting"><code class="json">{
 }</code></pre>"""
 
 
-def pages(ses: str = SES) -> dict[str, str]:
-    return {url: IAM if "IAM" in url else ses for url in f.PAGES}
+GUIDE = f.GUIDES[0]
+RECEIVING = GUIDE + "receiving-email-permissions.html"
+FIREHOSE = GUIDE + "event-publishing-add-event-destination-firehose.html"
+SCRIPT = GUIDE + "getting-started.html"
+
+ROLE = """<pre class="programlisting"><code class="json">{
+  "Version": "2012-10-17",
+  "Statement": [{"Effect": "Allow", "Action": ["firehose:PutRecordBatch"],
+                 "Resource": ["arn:aws:firehose:us-east-1:111122223333:deliverystream/delivery-stream-name"]}]
+}</code></pre>
+<pre class="programlisting"><code class="json">{
+  "Version": "2012-10-17",
+  "Statement": [{"Effect": "Allow", "Principal": {"Service": "ses.amazonaws.com"}, "Action": "sts:AssumeRole",
+                 "Condition": {"StringEquals": {"AWS:SourceAccount": "111122223333",
+                   "AWS:SourceArn": "arn:aws:ses:delivery-region:111122223333:configuration-set/set-name"}}}]
+}</code></pre>"""
+
+TOPIC_KEYS = """<link rel="canonical" href="https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"/>
+<h2 id="compatibility-with-aws-services">Configure AWS KMS permissions for AWS services</h2>
+<pre class="programlisting"><code class="json">{
+  "Effect": "Allow",
+  "Principal": {"Service": "<code class="replaceable">service</code>.amazonaws.com"},
+  "Action": ["kms:GenerateDataKey*", "kms:Decrypt"], "Resource": "*"
+}</code></pre>
+<pre class="programlisting"><code class="json">{
+  "Effect": "Allow",
+  "Principal": {"Service": "<code class="replaceable">service</code>.amazonaws.com"},
+  "Action": ["kms:GenerateDataKey*", "kms:Decrypt"], "Resource": "*",
+  "Condition": {"ArnLike": {"aws:SourceArn": "<code class="replaceable">arn</code>"}}
+}</code></pre>
+<table><tr><th>Event source</th><th>Service principal</th></tr>
+<tr><td><a href="https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html#encrypted">Amazon
+Simple Email Service</a></td><td><code>ses.amazonaws.com</code></td></tr>
+<tr><td>Amazon S3 Glacier</td><td><code>glacier.amazonaws.com</code></td></tr></table>
+<h2 id="next">Next</h2>
+<pre class="programlisting"><code class="json">{"Effect": "Allow", "Principal": {"Service": "other.amazonaws.com"},
+  "Action": "kms:Encrypt", "Resource": "*"}</code></pre>"""
+
+TOC = json.dumps({"contents": [{"href": "receiving-email-permissions.html", "contents": [
+    {"href": "event-publishing-add-event-destination-firehose.html"}, {"href": "getting-started.html"}]}]})
+
+AMP_GUIDE = f.GUIDES[1]
+COLLECTOR = AMP_GUIDE + "prom-msk-integration.html"
+AMP_TOC = json.dumps({"contents": [{"href": "prom-msk-integration.html"}]})
+SCRAPER_TRUSTS = """<pre class="programlisting"><code class="nohighlight">arn:aws:iam::111122223333:role/aws-service-role/\
+scraper.aps.amazonaws.com/AWSServiceRoleForAmazonPrometheusScraper_1234</code></pre>
+<pre class="programlisting"><code class="json">{
+  "Effect": "Allow", "Principal": {"Service": ["scraper.aps.amazonaws.com"]}, "Action": "sts:AssumeRole",
+  "Condition": {"ArnEquals": {"aws:SourceArn": "arn:aws:aps:aws-region:111122223333:scraper/scraper-id"},
+                "StringEquals": {"AWS:SourceAccount": "111122223333"}}
+}</code></pre>
+<pre class="programlisting"><code class="json">{
+  "Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::111122223333:role/Source"}, "Action": "sts:AssumeRole",
+  "Condition": {"StringEquals": {"sts:ExternalId": "arn:aws:aps:aws-region:111122223333:scraper/scraper-id"}}
+}</code></pre>"""
+
+
+def pages(ses: str = SES, topic_keys: str = TOPIC_KEYS) -> dict[str, str]:
+    site = {url: IAM if "IAM" in url else SES.replace("ses.amazonaws.com", "s3.amazonaws.com") for url in f.PAGES}
+    site.update({GUIDE + "toc-contents.json": TOC, RECEIVING: ses, FIREHOSE: ROLE, f.TOPIC_KEYS_PAGE: topic_keys,
+                 AMP_GUIDE + "toc-contents.json": AMP_TOC, COLLECTOR: SCRAPER_TRUSTS,
+                 SCRIPT: '<pre>export PRINCIPAL=ses.amazonaws.com\necho {"broken"</pre>',
+                 "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html#encrypted":
+                     '<link rel="canonical" href="https://docs.aws.amazon.com/ses/latest/dg/'
+                     'configure-sns-notifications.html"/>'})
+    return site
 
 
 def test_copies_every_statement_allowing_a_service_principal_as_the_page_gives_it():
@@ -50,12 +114,68 @@ def test_copies_every_statement_allowing_a_service_principal_as_the_page_gives_i
     iam = [grant for grant in document["grants"] if grant["service"] == "iam"]
     assert iam == [{"page": f.PAGES[0], "service": "iam", "actions": ["SNS:Publish"],
                     "resources": ["arn:aws:sns:us-east-1:111122223333:TOPIC-NAME"]}]
-    ses = [grant for grant in document["grants"] if grant["page"] == f.PAGES[1]]
-    assert ses == [{"page": f.PAGES[1], "service": "ses", "actions": ["kms:Decrypt", "kms:GenerateDataKey*"],
+    ses = [grant for grant in document["grants"] if grant["page"] == RECEIVING]
+    assert ses == [{"page": RECEIVING, "service": "ses", "actions": ["kms:Decrypt", "kms:GenerateDataKey*"],
                     "resources": ["*"]},
-                   {"page": f.PAGES[1], "service": "ses", "actions": ["lambda:InvokeFunction"], "resources": []}]
+                   {"page": RECEIVING, "service": "ses", "actions": ["lambda:InvokeFunction"], "resources": []}]
     assert not f.stale(document, pages())
     assert f.stale(document, pages(SES.replace("lambda:InvokeFunction", "lambda:InvokeAsync")))
+
+
+def test_reads_the_pages_a_guide_lists_skipping_a_script_that_names_a_service_principal():
+    document = f.build(pages().__getitem__)
+    assert {grant["page"] for grant in document["grants"]} - set(f.PAGES) == {RECEIVING, FIREHOSE, COLLECTOR}
+    assert [grant for grant in document["grants"] if grant["page"] == SCRIPT] == []
+
+
+def test_refuses_guides_that_give_no_statement_on_any_page():
+    site = pages("<p>No policies here.</p>")
+    site[FIREHOSE] = "<p>Nor here.</p>"
+    with pytest.raises(ValueError, match="no page of " + GUIDE):
+        f.build(site.__getitem__)
+
+
+def test_refuses_each_guide_that_gives_no_statement_even_when_another_does():
+    site = pages()
+    site[COLLECTOR] = "<p>No policies here.</p>"
+    with pytest.raises(ValueError, match="no page of " + AMP_GUIDE):
+        f.build(site.__getitem__)
+
+
+def test_copies_every_statement_allowing_an_aws_principal_with_its_conditions():
+    document = f.build(pages().__getitem__)
+    assert [grant for grant in document["grants"] if grant["page"] == COLLECTOR] == [
+        {"page": COLLECTOR, "service": "scraper.aps", "actions": ["sts:AssumeRole"], "resources": []}]
+    assert document["awsPrincipalGrants"] == [
+        {"page": COLLECTOR, "principals": ["arn:aws:iam::111122223333:role/Source"], "actions": ["sts:AssumeRole"],
+         "resources": [], "conditions": {"StringEquals": {
+             "sts:ExternalId": "arn:aws:aps:aws-region:111122223333:scraper/scraper-id"}}}]
+    site = pages()
+    site[COLLECTOR] = SCRAPER_TRUSTS.replace("role/Source", "role/Other")
+    assert f.stale(document, site)
+
+
+def test_copies_the_role_policy_a_page_gives_beside_its_trust_with_the_source_the_trust_names():
+    assert f.build(pages().__getitem__)["rolePolicies"] == [
+        {"page": FIREHOSE, "service": "ses", "actions": ["firehose:PutRecordBatch"],
+         "resources": ["arn:aws:firehose:us-east-1:111122223333:deliverystream/delivery-stream-name"],
+         "sources": ["arn:aws:ses:delivery-region:111122223333:configuration-set/set-name"]}]
+    assert f.read_role_policies(RECEIVING, SES) == []
+
+
+def test_reads_what_the_key_of_an_encrypted_topic_must_allow_each_service_the_sns_guide_lists():
+    assert f.build(pages().__getitem__)["topicKeys"] == {
+        "page": f.TOPIC_KEYS_PAGE + "#" + f.TOPIC_KEYS_SECTION, "actions": ["kms:GenerateDataKey*", "kms:Decrypt"],
+        "sources": [{"principals": ["ses"],
+                     "page": "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html"}]}
+
+
+def test_refuses_an_sns_guide_whose_statements_for_services_disagree():
+    with pytest.raises(ValueError, match="not one list of actions"):
+        f.build(pages(topic_keys=TOPIC_KEYS.replace('["kms:GenerateDataKey*", "kms:Decrypt"], "Resource": "*",\n',
+                                                     '["kms:Decrypt"], "Resource": "*",\n', 1)).__getitem__)
+    with pytest.raises(ValueError, match="no heading"):
+        f.build(pages(topic_keys="<p>moved</p>").__getitem__)
 
 
 def test_reads_a_policy_whose_statement_is_one_object_as_its_only_statement():
@@ -64,8 +184,8 @@ def test_reads_a_policy_whose_statement_is_one_object_as_its_only_statement():
   "Statement": {"Effect": "Allow", "Principal": {"Service": "ses.amazonaws.com"}, "Action": "sns:Publish",
                 "Resource": "arn:aws:sns:us-east-1:111122223333:my-topic"}
 }</code></pre>"""
-    assert f.read_grants(f.PAGES[1], page) == [{"page": f.PAGES[1], "service": "ses", "actions": ["sns:Publish"],
-                                                "resources": ["arn:aws:sns:us-east-1:111122223333:my-topic"]}]
+    assert f.read_grants(RECEIVING, page) == [{"page": RECEIVING, "service": "ses", "actions": ["sns:Publish"],
+                                               "resources": ["arn:aws:sns:us-east-1:111122223333:my-topic"]}]
 
 
 def test_skips_lambda_cli_examples_and_reads_the_policy_statement():
@@ -81,19 +201,162 @@ def test_skips_lambda_cli_examples_and_reads_the_policy_statement():
 
 def test_refuses_a_page_with_no_statement_allowing_a_service_principal():
     with pytest.raises(ValueError, match="no policy statement"):
-        f.read_grants(f.PAGES[1], "<p>No policies here.</p>")
+        f.read_grants(RECEIVING, "<p>No policies here.</p>")
 
 
 def test_refuses_a_block_naming_a_service_principal_that_is_no_json():
     with pytest.raises(ValueError, match="no JSON"):
-        f.read_grants(f.PAGES[1], '<pre>{"Principal": {"Service": "ses.amazonaws.com"}, ...}</pre>')
+        f.read_grants(RECEIVING, '<pre>{"Principal": {"Service": "ses.amazonaws.com"}, ...}</pre>')
+    assert f.read_grants(RECEIVING, '<pre>{"Principal": {"Service": "ses.amazonaws.com"}, ...}</pre>'
+                         '<pre>{"Effect": "Allow", "Principal": {"Service": "ses.amazonaws.com"}, '
+                         '"Action": "sns:Publish"}</pre>', required=False) == [
+        {"page": RECEIVING, "service": "ses", "actions": ["sns:Publish"], "resources": []}]
 
 
-def test_the_vendored_file_lets_ses_iam_and_s3_publish_to_a_topic():
+IMPORT = GUIDE + "sending-email-suppression-list.html"
+ARCHIVED = f.ARCHIVES[GUIDE] + "sending-email-suppression-list.md"
+STEPS = """<div class="itemizedlist"><ul class="itemizedlist"><li class="listitem">
+    <p>Give SES permission to read the Amazon S3 object.</p>
+    <p>When applied to an Amazon S3 bucket, the following policy gives SES
+        permission to read that bucket. For more information, see <a href="https://example.com">Bucket policies</a>.</p>
+</li><li class="listitem">
+    <p>Give SES permission to use your AWS KMS key.</p>
+    <p>If the Amazon S3 object is encrypted with an AWS KMS key, you need to give Amazon SES permission to use the AWS KMS
+        key. SES can only attain permission from a customer managed key, not a default KMS key.</p>
+    <pre class="programlisting"><code class="json">{"Sid": "AllowSESToDecrypt", "Effect": "Allow",
+      "Principal": {"Service": "ses.amazonaws.com"}, "Action": ["kms:Decrypt"], "Resource": "*"}</code></pre>
+</li><li class="listitem">
+    <p><span id="CIJ"></span>Use the <a href="https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_CreateImportJob.html"\
+>CreateImportJob</a> operation in the SES API v2.</p>
+</li></ul></div>"""
+SOURCE = """+ Give Amazon SES permission to read the Amazon S3 object\\.
+
+  When applied to an Amazon S3 bucket, the following policy gives Amazon SES permission to read that bucket\\. For more
+  information, see [Bucket policies](https://example.com)\\.
+
+  ```
+  {"Version": "2012-10-17", "Statement": [{"Sid": "AllowSESGet", "Effect": "Allow",
+    "Principal": {"Service": "ses.amazonaws.com"}, "Action": "s3:GetObject",
+    "Resource": "arn:aws:s3:::BUCKET-NAME/OBJECT-NAME",
+    "Condition": {"StringEquals": {"aws:Referer": "AWSACCOUNTID"}}}]}
+  ```
+"""
+
+
+def test_a_procedure_gives_its_statements_to_the_operation_it_ends_in_an_announced_one_from_the_archive():
+    # The SES developer guide's import steps announce the bucket policy and no longer show it; its archived source
+    # shows it under the same sentence, the service spelled "Amazon SES".
+    grants = f.read_operation_grants(IMPORT, STEPS, {ARCHIVED: SOURCE}.__getitem__)
+    assert grants == [
+        {"page": IMPORT, "service": "ses", "actions": ["s3:GetObject"],
+         "resources": ["arn:aws:s3:::BUCKET-NAME/OBJECT-NAME"], "operation": "CreateImportJob",
+         "conditions": {"StringEquals": {"aws:Referer": "AWSACCOUNTID"}}, "archived": ARCHIVED},
+        {"page": IMPORT, "service": "ses", "actions": ["kms:Decrypt"], "resources": ["*"],
+         "operation": "CreateImportJob", "conditions": {}}]
+
+
+def test_a_procedure_ending_in_no_operation_gives_none():
+    ending = STEPS.replace("Use the <a", "See the <a")
+    assert f.read_operation_grants(IMPORT, ending, {}.__getitem__) == []
+
+
+def test_a_step_holding_a_list_is_read_whole_and_an_item_opens_whatever_its_attributes():
+    # The key step lists the key types before its policy, and the last step's item carries an id: the procedure still
+    # ends in the operation, and the policy after the nested list is the step's.
+    nested = STEPS.replace(
+        "not a default KMS key.</p>",
+        'not a default KMS key.</p><ul class="itemizedlist"><li class="listitem"><p>A symmetric key.</p></li>'
+        '<li class="listitem"><p>An asymmetric key.</p></li></ul>').replace(
+        '</li><li class="listitem">\n    <p><span id="CIJ">',
+        '</li><li class="listitem" id="last">\n    <p><span id="CIJ">')
+    assert nested.count('<ul class="itemizedlist">') == 2 and 'id="last"' in nested
+    assert f.read_operation_grants(IMPORT, nested, {ARCHIVED: SOURCE}.__getitem__) == \
+        f.read_operation_grants(IMPORT, STEPS, {ARCHIVED: SOURCE}.__getitem__)
+
+
+def test_a_list_never_closed_fails_the_fetch():
+    with pytest.raises(ValueError, match="never closed"):
+        f.read_operation_grants(IMPORT, STEPS.replace("</li></ul></div>", "</li></div>"),
+                                {ARCHIVED: SOURCE}.__getitem__)
+
+
+def test_an_archive_not_saying_the_announcing_sentence_or_showing_no_policy_is_refused():
+    with pytest.raises(ValueError, match="does not say 'When applied to an Amazon S3 bucket"):
+        f.read_operation_grants(IMPORT, STEPS, {ARCHIVED: SOURCE.replace("read that bucket", "read it")}.__getitem__)
+    with pytest.raises(ValueError, match="shows no policy under"):
+        f.read_operation_grants(IMPORT, STEPS, {ARCHIVED: SOURCE.split("```")[0]}.__getitem__)
+    with pytest.raises(ValueError, match="with a block that is no JSON"):
+        f.read_operation_grants(IMPORT, STEPS, {ARCHIVED: SOURCE.replace('"Version"', "Version")}.__getitem__)
+
+
+def test_build_reads_the_procedures_of_every_guide_page_and_their_archived_sources():
+    site = pages()
+    site[GUIDE + "toc-contents.json"] = json.dumps({"contents": [
+        {"href": "receiving-email-permissions.html", "contents": [
+            {"href": "event-publishing-add-event-destination-firehose.html"}, {"href": "getting-started.html"},
+            {"href": "sending-email-suppression-list.html"}]}]})
+    site.update({IMPORT: STEPS, ARCHIVED: SOURCE})
+    site[GUIDE + "getting-started.html"] = KEY_ARN
+    document = f.build(site.__getitem__)
+    assert [(grant["operation"], grant["actions"], "archived" in grant) for grant in document["operationGrants"]] == [
+        ("CreateImportJob", ["s3:GetObject"], True), ("CreateImportJob", ["kms:Decrypt"], False)]
+    assert ("AWSACCOUNTID", GUIDE + "getting-started.html") in {(field["value"], field["page"])
+                                                                 for field in document["accountFields"]}
+    assert not f.stale(document, site)
+    assert f.stale(document, {**site, ARCHIVED: SOURCE.replace("AWSACCOUNTID", "OTHER")})
+
+
+KEY_PAGE = GUIDE + "receiving-email-action-s3.html"
+KEY_ARN = """<p>If you use the SES API, you can specify the default KMS key by providing an ARN in the form of
+    <code class="code">arn:aws:kms:REGION:AWSACCOUNTID:alias/aws/ses</code>. For example, if your AWS account ID is
+    123456789012 and you want to use the default KMS key in the us-east-1 region, the ARN of the default KMS key would
+    be arn:aws:kms:us-east-1:123456789012:alias/aws/ses.</p>
+    <p><code class="code">arn:aws:workmail:<code class="replaceable">region</code>:<code class="replaceable">account_ID\
+</code>:organization/<code class="replaceable">organization_ID</code></code>, as "arn:aws:ses:$AWS_REGION:$ACCOUNT_ID:\
+identity/*" and "arn:aws:iam::aws:policy/AmazonSESFullAccess", and arn:aws:kms:REGION:AWSACCOUNTID:key/x again.</p>"""
+
+
+def test_reads_each_value_a_page_spells_in_the_account_field_of_an_arn_that_is_no_account_id():
+    # An account ID is digits; a value with a letter in the field is what the page writes where it names no account.
+    assert f.read_account_fields(KEY_PAGE, KEY_ARN) == [
+        {"page": KEY_PAGE, "value": "AWSACCOUNTID", "arn": "arn:aws:kms:REGION:AWSACCOUNTID:"},
+        {"page": KEY_PAGE, "value": "account_ID", "arn": "arn:aws:workmail:region:account_ID:"},
+        {"page": KEY_PAGE, "value": "$ACCOUNT_ID", "arn": "arn:aws:ses:$AWS_REGION:$ACCOUNT_ID:"},
+        {"page": KEY_PAGE, "value": "aws", "arn": "arn:aws:iam::aws:"}]
+    assert f.read_account_fields(KEY_PAGE, "<p>arn:aws:s3:::bucket/key, arn:aws:sns:us-east-1:111122223333:t</p>") \
+        == []
+
+
+def test_the_vendored_file_gives_an_import_job_the_bucket_and_key_statements_its_guide_does():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    imports = {(grant["page"].rsplit("/", 1)[1], tuple(grant["actions"]), json.dumps(grant["conditions"]))
+               for grant in vendored["operationGrants"]
+               if grant["service"] == "ses" and grant["operation"] == "CreateImportJob"}
+    assert imports == {
+        ("sending-email-suppression-list.html", ("s3:GetObject",), '{"StringEquals": {"aws:Referer": "AWSACCOUNTID"}}'),
+        ("sending-email-suppression-list.html", ("kms:Decrypt",), "{}"),
+        ("sending-email-list-management.html", ("s3:GetObject",), '{"StringEquals": {"aws:Referer": "AWSACCOUNTID"}}'),
+        ("sending-email-list-management.html", ("kms:Decrypt",), "{}")}
+    assert {"page": KEY_PAGE, "value": "AWSACCOUNTID", "arn": "arn:aws:kms:REGION:AWSACCOUNTID:"} \
+        in vendored["accountFields"]
+
+
+def test_the_vendored_file_lets_ses_iam_s3_and_aps_publish_to_a_topic():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     published = {grant["service"] for grant in vendored["grants"]
                  if any(action.lower() == "sns:publish" for action in grant["actions"])}
-    assert published == {"iam", "ses", "s3"}
+    assert published == {"iam", "ses", "s3", "aps"}
+
+
+def test_the_vendored_file_gives_the_roles_a_scraper_assumes():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    assert {grant["page"] for grant in vendored["grants"] if grant["service"] == "scraper.aps"} == {
+        AMP_GUIDE + "AMP-collector-how-to.html", AMP_GUIDE + "prom-msk-integration.html",
+        AMP_GUIDE + "prom-opensearch-integration.html"}
+    assert {grant["page"] for grant in vendored["awsPrincipalGrants"]
+            if any("sts:ExternalId" in conditioned for conditioned in grant["conditions"].values())} == {
+        AMP_GUIDE + "AMP-collector-how-to.html", AMP_GUIDE + "prom-msk-integration.html",
+        AMP_GUIDE + "prom-opensearch-integration.html"}
 
 
 def test_the_vendored_file_lets_sns_deliver_to_a_queue_and_a_function():

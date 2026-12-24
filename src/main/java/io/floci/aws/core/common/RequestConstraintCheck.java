@@ -69,20 +69,14 @@ public final class RequestConstraintCheck {
         return new StandardMessages(errorCode);
     }
 
-    /**
-     * The standard messages under a service's error code, for a service to extend, overriding only the kinds it words
-     * differently.
-     */
-    public static class StandardMessages implements Messages {
-        private final String errorCode;
-
-        public StandardMessages(String errorCode) {
-            this.errorCode = errorCode;
-        }
+    /** Smithy's wording of each kind of violation, for a service to answer in its own error and member naming. */
+    public abstract static class SmithyMessages implements Messages {
+        /** The error for the {@code rule} broken at {@code path}, such as {@code Operation.Member.Elements[]}. */
+        protected abstract AwsException refuse(String path, String rule);
 
         @Override
         public AwsException type(String path, String type) {
-            return invalid(path, "Member must be a " + type);
+            return refuse(path, "Member must be a " + type);
         }
 
         @Override
@@ -91,26 +85,44 @@ public final class RequestConstraintCheck {
             String measure = fractional || "integer".equals(type) || "long".equals(type) ? "value" : "length";
             boolean below = min != null && (fractional ? size.doubleValue() < min : size.longValue() < min);
             return below
-                    ? invalid(path, "Member must have " + measure + " greater than or equal to " + min)
-                    : invalid(path, "Member must have " + measure + " less than or equal to " + max);
+                    ? refuse(path, "Member must have " + measure + " greater than or equal to " + min)
+                    : refuse(path, "Member must have " + measure + " less than or equal to " + max);
         }
 
         @Override
         public AwsException pattern(String path, String pattern) {
-            return invalid(path, "must satisfy regular expression '" + pattern + "'");
+            return refuse(path, "Member must satisfy regular expression pattern: " + pattern);
         }
 
         @Override
         public AwsException enumValue(String path, List<String> values) {
-            return invalid(path, "Member must satisfy enum value set: " + values);
+            return refuse(path, "Member must satisfy enum value set: " + values);
         }
 
         @Override
         public AwsException required(String path) {
-            return invalid(path, "Member must not be null");
+            return refuse(path, "Member must not be null");
+        }
+    }
+
+    /**
+     * The standard messages under a service's error code, for a service to extend, overriding only the kinds it words
+     * differently.
+     */
+    public static class StandardMessages extends SmithyMessages {
+        private final String errorCode;
+
+        public StandardMessages(String errorCode) {
+            this.errorCode = errorCode;
         }
 
-        private AwsException invalid(String path, String rule) {
+        @Override
+        public AwsException pattern(String path, String pattern) {
+            return refuse(path, "must satisfy regular expression '" + pattern + "'");
+        }
+
+        @Override
+        protected AwsException refuse(String path, String rule) {
             int dot = path.indexOf('.');
             String member = (dot < 0 ? "" : path.substring(dot + 1)).replace("[]", "");
             return new AwsException(errorCode,
@@ -471,6 +483,33 @@ public final class RequestConstraintCheck {
         if (value != null && !value.isNull()) {
             collectValue(JsonNodes.asText(shape), value, VendoredShapes.memberName(member), operation + "." + member,
                     found);
+        }
+        return found;
+    }
+
+    /**
+     * The constraints {@code operation}'s top-level {@code members} break, in the order given: a required one that
+     * is missing, or what its value breaks as {@link #violations(String, String, JsonNode)} words it. It suits a
+     * service that lists violations in an order of its own, or checks only some members.
+     */
+    public List<String> violations(String operation, List<String> members, JsonNode request) {
+        String input = JsonNodes.asText(model.path("operations").path(operation), "");
+        JsonNode inputShape = model.path("shapes").path(input);
+        Set<String> required = new HashSet<>();
+        inputShape.path("required").forEach(name -> required.add(JsonNodes.asText(name)));
+        List<String> found = new ArrayList<>();
+        for (String member : members) {
+            JsonNode shapeName = inputShape.path("members").get(member);
+            if (shapeName == null) {
+                throw new IllegalArgumentException("No member " + member + " in the input of " + operation);
+            }
+            JsonNode value = request == null ? null : request.get(member);
+            if ((value == null || value.isNull()) && required.contains(member)) {
+                JsonNode memberShape = model.path("shapes").path(JsonNodes.asText(shapeName));
+                found.add(formOf(memberShape).notNull(VendoredShapes.memberName(member)));
+            } else {
+                found.addAll(violations(operation, member, value));
+            }
         }
         return found;
     }

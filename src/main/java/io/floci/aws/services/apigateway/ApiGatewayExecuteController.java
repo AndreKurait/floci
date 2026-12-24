@@ -68,6 +68,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HEAD;
 import jakarta.ws.rs.OPTIONS;
 import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
@@ -432,6 +433,28 @@ public class ApiGatewayExecuteController {
                     : connectionGone();
         }
         return dispatch("GET", apiId, stageName, proxy, headers, uriInfo, null);
+    }
+
+    /**
+     * A {@code HEAD} is a method of its own to AWS, so it is dispatched as one: the route or method
+     * defined for {@code HEAD} matches, an {@code AWS_IAM} signature is verified against
+     * {@code HEAD}, and a proxy integration is called with it. Left without a handler, JAX-RS answers
+     * it by running the {@code @GET} one, which does all three as {@code GET}. The {@code @connections}
+     * API is not a route a verb can be declared on, so it keeps going through the {@code @GET} handler,
+     * which is the branch that serves the connection list; dispatched as a route it would reach the
+     * API's {@code $default} route and call an integration for a path AWS never routes from.
+     */
+    @HEAD
+    @Blocking
+    @Path("/{proxy: .*}")
+    public Response handleHead(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                               @PathParam("apiId") String apiId,
+                               @PathParam("stageName") String stageName,
+                               @PathParam("proxy") String proxy) {
+        if (isWebSocketConnectionRequest(apiId, proxy)) {
+            return handleGet(headers, uriInfo, apiId, stageName, proxy);
+        }
+        return dispatch("HEAD", apiId, stageName, proxy, headers, uriInfo, null);
     }
 
     @POST
@@ -1348,7 +1371,7 @@ public class ApiGatewayExecuteController {
                 return authorizerError(scope, GatewayResponseType.UNAUTHORIZED, 401);
             }
             RestLambdaAuthorizer.CacheKey key = new RestLambdaAuthorizer.CacheKey(
-                    new RestLambdaAuthorizer.Scope(regionResolver.getAccountId(), region, apiId, stageName),
+                    new StageScope(regionResolver.getAccountId(), region, apiId, stageName),
                     stage.getDeploymentId(), auth.getId(), auth.getAuthorizerUri(), auth.getType(),
                     auth.getIdentitySource(), ttl, identities != null ? identities : List.of());
             RestLambdaAuthorizer.Result verified = restLambdaAuthorizer.get(key);
@@ -1724,12 +1747,12 @@ public class ApiGatewayExecuteController {
      * {@link ApiGatewayIntegrationAuthorizer#serviceCallRefusal} decides it, or nothing when it may. The source ARN
      * names the API, the stage, the request verb and the concrete request path in the API's Region, and the
      * integration's credentials have the stage's variables resolved. A request without an action is left for the
-     * dispatch to refuse.
+     * dispatch to refuse. {@code verifiedCredential} is the credential an {@code AWS_IAM} method verified the
+     * signature of, which an integration passing the caller through calls as.
      */
     private Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> serviceCallRefusal(
             GatewayResponseScope scope, Integration integration, String service, String action, SentRequest request,
-            String region, String stageName, String httpMethod, String requestPath,
-            ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
+            String region, String stageName, String httpMethod, String requestPath, String verifiedCredential) {
         if (integrationAuthorizer == null || action == null || action.isBlank()) {
             return Optional.empty();
         }
@@ -1737,7 +1760,8 @@ public class ApiGatewayExecuteController {
         String credentials = StageVariables.substitute(integration.getCredentials(),
                 scope.stage() == null ? null : scope.stage().getVariables());
         return integrationAuthorizer.serviceCallRefusal(credentials, service, action, request, region, sourceArn,
-                AwsArnUtils.parse(sourceArn).accountId(), iamIdentity != null);
+                AwsArnUtils.parse(sourceArn).accountId(),
+                IntegrationCaller.of(credentials, verifiedCredential).authorization());
     }
 
     /**
@@ -1763,8 +1787,13 @@ public class ApiGatewayExecuteController {
         // The JAX-RS {proxy} binding strips a trailing slash, but a trailing slash is
         // significant in the delivered path (routers treat /x and /x/ as distinct routes).
         // Recover it from the raw request URI for the event path fields. Resource matching
-        // and path-parameter extraction continue to use the normalized `path`.
-        String requestPath = preserveTrailingSlash(path, rawRequestPath(uriInfo));
+        // continues to use the normalized `path`.
+        // AWS passes the path as the caller encoded it: path, requestContext.path and pathParameters keep %2F, %20
+        // and the like, undecoded (measured in us-east-1 on 2026-12-20).
+        String routedPath = rawRequestPath(uriInfo);
+        String rawPath = rawStagelessPath(path, routedPath);
+        boolean asReceived = rawPath != null && PathTemplateResolver.pathValueDecodesTo(rawPath, path);
+        String requestPath = preserveTrailingSlash(asReceived ? rawPath : path, routedPath);
 
         ObjectNode event = objectMapper.createObjectNode();
         event.put("resource", resourcePath);
@@ -1778,9 +1807,12 @@ public class ApiGatewayExecuteController {
         putMultiValueQueryStringParameters(event, uriInfo);
 
         // pathParameters come from the matcher, which ran on the normalized path, so the greedy
-        // value has no trailing slash on real AWS even when event.path keeps one.
+        // value has no trailing slash on real AWS even when event.path keeps one. They are read off the
+        // received path when it matches the resource too: an encoded slash before a literal segment
+        // shifts the received segments away from the resource's.
         ObjectNode pathParams = event.putObject("pathParameters");
-        requestPathParams(resourcePath, path).forEach(pathParams::put);
+        boolean receivedMatches = asReceived && receivedPathMatches(resourcePath, rawPath);
+        requestPathParams(resourcePath, receivedMatches ? rawPath : path).forEach(pathParams::put);
 
         Map<String, String> stageVars = stage != null ? stage.getVariables() : null;
         putStageVariables(event, stageVars);
@@ -2296,7 +2328,7 @@ public class ApiGatewayExecuteController {
                 Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> refusal = serviceCallRefusal(scope,
                         integration, target.service(), query ? formParams.getFirst("Action") : target.action(),
                         query ? SentRequest.form(formParams) : SentRequest.json(requestJson), region, stageName,
-                        httpMethod, path, iamIdentity);
+                        httpMethod, path, verifiedCredential);
                 if (refusal.isPresent() && refusal.get().roleNotAssumable()) {
                     return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                             "Internal server error");
@@ -3446,7 +3478,7 @@ public class ApiGatewayExecuteController {
                 }
                 CloudMapInstanceResolver.Endpoint instance;
                 try {
-                    instance = cloudMapInstanceResolver.pickInstance(integrationUri).orElse(null);
+                    instance = cloudMapInstanceResolver.pickInstance(integrationUri, region).orElse(null);
                 } catch (AwsException e) {
                     LOG.warnv("Cloud Map service unresolvable for v2 integration: {0}: {1}",
                             integrationUri, e.getMessage());
@@ -5027,6 +5059,18 @@ public class ApiGatewayExecuteController {
             }
         }
         return !greedy || !String.join("/", Arrays.copyOfRange(rParts, fixed.length, rParts.length)).isEmpty();
+    }
+
+    /**
+     * True when the path as the caller encoded it, split only at the slashes it sent, matches
+     * {@code resourcePath} too ({@link #pathMatches}), each segment compared decoded. An encoded slash
+     * before a literal segment moves that literal out of place.
+     */
+    private static boolean receivedPathMatches(String resourcePath, String rawPath) {
+        String[] segments = Arrays.stream(rawPath.split("/", -1))
+                .map(PathTemplateResolver::decodePathValue)
+                .toArray(String[]::new);
+        return pathMatches(resourcePath, segments);
     }
 
     private static int compareSpecificity(ApiGatewayResource a, ApiGatewayResource b) {
