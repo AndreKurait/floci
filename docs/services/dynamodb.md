@@ -92,6 +92,8 @@ table of that name, the one DynamoDB acts on.
 | `DescribeGlobalTable` | Read a global table's replication group |
 | `UpdateGlobalTable` | Add or remove replica regions |
 | `ListGlobalTables` | List global tables, optionally filtered by region |
+| `DescribeGlobalTableSettings` | Read each replica's capacity, billing mode, table class and auto scaling |
+| `UpdateGlobalTableSettings` | Change them: write capacity and billing mode for every replica, read capacity and table class per replica |
 | `DescribeTableReplicaAutoScaling` | Read the auto scaling settings of every replica and its global secondary indexes |
 | `UpdateTableReplicaAutoScaling` | Set write auto scaling for every replica and read auto scaling for one replica |
 | `DescribeExport` | Get export status and metadata |
@@ -171,7 +173,7 @@ DynamoDB Streams are supported via a separate target (`DynamoDBStreams_20120810`
 |---|---|
 | `ListStreams` | List all streams |
 | `DescribeStream` | Get stream and shard info |
-| `GetShardIterator` | Get a shard iterator |
+| `GetShardIterator` | Get a shard iterator by position, sequence number or timestamp |
 | `GetRecords` | Read stream records from a shard |
 
 Redshift zero-ETL integrations can consume these stream records directly. See the
@@ -258,6 +260,12 @@ is stored with its keys sorted by code point. A PartiQL literal keeps the order 
 each map on its document path again and leaves the other maps as they are. A value copied from another attribute
 keeps the order of that attribute.
 Set `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER=false` to turn the shuffle off. The setting works with the native backend only. With the `local` backend, responses keep the order DynamoDB Local returns.
+
+## Lone surrogates
+
+As on DynamoDB, a lone UTF-16 surrogate in a request, such as `"\ud800"`, is read as `?` in key and attribute
+values. In an attribute name it is refused. The same applies to the records `ImportTable` and `StartBulkPutItems` read from S3, and to
+the keys IAM conditions such as `dynamodb:LeadingKeys` are checked against.
 
 ## Time to Live
 
@@ -385,11 +393,12 @@ region is rejected.
 | `FLOCI_STORAGE_SERVICES_DYNAMODB_ITEM_SHARDS` | `1` | With the `per-table` layout, how many files each table is split into |
 | `FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_ALLOCATION_SECONDS` | `4` | Seconds a vector index added by `UpdateTable` spends in resource allocation |
 | `FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_BACKFILL_SECONDS` | `10` | Seconds that index then spends backfilling before it goes `ACTIVE` |
-| `FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS` | `0` | Milliseconds `CreateTable` keeps a table `CREATING` |
+| `FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS` | `0` | Milliseconds `CreateTable` or a restore keeps a table `CREATING` |
 | `FLOCI_SERVICES_DYNAMODB_TABLE_DELETING_MS` | `0` | Milliseconds `DeleteTable` keeps a table `DELETING` |
 | `FLOCI_SERVICES_DYNAMODB_TABLE_UPDATING_MS` | `0` | Milliseconds an `UpdateTable` that changes throughput, billing mode, stream or table class keeps the table `UPDATING` |
 | `FLOCI_SERVICES_DYNAMODB_GSI_ALLOCATION_MS` | `0` | Milliseconds a global secondary index added by `UpdateTable` stays in resource allocation, with the table `UPDATING` |
 | `FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS` | `0` | Milliseconds a global secondary index added by `UpdateTable` stays backfilling, after allocation |
+| `FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS` | `0` | Milliseconds after an `UpdateTimeToLive` change before the table takes another. AWS waits one hour. Native backend only |
 | `FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS` | `300` | Seconds `LatestRestorableDateTime` of point-in-time recovery trails the current time. Set `0` to restore the latest writes with `UseLatestRestorableTime` |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT` | `1` | Open shards in each stream. See [Shards, iterators and retention](#shards-iterators-and-retention) |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS` | `0` | Seconds a stream shard stays open before a child shard takes its keys. `0` keeps shards open |
@@ -501,8 +510,9 @@ aws dynamodb create-table \
 
 Deviations from AWS:
 
-- **No index is stored.** A `Query` or `Scan` on an index reads the base table and applies the
-  index's key schema and projection on the way out.
+- **An index holds no copy of the items.** A GSI keeps its keys in memory in read order, updated with
+  every write. After a restart it is built when it is first read, or by the next change of the indexes.
+  An LSI reads the base table. Both apply the projection on the way out.
 - **Index reads are immediately consistent.** A GSI on AWS is eventually consistent, so code that
   tolerates replication lag never exercises that wait here.
 - **A new index is `ACTIVE` at once.** AWS copies the table's items into a new index first, which
@@ -561,7 +571,7 @@ Deviations from AWS:
 
 - **The search is exact, not approximate.** AWS may return a slightly different set or order on a
   large index. Scoring every item makes a result here repeatable.
-- **No index is stored, as above.** Every search reads the vectors from the base table and converts
+- **No index is stored.** Every search reads the vectors from the base table and converts
   them, so the work grows with items times dimensions. A large index is slower than AWS.
 - **A written vector is searchable at once.** AWS copies it into the index in the background, so
   code that polls for a new vector never waits here.
@@ -574,8 +584,10 @@ Deviations from AWS:
   minutes on AWS.
 - **`SearchVectors` is served on Floci's ordinary endpoint.** AWS gives the operation a dedicated
   search endpoint. The SDKs honor an endpoint override, so this is invisible to callers.
-- **`VectorSearchRequestBytes` is a fixed figure, not a measured one.** It uses the same 1024 byte
-  floor AWS uses. AWS's own value above that floor is not deterministic.
+- **`VectorSearchRequestBytes` can differ a little from AWS.** The 1024 byte floor is the same, and so is
+  the cost of a result with only strings, numbers, booleans and nulls. A result with a list, a map or a
+  set came out 2 bytes higher than on AWS. AWS also adds a part that varies between searches, and Floci
+  adds 4 bytes for each dimension instead, which is lower.
 
 ## Export to S3
 
@@ -757,7 +769,7 @@ aws dynamodb restore-table-from-backup --backup-arn $BACKUP_ARN \
 
 `RestoreTableFromBackup` creates a new table with the keys, indexes, billing mode, throughput and encryption of the backup. As on AWS, the new table has no stream, TTL, point-in-time recovery, tags or deletion protection, and its table class is `STANDARD`. The overrides follow AWS. A GSI or LSI override must match a source index by key schema and projection, and a vector index override must match one by name. `BillingModeOverride` `PROVISIONED` needs throughput for the table and for every GSI that is kept. To restore a backup into another region, call `RestoreTableFromBackup` in that region with `SSESpecificationOverride`.
 
-Deviations from AWS: a restore is done before the response is sent. The response still says `CREATING` with `RestoreInProgress: true`, as on AWS, but the table is `ACTIVE` right away. So `BackupInUseException` and `TableInUseException` for a restore in progress never happen. `BackupSizeBytes` is always 0. Backups made by AWS Backup (`BackupType` `AWS_BACKUP`) are not emulated.
+Deviations from AWS: a restore is done before the response is sent. The response still says `CREATING` with `RestoreInProgress: true`, as on AWS, but the table is `ACTIVE` right away. Set `FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS` to keep it `CREATING` for a while. Until then, deleting the backup, restoring from it again or restoring to the same table is refused, as on AWS. `BackupSizeBytes` is always 0. Backups made by AWS Backup (`BackupType` `AWS_BACKUP`) are not emulated.
 
 ## Point-in-time recovery
 
@@ -809,10 +821,13 @@ the `EnableKinesisStreamingDestination` and `DisableKinesisStreamingDestination`
 
 On the native backend, `UpdateKinesisStreamingDestination` changes an active destination's precision without stopping
 forwarding. Its response carries `UpdateKinesisStreamingConfiguration`, and subsequent item changes
-use the updated precision. Omitting the configuration or its precision retains the current value.
+use the updated precision. A request without a precision is refused.
 The update accepts a table name or table ARN, persists across restarts, and rejects missing tables,
-missing destinations, inactive destinations, and precision values other than `MILLISECOND` or
-`MICROSECOND`.
+missing destinations, inactive destinations, precision values other than `MILLISECOND` or
+`MICROSECOND`, and the precision the destination already has.
+
+A table streams to one Kinesis stream at a time. `EnableKinesisStreamingDestination` is refused while
+any destination of the table is active. Disable that destination first.
 
 Enabling a Kinesis streaming destination does not change the table's DynamoDB Streams setting.
 Kinesis forwarding works whether or not `StreamSpecification.StreamEnabled` is set.

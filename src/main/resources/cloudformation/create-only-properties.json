@@ -765,6 +765,10 @@
     "Path",
     "RoleName"
   ],
+  "AWS::IAM::ServiceLinkedRole": [
+    "CustomSuffix",
+    "AWSServiceName"
+  ],
   "AWS::IAM::User": [
     "UserName"
   ],
@@ -853,6 +857,9 @@
     "Action",
     "EventSourceToken"
   ],
+  "AWS::Lambda::ResourcePolicy": [
+    "ResourceArn"
+  ],
   "AWS::Lambda::Url": [
     "TargetFunctionArn",
     "Qualifier"
@@ -890,6 +897,12 @@
   "AWS::Logs::MetricFilter": [
     "FilterName",
     "LogGroupName"
+  ],
+  "AWS::MWAA::Environment": [
+    "Name",
+    "KmsKey",
+    "NetworkConfiguration/SubnetIds",
+    "EndpointManagement"
   ],
   "AWS::ObservabilityAdmin::TelemetryEnrichment": [
     "Scope"
@@ -1032,6 +1045,13 @@
   ],
   "AWS::S3::BucketPolicy": [
     "Bucket"
+  ],
+  "AWS::S3Tables::Namespace": [
+    "TableBucketARN",
+    "Namespace"
+  ],
+  "AWS::S3Tables::TableBucket": [
+    "TableBucketName"
   ],
   "AWS::S3Vectors::Index": [
     "DataType",

@@ -839,20 +839,44 @@ public class BackupService {
                 .filter(j -> regionResolver.inRequestRegion(j.getBackupVaultArn()))
                 .filter(j -> byVaultName == null || byVaultName.equals(j.getBackupVaultName()))
                 .filter(j -> byState == null || byState.equals(j.getState()))
-                .filter(j -> byResourceArn == null || byResourceArn.equals(j.getResourceArn()))
-                .filter(j -> byResourceType == null || byResourceType.equals(j.getResourceType()))
+                .filter(j -> matchesResource(j.getResourceArn(), j.getResourceType(), byResourceArn, byResourceType))
                 .toList();
     }
 
     public PaginatedResult<BackupJob> listBackupJobs(String byVaultName, String byState,
                                                      String byResourceArn, String byResourceType,
+                                                     Instant createdAfter, Instant createdBefore,
+                                                     Instant completeAfter, Instant completeBefore,
                                                      Integer maxResults, String nextToken) {
-        List<BackupJob> jobs = listBackupJobs(byVaultName, byState, byResourceArn, byResourceType);
+        List<BackupJob> jobs = listBackupJobs(byVaultName, byState, byResourceArn, byResourceType).stream()
+                .filter(job -> withinRange(Instant.ofEpochSecond(job.getCreationDate()), createdAfter, createdBefore))
+                .filter(job -> completesWithinRange(job, completeAfter, completeBefore))
+                .toList();
         String namespace = "backup:ListBackupJobs:" + regionResolver.getAccountId() + ":"
                 + regionResolver.getRegion() + ":"
                 + (byVaultName == null ? "all" : byVaultName) + ":" + (byState == null ? "all" : byState)
-                + ":" + (byResourceArn == null ? "all" : byResourceArn) + ":" + (byResourceType == null ? "all" : byResourceType);
+                + ":" + filterScope(byResourceArn) + ":" + filterScope(byResourceType)
+                + ":" + filterScope(createdAfter) + ":" + filterScope(createdBefore)
+                + ":" + filterScope(completeAfter) + ":" + filterScope(completeBefore);
         return paginate(jobs, BackupJob::getBackupJobId, maxResults, nextToken, namespace);
+    }
+
+    /**
+     * Whether a job's completion time falls inside the bounds the request asked for. A job that has
+     * not finished carries no completion time, so a request bounded by completion leaves it out rather
+     * than treating the absence as an instant.
+     */
+    private static boolean completesWithinRange(BackupJob job, Instant completeAfter, Instant completeBefore) {
+        if (completeAfter == null && completeBefore == null) {
+            return true;
+        }
+        return job.getCompletionDate() != null
+                && withinRange(Instant.ofEpochSecond(job.getCompletionDate()), completeAfter, completeBefore);
+    }
+
+    /** Whether an instant falls inside a range whose bounds both include their own endpoint. */
+    private static boolean withinRange(Instant value, Instant after, Instant before) {
+        return (after == null || !value.isBefore(after)) && (before == null || !value.isAfter(before));
     }
 
     // ── Recovery Point ─────────────────────────────────────────────────────────
@@ -875,9 +899,13 @@ public class BackupService {
     }
 
     public PaginatedResult<RecoveryPoint> listRecoveryPointsByBackupVault(String vaultName, String region,
+                                                                          String byResourceArn, String byResourceType,
                                                                           Integer maxResults, String nextToken) {
-        List<RecoveryPoint> points = listRecoveryPointsByBackupVault(vaultName, region);
-        String namespace = "backup:ListRecoveryPointsByBackupVault:" + regionResolver.getAccountId() + ":" + region + ":" + vaultName;
+        List<RecoveryPoint> points = listRecoveryPointsByBackupVault(vaultName, region).stream()
+                .filter(rp -> matchesResource(rp.getResourceArn(), rp.getResourceType(), byResourceArn, byResourceType))
+                .toList();
+        String namespace = "backup:ListRecoveryPointsByBackupVault:" + regionResolver.getAccountId() + ":" + region
+                + ":" + vaultName + ":" + filterScope(byResourceArn) + ":" + filterScope(byResourceType);
         return paginate(points, RecoveryPoint::getRecoveryPointArn, maxResults, nextToken, namespace);
     }
 
@@ -1175,6 +1203,22 @@ public class BackupService {
                 rule.setRuleId(UUID.randomUUID().toString());
             }
         }
+    }
+
+    private static boolean matchesResource(String resourceArn, String resourceType,
+                                           String byResourceArn, String byResourceType) {
+        return (byResourceArn == null || byResourceArn.equals(resourceArn))
+                && (byResourceType == null || byResourceType.equals(resourceType));
+    }
+
+    /** A filter's share of a paging token namespace: an absent filter never equals a present one. */
+    private static String filterScope(String filter) {
+        return filter == null ? "-" : "+" + filter;
+    }
+
+    /** A time bound's share of the same namespace, which two bounds an hour apart must not share. */
+    private static String filterScope(Instant bound) {
+        return bound == null ? "-" : "+" + bound;
     }
 
     private static String inferResourceType(String resourceArn) {

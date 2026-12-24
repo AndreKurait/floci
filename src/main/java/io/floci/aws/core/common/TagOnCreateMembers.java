@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -111,7 +112,9 @@ final class TagOnCreateMembers {
      * as S3's s3:PutObject takes {@code s3:RequestObjectTag/<key>} and {@code s3:RequestObjectTagKeys}.
      */
     record RequestTagNames(String tag, String keys) {
-        static final RequestTagNames AWS = new RequestTagNames("aws:RequestTag/", "aws:TagKeys");
+        static final RequestTagNames AWS = new RequestTagNames(
+                IamGlobalConditionKeys.tagKeyPrefix(ValueSource.REQUEST_TAG),
+                IamGlobalConditionKeys.key(ValueSource.REQUEST_TAG_KEYS));
     }
 
     /**
@@ -132,12 +135,24 @@ final class TagOnCreateMembers {
      * whether one takes the CreateAction key, whether the operation's own action takes the request's tags as well,
      * the keys naming a resource type's tags that take them too ({@code requestTagKeys}, as prefixes such as
      * {@code s3tables:TableBucketTag/}), the keys the request's tags are checked under ({@code requestTagNames}),
-     * whether AWS grants the tagging actions on any resource ({@code *}), its members, and the lists of the keys of the
-     * tags it removes, for one whose request carries no tags.
+     * whether AWS grants the tagging actions on any resource ({@code *}), its members, the lists of the keys of the
+     * tags it removes, for one whose request carries no tags, and, for each tagging action the Service Reference gives
+     * keys of the operation's own action, those keys ({@code sharedKeys}), which the request gives it as it gives the
+     * operation's own action: {@code sts:TagSession} takes an AssumeRole's {@code sts:TransitiveTagKeys}.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
-                 RequestTagNames requestTagNames, boolean anyResource, boolean anyTagging, List<Member> members,
-                 List<KeyList> tagKeys) {
+                 RequestTagNames requestTagNames, boolean anyResource, boolean anyTagging, boolean onOperation,
+                 List<Member> members,
+                 List<KeyList> tagKeys, List<Through> through, Map<String, List<String>> sharedKeys) {
+    }
+
+    /**
+     * An action a request's tags need as its namespace's tagging operation ({@code operation}) needs it, for a
+     * request of one of {@code apis}, each a protocol and its API version, or, where its wire protocol gives none,
+     * one a client of {@code endpoints} serves: API Gateway v1's creates need {@code apigateway:PUT}, the method of
+     * v1's {@code TagResource} route, which the Service Reference lists for them beside their own.
+     */
+    record Through(String action, String operation, List<String> apis, List<String> endpoints) {
     }
 
     /**
@@ -165,6 +180,41 @@ final class TagOnCreateMembers {
 
     static Table table() {
         return Holder.TABLE;
+    }
+
+    /**
+     * The actions an entry's tags need as its namespace's tagging operation does ({@code taggedThrough}): each an
+     * action and a tagging operation of the entry's namespace, with the APIs and the clients it is needed in.
+     * Rejected beside
+     * {@code anyTagging}, whose actions any one of will do, as these are needed whatever else is.
+     */
+    private static List<Through> through(String operation, JsonNode through, boolean anyTagging) {
+        if (through.isMissingNode()) {
+            return List.of();
+        }
+        String namespace = operation.substring(0, operation.indexOf(':') + 1);
+        List<Through> found = new ArrayList<>();
+        for (JsonNode item : through) {
+            JsonNode apis = item.path("apis");
+            JsonNode endpoints = item.path("endpoints");
+            String action = JsonNodes.asText(item.path("action"), "");
+            String tagging = JsonNodes.asText(item.path("operation"), "");
+            if (item.size() == 4 && action.startsWith(namespace) && tagging.startsWith(namespace) && apis.isArray()
+                    && !apis.isEmpty() && apis.valueStream().allMatch(api -> api.isString()
+                    && RequestResourceMembers.API.matcher(JsonNodes.asText(api)).matches())
+                    && endpoints.isArray() && !endpoints.isEmpty()
+                    && endpoints.valueStream().allMatch(endpoint -> endpoint.isString()
+                    && !JsonNodes.asText(endpoint).isBlank())) {
+                found.add(new Through(action, tagging, apis.valueStream().map(JsonNodes::asText).toList(),
+                        endpoints.valueStream().map(JsonNodes::asText).toList()));
+            }
+        }
+        if (!through.isArray() || through.isEmpty() || anyTagging || found.size() != through.size()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + operation + " need " + through
+                    + ", not actions of its namespace's tagging operation with the APIs and clients they are needed"
+                    + " in");
+        }
+        return List.copyOf(found);
     }
 
     static Table parse(InputStream in) throws IOException {
@@ -196,14 +246,19 @@ final class TagOnCreateMembers {
                         requestTagKeys(operation.getKey(), entry.path("requestTagKeys"), requestTags),
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), requestTags),
                         JsonNodes.asBoolean(entry.path("anyResource"), false),
-                        JsonNodes.asBoolean(entry.path("anyTagging"), false), List.copyOf(members),
-                        keyLists(operation.getKey(), entry, requestTags)));
+                        JsonNodes.asBoolean(entry.path("anyTagging"), false),
+                        JsonNodes.asBoolean(entry.path("onOperation"), false), List.copyOf(members),
+                        keyLists(operation.getKey(), entry, requestTags),
+                        through(operation.getKey(), entry.path("taggedThrough"),
+                                JsonNodes.asBoolean(entry.path("anyTagging"), false)),
+                        sharedKeys(operation.getKey(), entry.path("sharedKeys"))));
             } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
                         .toList(), false, true, List.of(),
-                        requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false,
-                        List.of(), keyLists(operation.getKey(), entry, true)));
+                        requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
+                        List.of(), keyLists(operation.getKey(), entry, true), List.of(),
+                        sharedKeys(operation.getKey(), entry.path("sharedKeys"))));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }
@@ -250,6 +305,27 @@ final class TagOnCreateMembers {
                     + ", which are no keys its own action takes the request's tags as");
         }
         return prefixes;
+    }
+
+    /**
+     * The keys of the request each tagging action of an operation takes, by tagging action; none where the entry
+     * names none.
+     */
+    private static Map<String, List<String>> sharedKeys(String operation, JsonNode shared) {
+        if (shared.isMissingNode()) {
+            return Map.of();
+        }
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        if (shared.isObject()) {
+            shared.properties().forEach(action -> found.put(action.getKey(), action.getValue().isArray()
+                    ? action.getValue().valueStream().map(key -> JsonNodes.asText(key, "")).toList() : List.of()));
+        }
+        if (found.isEmpty() || found.values().stream().anyMatch(keys -> keys.isEmpty()
+                || keys.stream().anyMatch(key -> !key.matches("[a-z0-9-]+:[^\\s$<>]+")))) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " the shared keys " + shared
+                    + ", which are no keys of its request a tagging action takes");
+        }
+        return Map.copyOf(found);
     }
 
     /**

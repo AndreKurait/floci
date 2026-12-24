@@ -7,12 +7,9 @@ import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
-import com.github.dockerjava.api.model.CpuStatsConfig;
 import com.github.dockerjava.api.model.HostConfig;
-import com.github.dockerjava.api.model.MemoryStatsConfig;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.Statistics;
-import com.github.dockerjava.api.model.StatsConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.S3Uri;
@@ -24,6 +21,7 @@ import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerStatsSamples;
+import io.floci.aws.core.common.docker.DockerStatsUsage;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
@@ -485,10 +483,20 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             + "if [ -n \"$" + EmrPhoenix.QUERY_SERVER_VARIABLE + "\" ]; then " + EmrPhoenix.COMMAND_FOLDER + "/"
             + EmrPhoenix.COMMAND_NAME + " & n=$((n + 1)); fi; "
             + "fi; ";
+    /**
+     * Makes {@code $FLOCI_HDFS_HOST} name {@code $address} alone. Docker's own line for that host name comes first and
+     * names the address on the network the node joined, so it goes: the DataNode would look for the NameNode there.
+     * {@code /etc/hosts} is a mount, so it is written in place.
+     */
+    static final String HOSTS_SETUP = String.join("\n",
+            "awk -v h=\"$FLOCI_HDFS_HOST\" '{ for (i = 2; i <= NF; i++) if ($i == h) next; print }' /etc/hosts"
+                    + " > /tmp/floci-hosts || exit",
+            "echo \"$address $FLOCI_HDFS_HOST\" >> /tmp/floci-hosts || exit",
+            "cat /tmp/floci-hosts > /etc/hosts && rm /tmp/floci-hosts || exit");
     private static final String HDFS_SCRIPT = String.join("\n",
             BIND_SETUP,
             "address=$FLOCI_HDFS_BIND; [ \"$address\" != 0.0.0.0 ] || address=$(hostname -i | awk '{print $1}')",
-            "echo \"$address $FLOCI_HDFS_HOST\" >> /etc/hosts || exit",
+            HOSTS_SETUP,
             "chown hadoop:hadoop " + SparkJobRunner.Storage.METRICS_COLLECTOR + " || exit",
             NODE_SETUP,
             "exec setpriv --reuid=hadoop --regid=hadoop --clear-groups bash -c '"
@@ -2572,51 +2580,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
                 continue;
             }
-            Double used = vcpusUsed(read.get(0), read.get(1));
+            Double used = DockerStatsUsage.vcpusUsed(read.get(0), read.get(1));
             if (used == null) {
                 return null;
             }
             running++;
-            memoryMb += memoryInUse(read.get(1).getMemoryStats()) / (1024.0 * 1024.0);
+            memoryMb += DockerStatsUsage.memoryInUse(read.get(1).getMemoryStats()) / (1024.0 * 1024.0);
             vcpus += used;
         }
         return running == 0 ? null : new NodesInUse(running, memoryMb, vcpus);
-    }
-
-    // The vCPUs a container used from one sample to the next, as docker stats counts them: its CPU time over the
-    // machine's, times the machine's CPUs online. Null where the samples do not carry them.
-    private static Double vcpusUsed(Statistics earlier, Statistics latest) {
-        CpuStatsConfig before = earlier.getCpuStats();
-        CpuStatsConfig after = latest.getCpuStats();
-        if (before == null || after == null || before.getCpuUsage() == null || after.getCpuUsage() == null) {
-            return null;
-        }
-        Long used = before.getCpuUsage().getTotalUsage();
-        Long usedAfter = after.getCpuUsage().getTotalUsage();
-        Long machine = before.getSystemCpuUsage();
-        Long machineAfter = after.getSystemCpuUsage();
-        long online = after.getOnlineCpus() != null && after.getOnlineCpus() > 0 ? after.getOnlineCpus()
-                : after.getCpuUsage().getPercpuUsage() == null ? 0 : after.getCpuUsage().getPercpuUsage().size();
-        if (used == null || usedAfter == null || machine == null || machineAfter == null || machineAfter <= machine
-                || online == 0) {
-            return null;
-        }
-        return (double) Math.max(0, usedAfter - used) / (machineAfter - machine) * online;
-    }
-
-    // A container's memory in use, in bytes, as docker stats shows it: its usage less its inactive page cache, which
-    // cgroup v1 counts as total_inactive_file and v2 as inactive_file.
-    private static long memoryInUse(MemoryStatsConfig memory) {
-        long usage = memory.getUsage();
-        StatsConfig stats = memory.getStats();
-        if (stats != null) {
-            Long inactive = stats.getTotalInactiveFile() != null ? stats.getTotalInactiveFile()
-                    : stats.getInactiveFile();
-            if (inactive != null && inactive < usage) {
-                return usage - inactive;
-            }
-        }
-        return usage;
     }
 
     /**

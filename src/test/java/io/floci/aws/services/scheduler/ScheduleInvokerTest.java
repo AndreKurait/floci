@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.batch.BatchTagHandler;
 import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.model.Invalidation;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
@@ -54,6 +55,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -537,6 +539,94 @@ class ScheduleInvokerTest {
         assertSame(refused, thrown);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "sns:publish,sns:Publish,AuthorizationError,403,SNS:Publish",
+            "sqs:sendMessage,sqs:SendMessage,AccessDenied,400,sqs:sendmessage",
+            "lambda:invoke,lambda:Invoke,AccessDeniedException,400,lambda:Invoke",
+            "sfn:startExecution,states:StartExecution,AccessDeniedException,400,states:StartExecution",
+            "cloudwatch:putMetricData,cloudwatch:PutMetricData,AccessDenied,400,cloudwatch:PutMetricData",
+            "sns:tagResource,sns:TagResource,AuthorizationError,403,SNS:TagResource",
+            "batch:tagResource,batch:TagResource,AccessDeniedException,400,batch:TagResource",
+            "fis:tagResource,fis:TagResource,AccessDeniedException,400,fis:TagResource",
+            "fis:startExperiment,fis:StartExperiment,AccessDeniedException,400,fis:StartExperiment",
+            "cloudfront:createInvalidation,cloudfront:CreateInvalidation,AccessDenied,403,"
+                    + "cloudfront:CreateInvalidation",
+            "redshiftdata:executeStatement,redshift-data:ExecuteStatement,AccessDeniedException,400,"
+                    + "redshift-data:ExecuteStatement",
+            "redshiftdata:batchExecuteStatement,redshift-data:BatchExecuteStatement,AccessDeniedException,400,"
+                    + "redshift-data:BatchExecuteStatement"})
+    void universalTargetRefusedByTheExecutionRoleFailsWithTheServicesErrorAndCallsNothing(
+            String action, String operation, String code, int status, String spelled) {
+        when(executionRole.refusal(any(), eq(operation), any(), eq("us-east-1")))
+                .thenReturn(Optional.of("User: r is not authorized to perform: " + operation + " on resource: x "
+                        + "because no identity-based policy allows the " + operation + " action"));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> invoke(universalTarget(action, "{}"), "us-east-1"));
+
+        assertEquals(code, failure.getErrorCode());
+        assertEquals(status, failure.getHttpStatus());
+        assertEquals("User: r is not authorized to perform: " + spelled + " on resource: x "
+                + "because no identity-based policy allows the " + spelled + " action", failure.getMessage());
+        verifyNoInteractions(sqsService, sqsJson, lambdaService, snsService, stepFunctionsService,
+                redshiftDataService, cloudWatchJson, snsJson, batchTags, fisService, cloudFrontService);
+    }
+
+    @Test
+    void universalStepFunctionsCheckReadsTheLowerCamelStateMachineArn() {
+        String arn = "arn:aws:states:us-east-1:000000000000:stateMachine:m";
+
+        invoke(universalTarget("sfn:startExecution", "{\"StateMachineArn\":\"" + arn + "\"}"), "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(executionRole).refusal(any(), eq("states:StartExecution"), request.capture(), eq("us-east-1"));
+        assertEquals(arn, request.getValue().path("stateMachineArn").asString());
+    }
+
+    @Test
+    void universalBatchTagCheckReadsTheLowerCamelResourceArnAndTags() {
+        String arn = "arn:aws:batch:us-east-1:000000000000:job-queue/q";
+        when(batchTags.tagsBodyKey()).thenReturn("tags");
+
+        invoke(universalTarget("batch:tagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":{\"k\":\"v\"}}"),
+                "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(executionRole).refusal(any(), eq("batch:TagResource"), request.capture(), eq("us-east-1"));
+        assertEquals(arn, request.getValue().path("resourceArn").asString());
+        assertEquals("v", request.getValue().path("tags").path("k").asString());
+    }
+
+    @Test
+    void universalFisStartExperimentCheckReadsTheLowerCamelTemplateId() {
+        invoke(universalTarget("fis:startExperiment", "{\"ExperimentTemplateId\":\"EXT1\"}"), "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(executionRole).refusal(any(), eq("fis:StartExperiment"), request.capture(), eq("us-east-1"));
+        assertEquals("EXT1", request.getValue().path("experimentTemplateId").asString());
+    }
+
+    @Test
+    void universalSnsPublishChecksTheRoleInTheTopicsRegion() {
+        String topicArn = "arn:aws:sns:us-west-2:000000000000:t";
+
+        invoke(universalTarget("sns:publish", "{\"TopicArn\":\"" + topicArn + "\",\"Message\":\"m\"}"),
+                "us-east-1");
+
+        verify(executionRole).refusal(any(), eq("sns:Publish"), any(), eq("us-west-2"));
+    }
+
+    @Test
+    void universalTargetWhoseRoleSchedulerMayNotAssumeCallsNothingAndAsksNoRefusal() {
+        when(executionRole.assumeRefusal(any())).thenReturn(Optional.of("The role does not trust Scheduler."));
+
+        invoke(universalTarget("lambda:invoke", "{\"FunctionName\":\"fn\"}"), "us-east-1");
+
+        verify(executionRole, never()).refusal(any(), anyString(), any(), anyString());
+        verifyNoInteractions(lambdaService);
+    }
+
     private Target universalTarget(String action, String input) {
         Target target = new Target();
         target.setArn("arn:aws:scheduler:::aws-sdk:" + action);
@@ -572,6 +662,17 @@ class ScheduleInvokerTest {
                 () -> invoke(universalTarget("lambda:invoke", "{\"FunctionName\":\"fn\"}"), "us-east-1"));
 
         assertSame(refused, thrown);
+    }
+
+    @Test
+    void universalLambdaInvokeRefusesAPayloadThatIsNotJsonBeforeCallingLambda() {
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> invoke(universalTarget("lambda:invoke", "{\"FunctionName\":\"fn\",\"Payload\":\"x\"}"),
+                        "us-east-1"));
+
+        assertEquals("InvalidRequestContentException", thrown.getErrorCode());
+        assertEquals(400, thrown.getHttpStatus());
+        verifyNoInteractions(lambdaService);
     }
 
     @Test
@@ -690,19 +791,21 @@ class ScheduleInvokerTest {
         invoke(universalTarget("cloudfront:createInvalidation", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":"
                 + "{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":2,\"Items\":[\"/a\",\"/b\"]}}}"), "us-east-1");
 
-        verify(cloudFrontService).createInvalidation(eq("E1"), argThat(invalidation ->
-                "r".equals(invalidation.getCallerReference())
-                        && List.of("/a", "/b").equals(invalidation.getPaths())));
+        verify(cloudFrontService).createInvalidation(eq("E1"), argThat(batch ->
+                "r".equals(batch.get().getCallerReference())
+                        && List.of("/a", "/b").equals(batch.get().getPaths())));
     }
 
     @Test
-    void universalCloudFrontCreateInvalidationWithAWrongQuantityNeverCallsTheService() {
+    void universalCloudFrontCreateInvalidationLeavesAWrongQuantityToTheService() {
+        when(cloudFrontService.createInvalidation(anyString(), any())).thenAnswer(
+                call -> call.<Supplier<Invalidation>>getArgument(1).get());
+
         AwsException thrown = assertThrows(AwsException.class, () -> invoke(universalTarget(
                 "cloudfront:createInvalidation", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":"
                         + "{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":2,\"Items\":[\"/a\"]}}}"), "us-east-1"));
 
         assertEquals("InconsistentQuantities", thrown.getErrorCode());
-        verifyNoInteractions(cloudFrontService);
     }
 
     @ParameterizedTest
@@ -968,6 +1071,21 @@ class ScheduleInvokerTest {
         assertEquals("my.app", entry.get("Source"));
         assertEquals("Order Placed", entry.get("DetailType"));
         assertEquals("{\"hello\":\"world\"}", entry.get("Detail"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {" ", "{} {}", "[1]"})
+    @SuppressWarnings("unchecked")
+    void eventBusTargetSendsAnyJsonInputAsItsDetail(String input) {
+        Target target = new Target();
+        target.setArn("arn:aws:events:us-east-1:000000000000:event-bus/my-bus");
+        target.setInput(input);
+
+        invoke(target, "us-east-1");
+
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        assertEquals(input, captor.getValue().get(0).get("Detail"));
     }
 
     @Test

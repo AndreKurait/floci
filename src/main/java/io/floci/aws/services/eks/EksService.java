@@ -1369,6 +1369,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         AutoMode nextAutoMode = request.changesAutoMode() ? requireAutoModeChange(cluster, request) : null;
         // Read before the write below, which may change this very object.
         boolean blockStorageWasOn = StorageConfig.blockStorageOn(cluster.getStorageConfig());
+        // Read inside the write below, from the copy it replaces, so a concurrent update can't hide a change.
+        boolean[] computeWasOn = new boolean[1];
         boolean loadBalancingWasOn = ElasticLoadBalancing.loadBalancingOn(
                 elasticLoadBalancing(cluster.getKubernetesNetworkConfig()));
 
@@ -1381,6 +1383,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         Cluster[] savedCluster = {null};
         saveClusterIfNotDeleting(accountId, clusterKey(cluster), current -> {
             saved[0] = true;
+            computeWasOn[0] = EksClusterManager.computeOn(current);
             savedCluster[0] = current;
             ResourcesVpcConfig currentVpc = current.getResourcesVpcConfig();
             if (vpcChanged && currentVpc != null) {
@@ -1461,7 +1464,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (nextAutoMode != null && StorageConfig.blockStorageOn(nextAutoMode.storage()) != blockStorageWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
             // The running node gets the block storage provisioner, or loses it, as it would when it next starts.
-            clusterManager.applyBlockStorage(cluster.getContainerId(), requireClusterInRequestRegion(name));
+            Cluster updated = requireClusterInRequestRegion(name);
+            clusterManager.applyBlockStorage(cluster.getContainerId(), updated);
+            clusterManager.blockStorageDriverChanged(updated);
         }
         if (nextAutoMode != null && ElasticLoadBalancing.loadBalancingOn(nextAutoMode.loadBalancing()) != loadBalancingWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
@@ -1475,6 +1480,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 clusterManager.applyCompute(updated.getContainerId(), updated);
                 // Auto Mode's nodes may now run the pods the node ran, or no longer.
                 clusterManager.applyControlPlaneTaint(updated, updated.getContainerId());
+            }
+            if (nextAutoMode.computeOn() && !computeWasOn[0]) {
+                // Auto Mode runs the EKS Pod Identity Agent built in: a node standing for its nodes answers on its address.
+                clusterManager.autoModeComputeTurnedOn(updated);
             }
         }
         if ((nextAutoMode != null && nextAutoMode.computeOn()) || requestedMode != null) {
@@ -1547,6 +1556,22 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     && findClusterForAccount(cluster.getAccountId(), clusterKey(cluster)).isPresent()) {
                 makeAutoModeNodeEntry(cluster);
             }
+        }
+    }
+
+    /**
+     * Makes the STANDARD access entry an AWS service makes for its own service-linked role {@code roleArn} on
+     * {@code accountId}'s {@code cluster}, read again under the lock a delete removes entries under, as the node role's
+     * is: a cluster being deleted, or gone, gets none, so no entry outlives its cluster.
+     */
+    public void ensureServiceLinkedRoleEntry(String accountId, Cluster cluster, String roleArn) {
+        if (accessEntries == null) {
+            return;
+        }
+        synchronized (clustersBeingDeleted) {
+            findClusterForAccount(accountId, clusterKey(cluster))
+                    .filter(current -> !isClusterDeleting(accountId, current))
+                    .ifPresent(current -> accessEntries.ensureServiceLinkedRoleEntry(current, roleArn));
         }
     }
 
@@ -1919,6 +1944,17 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
         }
         return cluster.getEndpoint();
+    }
+
+    /**
+     * The endpoint a stack's {@code Endpoint} attribute holds: the endpoint name while every caller is given it
+     * ({@link EksClusterManager#endpointNameForEveryCaller}), else the endpoint published on the Docker host, since a
+     * stack's outputs are read from the host.
+     */
+    public String stackEndpoint(Cluster cluster) {
+        Optional<String> named = clusterManager == null ? Optional.empty()
+                : clusterManager.endpointNameForEveryCaller(cluster);
+        return named.orElse(cluster.getEndpoint());
     }
 
     /** Whether {@code client} is in the cluster's VPC, in its account and Region; false for a null client. */

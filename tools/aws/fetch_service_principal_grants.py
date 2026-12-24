@@ -3,8 +3,9 @@
 tools/aws/sources/service-principal-grants.json, a source of the IAM tables.
 
 A service delivering to another's resource (SES publishing to an SNS topic, IAM publishing a delegation request's
-notifications) is let in by the resource's policy, as the service principal. Neither the Service Reference nor botocore
-says what that policy must allow; each delivering service's guide gives the statement to add:
+notifications, SNS sending a topic's notifications to an SQS queue or a Lambda function) is let in by the resource's
+policy, as the service principal. Neither the Service Reference nor botocore says what that policy must allow; each
+delivering service's guide gives the statement to add:
 
     To receive delegation request notifications, you must configure your SNS topic to grant IAM permissions to publish
     messages to it. Add the following policy statement to your SNS topic policy:
@@ -16,8 +17,79 @@ says what that policy must allow; each delivering service's guide gives the stat
 
 This script copies every statement of every page's policies that allows a service principal, a policy document's, a
 statement standing alone, and a Lambda permission's (its "Principal" a string), with the actions and resources it
-names as the page gives them. A page giving no such statement, or a block naming a service principal that is no JSON,
-is refused, so a reworded page fails rather than dropping a check. Nothing in the output is written by hand.
+names as the page gives them (`grants`). CLI examples are not policy statements. A page of `PAGES` giving no such
+statement, or a non-command block naming a service principal that is not JSON, is refused so a layout change cannot
+drop a check. Every page the table of contents of a guide of `GUIDES` lists is read too, its statements taken where it
+gives any, and each guide must give one somewhere: the SES developer guide gives them on many pages, for receipt
+rules, event destinations, imports and Mail Manager, and the Amazon Managed Service for Prometheus user guide for the
+roles a scraper assumes beside its scripts and command outputs.
+
+A page that lets a service assume a role (a statement allowing the service principal sts:AssumeRole) gives that role's
+policy beside it, its statements naming no principal:
+
+    The following permission policy must be pasted into the IAM role's inline policy editor ...
+    The following trust policy should be added into the Trust relationships of the IAM role to allow SES ...
+
+    https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html
+
+Those statements are copied too, with the service whose role they are and the `aws:SourceArn` its trust there names,
+what the service assumes the role for (`rolePolicies`).
+
+Every statement of every page read allowing an AWS principal, an account, a user or a role, is copied as well, with
+the principals, actions, resources and conditions it names (`awsPrincipalGrants`). Among them is the trust a role gives
+another role a service acts as, conditioning the request on the resource the service acts for, as the AMP user
+guide's cross-account setup does:
+
+    {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::111122223333:role/Source"}, "Action": "sts:AssumeRole",
+     "Condition": {"StringEquals": {"sts:ExternalId": "arn:aws:aps:aws-region:111122223333:scraper/scraper-id"}}}
+
+    https://docs.aws.amazon.com/prometheus/latest/userguide/prom-msk-integration.html
+
+An AWS service publishing to a topic encrypted with a customer managed key needs the key's policy to let it, as the
+Amazon SNS developer guide says once for every such service, naming the service by a placeholder its table fills:
+
+    To allow the AWS service to have the kms:GenerateDataKey* and kms:Decrypt permissions, add the following statement
+    to the KMS policy. {... "Principal": {"Service": "service.amazonaws.com"}, ...}
+    Event source | Service principal
+    Amazon Simple Email Service | ses.amazonaws.com
+    ... Refer to service specific documentation list (above) for exact details in each case.
+
+    https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html#compatibility-with-aws-services
+
+That statement's actions are copied with each row's principals and the page its event source links, at the address
+the page gives itself as canonical (`topicKeys`).
+
+A procedure of a guide page ending in the operation it prepares gives the statements that operation needs, the
+resource's policy letting the service act for it:
+
+    Give SES permission to read the Amazon S3 object. When applied to an Amazon S3 bucket, the following policy gives
+    SES permission to read that bucket. ...
+    Give SES permission to use your AWS KMS key. ... SES can only attain permission from a customer managed key, not a
+    default KMS key. ... {"Sid": "AllowSESToDecrypt", "Effect": "Allow", "Principal": {"Service": "ses.amazonaws.com"},
+    "Action": ["kms:Decrypt"], "Resource": "*"}
+    Use the CreateImportJob operation in the SES API v2.
+
+    https://docs.aws.amazon.com/ses/latest/dg/sending-email-suppression-list.html
+
+Each statement of such a procedure allowing a service principal is copied with the operation and its conditions
+(`operationGrants`). A step announcing a policy it no longer shows, as these pages' bucket policy, is read from the
+page's source as the guide's archive keeps it (`ARCHIVES`), under the same sentence, and the archived page is named
+beside it:
+
+    When applied to an Amazon S3 bucket, the following policy gives SES permission to read that bucket. ...
+    {"Sid": "AllowSESGet", "Effect": "Allow", "Principal": {"Service": "ses.amazonaws.com"},
+     "Action": "s3:GetObject", "Resource": "arn:aws:s3:::BUCKET-NAME/OBJECT-NAME",
+     "Condition": {"StringEquals": {"aws:Referer": "AWSACCOUNTID"}}}
+
+    https://github.com/awsdocs/amazon-ses-developer-guide/blob/5b3d6427a09a/doc-source/sending-email-suppression-list.md
+
+What such a condition's value stands for the guide says where it spells the value in an ARN: the account field of
+"arn:aws:kms:REGION:AWSACCOUNTID:alias/aws/ses" holds AWSACCOUNTID, and "if your AWS account ID is 123456789012 ... the
+ARN of the default KMS key would be arn:aws:kms:us-east-1:123456789012:alias/aws/ses"
+(https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-s3.html). Each value a page spells in the account
+field of an ARN that is no account ID is copied, once a page, with the first ARN spelling it (`accountFields`).
+
+Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_service_principal_grants.py           # rewrite the vendored file
@@ -29,24 +101,55 @@ import html
 import json
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.error import HTTPError
 
 import vendored_sources
+from fetch_bedrock_reranking_permissions import Pages
 from fetch_eks_conditions import fetch_url
 
 PAGES = (
     "https://docs.aws.amazon.com/IAM/latest/UserGuide/temporary-delegation-building-integration.html",
-    "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html",
-    "https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-sns.html",
-    "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html",
+    "https://docs.aws.amazon.com/sns/latest/dg/subscribe-sqs-queue-to-sns-topic.html",
+    "https://docs.aws.amazon.com/sns/latest/dg/sns-configure-dead-letter-queue.html",
+    "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
+    "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
+    "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
 )
+GUIDES = ("https://docs.aws.amazon.com/ses/latest/dg/", "https://docs.aws.amazon.com/prometheus/latest/userguide/")
+# The source of a guide, pinned, where its live pages announce a policy they no longer show (`operationGrants`): the SES
+# developer guide's, which AWS archived on GitHub.
+ARCHIVES = {"https://docs.aws.amazon.com/ses/latest/dg/":
+            "https://raw.githubusercontent.com/awsdocs/amazon-ses-developer-guide/5b3d6427a09a/doc-source/"}
+TOPIC_KEYS_PAGE = "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"
+TOPIC_KEYS_SECTION = "compatibility-with-aws-services"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/service-principal-grants.json"
-FIELDS = ("grants",)
+FIELDS = ("grants", "rolePolicies", "awsPrincipalGrants", "topicKeys", "operationGrants", "accountFields")
 PRE_RE = re.compile(r"<pre[^>]*>(?P<pre>.*?)</pre>", re.S)
 SERVICE_PRINCIPAL_RE = re.compile(r"^(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com$")
+NAMED_PRINCIPAL_RE = re.compile(r"\b(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com\b")
+REPLACEABLE_RE = re.compile(r'<code class="replaceable">[^<]*</code>')
+CANONICAL_RE = re.compile(r'<link rel="canonical" href="(?P<url>[^"]+)"')
+SECTION_RE = re.compile(r'<h(?P<level>[1-6]) id="(?P<id>[^"]+)"')
+ROW_RE = re.compile(r"<tr>(?P<row>.*?)</tr>", re.S)
+CELL_RE = re.compile(r"<td[^>]*>(?P<cell>.*?)</td>", re.S)
+LINK_RE = re.compile(r'<a href="(?P<url>[^"]+)"')
+TAG_RE = re.compile(r"<[^>]+>")
+LIST_RE = re.compile(r'<(?P<tag>ul|ol) class="itemizedlist"[^>]*>')
+LIST_TAG_RE = re.compile(r"<(?P<close>/?)(?P<tag>ul|ol|li)\b[^>]*>")
+OPERATION_RE = re.compile(r'^Use the <a href="[^"]*/API_(?P<operation>[A-Za-z0-9]+)\.html">(?P=operation)</a> '
+                          r'operation\b')
+ANNOUNCED_RE = re.compile(r"[^.]*\bthe following policy\b[^.]*\.")
+FENCE_RE = re.compile(r"^\s*```[a-z]*\n(?P<block>.*?)^\s*```", re.S | re.M)
+# An ARN up to its account field, the fifth, as the IAM user guide gives the format
+# (arn:partition:service:region:account-id:resource), where the field holds no account ID: a letter in it.
+ACCOUNT_FIELD_RE = re.compile(r"\barn:[^:\s\"'<>]+:[a-z0-9-]+:[^:\s\"'<>]*:(?P<account>[^:\s\"'<>]*[A-Za-z][^:\s\"'<>]*):")
+ASSUME_ROLE = "sts:assumerole"
+SOURCE_ARN = "aws:sourcearn"
 
 
 def _strings(value) -> list[str]:
@@ -69,45 +172,279 @@ def _services(statement: dict) -> list[str]:
     return [match.group("service") for match in map(SERVICE_PRINCIPAL_RE.match, named) if match]
 
 
-def read_grants(url: str, page: str) -> list[dict]:
-    """Each statement of the page allowing a service principal, with the actions and resources it names."""
-    grants = []
+def _text(fragment: str) -> str:
+    return html.unescape(TAG_RE.sub("", fragment))
+
+
+def _page_statements(url: str, page: str, strict: bool = True) -> list[dict]:
+    """Every allowing statement of the page's policies, a principal's or none's. A block naming a service principal
+    that is no JSON fails, its layout having changed, unless the page is one only searched (`strict` false), whose
+    scripts and command outputs are no policies."""
+    found = []
     for pre in PRE_RE.finditer(page):
-        block = html.unescape(re.sub(r"<[^>]+>", "", pre.group("pre")))
-        if ".amazonaws.com" not in block:
+        block = _text(pre.group("pre"))
+        if block.lstrip().startswith("aws "):
             continue
         try:
             parsed = json.loads(block)
         except ValueError as e:
+            if ".amazonaws.com" not in block or not strict:
+                continue
             raise ValueError(f"{url} gives a block naming a service principal that is no JSON ({e}): its layout "
                              f"changed") from e
-        for statement in _statements(parsed):
-            if statement.get("Effect", "Allow") != "Allow":
-                continue
-            for service in _services(statement):
-                grants.append({"page": url, "service": service, "actions": _strings(statement.get("Action")),
-                               "resources": _strings(statement.get("Resource"))})
-    if not grants:
+        found.extend(statement for statement in _statements(parsed) if statement.get("Effect", "Allow") == "Allow")
+        if isinstance(parsed, dict) and "Statement" in parsed:
+            continue
+        if isinstance(parsed, dict) and "Action" in parsed and "Principal" not in parsed and "Effect" in parsed:
+            found.append(parsed)
+    return found
+
+
+def _entry(url: str, service: str, statement: dict) -> dict:
+    return {"page": url, "service": service, "actions": _strings(statement.get("Action")),
+            "resources": _strings(statement.get("Resource"))}
+
+
+def read_grants(url: str, page: str, required: bool = True) -> list[dict]:
+    """Each statement of the page allowing a service principal, with the actions and resources it names. A page that
+    must give one and gives none fails, its layout having changed."""
+    grants = [_entry(url, service, statement) for statement in _page_statements(url, page, required)
+              for service in _services(statement)]
+    if required and not grants:
         raise ValueError(f"{url} gives no policy statement allowing a service principal: its layout changed")
     return grants
 
 
+def _source_arns(statement: dict) -> list[str]:
+    """What a statement's conditions give `aws:SourceArn`, under any operator, its key in any case."""
+    return [value for operator in (statement.get("Condition") or {}).values() if isinstance(operator, dict)
+            for key, values in operator.items() if key.lower() == SOURCE_ARN for value in _strings(values)]
+
+
+def read_role_policies(url: str, page: str) -> list[dict]:
+    """Each statement naming no principal of a page that lets a service assume a role, as that service's role's,
+    with the actions and resources it names and the `aws:SourceArn` the page's trust for the service names
+    (`sources`): what the service assumes the role for, a configuration set for SES's Firehose event destination."""
+    statements = _page_statements(url, page, strict=False)
+    sources: dict[str, list[str]] = {}
+    for statement in statements:
+        if any(action.lower() == ASSUME_ROLE for action in _strings(statement.get("Action"))):
+            for service in _services(statement):
+                named = sources.setdefault(service, [])
+                named.extend(arn for arn in _source_arns(statement) if arn not in named)
+    return [dict(_entry(url, service, statement), sources=sources[service]) for service in sorted(sources)
+            for statement in statements if "Principal" not in statement]
+
+
+def read_aws_principal_grants(url: str, page: str) -> list[dict]:
+    """Each statement of the page allowing an AWS principal (`"Principal": {"AWS": ...}`), with the principals,
+    actions, resources and conditions it names."""
+    return [{"page": url, "principals": _strings(statement["Principal"].get("AWS")),
+             "actions": _strings(statement.get("Action")), "resources": _strings(statement.get("Resource")),
+             "conditions": statement.get("Condition") or {}}
+            for statement in _page_statements(url, page, strict=False)
+            if isinstance(statement.get("Principal"), dict) and "AWS" in statement["Principal"]]
+
+
+def _section(page: str, section: str) -> str:
+    """The part of a page under the heading with the id `section`, up to the next heading of its level or above."""
+    start = next((found for found in SECTION_RE.finditer(page) if found.group("id") == section), None)
+    if start is None:
+        raise ValueError(f"{TOPIC_KEYS_PAGE} has no heading '{section}': its layout changed")
+    level = int(start.group("level"))
+    end = next((found.start() for found in SECTION_RE.finditer(page, start.end())
+                if int(found.group("level")) <= level), len(page))
+    return page[start.end():end]
+
+
+def canonical(url: str, fetch) -> str:
+    """The address the page at `url` gives itself as canonical, `url` where it gives none or cannot be read. A page
+    AWS does not serve is absent from the pages read before, which answer a KeyError for it."""
+    try:
+        found = CANONICAL_RE.search(fetch(url))
+    except (HTTPError, KeyError):
+        return url
+    return found.group("url") if found else url
+
+
+def read_topic_keys(page: str, fetch) -> dict:
+    """The actions the SNS developer guide's statements for AWS services publishing to an encrypted topic allow, a
+    service principal its table names (one statement plain, one under the confused deputy keys, the same actions
+    both), with each row of the table: the principals it names and the page its event source links."""
+    section = _section(page, TOPIC_KEYS_SECTION)
+    statements = [statement for pre in PRE_RE.finditer(section)
+                  if REPLACEABLE_RE.search(pre.group("pre"))
+                  for statement in _statements(json.loads(_text(pre.group("pre")))) if _services(statement)]
+    actions = {tuple(_strings(statement.get("Action"))) for statement in statements}
+    if len(actions) != 1:
+        raise ValueError(f"{TOPIC_KEYS_PAGE} gives the service its table names {sorted(actions)}, not one list of "
+                         f"actions: its layout changed")
+    sources = []
+    for row in ROW_RE.finditer(section):
+        cells = CELL_RE.findall(row.group("row"))
+        if len(cells) != 2:
+            continue
+        principals = [found.group("service") for found in NAMED_PRINCIPAL_RE.finditer(_text(cells[1]))]
+        link = LINK_RE.search(cells[0])
+        if principals and link:
+            sources.append({"principals": principals, "page": canonical(html.unescape(link.group("url")), fetch)})
+    if not sources:
+        raise ValueError(f"{TOPIC_KEYS_PAGE} lists no event source with its principal: its layout changed")
+    return {"page": TOPIC_KEYS_PAGE + "#" + TOPIC_KEYS_SECTION, "actions": list(actions.pop()), "sources": sources}
+
+
+def _said(text: str) -> str:
+    """Text as a page's sentence reads, its markdown escapes, spacing and a service's "Amazon " aside, which one copy
+    of a page drops where the other keeps it ("gives Amazon SES permission", "gives SES permission")."""
+    return re.sub(r"\bAmazon (?=[A-Z]{2,}\b)", "", " ".join(re.sub(r"\\(.)", r"\1", text).split()))
+
+
+def _archived(url: str, sentence: str, fetch) -> tuple[str, list[dict]]:
+    """The page's archived source (`ARCHIVES`) and the statements of the first block following `sentence` there."""
+    guide = next(guide for guide in ARCHIVES if url.startswith(guide))
+    source = ARCHIVES[guide] + url[len(guide):].removesuffix(".html") + ".md"
+    page = fetch(source)
+    said = _said(page)
+    at = said.find(_said(sentence))
+    if at < 0:
+        raise ValueError(f"{source} does not say '{sentence}', which {url} announces a policy by: its layout changed")
+    block = FENCE_RE.search(page, _offset(page, said, at))
+    try:
+        return source, _statements(json.loads(block.group("block"))) if block else []
+    except ValueError as e:
+        raise ValueError(f"{source} follows '{sentence}' with a block that is no JSON ({e}): its layout changed") \
+            from e
+
+
+def _offset(page: str, said: str, at: int) -> int:
+    """Where in `page` the text `_said` gives as `said` reaches its offset `at`, a fenced block after the sentence
+    there following it in the page too."""
+    words = len(said[:at].split())
+    found = list(re.finditer(r"\S+", page))
+    return found[words].start() if words < len(found) else len(page)
+
+
+def _lists(page: str) -> list[list[str]]:
+    """The items of each itemized list of `page`, the lists one of its items holds as well, each item whole with the
+    lists it holds: a list ends at its own closing tag, not at one closing a list an item holds, and an item opens
+    with `<li` whatever its attributes."""
+    found = []
+    for start in LIST_RE.finditer(page):
+        items, depth, begin = [], 0, None
+        for tag in LIST_TAG_RE.finditer(page, start.end()):
+            closing = bool(tag.group("close"))
+            if tag.group("tag") != "li":
+                if closing and depth == 0:
+                    if begin is not None:
+                        items.append(page[begin:tag.start()])
+                    break
+                depth += -1 if closing else 1
+            elif depth == 0 and not closing:
+                if begin is not None:
+                    items.append(page[begin:tag.start()])
+                begin = tag.end()
+            elif depth == 0 and begin is not None:
+                items.append(page[begin:tag.start()])
+                begin = None
+        else:
+            raise ValueError(f"the list opening at {start.start()} of the page is never closed: its layout changed")
+        found.append(items)
+    return found
+
+
+def read_operation_grants(url: str, page: str, fetch) -> list[dict]:
+    """Each statement allowing a service principal in a procedure of the page that ends in the operation it prepares
+    ("Use the CreateImportJob operation"), with the operation and its conditions; a step announcing a policy it does
+    not show is read from the page's archived source under the same sentence, named beside it. A guide with no archive
+    reads its steps as they stand. A step is read whole, the lists it holds included (`_lists`)."""
+    found = []
+    for steps in _lists(page):
+        last = OPERATION_RE.match(" ".join(re.sub(r"<(?!/?a\b)[^>]+>", "", steps[-1]).split())) if steps else None
+        if last is None:
+            continue
+        for step in steps[:-1]:
+            said = _text(step)
+            shown = [(None, statement) for statement in _page_statements(url, step, strict=False)]
+            announced = ANNOUNCED_RE.search(" ".join(said.split()))
+            if not shown and announced and any(url.startswith(guide) for guide in ARCHIVES):
+                source, statements = _archived(url, announced.group(0).strip(), fetch)
+                shown = [(source, statement) for statement in statements]
+                if not shown:
+                    raise ValueError(f"{source} shows no policy under '{announced.group(0).strip()}': its layout "
+                                     f"changed")
+            for source, statement in shown:
+                for service in _services(statement):
+                    entry = dict(_entry(url, service, statement), operation=last.group("operation"),
+                                 conditions=statement.get("Condition") or {})
+                    if source is not None:
+                        entry["archived"] = source
+                    found.append(entry)
+    return found
+
+
+def read_account_fields(url: str, page: str) -> list[dict]:
+    """Each value the page spells in the account field of an ARN that is no account ID, once, with the first ARN
+    spelling it up to that field: what the page writes for an account where it names none, as the SES developer
+    guide's "arn:aws:kms:REGION:AWSACCOUNTID:alias/aws/ses" ("if your AWS account ID is 123456789012 ...
+    arn:aws:kms:us-east-1:123456789012:alias/aws/ses") writes AWSACCOUNTID."""
+    found: dict[str, str] = {}
+    for match in ACCOUNT_FIELD_RE.finditer(_text(page)):
+        found.setdefault(match.group("account"), match.group(0))
+    return [{"page": url, "value": value, "arn": arn} for value, arn in found.items()]
+
+
+def guide_urls(fetch) -> list[str]:
+    """Every page the table of contents of each guide of `GUIDES` lists."""
+    from fetch_sns_source_keys import guide_pages
+    return [url for guide in GUIDES for url in guide_pages(fetch(guide + "toc-contents.json"), guide)]
+
+
 def build(fetch) -> dict:
+    urls = list(PAGES) + guide_urls(fetch)
+    grants = [grant for url in PAGES for grant in read_grants(url, fetch(url))]
+    discovered = [url for url in urls if url not in PAGES]
+    grants += [grant for url in discovered for grant in read_grants(url, fetch(url), required=False)]
+    for guide in GUIDES:
+        if not any(grant["page"] in discovered and grant["page"].startswith(guide) for grant in grants):
+            raise ValueError(f"no page of {guide} gives a policy statement allowing a service principal: the guide's "
+                             f"layout changed")
     return {
         "_source": {
-            "pages": list(PAGES),
+            "pages": list(PAGES) + [guide + "toc-contents.json" for guide in GUIDES] + [TOPIC_KEYS_PAGE]
+                     + [archive + "<page>.md" for archive in ARCHIVES.values()],
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Every statement of each page's policies allowing a service principal, with the actions and "
-                    "resources it names, copied as the page gives them.",
+                    "resources it names, copied as the page gives them; the statements naming no principal of a page "
+                    "letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every "
+                    "statement allowing an AWS principal, with its principals, actions, resources and conditions; and "
+                    "the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with "
+                    "the principals and linked page of each event source its table lists; and each statement "
+                    "allowing a service principal in a procedure ending in the operation it prepares, with the "
+                    "operation and its conditions, one a step announces but no longer shows read from the page's "
+                    "archived source; and each value "
+                    "a page spells in the account field of an ARN that is no account ID, with the first ARN "
+                    "spelling it.",
         },
-        "grants": [grant for url in PAGES for grant in read_grants(url, fetch(url))],
+        "grants": grants,
+        "rolePolicies": [policy for url in urls for policy in read_role_policies(url, fetch(url))],
+        "awsPrincipalGrants": [grant for url in urls for grant in read_aws_principal_grants(url, fetch(url))],
+        "topicKeys": read_topic_keys(fetch(TOPIC_KEYS_PAGE), fetch),
+        "operationGrants": [grant for url in urls if any(url.startswith(guide) for guide in GUIDES)
+                            for grant in read_operation_grants(url, fetch(url), fetch)],
+        "accountFields": [field for url in urls for field in read_account_fields(url, fetch(url))],
     }
 
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
-    """Each page, by URL."""
-    return {url: fetch(url) for url in PAGES}
+    """Every page of `PAGES`, every page the guides' tables of contents list, read a few at a time, and the SNS page
+    on encrypted topics with the pages its table links, by URL."""
+    pages = Pages(fetch)
+    listed = [url for url in guide_urls(pages) if url not in PAGES]
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        pages.read.update(zip(listed, workers.map(fetch, listed)))
+    build(pages)
+    return pages.read
 
 
 def stale(vendored: dict, pages: dict[str, str]) -> bool:
@@ -116,9 +453,10 @@ def stale(vendored: dict, pages: dict[str, str]) -> bool:
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
-    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
-                                "the IAM user guide and the Amazon SES developer guide", "iam-authorized-actions-sync",
-                                lambda built: f"{len(built['grants'])} statements")
+    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, fetch_all, FIELDS, fetch, build,
+                                "the IAM, SES, SNS, S3 and Lambda guides", "iam-authorized-actions-sync",
+                                lambda built: f"{len(built['grants'])} statements, {len(built['rolePolicies'])} role "
+                                              f"statements, {len(built['topicKeys']['sources'])} event sources")
 
 
 if __name__ == "__main__":

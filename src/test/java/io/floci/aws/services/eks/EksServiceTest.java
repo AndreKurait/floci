@@ -736,7 +736,7 @@ class EksServiceTest {
     }
 
     @Test
-    void turningAutoModeOnGivesTheRunningNodeBlockStorageAndReplacesItForLoadBalancingAndAPoolChangeDoesNeither() {
+    void turningAutoModeOnGivesTheRunningNodeBlockStorageAndPodIdentityAndReplacesItForLoadBalancingAndAPoolChangeDoesNone() {
         StorageBackend<String, Cluster> rawClusters = new InMemoryStorage<>();
         AccountAwareStorageBackend<Cluster> clusterStore = new AccountAwareStorageBackend<>(rawClusters, null, "000000000000");
         Cluster running = new Cluster();
@@ -770,6 +770,8 @@ class EksServiceTest {
         // ServiceLB is a k3s server flag, so turning load balancing on replaces the node, which the poller verifies.
         verify(clusterManager).replaceNodeForServiceLb(running);
         assertTrue(running.isFinalizePending());
+        // Auto Mode runs the EKS Pod Identity Agent built in, so turning compute on reaches the node's forward.
+        verify(clusterManager).autoModeComputeTurnedOn(running);
 
         service.updateClusterConfig("auto-running", new UpdateClusterConfigRequest(null, null, null, null, null,
                 new ComputeConfig(true, List.of("general-purpose"), nodeRole),
@@ -777,6 +779,7 @@ class EksServiceTest {
 
         verify(clusterManager, times(1)).applyBlockStorage(anyString(), any());
         verify(clusterManager, times(1)).replaceNodeForServiceLb(any());
+        verify(clusterManager, times(1)).autoModeComputeTurnedOn(any());
 
         KubernetesNetworkConfig off = new KubernetesNetworkConfig();
         off.setElasticLoadBalancing(new ElasticLoadBalancing(false));
@@ -788,6 +791,9 @@ class EksServiceTest {
         verify(clusterManager, times(3)).applyCompute(eq("k3s-auto-running"), eq(running));
         // And sets its control plane taint again, as Auto Mode's nodes may now run its pods, or no longer.
         verify(clusterManager, times(3)).applyControlPlaneTaint(running, "k3s-auto-running");
+        // Turning it off leaves the address until the node next starts, as a preserved add-on does.
+        verify(clusterManager, times(1)).autoModeComputeTurnedOn(any());
+        verify(clusterManager, never()).podIdentityAgentChanged(any());
     }
 
     /** An authentication change whose node entry failed makes it on the retry the client token returns. */
@@ -945,6 +951,44 @@ class EksServiceTest {
                 new StorageConfig(new BlockStorage(true)), loadBalancing));
 
         verify(accessEntries, never()).ensureAutoModeNodeEntry(any(), any());
+    }
+
+    /**
+     * A service's own service-linked role gets its entry on the cluster read again under the lock a delete removes
+     * entries under: one being deleted, gone, or of another account gets none.
+     */
+    @Test
+    void aServiceLinkedRoleEntryIsMadeOnlyOnAClusterThatIsThereAndNotBeingDeleted() {
+        StorageBackend<String, Cluster> rawClusters = new InMemoryStorage<>();
+        AccountAwareStorageBackend<Cluster> clusterStore =
+                new AccountAwareStorageBackend<>(rawClusters, null, "000000000000");
+        Cluster cluster = new Cluster();
+        cluster.setName("metrics");
+        cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/metrics");
+        cluster.setStatus(ClusterStatus.ACTIVE);
+        cluster.setAccessConfig(new AccessConfig("API", false));
+        clusterStore.putForAccount("000000000000", EksService.clusterKey("us-east-1", "metrics"), cluster);
+        Cluster gone = new Cluster();
+        gone.setName("gone");
+        gone.setArn("arn:aws:eks:us-east-1:000000000000:cluster/gone");
+        EksAccessEntryService accessEntries = mock(EksAccessEntryService.class);
+        EksService service = new EksService(fixedStorageFactory(clusterStore), testConfig(false),
+                new RegionResolver("us-east-1", "000000000000"), mock(EksClusterManager.class), null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), accessEntries, mock(EksPodIdentityAssociationService.class),
+                mock(EksAddonService.class));
+        String role = "arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/"
+                + "AWSServiceRoleForAmazonPrometheusScraper_1234abcd-56ef-7";
+
+        service.ensureServiceLinkedRoleEntry("000000000000", gone, role);
+        service.ensureServiceLinkedRoleEntry("111111111111", cluster, role);
+        service.ensureServiceLinkedRoleEntry("000000000000", cluster, role);
+        // A delete's first step marks the cluster DELETING.
+        cluster.setStatus(ClusterStatus.DELETING);
+        service.ensureServiceLinkedRoleEntry("000000000000", cluster, role);
+
+        verify(accessEntries).ensureServiceLinkedRoleEntry(any(), any());
+        verify(accessEntries).ensureServiceLinkedRoleEntry(cluster, role);
     }
 
     @Test
@@ -1270,6 +1314,26 @@ class EksServiceTest {
         clusterStore.putForAccount("000000000000", EksService.clusterKey(
                 AwsArnUtils.regionOrDefault(cluster.getArn(), "us-east-1"), cluster.getName()), cluster);
         return clusterStore;
+    }
+
+    /**
+     * A stack's {@code Endpoint} is the endpoint name while the manager gives it to every caller, and the endpoint
+     * published on the Docker host otherwise, or without a manager (EKS mocked).
+     */
+    @Test
+    void theStackEndpointIsTheEndpointNameWhileEveryCallerIsGivenIt() {
+        Cluster cluster = new Cluster();
+        cluster.setName("named");
+        cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/named");
+        cluster.setEndpoint("https://localhost:6440");
+        EksClusterManager clusterManager = mock(EksClusterManager.class);
+        EksService service = serviceWithCluster(cluster, clusterManager, false);
+
+        assertEquals("https://localhost:6440", service.stackEndpoint(cluster));
+        when(clusterManager.endpointNameForEveryCaller(cluster))
+                .thenReturn(Optional.of("https://ABC.gr7.us-east-1.eks.amazonaws.com"));
+        assertEquals("https://ABC.gr7.us-east-1.eks.amazonaws.com", service.stackEndpoint(cluster));
+        assertEquals("https://localhost:6440", serviceWithCluster(cluster, null, false).stackEndpoint(cluster));
     }
 
     private EksService serviceWithCluster(Cluster cluster, EksClusterManager clusterManager,
