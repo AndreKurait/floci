@@ -33,6 +33,19 @@ forwarded to Floci's DNS. Listener selection by DNS
 name and Route 53 aliases work the same with either form. A load balancer keeps the name it was
 created with when the setting changes.
 
+### Private names
+
+The name of an internet-facing load balancer leads clients outside its VPC to other addresses than those of its
+interfaces. A client that reaches the VPC another way, such as over a peering connection, can need the private ones. Set
+`FLOCI_SERVICES_ELBV2_PRIVATE_NAME_LABELS` (`floci.services.elbv2.private-name-labels`) to one or more labels of your
+choice, separated by commas, and with `private` the name `private.<DNSName>` of an Application or Network Load Balancer
+answers every client with the private address of its interface in each of its subnets. It does so from the load
+balancer's creation on, before its nodes serve. A `CNAME` record in a hosted zone can lead to such a name.
+
+AWS has no such name. The setting is Floci's own and unset by default; then the name does not exist. A label leads only
+to addresses the load balancer has: it has private ones with [addresses in a VPC](#addresses-in-a-vpc), or with VPC
+networks and [security groups](#security-groups-and-privatelink) enforced. Without either, the name answers no address.
+
 ### Route 53 aliases
 
 A public Route 53 `A` alias to an existing Application Load Balancer resolves to
@@ -722,6 +735,7 @@ aws elbv2 delete-target-group \
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend connections for ordinary HTTP forwarding. Set to `false` to open a fresh connection per request. |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP/1.x connections in the pool, in seconds. Non-negative; `0` disables expiry. A target's `Keep-Alive: timeout=...` overrides this value. |
 | `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [Addresses in a VPC](#addresses-in-a-vpc). |
+| `FLOCI_SERVICES_ELBV2_PRIVATE_NAME_LABELS` | (unset) | Comma-separated labels that, in front of the DNS name of an Application or Network Load Balancer, name its private addresses, for example `private`. AWS has no such names. See [Private names](#private-names). |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED` | `true` | Deliver the access logs of Application Load Balancers whose `access_logs.s3.*` attributes enable them. See [Access Logs](#access-logs). |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often waiting access log entries are delivered to their buckets |
 

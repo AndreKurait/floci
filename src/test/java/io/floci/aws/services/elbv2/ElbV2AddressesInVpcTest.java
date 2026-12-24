@@ -314,6 +314,20 @@ class ElbV2AddressesInVpcTest {
     }
 
     @Test
+    void aPrivateNameLeadsToTheNodes() {
+        LoadBalancer lb = createLoadBalancer("web", "network");
+        String name = "private." + lb.getDnsName();
+        ElbV2DnsRecordSource dns = new ElbV2DnsRecordSource(service, null, config, null, addresses);
+        when(config.services().elbv2().privateNameLabels()).thenReturn(Optional.empty());
+        assertEquals(Optional.empty(), dns.resolve(name, 1, null), "without the setting");
+
+        when(config.services().elbv2().privateNameLabels()).thenReturn(Optional.of(List.of("private")));
+
+        assertEquals(Optional.of(DnsAnswer.records(List.of("10.0.1.20", "10.0.1.21"), 60)), dns.resolve(name, 1, null));
+        assertEquals(Optional.of(DnsAnswer.noData()), dns.resolve(name, 28, null));
+    }
+
+    @Test
     void aGatewayLoadBalancerHasNoNodes() {
         LoadBalancer lb = createLoadBalancer("appliances", "gateway");
 
