@@ -1,12 +1,15 @@
 package io.floci.aws.services.codedeploy;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.List;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -71,6 +74,46 @@ class CodeDeployTagsIntegrationTest {
             .body("Tags", hasSize(1))
             .body("Tags[0].Key", equalTo("team"))
             .body("Tags[0].Value", equalTo("red"));
+    }
+
+    @Test
+    void aTagCallTakesOnlyAnApplicationOrGroupOfTheCallersInTheRegion() {
+        String application = "own-tags-" + UUID.randomUUID();
+        String arns = "arn:aws:codedeploy:us-east-1:000000000000:";
+        String arn = arns + "application:" + application;
+        deleteApplicationLater(application);
+        call("000000000000", "us-east-1", "CreateApplication", "{\"applicationName\":\"" + application + "\"}")
+                .statusCode(200);
+
+        for (String[] elsewhere : new String[][] {{"222222222222", "us-east-1"}, {"000000000000", "eu-west-1"}}) {
+            for (String operation : List.of("TagResource", "UntagResource", "ListTagsForResource")) {
+                call(elsewhere[0], elsewhere[1], operation, tagging(arn)).statusCode(400)
+                        .body("__type", equalTo("ArnNotSupportedException"));
+            }
+        }
+        for (String[] refused : new String[][] {{arn + "-later", "ApplicationDoesNotExistException"},
+                {arns + "deploymentgroup:" + application + "/later", "DeploymentGroupDoesNotExistException"},
+                {arns + "deploymentconfig:" + application, "ArnNotSupportedException"},
+                {application, "InvalidArnException"}}) {
+            for (String operation : List.of("TagResource", "UntagResource")) {
+                call("000000000000", "us-east-1", operation, tagging(refused[0])).statusCode(400)
+                        .body("__type", equalTo(refused[1]));
+            }
+        }
+        call("000000000000", "us-east-1", "ListTagsForResource", tagging(arn)).statusCode(200).body("Tags", hasSize(0));
+        call("000000000000", "us-east-1", "TagResource", tagging(arn)).statusCode(200);
+        call("000000000000", "us-east-1", "ListTagsForResource", tagging(arn)).statusCode(200).body("Tags", hasSize(1));
+        call("000000000000", "us-east-1", "UntagResource", tagging(arn)).statusCode(200);
+    }
+
+    private static String tagging(String arn) {
+        return "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"}],\"TagKeys\":[\"team\"]}";
+    }
+
+    private static ValidatableResponse call(String account, String region, String operation, String body) {
+        return given().header("Authorization", EnforcementFixtures.auth(account, region, "codedeploy"))
+                .header("X-Amz-Target", "CodeDeploy_20141006." + operation).contentType(CONTENT_TYPE)
+                .body(body).post("/").then();
     }
 
     @Test

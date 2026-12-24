@@ -24,7 +24,6 @@ import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 
-import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -139,29 +138,6 @@ class CodeDeployResourceIamIntegrationTest {
         refused(() -> caller.getDeploymentGroup(r -> r.applicationName(other).deploymentGroupName("live")));
         caller.getApplication(r -> r.applicationName(own));
         caller.getDeploymentGroup(r -> r.applicationName(own).deploymentGroupName("live"));
-    }
-
-    @Test
-    void aTagChangeNamesAnApplicationOrGroupTheCallerHas() {
-        String application = ARNS + "application:" + own;
-        CodeDeployClient stranger = AwsTestClients.create(CodeDeployClient.builder(), "222222222222", REGION, endpoint);
-        CodeDeployClient elsewhere = AwsTestClients.create(CodeDeployClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
-        for (CodeDeployClient client : List.of(stranger, elsewhere)) {
-            assertAwsError("ArnNotSupportedException", 400,
-                    () -> client.tagResource(r -> r.resourceArn(application).tags(tag())));
-            assertAwsError("ArnNotSupportedException", 400,
-                    () -> client.untagResource(r -> r.resourceArn(application).tagKeys("team")));
-            assertAwsError("ArnNotSupportedException", 400,
-                    () -> client.listTagsForResource(r -> r.resourceArn(application)));
-        }
-        assertAwsError("ApplicationDoesNotExistException", 400,
-                () -> admin.tagResource(r -> r.resourceArn(application + "-later").tags(tag())));
-        assertAwsError("DeploymentGroupDoesNotExistException", 400,
-                () -> admin.tagResource(r -> r.resourceArn(ARNS + "deploymentgroup:" + own + "/later").tags(tag())));
-        assertAwsError("ArnNotSupportedException", 400,
-                () -> admin.tagResource(r -> r.resourceArn(ARNS + "deploymentconfig:" + own).tags(tag())));
-        assertAwsError("InvalidArnException", 400, () -> admin.tagResource(r -> r.resourceArn(own).tags(tag())));
-        assertEquals(List.of(), admin.listTagsForResource(r -> r.resourceArn(application)).tags());
     }
 
     private void group(String application, String name) {

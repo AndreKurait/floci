@@ -326,17 +326,17 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
      */
     @Test
     void anUnmappedResourceIsRefusedAndAnObjectIsUnsupported() {
-        String group = "arn:aws:autoscaling:us-east-1:" + ACCOUNT
-                + ":autoScalingGroup:6d6b9f9b-0000-0000-0000-000000000000:autoScalingGroupName/tagging";
+        String scalingPolicy = "arn:aws:autoscaling:us-east-1:" + ACCOUNT
+                + ":scalingPolicy:6d6b9f9b-0000-0000-0000-000000000000:autoScalingGroupName/tagging:policyName/out";
         String object = "arn:aws:s3:::tagging-" + UUID.randomUUID() + "/key.txt";
         String caller = user(ACCOUNT, statement("*", "*"));
 
-        JsonNode failed = tag(caller, List.of(group, object), Map.of("team", "a"));
+        JsonNode failed = tag(caller, List.of(scalingPolicy, object), Map.of("team", "a"));
 
-        assertEquals("AccessDeniedException", failed.path(group).path("ErrorCode").asString());
-        assertEquals(403, failed.path(group).path("StatusCode").asInt());
+        assertEquals("AccessDeniedException", failed.path(scalingPolicy).path("ErrorCode").asString());
+        assertEquals(403, failed.path(scalingPolicy).path("StatusCode").asInt());
         assertEquals(ResourceGroupsTaggingAuthorizer.UNKNOWN_PERMISSION,
-                failed.path(group).path("ErrorMessage").asString());
+                failed.path(scalingPolicy).path("ErrorMessage").asString());
         assertEquals("InternalServiceException", failed.path(object).path("ErrorCode").asString());
         assertEquals(500, failed.path(object).path("StatusCode").asInt());
     }
