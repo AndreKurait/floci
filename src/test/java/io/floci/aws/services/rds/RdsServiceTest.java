@@ -10294,6 +10294,33 @@ class RdsServiceTest {
     }
 
     @Test
+    void aGroupIsCopiedByItsOwnArnOnly() {
+        rdsService.createDbParameterGroup("source", "postgres16", "source");
+        rdsService.createDbClusterParameterGroup("source", "aurora-postgresql16", "source");
+        rdsService.createOptionGroup("source", "postgres", "16", "source");
+        for (String elsewhere : List.of("arn:aws:rds:us-east-1:210987654321:", "arn:aws:rds:us-west-2:123456789012:",
+                "arn:aws-cn:rds:us-east-1:123456789012:")) {
+            assertEquals("DBParameterGroupNotFound", assertThrows(AwsException.class, () -> rdsService
+                    .copyDbParameterGroup(elsewhere + "pg:source", "copy", "copy", "us-east-1")).getErrorCode());
+            assertEquals("DBClusterParameterGroupNotFound", assertThrows(AwsException.class, () -> rdsService
+                    .copyDbClusterParameterGroup(elsewhere + "cluster-pg:source", "copy", "copy", "us-east-1"))
+                    .getErrorCode());
+            assertEquals("OptionGroupNotFoundFault", assertThrows(AwsException.class, () -> rdsService
+                    .copyOptionGroup(elsewhere + "og:source", "copy", "copy", Map.of(), "us-east-1")).getErrorCode());
+        }
+
+        String own = "arn:aws:rds:us-east-1:123456789012:";
+        assertEquals("postgres16", rdsService.copyDbParameterGroup(own + "pg:source", "copy", "copy", "us-east-1")
+                .getDbParameterGroupFamily());
+        assertEquals("aurora-postgresql16", rdsService.copyDbClusterParameterGroup(own + "cluster-pg:source", "copy",
+                "copy", "us-east-1").getDbParameterGroupFamily());
+        assertEquals("postgres", rdsService.copyOptionGroup(own + "og:source", "copy", "copy", Map.of(), "us-east-1")
+                .getEngineName());
+        assertEquals("postgres", rdsService.copyOptionGroup(own + "og:default:postgres-16", "copy-of-default", "copy",
+                Map.of(), "us-east-1").getEngineName(), "a default group's name has a colon");
+    }
+
+    @Test
     void failedProtectedClusterRestoreLeavesNoCluster() {
         clusterSnapshotOfNewCluster("csnap");
         doThrow(new RuntimeException("failed restore"))

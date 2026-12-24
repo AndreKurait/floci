@@ -10123,7 +10123,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup copyDbParameterGroup(String sourceIdentifier, String targetName,
                                                  String targetDescription, Map<String, String> tags, String region) {
         String effectiveRegion = effectiveRegion(region);
-        String sourceName = groupNameFromIdentifier(sourceIdentifier);
+        String sourceName = groupNameFromIdentifier(sourceIdentifier, RdsResourceType.DB_PARAMETER_GROUP,
+                effectiveRegion, "DBParameterGroupNotFound");
         requireParameterGroupIdentifier(sourceName);
         requireParameterGroupIdentifier(targetName);
         DbParameterGroup source = getDbParameterGroup(sourceName, effectiveRegion);
@@ -10164,14 +10165,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * The group name behind an identifier that may be an ARN
-     * ({@code arn:aws:rds:region:account:pg:name}); names cannot contain a colon.
+     * The group name behind an identifier that may be an ARN ({@code arn:aws:rds:region:account:pg:name}). The name
+     * in the ARN of another account, Region or partition is that of another group, so it is {@code notFound}.
      */
-    private static String groupNameFromIdentifier(String identifier) {
-        if (AwsArnUtils.looksLikeArn(identifier)) {
-            return identifier.substring(identifier.lastIndexOf(':') + 1);
+    private String groupNameFromIdentifier(String identifier, RdsResourceType type, String region, String notFound) {
+        if (!AwsArnUtils.looksLikeArn(identifier)) {
+            return identifier;
         }
-        return identifier;
+        String own = regionResolver.buildArn("rds", region, type.prefix());
+        if (!identifier.startsWith(own)) {
+            throw new AwsException(notFound, "Group " + identifier + " not found.", 404);
+        }
+        return identifier.substring(own.length());
     }
 
     private static void resetParameters(Map<String, String> overrides, boolean resetAllParameters,
@@ -10474,7 +10479,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                                String targetDescription, Map<String, String> tags,
                                                                String region) {
         String effectiveRegion = effectiveRegion(region);
-        String sourceName = groupNameFromIdentifier(sourceIdentifier);
+        String sourceName = groupNameFromIdentifier(sourceIdentifier, RdsResourceType.DB_CLUSTER_PARAMETER_GROUP,
+                effectiveRegion, "DBClusterParameterGroupNotFound");
         requireParameterGroupIdentifier(sourceName);
         requireParameterGroupIdentifier(targetName);
         DbClusterParameterGroup source = getDbClusterParameterGroup(sourceName, effectiveRegion);
@@ -10537,7 +10543,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public OptionGroup copyOptionGroup(String sourceIdentifier, String targetName,
                                        String targetDescription, Map<String, String> tags, String region) {
         String effectiveRegion = effectiveRegion(region);
-        OptionGroup source = getOptionGroup(groupNameFromIdentifier(sourceIdentifier), effectiveRegion);
+        OptionGroup source = getOptionGroup(groupNameFromIdentifier(sourceIdentifier, RdsResourceType.OPTION_GROUP,
+                effectiveRegion, "OptionGroupNotFoundFault"), effectiveRegion);
         OptionGroup target = createOptionGroup(targetName, source.getEngineName(),
                 source.getMajorEngineVersion(), targetDescription, tags, effectiveRegion);
         for (OptionGroupOption option : source.getOptions()) {

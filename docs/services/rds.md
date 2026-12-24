@@ -163,7 +163,7 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `DescribeDBParameterGroups` | List parameter groups |
 | `DeleteDBParameterGroup` | Delete a parameter group |
 | `ModifyDBParameterGroup` | Update parameter group settings |
-| `CopyDBParameterGroup` | Copy a parameter group (by name or ARN) with its family and parameter overrides into a new group |
+| `CopyDBParameterGroup` | Copy a parameter group (by name or its own ARN) with its family and parameter overrides into a new group |
 | `ResetDBParameterGroup` | Reset named parameters, or all of them, to engine defaults |
 | `DescribeDBParameters` | List parameters in a group |
 | `CreateDBClusterParameterGroup` | Create an Aurora-compatible cluster parameter group |
@@ -174,7 +174,7 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `ResetDBClusterParameterGroup` | Reset named cluster parameters, or all of them, to engine defaults |
 | `DescribeDBClusterParameters` | List parameters in a cluster group |
 | `CreateOptionGroup` | Create an option group |
-| `CopyOptionGroup` | Copy an option group with its engine, major version and options into a new group |
+| `CopyOptionGroup` | Copy an option group (by name or its own ARN) with its engine, major version and options into a new group |
 | `DescribeOptionGroups` | List option groups, including the implicit `default:` groups |
 | `ModifyOptionGroup` | Add, update, or remove options in an option group |
 | `DeleteOptionGroup` | Delete an option group |
