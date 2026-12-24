@@ -1,3 +1,4 @@
+Accelerator	ba	globalaccelerator-accelerators.IpSets[].IpAddresses[]	each accelerator gets IPv6 addresses of its own
 ApiKey	ba	apigateway-apikeys.stageKeys	open: no AWS page says what dropping it does
 AthenaWorkGroup	ba	workgroups.Configuration.ManagedQueryResultsConfiguration	the handler AWS publishes leaves it when the template drops it
 Broker	ba	amazonmq-brokers.configuration	open: no AWS page says what dropping it does

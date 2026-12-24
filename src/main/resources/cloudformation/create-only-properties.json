@@ -1155,6 +1155,14 @@
     "StartingPosition",
     "PointInTimeConfiguration"
   ],
+  "AWS::GlobalAccelerator::Accelerator": [],
+  "AWS::GlobalAccelerator::EndpointGroup": [
+    "EndpointGroupRegion",
+    "ListenerArn"
+  ],
+  "AWS::GlobalAccelerator::Listener": [
+    "AcceleratorArn"
+  ],
   "AWS::Glue::Classifier": [
     "CsvClassifier/Name",
     "GrokClassifier/Name",

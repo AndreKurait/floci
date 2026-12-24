@@ -242,6 +242,9 @@ AWS::Events::Rule	Arn,RuleName	Description,EventBusName,EventPattern,Name,RoleAr
 AWS::EventsV2::EventBus	CreationTime,EventBusArn,LastModifiedTime,State	Description,EncryptionConfiguration,Name,StorageConfiguration,Tags
 AWS::EventsV2::ResourcePolicy	RevisionId	EventBusArn,PolicyDocument
 AWS::EventsV2::Subscriber	BusName,CreationTime,LastModifiedTime,SubscriberArn	BatchConfiguration,Description,EventBusArn,FilterConfiguration,InvokeConfiguration,LogConfiguration,Name,OnFailureConfiguration,PointInTimeConfiguration,ResumePosition,RetryPolicy,StartingPosition,State,Tags,Transformer,Type	iam:PassRole
+AWS::GlobalAccelerator::Accelerator	AcceleratorArn,DnsName,DualStackDnsName,Ipv4Addresses,Ipv6Addresses	Enabled,FlowLogsEnabled,FlowLogsS3Bucket,FlowLogsS3Prefix,IpAddressType,IpAddresses,Name,Tags
+AWS::GlobalAccelerator::EndpointGroup	EndpointGroupArn	EndpointConfigurations,EndpointGroupRegion,HealthCheckIntervalSeconds,HealthCheckPath,HealthCheckPort,HealthCheckProtocol,ListenerArn,PortOverrides,ThresholdCount,TrafficDialPercentage
+AWS::GlobalAccelerator::Listener	ListenerArn	AcceleratorArn,ClientAffinity,PortRanges,Protocol
 AWS::Glue::Classifier	Name	CsvClassifier,GrokClassifier,JsonClassifier,XMLClassifier
 AWS::Glue::Connection	Name	CatalogId,ConnectionInput,Tags
 AWS::Glue::Crawler		Classifiers,Configuration,CrawlerSecurityConfiguration,DatabaseName,Description,LakeFormationConfiguration,Name,RecrawlPolicy,Role,Schedule,SchemaChangePolicy,TablePrefix,Tags,Targets	iam:PassRole

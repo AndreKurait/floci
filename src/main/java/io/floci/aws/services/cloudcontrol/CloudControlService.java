@@ -765,6 +765,9 @@ public class CloudControlService {
             case "AWS::IdentityStore::User" -> "Arn";
             case "AWS::IdentityStore::Group" -> "GroupId";
             case "AWS::IdentityStore::GroupMembership" -> "MembershipId";
+            case "AWS::GlobalAccelerator::Accelerator" -> "AcceleratorArn";
+            case "AWS::GlobalAccelerator::EndpointGroup" -> "EndpointGroupArn";
+            case "AWS::GlobalAccelerator::Listener" -> "ListenerArn";
             default -> "Id";
         };
     }

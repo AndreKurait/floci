@@ -115,6 +115,17 @@ case) pins those addresses instead.
 | `EndpointConfiguration.Weight` | `128` |
 | `EndpointConfiguration.ClientIPPreservationEnabled` | `true` for an Application Load Balancer endpoint, `false` otherwise |
 
+## CloudFormation
+
+A stack creates, updates and deletes
+[`AWS::GlobalAccelerator::Accelerator`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-globalaccelerator-accelerator.html),
+[`Listener`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-globalaccelerator-listener.html) and
+[`EndpointGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-globalaccelerator-endpointgroup.html).
+A setting that a later template drops takes its default above; `IpAddresses`, `IpAddressType` and the flow logs'
+bucket and prefix stay. A stack disables its accelerator to delete it, and one that cannot be deleted, as it has a
+listener from elsewhere, stays enabled. `AttachmentArn` of an endpoint is ignored, and
+`AWS::GlobalAccelerator::CrossAccountAttachment` is a stub.
+
 ## Configuration
 
 | Variable | Default | Description |

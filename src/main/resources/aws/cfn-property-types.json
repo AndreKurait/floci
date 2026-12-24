@@ -79,6 +79,9 @@
     "AWS::Events::Connection": "AWS::Events::Connection",
     "AWS::Events::Rule": "AWS::Events::Rule",
     "AWS::EventsV2::ResourcePolicy": "AWS::EventsV2::ResourcePolicy",
+    "AWS::GlobalAccelerator::Accelerator": "AWS::GlobalAccelerator::Accelerator",
+    "AWS::GlobalAccelerator::EndpointGroup": "AWS::GlobalAccelerator::EndpointGroup",
+    "AWS::GlobalAccelerator::Listener": "AWS::GlobalAccelerator::Listener",
     "AWS::Glue::Classifier": "AWS::Glue::Classifier",
     "AWS::Glue::Connection": "AWS::Glue::Connection",
     "AWS::Glue::Crawler": "AWS::Glue::Crawler",
@@ -9395,6 +9398,169 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024
+    },
+    "AWS::GlobalAccelerator::Accelerator": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::GlobalAccelerator::Accelerator.Name",
+        "IpAddressType": "String",
+        "IpAddresses": "AWS::GlobalAccelerator::Accelerator.IpAddresses",
+        "Enabled": "Boolean",
+        "DnsName": "String",
+        "Ipv4Addresses": "AWS::GlobalAccelerator::Accelerator.Ipv4Addresses",
+        "Ipv6Addresses": "AWS::GlobalAccelerator::Accelerator.Ipv6Addresses",
+        "DualStackDnsName": "String",
+        "AcceleratorArn": "String",
+        "Tags": "AWS::GlobalAccelerator::Accelerator.Tags",
+        "FlowLogsEnabled": "Boolean",
+        "FlowLogsS3Bucket": "AWS::GlobalAccelerator::Accelerator.FlowLogsS3Bucket",
+        "FlowLogsS3Prefix": "AWS::GlobalAccelerator::Accelerator.FlowLogsS3Prefix"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::GlobalAccelerator::Accelerator.FlowLogsS3Bucket": {
+      "type": "string",
+      "maxLength": 255
+    },
+    "AWS::GlobalAccelerator::Accelerator.FlowLogsS3Prefix": {
+      "type": "string",
+      "maxLength": 255
+    },
+    "AWS::GlobalAccelerator::Accelerator.IpAddresses": {
+      "type": "list",
+      "member": "AWS::GlobalAccelerator::Accelerator/IpAddress"
+    },
+    "AWS::GlobalAccelerator::Accelerator.Ipv4Addresses": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::GlobalAccelerator::Accelerator.Ipv6Addresses": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::GlobalAccelerator::Accelerator.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9_-]{0,64}$"
+    },
+    "AWS::GlobalAccelerator::Accelerator.Tags": {
+      "type": "list",
+      "member": "AWS::GlobalAccelerator::Accelerator/Tag"
+    },
+    "AWS::GlobalAccelerator::Accelerator/IpAddress": {
+      "type": "string",
+      "pattern": "^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}$"
+    },
+    "AWS::GlobalAccelerator::Accelerator/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::GlobalAccelerator::Accelerator/Tag.Key",
+        "Value": "AWS::GlobalAccelerator::Accelerator/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::GlobalAccelerator::Accelerator/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 127
+    },
+    "AWS::GlobalAccelerator::Accelerator/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::GlobalAccelerator::EndpointGroup": {
+      "type": "structure",
+      "members": {
+        "ListenerArn": "String",
+        "EndpointGroupRegion": "String",
+        "EndpointConfigurations": "AWS::GlobalAccelerator::EndpointGroup.EndpointConfigurations",
+        "TrafficDialPercentage": "Double",
+        "HealthCheckPort": "Integer",
+        "HealthCheckProtocol": "String",
+        "HealthCheckPath": "String",
+        "HealthCheckIntervalSeconds": "Integer",
+        "ThresholdCount": "Integer",
+        "EndpointGroupArn": "String",
+        "PortOverrides": "AWS::GlobalAccelerator::EndpointGroup.PortOverrides"
+      },
+      "required": [
+        "ListenerArn",
+        "EndpointGroupRegion"
+      ]
+    },
+    "AWS::GlobalAccelerator::EndpointGroup.EndpointConfigurations": {
+      "type": "list",
+      "member": "AWS::GlobalAccelerator::EndpointGroup/EndpointConfiguration"
+    },
+    "AWS::GlobalAccelerator::EndpointGroup.PortOverrides": {
+      "type": "list",
+      "member": "AWS::GlobalAccelerator::EndpointGroup/PortOverride"
+    },
+    "AWS::GlobalAccelerator::EndpointGroup/EndpointConfiguration": {
+      "type": "structure",
+      "members": {
+        "EndpointId": "String",
+        "AttachmentArn": "String",
+        "Weight": "Integer",
+        "ClientIPPreservationEnabled": "Boolean"
+      },
+      "required": [
+        "EndpointId"
+      ]
+    },
+    "AWS::GlobalAccelerator::EndpointGroup/Port": {
+      "type": "integer"
+    },
+    "AWS::GlobalAccelerator::EndpointGroup/PortOverride": {
+      "type": "structure",
+      "members": {
+        "ListenerPort": "AWS::GlobalAccelerator::EndpointGroup/Port",
+        "EndpointPort": "AWS::GlobalAccelerator::EndpointGroup/Port"
+      },
+      "required": [
+        "ListenerPort",
+        "EndpointPort"
+      ]
+    },
+    "AWS::GlobalAccelerator::Listener": {
+      "type": "structure",
+      "members": {
+        "ListenerArn": "String",
+        "AcceleratorArn": "String",
+        "PortRanges": "AWS::GlobalAccelerator::Listener.PortRanges",
+        "Protocol": "String",
+        "ClientAffinity": "String"
+      },
+      "required": [
+        "AcceleratorArn",
+        "PortRanges",
+        "Protocol"
+      ]
+    },
+    "AWS::GlobalAccelerator::Listener.PortRanges": {
+      "type": "list",
+      "member": "AWS::GlobalAccelerator::Listener/PortRange"
+    },
+    "AWS::GlobalAccelerator::Listener/Port": {
+      "type": "integer"
+    },
+    "AWS::GlobalAccelerator::Listener/PortRange": {
+      "type": "structure",
+      "members": {
+        "FromPort": "AWS::GlobalAccelerator::Listener/Port",
+        "ToPort": "AWS::GlobalAccelerator::Listener/Port"
+      },
+      "required": [
+        "FromPort",
+        "ToPort"
+      ]
     },
     "AWS::Glue::Classifier": {
       "type": "structure",

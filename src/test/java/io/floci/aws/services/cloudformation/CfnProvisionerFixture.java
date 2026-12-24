@@ -153,6 +153,7 @@ import io.floci.aws.services.cloudformation.provisioners.EventsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.FirehoseCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.GlobalAcceleratorCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlueCatalogCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlueDefinitionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlueSchemaRegistryCfnProvisioner;
@@ -323,6 +324,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.eventbridgev2.EventBusV2KeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
+import io.floci.aws.services.globalaccelerator.GlobalAcceleratorService;
 import io.floci.aws.services.glue.GlueJsonHandler;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.guardduty.GuardDutyService;
@@ -717,6 +719,7 @@ final class CfnProvisionerFixture {
             discovered.add(new CognitoManagedLoginBrandingCfnProvisioner(mock(CognitoService.class)));
             discovered.add(new CloudFrontConfigurationCfnProvisioner(mock(CloudFrontService.class)));
             discovered.add(new CloudFrontMonitoringCfnProvisioner(mock(CloudFrontService.class)));
+            discovered.add(new GlobalAcceleratorCfnProvisioner(mock(GlobalAcceleratorService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));
             discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),

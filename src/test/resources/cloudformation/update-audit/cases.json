@@ -1274,6 +1274,26 @@
     "a": {"DisplayName": "one", "NickName": "one", "Name": {"GivenName": "one", "FamilyName": "one"}, "ProfileUrl": "https://example.com/one", "UserType": "one", "Title": "one", "PreferredLanguage": "one", "Locale": "one", "Timezone": "one", "Website": "https://example.org/one", "Birthdate": "2000-01-01"},
     "b": {"DisplayName": "two", "NickName": "two", "Name": {"GivenName": "two", "FamilyName": "two"}, "ProfileUrl": "https://example.com/two", "UserType": "two", "Title": "two", "PreferredLanguage": "two", "Locale": "two", "Timezone": "two", "Website": "https://example.org/two", "Birthdate": "2000-01-02"}
   },
+  "Accelerator": {
+    "type": "AWS::GlobalAccelerator::Accelerator",
+    "fixed": {"IpAddresses": ["198.51.100.7", "198.51.100.8"]},
+    "a": {"Name": "one", "IpAddressType": "DUAL_STACK", "Enabled": true, "FlowLogsEnabled": true, "FlowLogsS3Bucket": "@{BucketA}", "FlowLogsS3Prefix": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Name": "two", "IpAddressType": "IPV4", "Enabled": false, "FlowLogsEnabled": false, "FlowLogsS3Bucket": "@{BucketB}", "FlowLogsS3Prefix": "two", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AcceleratorEndpointGroup": {
+    "type": "AWS::GlobalAccelerator::EndpointGroup",
+    "extra": {"Accel": {"Type": "AWS::GlobalAccelerator::Accelerator", "Properties": {"Name": "front", "IpAddresses": ["198.51.100.7", "198.51.100.8"]}}, "AccelListener": {"Type": "AWS::GlobalAccelerator::Listener", "Properties": {"AcceleratorArn": {"Ref": "Accel"}, "Protocol": "TCP", "PortRanges": [{"FromPort": 443, "ToPort": 443}]}}},
+    "fixed": {"ListenerArn": {"Ref": "AccelListener"}, "EndpointGroupRegion": "us-east-1"},
+    "a": {"EndpointConfigurations": [{"EndpointId": "eipalloc-1", "Weight": 10}], "TrafficDialPercentage": 50, "HealthCheckPort": 8080, "HealthCheckProtocol": "HTTP", "HealthCheckPath": "/one", "HealthCheckIntervalSeconds": 10, "ThresholdCount": 5, "PortOverrides": [{"ListenerPort": 443, "EndpointPort": 8443}]},
+    "b": {"EndpointConfigurations": [{"EndpointId": "eipalloc-2", "Weight": 20}, {"EndpointId": "eipalloc-3"}]}
+  },
+  "AcceleratorListener": {
+    "type": "AWS::GlobalAccelerator::Listener",
+    "extra": {"Accel": {"Type": "AWS::GlobalAccelerator::Accelerator", "Properties": {"Name": "front", "IpAddresses": ["198.51.100.7", "198.51.100.8"]}}},
+    "fixed": {"AcceleratorArn": {"Ref": "Accel"}},
+    "a": {"Protocol": "TCP", "PortRanges": [{"FromPort": 80, "ToPort": 81}], "ClientAffinity": "SOURCE_IP"},
+    "b": {"Protocol": "UDP", "PortRanges": [{"FromPort": 53, "ToPort": 53}, {"FromPort": 60, "ToPort": 70}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

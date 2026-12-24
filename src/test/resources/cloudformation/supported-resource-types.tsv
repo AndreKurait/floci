@@ -243,6 +243,9 @@ AWS::Events::Rule	EventsCfnProvisioner
 AWS::EventsV2::EventBus	EventsV2CfnProvisioner
 AWS::EventsV2::ResourcePolicy	EventsV2ResourcePolicyCfnProvisioner
 AWS::EventsV2::Subscriber	EventsV2CfnProvisioner
+AWS::GlobalAccelerator::Accelerator	GlobalAcceleratorCfnProvisioner
+AWS::GlobalAccelerator::EndpointGroup	GlobalAcceleratorCfnProvisioner
+AWS::GlobalAccelerator::Listener	GlobalAcceleratorCfnProvisioner
 AWS::Glue::Classifier	GlueDefinitionCfnProvisioner
 AWS::Glue::Connection	GlueDefinitionCfnProvisioner
 AWS::Glue::Crawler	GlueDefinitionCfnProvisioner

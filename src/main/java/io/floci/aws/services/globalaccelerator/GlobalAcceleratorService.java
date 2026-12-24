@@ -153,7 +153,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         }
         if (ipAddressType != null) {
             accelerator.setIpAddressType(ipAddressType);
-            accelerator.setIpSets(buildIpSets(ipAddressType, ipAddresses != null
+            accelerator.setIpSets(renewedIpSets(accelerator, ipAddressType, ipAddresses != null
                     ? ipAddresses
                     : firstIpv4Addresses(accelerator)));
             if ("DUAL_STACK".equals(ipAddressType)) {
@@ -165,7 +165,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
                 accelerator.setDualStackDnsName(null);
             }
         } else if (ipAddresses != null && !ipAddresses.isEmpty()) {
-            accelerator.setIpSets(buildIpSets(accelerator.getIpAddressType(), ipAddresses));
+            accelerator.setIpSets(renewedIpSets(accelerator, accelerator.getIpAddressType(), ipAddresses));
         }
         if (enabled != null) {
             accelerator.setEnabled(enabled);
@@ -174,6 +174,13 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         accelerator.setLastModifiedTime(Instant.now().getEpochSecond());
         accelerators.put(acceleratorArn, accelerator);
         return accelerator;
+    }
+
+    /** Puts back what an accelerator was before an update, with the addresses it had. */
+    public void restoreAccelerator(Accelerator accelerator, AcceleratorAttributes attributes) {
+        describeAccelerator(accelerator.getAcceleratorArn());
+        accelerators.put(accelerator.getAcceleratorArn(), accelerator);
+        acceleratorAttributes.put(accelerator.getAcceleratorArn(), attributes);
     }
 
     public void deleteAccelerator(String acceleratorArn) {
@@ -707,6 +714,15 @@ public class GlobalAcceleratorService implements StoredResourceArns {
             ipv6.setIpAddresses(List.of(randomIpv6(), randomIpv6()));
             ipSets.add(ipv6);
         }
+        return ipSets;
+    }
+
+    /** As {@link #buildIpSets}, with the IPv6 addresses the accelerator has already. */
+    private static List<IpSet> renewedIpSets(Accelerator accelerator, String ipAddressType,
+                                             List<String> requestedIpv4Addresses) {
+        List<IpSet> ipSets = buildIpSets(ipAddressType, requestedIpv4Addresses);
+        accelerator.getIpSets().stream().filter(set -> "IPv6".equals(set.getIpFamily())).findFirst()
+                .ifPresent(held -> ipSets.replaceAll(set -> "IPv6".equals(set.getIpFamily()) ? held : set));
         return ipSets;
     }
 
