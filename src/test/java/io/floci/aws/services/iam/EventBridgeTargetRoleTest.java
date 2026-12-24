@@ -26,8 +26,8 @@ import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
-import io.floci.aws.testing.NoResourceKeys;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -121,7 +121,7 @@ class EventBridgeTargetRoleTest {
         when(policies.iterator()).thenAnswer(call -> List.of(open).iterator());
         AssumeRolePolicyEvaluator trust = new AssumeRolePolicyEvaluator(mapper, evaluator);
         EventBridgeTargetAccess access = new EventBridgeTargetAccess(config,
-                new ServiceRoleAuthorizer(config, iamService, evaluator, trust, NoResourceKeys.resolver()),
+                ServiceRoleAuthorizers.over(config, iamService),
                 new RoleResourceAccessAuthorizer(iamService, evaluator, policies, scps, new ResourceArnBuilder(),
                         mock(IamConditionContextResolver.class), new PassedRoleLookups(iamService, List.of())),
                 new ServiceRoleCallAuthorizer(config, iamService, trust, evaluator, policies, scps,

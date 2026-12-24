@@ -18,7 +18,6 @@ import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
@@ -32,8 +31,8 @@ import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
-import io.floci.aws.testing.NoResourceKeys;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -150,8 +149,7 @@ class EventBridgeLambdaPermissionTest {
         when(scpInstance.get()).thenReturn(scps);
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         EventBridgeTargetAccess access = new EventBridgeTargetAccess(config,
-                new ServiceRoleAuthorizer(config, roleService, evaluator,
-                        new AssumeRolePolicyEvaluator(mapper, evaluator), NoResourceKeys.resolver()),
+                ServiceRoleAuthorizers.over(config, roleService),
                 new RoleResourceAccessAuthorizer(roleService, evaluator, providers, scpInstance,
                         new ResourceArnBuilder(), mock(IamConditionContextResolver.class),
                         new PassedRoleLookups(roleService, List.of())),

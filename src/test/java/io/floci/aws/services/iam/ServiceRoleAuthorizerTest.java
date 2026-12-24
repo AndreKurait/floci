@@ -1,14 +1,14 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
-import io.floci.aws.testing.NoResourceKeys;
-import jakarta.enterprise.inject.Instance;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -27,6 +27,7 @@ import static org.mockito.Mockito.when;
 
 class ServiceRoleAuthorizerTest {
     private static final String ACCOUNT_ID = "123456789012";
+    private static final String OTHER_ACCOUNT_ID = "210987654321";
     private static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT_ID + ":role/service-role";
     private static final String RESOURCE = "arn:aws:s3:::my-bucket";
     private static final String SERVICE_PRINCIPAL = "events.amazonaws.com";
@@ -45,17 +46,14 @@ class ServiceRoleAuthorizerTest {
     private ServiceRoleAuthorizer authorizer;
 
     @BeforeEach
-    @SuppressWarnings("unchecked")
     void setUp() {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         iamService = mock(IamService.class);
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
         scps = mock(ScpProvider.class);
         when(iamService.effectiveScpLevels(anyString())).thenAnswer(inv -> scps.effectiveScpLevels(inv.getArgument(0)));
-        authorizer = new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), NoResourceKeys.resolver());
+        authorizer = withBucket(null, null);
     }
 
     private IamRole role(String trust, String... policies) {
@@ -92,21 +90,12 @@ class ServiceRoleAuthorizerTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
     void aDenyInTheTargetsOwnPolicyRefusesTheCall() {
         role(TRUST, ALLOW);
         String denyInBucket = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*",
                 "Action":"s3:PutObject","Resource":"*"}]}""";
-        ResourcePolicyProvider s3 = (scope, resourceArn) ->
-                List.of(new ResourcePolicyProvider.ResourcePolicy(denyInBucket, ACCOUNT_ID));
-        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
-        when(providers.iterator()).thenAnswer(ignored -> List.of(s3).iterator());
-        ServiceRoleAuthorizer withPolicies = new ServiceRoleAuthorizer(config, iamService,
-                new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(),
-                        new IamPolicyEvaluator(JacksonConfig.jsonMapper())),
-                providers, NoResourceKeys.resolver());
+        ServiceRoleAuthorizer withPolicies = withBucket(null, denyInBucket);
 
         assertTrue(withPolicies.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
                 List.of(PERMISSION)).isPresent());
@@ -114,26 +103,10 @@ class ServiceRoleAuthorizerTest {
                 List.of(PERMISSION)).isEmpty());
     }
 
-    /** The authorizer with a bucket in {@code region} whose policy is {@code policy}, or that has none when null. */
-    @SuppressWarnings("unchecked")
+    /** The authorizer with the account's bucket in {@code region} whose policy is {@code policy}, null for none. */
     private ServiceRoleAuthorizer withBucket(String region, String policy) {
-        ResourcePolicyProvider s3 = new ResourcePolicyProvider() {
-            @Override
-            public List<ResourcePolicy> getResourcePolicies(String scope, String resourceArn) {
-                return List.of(new ResourcePolicy(policy, ACCOUNT_ID));
-            }
-
-            @Override
-            public String resourceRegion(String scope, String resourceArn) {
-                return region;
-            }
-        };
-        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
-        when(providers.iterator()).thenAnswer(ignored -> List.of(s3).iterator());
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
-        return new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), providers,
-                NoResourceKeys.resolver());
+        return ServiceRoleAuthorizers.over(config, iamService,
+                ServiceRoleAuthorizers.buckets(ACCOUNT_ID, region, policy));
     }
 
     private static String inRegion(String effect, String principal, String region) {
@@ -194,6 +167,61 @@ class ServiceRoleAuthorizerTest {
         assertTrue(allows(authorizer, SOURCE_ARN, new Permission("kinesis:ListStreams", "*", "us-west-2")));
         assertFalse(allows(authorizer, SOURCE_ARN, new Permission("kinesis:ListStreams", "*")));
         assertFalse(allows(authorizer, null, new Permission("kinesis:ListStreams", "*")));
+    }
+
+    private static String ofAccount(String effect, String key, String account) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect + "\","
+                + "\"Action\":[\"s3:PutObject\",\"kinesis:ListStreams\"],\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"" + key + "\":\"" + account + "\"}}}]}";
+    }
+
+    /** The authorizer with a bucket of another account, whose policy allows the role. */
+    private ServiceRoleAuthorizer withAnotherAccountsBucket() {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                "Action":"s3:PutObject","Resource":"*"}]}""".formatted(ROLE_ARN);
+        return ServiceRoleAuthorizers.over(config, iamService,
+                ServiceRoleAuthorizers.buckets(OTHER_ACCOUNT_ID, null, policy));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"aws:ResourceAccount", "s3:ResourceAccount"})
+    void aDenyOnTheBucketsAccountRefusesTheRole(String key) {
+        role(TRUST, ALLOW, ofAccount("Deny", key, OTHER_ACCOUNT_ID));
+        assertFalse(allows(withAnotherAccountsBucket(), SOURCE_ARN, PERMISSION));
+        assertTrue(allows(authorizer, SOURCE_ARN, PERMISSION));
+
+        role(TRUST, ALLOW, ofAccount("Deny", key, ACCOUNT_ID));
+        assertTrue(allows(withAnotherAccountsBucket(), SOURCE_ARN, PERMISSION));
+        assertFalse(allows(authorizer, SOURCE_ARN, PERMISSION));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"aws:ResourceAccount", "s3:ResourceAccount"})
+    void anAllowOnTheBucketsAccountAdmitsTheRoleToThatAccountsBucket(String key) {
+        role(TRUST, ofAccount("Allow", key, ACCOUNT_ID));
+        assertTrue(allows(authorizer, SOURCE_ARN, PERMISSION));
+        assertFalse(allows(withAnotherAccountsBucket(), SOURCE_ARN, PERMISSION));
+    }
+
+    @Test
+    void aResourceWhoseOwnerIsNotKnownIsRefused() {
+        role(TRUST, ALLOW);
+
+        assertFalse(allows(ServiceRoleAuthorizers.over(config, iamService), SOURCE_ARN, PERMISSION));
+        assertFalse(allows(ServiceRoleAuthorizers.over(config, iamService,
+                ServiceRoleAuthorizers.buckets(null, "us-east-1", null)), SOURCE_ARN, PERMISSION));
+        assertFalse(allows(authorizer, SOURCE_ARN, new Permission("s3:PutObject", "my-bucket")));
+    }
+
+    @Test
+    void aCallOnNoResourceIsOfTheRolesAccount() {
+        Permission list = new Permission("kinesis:ListStreams", "*");
+
+        role(TRUST, ofAccount("Allow", "aws:ResourceAccount", ACCOUNT_ID));
+        assertTrue(allows(authorizer, SOURCE_ARN, list));
+        role(TRUST, ofAccount("Allow", "aws:ResourceAccount", OTHER_ACCOUNT_ID));
+        assertFalse(allows(authorizer, SOURCE_ARN, list));
     }
 
     @Test

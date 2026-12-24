@@ -33,7 +33,7 @@ import java.util.Map;
  *   {@code S3PresignedPostBucketPolicyAccountContextIntegrationTest},
  *   {@code LambdaLayerS3ReadIamIntegrationTest}, {@code DynamoDbImportIamIntegrationTest},
  *   {@code DynamoDbExportIamIntegrationTest}, {@code DynamoDbBulkOperationIamIntegrationTest},
- *   {@code CodeBuildS3SourceCrossAccountIamIntegrationTest} and
+ *   {@code CodeBuildS3SourceCrossAccountIamIntegrationTest}, {@code ServiceRoleBucketOwnerIntegrationTest} and
  *   {@code AccountRootAcrossAccountsEnforcementIntegrationTest}, which use another account's bucket, rely on
  *   it.</li>
  *   <li>{@code floci.services.ec2.image-catalog-path} names

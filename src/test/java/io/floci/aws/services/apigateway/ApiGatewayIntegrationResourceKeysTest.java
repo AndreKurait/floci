@@ -18,6 +18,7 @@ import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import io.floci.aws.testing.StorageFactories;
 import io.floci.aws.testing.StoredResourceKeys;
 import jakarta.enterprise.inject.Instance;
@@ -155,7 +156,7 @@ class ApiGatewayIntegrationResourceKeysTest {
         AssumeRolePolicyEvaluator assume = new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, evaluator, providers,
                 new ResourceArnBuilder(), conditions, new PassedRoleLookups(iam, List.of()));
-        ServiceRoleAuthorizer serviceRoles = new ServiceRoleAuthorizer(config, iam, evaluator, assume, conditions);
+        ServiceRoleAuthorizer serviceRoles = ServiceRoleAuthorizers.over(config, iam, conditions);
         if (!evaluatesSessions) {
             return new ApiGatewayIntegrationAuthorizer(config, mock(ServiceCallAuthorizer.class), serviceRoles,
                     access);

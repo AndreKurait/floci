@@ -541,6 +541,33 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
+     * As {@link #failClosedResourceRefusal}, for a call a service makes as the role on a resource whose ARN may name
+     * neither its Region nor its account, as an S3 bucket's does not. The call is made in the resource's own Region,
+     * else in {@code region} ({@link ResourcePolicyProviders#regionCalled}), and {@code *} is of the role's account. A
+     * call whose Region is not known, and a resource whose owner is not, is refused: a policy's Deny on
+     * {@code aws:RequestedRegion} or {@code aws:ResourceAccount} would go unseen.
+     */
+    public Optional<String> serviceCallRefusal(String roleArn, String action, String resourceArn, String region) {
+        String calledIn = ResourcePolicyProviders.regionCalled(resourcePolicies, resourceArn, Map.of(), region);
+        Map<String, List<String>> conditionKeys = new LinkedHashMap<>();
+        String owner;
+        if (ANY_RESOURCE.equals(resourceArn)) {
+            owner = AwsArnUtils.accountOrDefault(roleArn, null);
+            IamConditionContextResolver.putResourceAccountKeys(conditionKeys, owner, action);
+        } else {
+            owner = !AwsArnUtils.isArn(resourceArn) ? null : ResourcePolicyProviders.ownerAccount(
+                    ResourcePolicyProviders.policiesFor(resourcePolicies, AwsArnUtils.parse(resourceArn).service(),
+                            action, resourceArn), resourceArn);
+        }
+        if (calledIn == null || owner == null || owner.isBlank()) {
+            LOG.warnv("The Region or the owner of {0} is not known, so {1} may not {2} it", resourceArn, roleArn,
+                    action);
+            return Optional.of(denied(roleArn, action, resourceArn, PolicyType.IDENTITY_BASED_POLICY.noAllow(action)));
+        }
+        return failClosedResourceRefusal(roleArn, action, resourceArn, calledIn, conditionKeys);
+    }
+
+    /**
      * As {@link #refusal(String, String, String, String, Map)}, for the request whose JSON body is {@code request},
      * which a grant allowing the call may need to read ({@link ResourcePolicyProvider#grantees}); null when not known.
      */

@@ -1,7 +1,6 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.codebuild.CodeBuildRoleCredentials;
 import io.floci.aws.services.codebuild.model.Project;
@@ -11,11 +10,10 @@ import io.floci.aws.services.ecs.container.EcsTaskLinkLocalAddresses;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
 import io.floci.aws.services.iam.model.SessionCredential;
-import io.floci.aws.testing.NoResourceKeys;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -72,10 +70,7 @@ class CodeBuildRoleCredentialsTest {
         EcsTaskRoleCredentialsServer server = mock(EcsTaskRoleCredentialsServer.class);
         when(server.start()).thenReturn(CompletableFuture.completedFuture(null));
         proxy = mock(EcsCredentialsProxy.class);
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
-        ServiceRoleAuthorizer roles = new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), NoResourceKeys.resolver());
+        ServiceRoleAuthorizer roles = ServiceRoleAuthorizers.over(config, iamService);
         credentials = new CodeBuildRoleCredentials(sessions,
                 new ContainerCredentialsEndpoint(server, proxy, new EcsTaskLinkLocalAddresses()), roles, config);
         project = project(PROJECT_ARN);

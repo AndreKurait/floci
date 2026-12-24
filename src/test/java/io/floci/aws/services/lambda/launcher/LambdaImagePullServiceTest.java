@@ -10,7 +10,6 @@ import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.registry.EcrRegistryAuthorization;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
-import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -18,8 +17,8 @@ import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.InMemoryStorageFactory;
-import io.floci.aws.testing.NoResourceKeys;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -79,8 +78,7 @@ class LambdaImagePullServiceTest {
                 """);
         when(iam.findRole(ACCOUNT, "pull")).thenReturn(Optional.of(role));
         when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(READ)));
-        ServiceRoleAuthorizer roles = new ServiceRoleAuthorizer(config, iam, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), NoResourceKeys.resolver());
+        ServiceRoleAuthorizer roles = ServiceRoleAuthorizers.over(config, iam);
         auth = new EcrRegistryAuthorization(new InMemoryStorageFactory(ACCOUNT), iam, evaluator, request, config);
         pulls = new LambdaImagePullService(config, roles, new EcrWorkloadImagePull(ecr, auth));
         repository = new Repository();

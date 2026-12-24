@@ -23,12 +23,11 @@ import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.registry.EcrRegistryAuthorization;
 import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
-import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.testing.InMemoryStorageFactory;
-import io.floci.aws.testing.NoResourceKeys;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -248,8 +247,7 @@ class CodeBuildRunnerImagePullTest {
         EcrRegistryAuthorization authorization = new EcrRegistryAuthorization(
                 new InMemoryStorageFactory("000000000000"), mock(IamService.class), evaluator,
                 mock(RequestContext.class), config);
-        ServiceRoleAuthorizer roles = new ServiceRoleAuthorizer(config, mock(IamService.class), evaluator,
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), NoResourceKeys.resolver());
+        ServiceRoleAuthorizer roles = ServiceRoleAuthorizers.over(config, mock(IamService.class));
         return new CodeBuildImagePullService(config, roles, new EcrWorkloadImagePull(ecr, authorization));
     }
 

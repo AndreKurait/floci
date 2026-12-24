@@ -4,8 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
-import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -15,7 +13,7 @@ import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
-import io.floci.aws.testing.NoResourceKeys;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -59,14 +57,12 @@ class FirehoseRedshiftRoleAccessTest {
     private FirehoseRedshiftDelivery delivery;
 
     @BeforeEach
-    @SuppressWarnings("unchecked")
     void setUp() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         iamService = mock(IamService.class);
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
-        ServiceRoleAuthorizer authorizer = new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), NoResourceKeys.resolver());
+        ServiceRoleAuthorizer authorizer = ServiceRoleAuthorizers.over(config, iamService,
+                ServiceRoleAuthorizers.buckets(ACCOUNT_ID, null, null));
         delivery = new FirehoseRedshiftDelivery(new RedshiftJdbcTargets(mock(RedshiftService.class),
                 mock(RedshiftServerlessService.class), mock(SecretsManagerService.class), JacksonConfig.jsonMapper(),
                 config, mock(RoleSecretReader.class)), authorizer, iamService, (url, user, password, sql) -> { });

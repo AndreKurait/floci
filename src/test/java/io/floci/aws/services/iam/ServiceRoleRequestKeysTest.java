@@ -1,13 +1,11 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
-import io.floci.aws.testing.NoResourceKeys;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -32,12 +30,9 @@ class ServiceRoleRequestKeysTest {
 
     @BeforeEach
     void setUp() {
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
-        authorizer = new ServiceRoleAuthorizer(config, iam, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), NoResourceKeys.resolver());
+        authorizer = ServiceRoleAuthorizers.over(config, iam);
         when(iam.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of()));
     }
 

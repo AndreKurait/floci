@@ -8,7 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
-import io.floci.aws.testing.NoResourceKeys;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,8 +80,7 @@ class RoleArnPartitionTest {
     // Catches: a service's role check resolving the ARN of another partition to the stored role.
     @Test
     void aServiceRoleNamedInAnotherPartitionDoesNotExist() {
-        ServiceRoleAuthorizer serviceRoles = new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), NoResourceKeys.resolver());
+        ServiceRoleAuthorizer serviceRoles = ServiceRoleAuthorizers.over(config, iamService);
         String ruleArn = "arn:aws:events:us-east-1:" + ACCOUNT + ":rule/orders";
 
         assertEquals("The role " + inPartition("aws-cn") + " does not exist.",

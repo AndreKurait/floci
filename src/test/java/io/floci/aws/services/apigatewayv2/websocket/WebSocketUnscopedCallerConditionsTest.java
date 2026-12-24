@@ -26,13 +26,12 @@ import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.sqs.SqsStoredResourceArns;
-import io.floci.aws.testing.NoResourceKeys;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import io.floci.aws.testing.StorageFactories;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -156,7 +155,7 @@ class WebSocketUnscopedCallerConditionsTest {
                 when(catalog.canonicalCredentialScope(protocol.service)).thenReturn(protocol.service);
                 ServiceCallAuthorizer serviceCalls = mock(ServiceCallAuthorizer.class);
                 ApiGatewayIntegrationAuthorizer shared = new ApiGatewayIntegrationAuthorizer(config, serviceCalls,
-                        new ServiceRoleAuthorizer(config, iam, evaluator, assume, NoResourceKeys.resolver()), access, roles, catalog, regions);
+                        ServiceRoleAuthorizers.over(config, iam), access, roles, catalog, regions);
                 AwsServiceRouter router = mock(AwsServiceRouter.class);
                 when(router.parseIntegrationUri(anyString()))
                         .thenReturn(new IntegrationTarget(REGION, protocol.service, protocol.operation));

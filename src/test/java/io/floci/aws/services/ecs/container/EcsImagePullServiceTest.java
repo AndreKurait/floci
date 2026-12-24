@@ -17,15 +17,14 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskOverride;
-import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
-import io.floci.aws.testing.NoResourceKeys;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -89,8 +88,7 @@ class EcsImagePullServiceTest {
         authorization = new EcrRegistryAuthorization(storage, iam, evaluator, request, config);
         EcrService ecr = mock(EcrService.class);
         when(ecr.registryRepository("image", ACCOUNT, REGION)).thenReturn(Optional.of(new Repository()));
-        ServiceRoleAuthorizer roles = new ServiceRoleAuthorizer(config, iam, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), NoResourceKeys.resolver());
+        ServiceRoleAuthorizer roles = ServiceRoleAuthorizers.over(config, iam);
         service = new EcsImagePullService(config, ec2, iam, roles, new EcrWorkloadImagePull(ecr, authorization));
         executionRole = role("execution", "ecs-tasks.amazonaws.com");
         task = new EcsTask();
