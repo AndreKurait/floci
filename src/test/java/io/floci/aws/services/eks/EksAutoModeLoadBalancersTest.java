@@ -34,6 +34,7 @@ import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -207,6 +208,22 @@ class EksAutoModeLoadBalancersTest {
         when(ec2.subnetMetadata(REGION, cluster.getResourcesVpcConfig().getSubnetIds())).thenReturn(List.of(
                 subnet("subnet-a", "us-east-1a", "kubernetes.io/role/elb", "1"),
                 subnet("subnet-b", "us-east-1b", "kubernetes.io/role/elb", "1")));
+    }
+
+    // Catches: an Ingress that has to lose its load balancer keeping it for as long as a Service fails.
+    @Test
+    void aServiceThatFailsDoesNotStopIngressReconciliation() {
+        Cluster cluster = cluster("prod");
+        stubTwoZonePublicSubnets(cluster);
+        servicesAre(cluster, SERVICES);
+        nodeIs(cluster, "i-0node");
+        when(elb.createLoadBalancer(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("TooManyLoadBalancers", "The quota is reached", 400));
+
+        assertThrows(AwsException.class, () -> loadBalancers.reconcile(cluster, REGION));
+
+        verify(clusterManager).execInContainerForResult(eq(cluster.getContainerId()),
+                argThat(cmd -> cmd.length > 2 && "ingressclasses".equals(cmd[2])), eq(15));
     }
 
     @Test

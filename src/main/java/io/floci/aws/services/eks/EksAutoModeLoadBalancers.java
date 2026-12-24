@@ -152,10 +152,19 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
      * Services that are gone.
      */
     synchronized void reconcile(Cluster cluster, String region) {
+        Instance node = clusterManager.getRegisteredClusterNodeInstance(cluster);
+        try {
+            reconcileServices(cluster, region, node);
+        } finally {
+            // A Service that fails doesn't keep an Ingress's load balancer that has to go.
+            ingresses.reconcile(cluster, region, node, clusterManager.runningPodPrefixes(cluster));
+        }
+    }
+
+    private void reconcileServices(Cluster cluster, String region, Instance node) {
         List<NlbService> services = nlbServices(kubectl.list(cluster, "services"),
                 clusterManager.runsWithoutServiceLb(cluster));
         Map<String, LoadBalancer> existing = resources.loadBalancersOf(cluster, region, STACK_TAG, "", "network");
-        Instance node = clusterManager.getRegisteredClusterNodeInstance(cluster);
         Set<PendingService> pending = new HashSet<>();
         for (NlbService service : services) {
             LoadBalancer lb = existing.remove(service.stack());
@@ -178,7 +187,6 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
         noSubnetWarnings.keySet().removeIf(key -> Objects.equals(key.clusterArn(), cluster.getArn())
                 && !pending.contains(key));
         existing.forEach((stack, lb) -> delete(cluster, region, stack, lb));
-        ingresses.reconcile(cluster, region, node, clusterManager.runningPodPrefixes(cluster));
     }
 
     private void warnNoEligibleSubnets(Cluster cluster, NlbService service, PendingService key) {

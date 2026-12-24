@@ -2,6 +2,7 @@ package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
@@ -16,7 +17,9 @@ import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.MissingNode;
 
 import java.util.ArrayList;
@@ -58,17 +61,32 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Floci's load balancers reach pods only on the VPC pod network, where pods hold addresses of the node's VPC
  * prefixes. A node on k3s's own network serves an {@code ip} Ingress as {@code instance}, through its Services'
  * NodePorts, and a route whose Service has no NodePort is left out, with a warning. Only port 80 is served: HTTPS
- * listeners and certificates aren't.
+ * listeners and certificates aren't. Nor are the settings that limit who gets through a load balancer, a login or a
+ * list of CIDR blocks say, so an Ingress that has one gets no load balancer, with a warning, and loses the one it had.
  */
 final class EksAutoModeIngresses {
 
     private static final Logger LOG = Logger.getLogger(EksAutoModeIngresses.class);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     static final String ALB_CONTROLLER = "eks.amazonaws.com/alb"; // partition-literal: a Kubernetes controller name
     static final String STACK_TAG = "ingress.eks.amazonaws.com/stack"; // partition-literal: a tag key, not a host
     static final String RESOURCE_TAG = "ingress.eks.amazonaws.com/resource"; // partition-literal: a tag key
     static final String SCHEME_ANNOTATION = "alb.ingress.kubernetes.io/scheme";
     static final String TARGET_TYPE_ANNOTATION = "alb.ingress.kubernetes.io/target-type";
     static final String HEALTH_CHECK_PATH_ANNOTATION = "alb.ingress.kubernetes.io/healthcheck-path";
+    static final String AUTH_TYPE_ANNOTATION = "alb.ingress.kubernetes.io/auth-type";
+    private static final String JWT_VALIDATION_ANNOTATION = "alb.ingress.kubernetes.io/jwt-validation";
+    private static final String CONDITIONS_ANNOTATION = "alb.ingress.kubernetes.io/conditions.";
+    private static final String ACTIONS_ANNOTATION = "alb.ingress.kubernetes.io/actions.";
+    /** The annotations that limit who gets through a whole load balancer, that of the Ingress's group included. */
+    private static final List<String> LOAD_BALANCER_LIMITS = List.of(
+            "alb.ingress.kubernetes.io/inbound-cidrs", "alb.ingress.kubernetes.io/security-group-prefix-lists",
+            "alb.ingress.kubernetes.io/security-groups", "alb.ingress.kubernetes.io/mutual-authentication",
+            "alb.ingress.kubernetes.io/wafv2-acl-arn", "alb.ingress.kubernetes.io/wafv2-acl-name",
+            "alb.ingress.kubernetes.io/waf-acl-id", "alb.ingress.kubernetes.io/web-acl-id");
+    /** The IngressClassParams fields that do, as the Load Balancer Controller or Auto Mode spells them. */
+    private static final List<String> CLASS_LIMITS = List.of("inboundCIDRs", "prefixListsIDs", "PrefixListsIDs",
+            "wafv2AclArn", "wafv2AclName");
     private static final String PARAMS_GROUP = "eks.amazonaws.com"; // partition-literal: a Kubernetes API group
     private static final String DEFAULT_CLASS_ANNOTATION = "ingressclass.kubernetes.io/is-default-class";
     /** What Ingress names hash besides the Ingress, so a Service of the same name gets another name. */
@@ -118,19 +136,25 @@ final class EksAutoModeIngresses {
 
     /**
      * An Ingress that gets an Application Load Balancer, as its class and annotations configure it. A held one's
-     * class names IngressClassParams that aren't there, so its load balancer is left as it is.
+     * class names IngressClassParams that aren't there, so its load balancer is left as it is. One with
+     * {@code limits}, the settings that limit who gets through its load balancer and that Floci doesn't apply, gets none.
      */
     record AlbIngress(String namespace, String name, String uid, String scheme, List<String> subnets,
                       String healthCheckPath, String targetType, List<Route> routes, Backend defaultBackend,
-                      boolean held) {
+                      boolean held, List<String> limits) {
 
         AlbIngress(String namespace, String name, String uid, String scheme, List<String> subnets,
                    String healthCheckPath, String targetType, List<Route> routes, Backend defaultBackend) {
-            this(namespace, name, uid, scheme, subnets, healthCheckPath, targetType, routes, defaultBackend, false);
+            this(namespace, name, uid, scheme, subnets, healthCheckPath, targetType, routes, defaultBackend, false,
+                    List.of());
         }
 
         static AlbIngress held(String namespace, String name, String uid) {
-            return new AlbIngress(namespace, name, uid, null, List.of(), null, null, List.of(), null, true);
+            return new AlbIngress(namespace, name, uid, null, List.of(), null, null, List.of(), null, true, List.of());
+        }
+
+        static AlbIngress limited(String namespace, String name, String uid, List<String> limits) {
+            return new AlbIngress(namespace, name, uid, null, List.of(), null, null, List.of(), null, false, limits);
         }
 
         String stack() {
@@ -191,6 +215,10 @@ final class EksAutoModeIngresses {
         Map<String, LoadBalancer> existing = resources.loadBalancersOf(cluster, region, STACK_TAG, KIND, "application");
         for (AlbIngress ingress : ingresses) {
             LoadBalancer lb = existing.remove(ingress.stack());
+            if (!ingress.limits().isEmpty()) {
+                leaveUnserved(cluster, region, ingress, lb);
+                continue;
+            }
             // Without the node's pod network, an ip Ingress can't be told apart from one served as instance.
             if (ingress.held() || (!networkKnown && "ip".equals(ingress.targetType()))) {
                 continue;
@@ -234,6 +262,23 @@ final class EksAutoModeIngresses {
         existing.forEach((stack, lb) -> delete(cluster, region, stack, lb));
     }
 
+    /** Deletes the load balancer of an Ingress whose limits Floci doesn't apply, if it has one, and names them. */
+    private void leaveUnserved(Cluster cluster, String region, AlbIngress ingress, LoadBalancer lb) {
+        String limits = String.join(", ", ingress.limits());
+        if (warnOnce(cluster, ingress, "limits " + limits) || lb != null) {
+            LOG.warnv("Ingress {0} of EKS cluster {1} is not served: it limits who gets through its load balancer, "
+                    + "which Floci doesn''t apply: {2}", ingress.stack(), cluster.getName(), limits);
+        }
+        if (lb != null) {
+            try {
+                delete(cluster, region, ingress.stack(), lb);
+            } catch (RuntimeException e) {
+                LOG.warnv("The load balancer of Ingress {0} of EKS cluster {1} was not deleted, which is tried again: {2}",
+                        ingress.stack(), cluster.getName(), e.getMessage());
+            }
+        }
+    }
+
     /**
      * The cluster's IngressClassParams; none on a node started before Floci installed the kind. Any other failed read
      * stops the pass, so no load balancer is made without the settings a class gives it.
@@ -275,19 +320,40 @@ final class EksAutoModeIngresses {
         Map<String, JsonNode> paramsByName = new HashMap<>();
         params.path("items").forEach(item -> paramsByName.put(JsonNodes.asText(item.path("metadata").path("name")), item));
         Map<String, JsonNode> servicesByStack = new HashMap<>();
-        services.path("items").forEach(item -> servicesByStack.put(JsonNodes.asText(item.path("metadata").path("namespace"))
-                + "/" + JsonNodes.asText(item.path("metadata").path("name")), item));
+        services.path("items").forEach(item -> servicesByStack.put(stackOf(item), item));
+
+        String classless = defaultClass == null ? "" : defaultClass;
+        // On AWS the Ingresses of a group share one load balancer, so what limits it for one limits it for all.
+        Map<String, List<String>> groupLimits = new HashMap<>();
+        for (JsonNode item : ingresses.path("items")) {
+            JsonNode ingressClass = albClasses.get(JsonNodes.asText(item.path("spec").path("ingressClassName"), classless));
+            JsonNode classParams = ingressClass == null ? null : paramsOf(ingressClass, paramsByName);
+            List<String> limits = loadBalancerLimits(item.path("metadata").path("annotations"), classParams);
+            if (classParams != null && isSet(classParams.path("group").path("name")) && !limits.isEmpty()) {
+                groupLimits.putIfAbsent(JsonNodes.asText(classParams.path("group").path("name")), limits.stream()
+                        .map(limit -> limit + " of Ingress " + stackOf(item) + " in its group").toList());
+            }
+        }
 
         List<AlbIngress> found = new ArrayList<>();
         for (JsonNode item : ingresses.path("items")) {
             JsonNode metadata = item.path("metadata");
             JsonNode spec = item.path("spec");
-            String className = JsonNodes.asText(spec.path("ingressClassName"), defaultClass == null ? "" : defaultClass);
+            String className = JsonNodes.asText(spec.path("ingressClassName"), classless);
             JsonNode ingressClass = albClasses.get(className);
             if (ingressClass == null) {
                 continue;
             }
             JsonNode classParams = paramsOf(ingressClass, paramsByName);
+            List<String> limits = limits(item, classParams, servicesByStack);
+            if (limits.isEmpty() && classParams != null) {
+                limits = groupLimits.getOrDefault(JsonNodes.asText(classParams.path("group").path("name")), List.of());
+            }
+            if (!limits.isEmpty()) {
+                found.add(AlbIngress.limited(JsonNodes.asText(metadata.path("namespace")), JsonNodes.asText(metadata.path("name")),
+                        JsonNodes.asText(metadata.path("uid"), ""), limits));
+                continue;
+            }
             if (classParams == null) {
                 // As the Load Balancer Controller fails such an Ingress: the annotations don't stand in for the
                 // class's settings, so its load balancer keeps the ones it has.
@@ -324,6 +390,77 @@ final class EksAutoModeIngresses {
                     targetType, List.copyOf(routes), backend(spec.path("defaultBackend"), namespace, servicesByStack)));
         }
         return found;
+    }
+
+    /**
+     * What limits who gets through this Ingress's load balancer on AWS and isn't applied here, by its annotations,
+     * its class's IngressClassParams (null when they aren't there) and the login its Services ask for: none when
+     * every caller is let through.
+     */
+    private static List<String> limits(JsonNode ingress, JsonNode classParams, Map<String, JsonNode> servicesByStack) {
+        JsonNode annotations = ingress.path("metadata").path("annotations");
+        List<String> limits = new ArrayList<>(loadBalancerLimits(annotations, classParams));
+        if (asksForLogin(annotations)) {
+            limits.add("annotation " + AUTH_TYPE_ANNOTATION);
+        }
+        annotations.properties().forEach(annotation -> {
+            String name = annotation.getKey();
+            // A condition, a source address or a header say, narrows a route; without it the route takes every request.
+            if (name.equals(JWT_VALIDATION_ANNOTATION) || name.startsWith(CONDITIONS_ANNOTATION)
+                    // A route that answers by itself keeps its requests from the backend of a wider one.
+                    || name.startsWith(ACTIONS_ANNOTATION) && !sendsOn(JsonNodes.asText(annotation.getValue()))) {
+                limits.add("annotation " + name);
+            }
+        });
+        if (classParams != null && isSet(classParams.path("namespaceSelector"))) {
+            limits.add("IngressClassParams field namespaceSelector");
+        }
+        // The controller takes the login from a backend's Service too.
+        List<JsonNode> backends = new ArrayList<>(List.of(ingress.path("spec").path("defaultBackend")));
+        ingress.path("spec").path("rules").forEach(rule ->
+                rule.path("http").path("paths").forEach(path -> backends.add(path.path("backend"))));
+        String namespace = JsonNodes.asText(ingress.path("metadata").path("namespace"));
+        backends.stream().map(backend -> namespace + "/" + JsonNodes.asText(backend.path("service").path("name"))).distinct()
+                .filter(servicesByStack::containsKey)
+                .filter(service -> asksForLogin(servicesByStack.get(service).path("metadata").path("annotations")))
+                .forEach(service -> limits.add("annotation " + AUTH_TYPE_ANNOTATION + " of Service " + service));
+        return List.copyOf(limits);
+    }
+
+    /** The {@link #limits} that hold for the whole load balancer. */
+    private static List<String> loadBalancerLimits(JsonNode annotations, JsonNode classParams) {
+        List<String> limits = new ArrayList<>();
+        LOAD_BALANCER_LIMITS.stream().filter(annotations::has).forEach(name -> limits.add("annotation " + name));
+        if (classParams != null) {
+            CLASS_LIMITS.stream().filter(field -> isSet(classParams.path(field)))
+                    .forEach(field -> limits.add("IngressClassParams field " + field));
+        }
+        return limits;
+    }
+
+    private static boolean asksForLogin(JsonNode annotations) {
+        return annotations.has(AUTH_TYPE_ANNOTATION) && !"none".equals(JsonNodes.asText(annotations.path(AUTH_TYPE_ANNOTATION)));
+    }
+
+    /** Whether a custom action passes its requests on, to targets or another URL; one that can't be read doesn't. */
+    private static boolean sendsOn(String action) {
+        try {
+            List<String> types = MAPPER.readTree(action).properties().stream()
+                    .filter(field -> "type".equalsIgnoreCase(field.getKey()))
+                    .map(field -> JsonNodes.asText(field.getValue())).toList();
+            return !types.isEmpty() && Set.of("forward", "redirect").containsAll(types);
+        } catch (JacksonException e) {
+            return false;
+        }
+    }
+
+    /** Whether an IngressClassParams field says something: an empty list or selector is as good as none. */
+    private static boolean isSet(JsonNode field) {
+        return !field.isMissingNode() && !field.isNull() && !(field.isContainer() && field.isEmpty());
+    }
+
+    private static String stackOf(JsonNode item) {
+        return JsonNodes.asText(item.path("metadata").path("namespace")) + "/" + JsonNodes.asText(item.path("metadata").path("name"));
     }
 
     /**

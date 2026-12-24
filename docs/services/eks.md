@@ -839,6 +839,19 @@ spec:
   `status.loadBalancer.ingress[0].hostname`. Floci checks every 10 seconds, sets the rules again when the Ingress
   changes, and deletes the load balancer with the Ingress, with the cluster, and when load balancing is turned off.
 
+Floci doesn't apply the settings that limit who gets through an Ingress's load balancer. An Ingress that has one of
+them gets no load balancer, and loses the one it had, with a warning that names the setting:
+
+- the annotations (`alb.ingress.kubernetes.io/...`) `auth-type`, unless it is `none`, also on a backend's Service,
+  `inbound-cidrs`, `security-group-prefix-lists`, `security-groups`, `wafv2-acl-arn`, `wafv2-acl-name`, `waf-acl-id`,
+  `web-acl-id`, `mutual-authentication`, `jwt-validation`, any `conditions.*`, and an `actions.*` that neither forwards
+  nor redirects;
+- the class's `IngressClassParams` fields `inboundCIDRs`, `prefixListsIDs` and `namespaceSelector`, also the
+  `wafv2AclArn` and `wafv2AclName` of the AWS Load Balancer Controller.
+
+With `group.name` in the `IngressClassParams`, a setting that holds for the whole load balancer, on AWS shared by the
+group, leaves every Ingress of the group without one.
+
 Floci's load balancers reach pods only on the [VPC pod network](#vpc-pod-network)
 (`FLOCI_SERVICES_EKS_VPC_POD_NETWORK=true`), where pods hold addresses of the node's VPC prefixes: only endpoints at
 those addresses, or at the node's own (`hostNetwork` pods), are registered. What counts is the pod network the
