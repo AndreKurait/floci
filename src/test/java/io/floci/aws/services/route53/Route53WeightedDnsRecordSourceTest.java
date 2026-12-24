@@ -195,7 +195,7 @@ class Route53WeightedDnsRecordSourceTest {
         all.add(soa);
         Route53Service zones = mock(Route53Service.class);
         when(zones.publicDnsZones(NAME)).thenReturn(List.of(
-                new Route53Service.PublicDnsZone("example.test.", records, all)));
+                new Route53Service.PublicDnsZone("ZEXAMPLE", "example.test.", records, all)));
         return new Route53DnsRecordSource(zones, null, new DnsLookupHelper(), dns, draw);
     }
 

@@ -81,7 +81,7 @@ class Route53PublicDnsMergeTest {
         all.add(record("example.test.", "SOA",
                 "ns.example.test. hostmaster.example.test. 1 60 60 60 60", 60));
         when(zones.publicDnsZones(name)).thenReturn(List.of(
-                new Route53Service.PublicDnsZone("example.test.", records, all)));
+                new Route53Service.PublicDnsZone("ZEXAMPLE", "example.test.", records, all)));
     }
 
     private static ResourceRecordSet record(String name, String type, String value, long ttl) {

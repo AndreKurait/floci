@@ -574,6 +574,31 @@ class Route53DnsPacketIntegrationTest {
     }
 
     @Test
+    void anAliasLeadsToTheRecordsOfItsOwnZoneAcrossTheWire() throws Exception {
+        String zone = uniqueName() + ".example";
+        String id = createZone(zone);
+        ResourceRecordSet address = record("address." + zone, "A", 41, "192.0.2.9");
+        change(id, "CREATE", address);
+        change(id, "CREATE", alias("cell." + zone, "A", id, "address." + zone));
+        ResourceRecordSet weighted = alias("cells." + zone, "A", id, "cell." + zone + ".");
+        weighted.setSetIdentifier("cell");
+        weighted.setWeight(1L);
+        change(id, "CREATE", weighted);
+
+        for (String name : List.of("cell." + zone, "cells." + zone)) {
+            byte[] request = request(name, 1);
+            byte[] response = query(request);
+            assertHeader(response, 0, true, 1, 0);
+            assertEquals(41, ByteBuffer.wrap(response).getInt(request.length + 6));
+            assertArrayEquals(new DnsRecord.Address(1, "192.0.2.9").data(),
+                    Arrays.copyOfRange(response, request.length + 12, response.length));
+            assertNegative(query(request(name, 28)), zone, 0, 900);
+        }
+        change(id, "DELETE", address);
+        assertNegative(query(request("cells." + zone, 1)), zone, 0, 900);
+    }
+
+    @Test
     void publicCnameCycleAcrossZonesEndsWithoutAnswers() {
         String first = uniqueName() + ".example";
         String second = uniqueName() + ".example";
