@@ -413,6 +413,7 @@ AWS::Logs::MetricFilter	LogsMetricFilterCfnProvisioner
 AWS::Logs::QueryDefinition	LogsQueryDefinitionCfnProvisioner
 AWS::Logs::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::Logs::SubscriptionFilter	LogsSubscriptionFilterCfnProvisioner
+AWS::Logs::Transformer	LogsTransformerCfnProvisioner
 AWS::MSK::BatchScramSecret	MskCfnProvisioner
 AWS::MSK::Cluster	MskCfnProvisioner
 AWS::MSK::ClusterPolicy	MskCfnProvisioner
@@ -533,6 +534,7 @@ AWS::SSM::Parameter	SsmCfnProvisioner
 AWS::SSM::PatchBaseline	SsmPatchBaselineCfnProvisioner
 AWS::SSM::ResourceDataSync	SsmResourceDataSyncCfnProvisioner
 AWS::SSM::ResourcePolicy	SsmResourcePolicyCfnProvisioner
+AWS::SSM::ServiceSetting	SsmServiceSettingCfnProvisioner
 AWS::SSO::Application	SsoApplicationCfnProvisioner
 AWS::SSO::ApplicationAssignment	SsoApplicationCfnProvisioner
 AWS::SSO::Assignment	SsoAssignmentCfnProvisioner

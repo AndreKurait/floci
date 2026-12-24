@@ -2120,6 +2120,13 @@
     "a": {"QueryExpression": "SELECT resourceId", "QueryDescription": "old", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"QueryExpression": "SELECT resourceType", "QueryDescription": "new", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "LogTransformer": {
+    "type": "AWS::Logs::Transformer",
+    "extra": {"Group": {"Type": "AWS::Logs::LogGroup", "Properties": {"LogGroupName": "transformed-{S}"}}},
+    "fixed": {"LogGroupIdentifier": {"Ref": "Group"}},
+    "a": {"TransformerConfig": [{"ParseJSON": {"Source": "@message", "Destination": "parsed.old"}}]},
+    "b": {"TransformerConfig": [{"ParseJSON": {"Destination": "parsed"}}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

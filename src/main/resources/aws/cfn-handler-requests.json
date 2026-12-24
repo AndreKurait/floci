@@ -23639,6 +23639,40 @@
         ]
       }
     },
+    "AWS::Logs::Transformer": {
+      "identifier": [
+        "LogGroupIdentifier"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "logs:PutTransformer",
+            "call": "logs:PutTransformer",
+            "members": {
+              "logGroupIdentifier": "LogGroupIdentifier"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "logs:PutTransformer",
+            "call": "logs:PutTransformer",
+            "members": {
+              "logGroupIdentifier": "LogGroupIdentifier"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "logs:DeleteTransformer",
+            "call": "logs:DeleteTransformer",
+            "members": {
+              "logGroupIdentifier": "LogGroupIdentifier"
+            }
+          }
+        ]
+      }
+    },
     "AWS::MSK::BatchScramSecret": {
       "identifier": [
         "ClusterArn"
@@ -31908,6 +31942,40 @@
             "call": "ssm:DeleteResourcePolicy",
             "members": {
               "ResourceArn": "ResourceArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::SSM::ServiceSetting": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ssm:UpdateServiceSetting",
+            "call": "ssm:UpdateServiceSetting",
+            "members": {
+              "SettingId": "SettingId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ssm:UpdateServiceSetting",
+            "call": "ssm:UpdateServiceSetting",
+            "members": {
+              "SettingId": "SettingId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ssm:ResetServiceSetting",
+            "call": "ssm:ResetServiceSetting",
+            "members": {
+              "SettingId": "SettingId"
             }
           }
         ]

@@ -1903,6 +1903,9 @@
     "FilterName",
     "LogGroupName"
   ],
+  "AWS::Logs::Transformer": [
+    "LogGroupIdentifier"
+  ],
   "AWS::MSK::BatchScramSecret": [
     "ClusterArn"
   ],
@@ -2421,6 +2424,9 @@
   ],
   "AWS::SSM::ResourcePolicy": [
     "ResourceArn"
+  ],
+  "AWS::SSM::ServiceSetting": [
+    "SettingId"
   ],
   "AWS::SSO::Application": [
     "ApplicationProviderArn",

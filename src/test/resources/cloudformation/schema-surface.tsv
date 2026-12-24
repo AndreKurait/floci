@@ -412,6 +412,7 @@ AWS::Logs::MetricFilter		ApplyOnTransformedLogs,EmitSystemFieldDimensions,FieldS
 AWS::Logs::QueryDefinition	QueryDefinitionId	LogGroupNames,Name,Parameters,QueryLanguage,QueryString
 AWS::Logs::ResourcePolicy		PolicyDocument,PolicyName
 AWS::Logs::SubscriptionFilter		ApplyOnTransformedLogs,DestinationArn,Distribution,EmitSystemFields,FieldSelectionCriteria,FilterName,FilterPattern,LogGroupName,RoleArn	iam:PassRole
+AWS::Logs::Transformer		LogGroupIdentifier,TransformerConfig
 AWS::MSK::BatchScramSecret		ClusterArn,SecretArnList
 AWS::MSK::Cluster	Arn,CurrentVersion	BrokerNodeGroupInfo,ClientAuthentication,ClusterName,ConfigurationInfo,EncryptionInfo,EnhancedMonitoring,KafkaVersion,LoggingInfo,NumberOfBrokerNodes,OpenMonitoring,Rebalancing,StorageMode,Tags,ZookeeperAccess
 AWS::MSK::ClusterPolicy	CurrentVersion	ClusterArn,Policy
@@ -532,6 +533,7 @@ AWS::SSM::Parameter	Arn	AllowedPattern,DataType,Description,Name,Policies,Tags,T
 AWS::SSM::PatchBaseline	Id	ApprovalRules,ApprovedPatches,ApprovedPatchesComplianceLevel,ApprovedPatchesEnableNonSecurity,AvailableSecurityUpdatesComplianceStatus,DefaultBaseline,Description,GlobalFilters,Name,OperatingSystem,PatchGroups,RejectedPatches,RejectedPatchesAction,Sources,Tags
 AWS::SSM::ResourceDataSync		BucketName,BucketPrefix,BucketRegion,KMSKeyArn,S3Destination,SyncFormat,SyncName,SyncSource,SyncType
 AWS::SSM::ResourcePolicy	PolicyHash,PolicyId	Policy,ResourceArn
+AWS::SSM::ServiceSetting	Arn,LastModifiedDate,LastModifiedUser,Status	SettingId,SettingValue
 AWS::SSO::Application	ApplicationArn,IdentityStoreArn	ApplicationProviderArn,Description,InstanceArn,Name,PortalOptions,Status,Tags
 AWS::SSO::ApplicationAssignment		ApplicationArn,PrincipalId,PrincipalType
 AWS::SSO::Assignment		InstanceArn,PermissionSetArn,PrincipalId,PrincipalType,TargetId,TargetType

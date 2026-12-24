@@ -296,6 +296,10 @@ The three lifecycle IAM actions use the exact log-group ARN and stored resource-
 `TestTransformer` is authorized against `*`. Foreign-account or foreign-region ARNs cannot select a
 local group. External monitoring-account links are unsupported.
 
+A stack's `AWS::Logs::Transformer` makes the transformer of a log group, which must have none yet, with the same
+one `ParseJSON` processor; a stack with any other processor fails. `Ref` returns the `LogGroupIdentifier`, and
+`TransformerConfig` changes in place.
+
 Account-level transformer policies remain stored metadata only: their processor execution, selection
 criteria and fallback after deleting a group transformer are unsupported. This feature does not emit
 transformation telemetry metrics or implement Contributor Insights, field indexes or additional

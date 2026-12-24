@@ -216,6 +216,7 @@ AWS::SSM::Association
 AWS::SSM::Document
 AWS::SSM::PatchBaseline
 AWS::SSM::ResourceDataSync
+AWS::SSM::ServiceSetting
 AWS::SSO::Application
 AWS::SSO::ApplicationAssignment
 AWS::SSO::Assignment

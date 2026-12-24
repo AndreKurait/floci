@@ -269,6 +269,10 @@ enforcement on, naming that role also needs `iam:PassRole` on it. `SettingId` ta
 `ServiceSettingNotFound`. An ARN is refused with `ValidationException`, as AWS does, when it is
 malformed, its resource does not start with `servicesetting`, or it names a partition, service,
 region or account other than the request's.
+
+A stack's `AWS::SSM::ServiceSetting` sets one of them, whatever value it has; `Ref` returns the ARN. Deleting the
+resource resets the setting to its default, and a create that is rolled back puts back the value it found.
+
 With IAM enforcement on, a setting call is checked against the setting's ARN, `servicesetting/ssm/...`, whether
 `SettingId` gives the bare ID or the ARN, and a tag call naming an OpsMetadata object by its `ResourceId` against
 `opsmetadata/<id>`, with or without the ID's leading `/`: botocore's documented example ARN of each drops the ID's

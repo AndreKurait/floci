@@ -413,6 +413,7 @@ AWS::Logs::MetricFilter	unchecked:not read yet
 AWS::Logs::QueryDefinition	engine
 AWS::Logs::ResourcePolicy	engine
 AWS::Logs::SubscriptionFilter	inline:Provision deletes the old filter before creating its replacement, even with Retain.
+AWS::Logs::Transformer	engine
 AWS::MSK::BatchScramSecret	engine
 AWS::MSK::Cluster	engine
 AWS::MSK::ClusterPolicy	engine
@@ -533,6 +534,7 @@ AWS::SSM::Parameter	provisioner
 AWS::SSM::PatchBaseline	provisioner
 AWS::SSM::ResourceDataSync	provisioner
 AWS::SSM::ResourcePolicy	engine
+AWS::SSM::ServiceSetting	engine
 AWS::SSO::Application	engine
 AWS::SSO::ApplicationAssignment	engine
 AWS::SSO::Assignment	engine

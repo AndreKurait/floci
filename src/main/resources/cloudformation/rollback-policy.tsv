@@ -413,6 +413,7 @@ AWS::Logs::MetricFilter	own
 AWS::Logs::QueryDefinition	own
 AWS::Logs::ResourcePolicy	own
 AWS::Logs::SubscriptionFilter	own
+AWS::Logs::Transformer	own
 AWS::MSK::BatchScramSecret	own
 AWS::MSK::Cluster	own
 AWS::MSK::ClusterPolicy	own
@@ -533,6 +534,7 @@ AWS::SSM::Parameter	own
 AWS::SSM::PatchBaseline	own
 AWS::SSM::ResourceDataSync	own
 AWS::SSM::ResourcePolicy	own
+AWS::SSM::ServiceSetting	own
 AWS::SSO::Application	own
 AWS::SSO::ApplicationAssignment	own
 AWS::SSO::Assignment	none:no property is updated in place

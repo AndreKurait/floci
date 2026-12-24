@@ -197,6 +197,7 @@
     "AWS::Lightsail::Instance": "AWS::Lightsail::Instance",
     "AWS::Lightsail::KeyPair": "AWS::Lightsail::KeyPair",
     "AWS::Lightsail::StaticIp": "AWS::Lightsail::StaticIp",
+    "AWS::Logs::Transformer": "AWS::Logs::Transformer",
     "AWS::MSK::BatchScramSecret": "AWS::MSK::BatchScramSecret",
     "AWS::MSK::Cluster": "AWS::MSK::Cluster",
     "AWS::MSK::ClusterPolicy": "AWS::MSK::ClusterPolicy",
@@ -266,6 +267,7 @@
     "AWS::SSM::PatchBaseline": "AWS::SSM::PatchBaseline",
     "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync",
     "AWS::SSM::ResourcePolicy": "AWS::SSM::ResourcePolicy",
+    "AWS::SSM::ServiceSetting": "AWS::SSM::ServiceSetting",
     "AWS::SSO::Application": "AWS::SSO::Application",
     "AWS::SSO::ApplicationAssignment": "AWS::SSO::ApplicationAssignment",
     "AWS::SSO::InstanceAccessControlAttributeConfiguration": "AWS::SSO::InstanceAccessControlAttributeConfiguration",
@@ -20346,6 +20348,496 @@
         "StaticIpName"
       ]
     },
+    "AWS::Logs::Transformer": {
+      "type": "structure",
+      "members": {
+        "LogGroupIdentifier": "AWS::Logs::Transformer.LogGroupIdentifier",
+        "TransformerConfig": "AWS::Logs::Transformer.TransformerConfig"
+      },
+      "required": [
+        "LogGroupIdentifier",
+        "TransformerConfig"
+      ]
+    },
+    "AWS::Logs::Transformer.LogGroupIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "[\\w#+=/:,.@-]*"
+    },
+    "AWS::Logs::Transformer.TransformerConfig": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/Processor",
+      "minItems": 1,
+      "maxItems": 20
+    },
+    "AWS::Logs::Transformer/AddKeyEntry": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Logs::Transformer/NonEmptyAndMaxLengthString",
+        "Value": "AWS::Logs::Transformer/AddKeyEntry.Value",
+        "OverwriteIfExists": "Boolean"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Logs::Transformer/AddKeyEntry.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::Logs::Transformer/Column": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^.*[a-zA-Z0-9]+.*$"
+    },
+    "AWS::Logs::Transformer/CopyValueEntry": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString",
+        "Target": "AWS::Logs::Transformer/NonEmptyAndMaxLengthString",
+        "OverwriteIfExists": "Boolean"
+      },
+      "required": [
+        "Source",
+        "Target"
+      ]
+    },
+    "AWS::Logs::Transformer/EventSource": {
+      "type": "string"
+    },
+    "AWS::Logs::Transformer/MappingVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 10,
+      "pattern": "^v\\d+\\.\\d+(\\.\\d+)?$"
+    },
+    "AWS::Logs::Transformer/MatchPattern": {
+      "type": "string",
+      "pattern": "^.*[a-zA-Z0-9]+.*$"
+    },
+    "AWS::Logs::Transformer/MaxLengthString": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "AWS::Logs::Transformer/MoveKeyEntry": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString",
+        "Target": "AWS::Logs::Transformer/NonEmptyString",
+        "OverwriteIfExists": "Boolean"
+      },
+      "required": [
+        "Source",
+        "Target"
+      ]
+    },
+    "AWS::Logs::Transformer/NonEmptyAndMaxLengthString": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^.*[a-zA-Z0-9]+.*$"
+    },
+    "AWS::Logs::Transformer/NonEmptyString": {
+      "type": "string",
+      "pattern": "^.*[a-zA-Z0-9]+.*$"
+    },
+    "AWS::Logs::Transformer/OcsfVersion": {
+      "type": "string"
+    },
+    "AWS::Logs::Transformer/ParseCloudfront": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString"
+      }
+    },
+    "AWS::Logs::Transformer/ParsePostgres": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString"
+      }
+    },
+    "AWS::Logs::Transformer/ParseRoute53": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString"
+      }
+    },
+    "AWS::Logs::Transformer/ParseToOCSF": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString",
+        "EventSource": "AWS::Logs::Transformer/EventSource",
+        "OcsfVersion": "AWS::Logs::Transformer/OcsfVersion",
+        "MappingVersion": "AWS::Logs::Transformer/MappingVersion"
+      },
+      "required": [
+        "EventSource",
+        "OcsfVersion"
+      ]
+    },
+    "AWS::Logs::Transformer/ParseVPC": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString"
+      }
+    },
+    "AWS::Logs::Transformer/ParseWAF": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString"
+      }
+    },
+    "AWS::Logs::Transformer/Processor": {
+      "type": "structure",
+      "members": {
+        "ParseCloudfront": "AWS::Logs::Transformer/ParseCloudfront",
+        "ParseVPC": "AWS::Logs::Transformer/ParseVPC",
+        "ParseWAF": "AWS::Logs::Transformer/ParseWAF",
+        "ParseJSON": "AWS::Logs::Transformer/Processor.ParseJSON",
+        "ParseRoute53": "AWS::Logs::Transformer/ParseRoute53",
+        "ParsePostgres": "AWS::Logs::Transformer/ParsePostgres",
+        "ParseToOCSF": "AWS::Logs::Transformer/ParseToOCSF",
+        "ParseKeyValue": "AWS::Logs::Transformer/Processor.ParseKeyValue",
+        "CopyValue": "AWS::Logs::Transformer/Processor.CopyValue",
+        "Csv": "AWS::Logs::Transformer/Processor.Csv",
+        "DateTimeConverter": "AWS::Logs::Transformer/Processor.DateTimeConverter",
+        "DeleteKeys": "AWS::Logs::Transformer/Processor.DeleteKeys",
+        "Grok": "AWS::Logs::Transformer/Processor.Grok",
+        "ListToMap": "AWS::Logs::Transformer/Processor.ListToMap",
+        "AddKeys": "AWS::Logs::Transformer/Processor.AddKeys",
+        "MoveKeys": "AWS::Logs::Transformer/Processor.MoveKeys",
+        "RenameKeys": "AWS::Logs::Transformer/Processor.RenameKeys",
+        "LowerCaseString": "AWS::Logs::Transformer/Processor.LowerCaseString",
+        "SplitString": "AWS::Logs::Transformer/Processor.SplitString",
+        "SubstituteString": "AWS::Logs::Transformer/Processor.SubstituteString",
+        "TrimString": "AWS::Logs::Transformer/Processor.TrimString",
+        "UpperCaseString": "AWS::Logs::Transformer/Processor.UpperCaseString",
+        "TypeConverter": "AWS::Logs::Transformer/Processor.TypeConverter"
+      }
+    },
+    "AWS::Logs::Transformer/Processor.AddKeys": {
+      "type": "structure",
+      "members": {
+        "Entries": "AWS::Logs::Transformer/Processor.AddKeys.Entries"
+      },
+      "required": [
+        "Entries"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.AddKeys.Entries": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/AddKeyEntry",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true
+    },
+    "AWS::Logs::Transformer/Processor.CopyValue": {
+      "type": "structure",
+      "members": {
+        "Entries": "AWS::Logs::Transformer/Processor.CopyValue.Entries"
+      },
+      "required": [
+        "Entries"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.CopyValue.Entries": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/CopyValueEntry",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::Logs::Transformer/Processor.Csv": {
+      "type": "structure",
+      "members": {
+        "QuoteCharacter": "AWS::Logs::Transformer/Processor.Csv.QuoteCharacter",
+        "Delimiter": "AWS::Logs::Transformer/Processor.Csv.Delimiter",
+        "Source": "String",
+        "Columns": "AWS::Logs::Transformer/Processor.Csv.Columns"
+      }
+    },
+    "AWS::Logs::Transformer/Processor.Csv.Columns": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/Column",
+      "minItems": 1,
+      "maxItems": 100
+    },
+    "AWS::Logs::Transformer/Processor.Csv.Delimiter": {
+      "type": "string",
+      "maxLength": 2
+    },
+    "AWS::Logs::Transformer/Processor.Csv.QuoteCharacter": {
+      "type": "string",
+      "maxLength": 1
+    },
+    "AWS::Logs::Transformer/Processor.DateTimeConverter": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString",
+        "Target": "AWS::Logs::Transformer/NonEmptyAndMaxLengthString",
+        "TargetFormat": "String",
+        "MatchPatterns": "AWS::Logs::Transformer/Processor.DateTimeConverter.MatchPatterns",
+        "SourceTimezone": "String",
+        "TargetTimezone": "String",
+        "Locale": "String"
+      },
+      "required": [
+        "Source",
+        "Target",
+        "MatchPatterns"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.DateTimeConverter.MatchPatterns": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/MatchPattern",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true
+    },
+    "AWS::Logs::Transformer/Processor.DeleteKeys": {
+      "type": "structure",
+      "members": {
+        "WithKeys": "AWS::Logs::Transformer/Processor.DeleteKeys.WithKeys"
+      },
+      "required": [
+        "WithKeys"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.DeleteKeys.WithKeys": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/WithKey",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true
+    },
+    "AWS::Logs::Transformer/Processor.Grok": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString",
+        "Match": "AWS::Logs::Transformer/Processor.Grok.Match"
+      },
+      "required": [
+        "Match"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.Grok.Match": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "AWS::Logs::Transformer/Processor.ListToMap": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString",
+        "Key": "AWS::Logs::Transformer/NonEmptyString",
+        "ValueKey": "AWS::Logs::Transformer/NonEmptyString",
+        "Target": "AWS::Logs::Transformer/NonEmptyAndMaxLengthString",
+        "Flatten": "Boolean",
+        "FlattenedElement": "String"
+      },
+      "required": [
+        "Source",
+        "Key"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.LowerCaseString": {
+      "type": "structure",
+      "members": {
+        "WithKeys": "AWS::Logs::Transformer/Processor.LowerCaseString.WithKeys"
+      },
+      "required": [
+        "WithKeys"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.LowerCaseString.WithKeys": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/WithKey",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::Logs::Transformer/Processor.MoveKeys": {
+      "type": "structure",
+      "members": {
+        "Entries": "AWS::Logs::Transformer/Processor.MoveKeys.Entries"
+      },
+      "required": [
+        "Entries"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.MoveKeys.Entries": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/MoveKeyEntry",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::Logs::Transformer/Processor.ParseJSON": {
+      "type": "structure",
+      "members": {
+        "Source": "String",
+        "Destination": "AWS::Logs::Transformer/NonEmptyAndMaxLengthString"
+      }
+    },
+    "AWS::Logs::Transformer/Processor.ParseKeyValue": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString",
+        "Destination": "AWS::Logs::Transformer/NonEmptyString",
+        "FieldDelimiter": "String",
+        "KeyValueDelimiter": "String",
+        "KeyPrefix": "AWS::Logs::Transformer/NonEmptyString",
+        "NonMatchValue": "AWS::Logs::Transformer/NonEmptyString",
+        "OverwriteIfExists": "Boolean"
+      }
+    },
+    "AWS::Logs::Transformer/Processor.RenameKeys": {
+      "type": "structure",
+      "members": {
+        "Entries": "AWS::Logs::Transformer/Processor.RenameKeys.Entries"
+      },
+      "required": [
+        "Entries"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.RenameKeys.Entries": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/RenameKeyEntry",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::Logs::Transformer/Processor.SplitString": {
+      "type": "structure",
+      "members": {
+        "Entries": "AWS::Logs::Transformer/Processor.SplitString.Entries"
+      },
+      "required": [
+        "Entries"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.SplitString.Entries": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/SplitStringEntry",
+      "minItems": 1,
+      "maxItems": 10
+    },
+    "AWS::Logs::Transformer/Processor.SubstituteString": {
+      "type": "structure",
+      "members": {
+        "Entries": "AWS::Logs::Transformer/Processor.SubstituteString.Entries"
+      },
+      "required": [
+        "Entries"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.SubstituteString.Entries": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/SubstituteStringEntry",
+      "minItems": 1,
+      "maxItems": 10
+    },
+    "AWS::Logs::Transformer/Processor.TrimString": {
+      "type": "structure",
+      "members": {
+        "WithKeys": "AWS::Logs::Transformer/Processor.TrimString.WithKeys"
+      },
+      "required": [
+        "WithKeys"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.TrimString.WithKeys": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/WithKey",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::Logs::Transformer/Processor.TypeConverter": {
+      "type": "structure",
+      "members": {
+        "Entries": "AWS::Logs::Transformer/Processor.TypeConverter.Entries"
+      },
+      "required": [
+        "Entries"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.TypeConverter.Entries": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/TypeConverterEntry",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::Logs::Transformer/Processor.UpperCaseString": {
+      "type": "structure",
+      "members": {
+        "WithKeys": "AWS::Logs::Transformer/Processor.UpperCaseString.WithKeys"
+      },
+      "required": [
+        "WithKeys"
+      ]
+    },
+    "AWS::Logs::Transformer/Processor.UpperCaseString.WithKeys": {
+      "type": "list",
+      "member": "AWS::Logs::Transformer/WithKey",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::Logs::Transformer/RenameKeyEntry": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Logs::Transformer/NonEmptyString",
+        "RenameTo": "AWS::Logs::Transformer/NonEmptyString",
+        "OverwriteIfExists": "Boolean"
+      },
+      "required": [
+        "Key",
+        "RenameTo"
+      ]
+    },
+    "AWS::Logs::Transformer/SplitStringEntry": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString",
+        "Delimiter": "AWS::Logs::Transformer/SplitStringEntry.Delimiter"
+      },
+      "required": [
+        "Source",
+        "Delimiter"
+      ]
+    },
+    "AWS::Logs::Transformer/SplitStringEntry.Delimiter": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "AWS::Logs::Transformer/SubstituteStringEntry": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::Logs::Transformer/NonEmptyString",
+        "From": "AWS::Logs::Transformer/MaxLengthString",
+        "To": "AWS::Logs::Transformer/MaxLengthString"
+      },
+      "required": [
+        "Source",
+        "From",
+        "To"
+      ]
+    },
+    "AWS::Logs::Transformer/TypeConverterEntry": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Logs::Transformer/NonEmptyString",
+        "Type": "String"
+      },
+      "required": [
+        "Key",
+        "Type"
+      ]
+    },
+    "AWS::Logs::Transformer/WithKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
     "AWS::MSK::BatchScramSecret": {
       "type": "structure",
       "members": {
@@ -26328,6 +26820,31 @@
         "ResourceArn",
         "Policy"
       ]
+    },
+    "AWS::SSM::ServiceSetting": {
+      "type": "structure",
+      "members": {
+        "SettingId": "AWS::SSM::ServiceSetting.SettingId",
+        "SettingValue": "AWS::SSM::ServiceSetting.SettingValue",
+        "Status": "String",
+        "LastModifiedDate": "String",
+        "LastModifiedUser": "String",
+        "Arn": "String"
+      },
+      "required": [
+        "SettingId",
+        "SettingValue"
+      ]
+    },
+    "AWS::SSM::ServiceSetting.SettingId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "AWS::SSM::ServiceSetting.SettingValue": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
     },
     "AWS::SSO::Application": {
       "type": "structure",

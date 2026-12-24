@@ -240,6 +240,7 @@ import io.floci.aws.services.cloudformation.provisioners.LogsLogStreamCfnProvisi
 import io.floci.aws.services.cloudformation.provisioners.LogsMetricFilterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsQueryDefinitionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsSubscriptionFilterCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LogsTransformerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MemoryDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MskCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MwaaCfnProvisioner;
@@ -313,6 +314,7 @@ import io.floci.aws.services.cloudformation.provisioners.SsmDocumentCfnProvision
 import io.floci.aws.services.cloudformation.provisioners.SsmPatchBaselineCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmResourceDataSyncCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmResourcePolicyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SsmServiceSettingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsoApplicationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsoAssignmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsoInstanceCfnProvisioner;
@@ -770,6 +772,7 @@ final class CfnProvisionerFixture {
             if (ssmService != null) {
                 discovered.add(new SsmCfnProvisioner(ssmService));
                 discovered.add(new SsmDocumentCfnProvisioner(ssmService));
+                discovered.add(new SsmServiceSettingCfnProvisioner(ssmService, CfnResourceAccesses.unchecked()));
                 discovered.add(new SsmAssociationCfnProvisioner(ssmService, stateManager(ssmService)));
                 discovered.add(new SsmResourcePolicyCfnProvisioner(ssmService));
             }
@@ -912,6 +915,7 @@ final class CfnProvisionerFixture {
             if (logsService != null) {
                 discovered.add(new LogsCfnProvisioner(logsService, mock(LogGroupKeyAuthorizer.class)));
                 discovered.add(new LogsLogStreamCfnProvisioner(logsService));
+                discovered.add(new LogsTransformerCfnProvisioner(logsService, CfnResourceAccesses.unchecked()));
                 discovered.add(new LogsDeliveryCfnProvisioner(mock(CloudWatchLogsDeliveryService.class)));
                 discovered.add(new LogsDestinationCfnProvisioner(mock(CloudWatchLogsCrossAccountService.class),
                         CfnResourceAccesses.unchecked()));

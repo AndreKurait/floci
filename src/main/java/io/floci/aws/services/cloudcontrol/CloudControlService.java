@@ -890,6 +890,8 @@ public class CloudControlService {
             case "AWS::Config::StoredQuery" -> "QueryName";
             case "AWS::ACMPCA::Certificate" -> "Arn";
             case "AWS::ACMPCA::CertificateAuthorityActivation" -> "CertificateAuthorityArn";
+            case "AWS::SSM::ServiceSetting" -> "Arn";
+            case "AWS::Logs::Transformer" -> "LogGroupIdentifier";
             default -> "Id";
         };
     }
