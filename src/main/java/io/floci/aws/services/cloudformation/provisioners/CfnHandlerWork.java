@@ -34,6 +34,8 @@ public final class CfnHandlerWork {
     static final String CALLS_ATTR = "__FlociHandlerCalls";
     /** The update left the resource as it was. */
     static final String NONE = "NONE";
+    /** The create failed after it made the resource, which a stack kept with {@code DisableRollback} still holds. */
+    private static final String UNFINISHED_ATTR = "__FlociHandlerUnfinished";
 
     private final CfnResourceAccess access;
     private final CfnHandlerAccess handlers;
@@ -52,23 +54,29 @@ public final class CfnHandlerWork {
     }
 
     /**
-     * Requires what this provision needs: a create, a replacement among them, what creating the resource takes, and an
-     * update what the properties it changes take, its tags their own.
+     * Requires what this provision needs: a create, a replacement and a create that did not finish among them, what
+     * creating the resource takes, and an update what the properties it changes take, its tags their own.
      *
+     * @param unfinished whether the create of the resource did not finish ({@link #begin})
+     * @param recovers   whether the resource is provisioned again whatever changed, as an undo of it failed
      * @return whether there is anything to do. CloudFormation makes no call for a resource none of whose properties
      *         changed, so provisioning it again would undo what was changed outside the stack with nobody asked.
      * @throws io.floci.aws.core.common.AwsException {@code AccessDenied} when it is not allowed
      */
-    boolean require(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+    boolean require(StackResource resource, JsonNode properties, ProvisionContext ctx, boolean unfinished,
+                    boolean recovers) {
         String type = resource.getResourceType();
         PropertyChanges changes = ctx.changes(type, properties);
-        if (!ctx.isUpdate() || changes.requiresReplacement()
+        if (!ctx.isUpdate() || unfinished || changes.requiresReplacement()
                 || CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes())) {
             handlers.requireCreate(type, properties, ctx.engine()::resolveNode, ctx.engine().stackTagKeys(),
                     ctx.region());
             return true;
         }
         List<Work> works = updateWorks(type, changes, ctx);
+        if (recovers && !works.contains(Work.UPDATE)) {
+            works.add(Work.UPDATE);
+        }
         if (works.isEmpty()) {
             // A value that cannot be read counts as unchanged, and fails the resource as provisioning it would.
             ctx.engine().resolveNodeOmittingNoValue(properties);
@@ -169,15 +177,31 @@ public final class CfnHandlerWork {
                 : (ArrayNode) JacksonConfig.jsonMapper().readTree(recorded);
     }
 
-    /** Drops what an earlier update needed. */
-    static void begin(StackResource resource) {
+    /**
+     * Drops what an earlier provision left.
+     *
+     * @return whether that one was a create that did not finish
+     */
+    static boolean begin(StackResource resource) {
+        forget(resource);
+        return resource.getAttributes().remove(UNFINISHED_ATTR) != null;
+    }
+
+    private static void forget(StackResource resource) {
         resource.getAttributes().remove(WORK_ATTR);
         resource.getAttributes().remove(CALLS_ATTR);
     }
 
+    /** The provision failed; one that made the resource is finished by the next update, whatever that changes. */
+    static void failed(StackResource resource, String existingPhysicalId) {
+        if (!ProvisionContext.isUpdate(existingPhysicalId) && ProvisionContext.isUpdate(resource.getPhysicalId())) {
+            resource.getAttributes().put(UNFINISHED_ATTR, "true");
+        }
+    }
+
     /** What the failed update needed goes with the resource put back in its place, for an undo that is tried again. */
     static void carry(StackResource previous, StackResource attempted) {
-        begin(previous);
+        forget(previous);
         for (String attribute : List.of(WORK_ATTR, CALLS_ATTR)) {
             String needed = attempted.getAttributes().get(attribute);
             if (needed != null) {

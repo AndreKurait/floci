@@ -269,7 +269,7 @@ public class CfnResourceDispatcher {
             existingAttributes = Map.of();
         }
         resource.setAttributes(new HashMap<>(existingAttributes));
-        CfnHandlerWork.begin(resource);
+        boolean unfinished = CfnHandlerWork.begin(resource);
 
         try {
             CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
@@ -295,11 +295,12 @@ public class CfnResourceDispatcher {
                 Runnable provision = () -> ChosenResourceId.during(chosenId,
                         () -> owner.provision(resource, properties, ctx));
                 boolean asksForWork = handlerWork.asks(resourceType);
+                boolean recovers = asksForWork && owner.requiresUpdateRecovery(resource);
                 boolean passesRoles = ctx.checksPassedRoles() && CfnRoleRequests.types().contains(resourceType);
                 if (asksForWork || passesRoles) {
                     // What is checked is what the provisioner then gets, whatever changes meanwhile.
                     engine.readingOnce(() -> {
-                        if (asksForWork && !handlerWork.require(resource, properties, ctx)) {
+                        if (asksForWork && !handlerWork.require(resource, properties, ctx, unfinished, recovers)) {
                             return;
                         }
                         if (passesRoles) {
@@ -387,6 +388,7 @@ public class CfnResourceDispatcher {
             resource.setStatus("CREATE_FAILED");
             resource.setStatusReason(e.getMessage());
             resource.setErrorCode(e instanceof AwsException failure ? failure.getErrorCode() : null);
+            CfnHandlerWork.failed(resource, existingPhysicalId);
         }
         return resource;
     }

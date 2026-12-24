@@ -633,6 +633,8 @@ handler are all it may need, more than one request takes, so Floci asks for less
   outside the stack is not made again. The encryption, the tags and the other settings are each written only when the
   update changes them. A web ACL or IP set that is gone when a property of it changes needs the action that makes it
   too.
+- A resource whose create failed after it was made, which a stack with `DisableRollback` keeps, is finished by the next
+  update that touches it, and that needs what creating it does.
 - Undoing an update needs what the update needed, and nothing where the update was refused. What the update created and
   the rollback may not delete stays, with a `DELETE_FAILED` event, and the stack ends in `UPDATE_ROLLBACK_COMPLETE`:
   CloudFormation [removes new resources](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/view-stack-events.html)

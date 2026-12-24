@@ -45,6 +45,8 @@ class CfnResourceDispatcherHandlerAccessTest {
     private final List<String> done = new ArrayList<>();
     private final List<StackEvent> events = new ArrayList<>();
     private boolean gone;
+    private boolean failing;
+    private boolean recovers;
 
     @Test
     void aCreateThatIsNotAllowedNeverReachesTheProvisioner() {
@@ -77,6 +79,36 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertEquals("one", left.getPhysicalId());
         assertTrue(rollback(allowed("sts:GetCallerIdentity"), left));
         assertEquals(List.of(), done);
+    }
+
+    /** DisableRollback keeps a resource whose create failed half way; the next update finishes it. */
+    @Test
+    void anUpdateFinishesWhatItsCreateDidNotThoughNothingChanged() {
+        failing = true;
+        StackResource half = dispatcher(allowed(CREATE)).provision("Group", TYPE, mapper.readTree(PRIOR), engine(),
+                REGION, ACCOUNT, "stack");
+        assertEquals("CREATE_FAILED", half.getStatus());
+        failing = false;
+        done.clear();
+
+        StackResource refused = again(allowed(UPDATE, TAG, DELETE), half);
+        assertRefused(refused, CREATE);
+        dispatcher(allowed(CREATE)).mergeFailedUpdateResourceTracking(half, refused);
+        StackResource finished = again(allowed(CREATE), half);
+        assertAllowed(finished);
+        assertEquals(List.of("provision one"), done);
+        assertAllowed(again(allowed("sts:GetCallerIdentity"), finished));
+        assertEquals(List.of("provision one"), done);
+    }
+
+    @Test
+    void anUpdateRecoversWhatAFailedRollbackLeftThoughNothingChanged() {
+        recovers = true;
+
+        assertRefused(update(allowed(CREATE, TAG, DELETE), PRIOR), UPDATE);
+        assertEquals(List.of(), done);
+        assertAllowed(update(allowed(UPDATE), PRIOR));
+        assertEquals(List.of("provision one"), done);
     }
 
     @Test
@@ -222,6 +254,11 @@ class CfnResourceDispatcherHandlerAccessTest {
                 "stack", "one", Map.of("Name", "one"), event -> { }, mapper.readTree(prior));
     }
 
+    private StackResource again(CfnResourceAccess access, StackResource resource) {
+        return dispatcher(access).provision("Group", TYPE, mapper.readTree(PRIOR), engine(), REGION, ACCOUNT, "stack",
+                resource.getPhysicalId(), resource.getAttributes(), event -> { }, mapper.readTree(PRIOR));
+    }
+
     private boolean rollback(CfnResourceAccess access, StackResource resource) {
         return dispatcher(access).rollbackUpdate(resource, REGION, events::add);
     }
@@ -274,6 +311,14 @@ class CfnResourceDispatcherHandlerAccessTest {
                 done.add("provision " + name);
                 resource.setPhysicalId(name);
                 resource.getAttributes().put("Name", name);
+                if (failing) {
+                    throw new AwsException("WAFInternalErrorException", "Half way", 500);
+                }
+            }
+
+            @Override
+            public boolean requiresUpdateRecovery(StackResource resource) {
+                return recovers;
             }
 
             @Override
