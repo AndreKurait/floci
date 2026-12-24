@@ -76,6 +76,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -142,8 +144,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     Executor others = task -> Thread.ofVirtual().name("vpc-routes").start(task);
     /** Instances whose helper is joining the transport network, which therefore stays. Used with the monitor held. */
     private int joiningInstances;
-    /** The calls of {@link #publishFrontendListeners(List)} that no pass has taken up yet. */
-    private final Queue<Publication> publications = new ConcurrentLinkedQueue<>();
+    /** The changes that wait for the monitor. Whoever gets it next makes them all, and one pass writes them. */
+    private final Queue<Change> changes = new ConcurrentLinkedQueue<>();
     @Inject
     RelayLogs relayLogs;
 
@@ -468,83 +470,58 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     /** {@link #prepareNamespaceRemoval} for helpers that leave together, in one pass. */
-    public synchronized void prepareNamespaceRemovals(Set<String> helpers) {
-        if (!enabled()) {
-            return;
-        }
-        // Retain the endpoints and their addresses until the owner confirms removal through unregister.
-        Set<String> owned = Stream.concat(endpoints.values().stream().map(endpoint -> endpoint.helper),
-                        publicAddresses.values().stream().map(address -> address.namespace.id()))
-                .filter(helpers::contains).collect(Collectors.toSet());
-        if (unavailableNamespaces.addAll(owned) || !owned.isEmpty() && !settled()) {
-            reconcileUnlessStopping();
+    public void prepareNamespaceRemovals(Set<String> helpers) {
+        if (enabled()) {
+            share(new Withdrawal(helpers));
         }
     }
 
     /** The owning service removes the namespace before releasing its native interface. */
-    public synchronized void unregister(String account, String region, String eni) {
+    public void unregister(String account, String region, String eni) {
         if (enabled()) {
-            unregisterKeys(List.of(key(account, region, eni)));
+            List<String> key = List.of(key(account, region, eni));
+            share(new Departure(() -> key));
         }
     }
 
-    public synchronized void unregister(String eni) {
-        unregisterAll(List.of(eni));
+    /** {@link #unregister(String, String, String)} for interfaces whose namespaces left together, in one pass. */
+    public void unregisterAll(List<String> enis) {
+        unregisterAll(enis, eni -> true);
     }
 
-    /** {@link #unregister(String)} for interfaces whose namespaces left together, in one pass. */
-    public synchronized void unregisterAll(List<String> enis) {
-        List<String> keys = endpoints.entrySet().stream()
-                .filter(entry -> enis.contains(entry.getValue().identity.eniId())).map(Map.Entry::getKey).toList();
-        if (enabled() && !keys.isEmpty()) {
-            unregisterKeys(keys);
+    /**
+     * {@link #unregisterAll(List)} for those that {@code left} accepts. It is asked with the monitor held, so its owner
+     * need not hold a lock of its own: an interface that gets a new namespace meanwhile keeps its routes.
+     */
+    public void unregisterAll(List<String> enis, Predicate<String> left) {
+        if (enabled() && !keysOf(enis, left).isEmpty()) {
+            share(new Departure(() -> keysOf(enis, left)));
         }
     }
 
-    private void unregisterKeys(List<String> keys) {
-        boolean released = false;
-        RuntimeException failure = null;
-        for (String key : keys) {
-            try {
-                released |= release(key);
-            } catch (RuntimeException refused) {
-                if (failure == null) {
-                    failure = refused;
-                } else {
-                    failure.addSuppressed(refused);
-                }
-            }
+    private List<String> keysOf(List<String> enis, Predicate<String> left) {
+        synchronized (endpoints) {
+            return endpoints.entrySet().stream().filter(entry -> {
+                String eni = entry.getValue().identity.eniId();
+                return enis.contains(eni) && left.test(eni);
+            }).map(Map.Entry::getKey).toList();
         }
-        if (failure != null && !released) {
-            throw failure;
+    }
+
+    /** Refuses unless the address's namespace is gone for good: nothing can join one that Docker does not know. */
+    private void requireLeft(PublicAddress address) {
+        if (exists(address.namespace.id())) {
+            throw new IllegalStateException("Public namespace must retire before its address is released");
         }
-        try {
-            forgetUnownedNamespaces();
-            // An interface that was never routed here, or already left, changes no route.
-            if (released || !settled()) {
-                reconcileUnlessStopping();
-            }
-            removeEmptyPublicNetwork();
-        } catch (RuntimeException unrouted) {
-            if (failure != null) {
-                unrouted.addSuppressed(failure);
-            }
-            throw unrouted;
-        }
-        if (failure != null) {
-            throw failure;
-        }
+        address.namespace.requireUnused(docker);
     }
 
     /** Gives up an interface's routes and public address; false when it has neither. */
-    private boolean release(String key) {
+    private boolean release(String key, Set<PublicAddress> gone) {
         Endpoint endpoint = endpoints.get(key);
         PublicAddress address = publicAddresses.get(key);
-        if (address != null) {
-            address.namespace.requireUnused(docker);
-            if (exists(address.namespace.id())) {
-                throw new IllegalStateException("Public namespace must retire before its address is released");
-            }
+        if (address != null && !gone.contains(address)) {
+            requireLeft(address);
         }
         if (endpoint != null) {
             detachPublicInstance(endpoint);
@@ -847,8 +824,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     /** Publishes only an exact owner's listening ports; native subnet routes and security groups still apply. */
-    public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
-                                                       Set<Integer> ports) {
+    public void publishFrontendListeners(String account, String region, String eni, String helper,
+                                         Set<Integer> ports) {
         publishFrontendListeners(account, region, eni, helper, ports, null);
     }
 
@@ -857,13 +834,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
      * Admit only that helper's observed control address, with the same native return-route checks.
      * The separate public transport still carries logical public addresses for VPC callers.
      */
-    public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
-                                                        Set<Integer> ports, String externalTransport) {
+    public void publishFrontendListeners(String account, String region, String eni, String helper,
+                                         Set<Integer> ports, String externalTransport) {
         publishFrontendListeners(account, region, eni, helper, ports, externalTransport, null);
     }
 
-    public synchronized void publishFrontendListeners(String account, String region, String eni, String helper,
-                                                       Set<Integer> ports, String externalTransport, String externalIpv6) {
+    public void publishFrontendListeners(String account, String region, String eni, String helper,
+                                         Set<Integer> ports, String externalTransport, String externalIpv6) {
         publishFrontendListeners(List.of(new FrontendListeners(account, region, eni, helper, ports, externalTransport,
                 externalIpv6)));
     }
@@ -876,31 +853,45 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
     }
 
-    /** A call of {@link #publishFrontendListeners(List)}. Its fields are guarded by the monitor. */
-    private static final class Publication {
-        final List<FrontendListeners> batch;
-        final Map<FrontendListeners, PublicAddress> addresses = new LinkedHashMap<>();
+    /**
+     * Publishes for frontends that change together, in one pass, or in none when they publish all of it already. Calls
+     * that wait for a pass in progress {@link #share} the next one.
+     */
+    public void publishFrontendListeners(List<FrontendListeners> batch) {
+        share(new Publication(batch));
+    }
+
+    /** A change of what the passes write. Used with the monitor held, but for its construction. */
+    private abstract static class Change {
         boolean ended;
+        /** Why a part of it could not be made. The rest of it is written all the same. */
+        RuntimeException refused;
         RuntimeException failure;
 
-        Publication(List<FrontendListeners> batch) {
-            this.batch = List.copyOf(batch);
+        /** Makes it, for the next pass to write; false when that has nothing to write for it. */
+        abstract boolean make();
+
+        /** Called once a pass has written it, or when none had to. */
+        void written() {
         }
     }
 
+    /** What leaves needs no routes any more, so a shutdown may end its pass or leave it out. */
+    private abstract static class Leaving extends Change {
+    }
+
     /**
-     * Publishes for frontends that change together, in one pass, or in none when they publish all of it already. Calls
-     * that wait for a pass in progress share the next one: a pass writes to every namespace, so load balancers that
-     * start together would otherwise wait for a pass of each of the others.
+     * Makes the change and returns once a pass has written it. Changes that wait for a pass in progress share the next
+     * one: a pass writes to every namespace, so what starts or leaves together would otherwise wait for a pass of each
+     * of the others.
      */
-    public void publishFrontendListeners(List<FrontendListeners> batch) {
-        Publication own = new Publication(batch);
-        publications.add(own);
+    private void share(Change own) {
+        changes.add(own);
         long asked = System.nanoTime();
         synchronized (this) {
             StartTimes.since(StartTimes.Step.WAITING, asked);
             if (!own.ended) {
-                publishWaiting();
+                makeWaitingChanges();
             }
             if (own.failure != null) {
                 throw own.failure;
@@ -908,56 +899,167 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
     }
 
-    /** Called with the monitor held. Each call has its own failure, and none of them another's. */
-    private void publishWaiting() {
-        List<Publication> changed = new ArrayList<>();
-        for (Publication next = publications.poll(); next != null; next = publications.poll()) {
+    /** Called with the monitor held. Each change has its own failure, and none of them another's. */
+    private void makeWaitingChanges() {
+        List<Change> made = new ArrayList<>();
+        for (Change next = changes.poll(); next != null; next = changes.poll()) {
             next.ended = true;
             try {
-                if (change(next)) {
-                    changed.add(next);
+                if (next.make()) {
+                    // No longer settled, so that one that changes nothing itself does not end before their pass.
+                    lastPassFinished = false;
+                    made.add(next);
+                } else {
+                    end(next);
                 }
-            } catch (RuntimeException refused) {
-                next.failure = refused;
+            } catch (RuntimeException failure) {
+                next.failure = failure;
             }
         }
-        boolean routed = false;
-        for (Publication one : changed) {
+        boolean onlyLeaving = made.stream().allMatch(Leaving.class::isInstance);
+        boolean written = false;
+        for (Change one : made) {
             try {
-                if (!routed) {
+                if (!written) {
                     // The first one's pass stands for all, unless it fails: then the next one's tries again.
-                    reconcile();
-                    routed = true;
+                    if (onlyLeaving) {
+                        reconcileUnlessStopping();
+                    } else {
+                        reconcile();
+                    }
+                    written = true;
                 }
-                one.addresses.values().forEach(address -> address.dnsTransport =
-                        address.externalTransport == null ? address.transport : address.externalTransport);
+                end(one);
             } catch (RuntimeException failure) {
+                if (one.refused != null && one.refused != failure) {
+                    failure.addSuppressed(one.refused);
+                }
                 one.failure = failure;
             }
         }
     }
 
-    /** Changes what the call's frontends publish, for the next pass to write; false when nothing changes. */
-    private boolean change(Publication publication) {
-        requireActive();
-        Map<FrontendListeners, PublicAddress> addresses = publication.addresses;
-        publication.batch.forEach(listeners -> addresses.put(listeners, publishingAddress(listeners)));
-        if (settled() && addresses.entrySet().stream().allMatch(entry -> entry.getValue().publishes(entry.getKey()))) {
-            return false;
+    private static void end(Change change) {
+        change.written();
+        if (change.refused != null) {
+            throw change.refused;
         }
-        // Every frontend is checked before any of them changes.
-        Map<FrontendListeners, String> externalDevices = new HashMap<>();
-        addresses.forEach((listeners, address) -> externalDevices.put(listeners, externalDevice(listeners, address)));
-        addresses.forEach((listeners, address) -> {
-            address.listeners = listeners.ports();
-            address.dnsTransport = null;
-            address.externalTransport = listeners.externalTransport();
-            address.externalDevice = externalDevices.get(listeners);
-            address.externalIpv6 = listeners.externalIpv6();
-        });
-        // No longer settled, so that a call that changes nothing itself does not end before the pass for these.
-        lastPassFinished = false;
-        return true;
+    }
+
+    /** The listeners of frontends that change together. */
+    private final class Publication extends Change {
+        private final List<FrontendListeners> batch;
+        private final Map<FrontendListeners, PublicAddress> addresses = new LinkedHashMap<>();
+
+        Publication(List<FrontendListeners> batch) {
+            this.batch = List.copyOf(batch);
+        }
+
+        @Override
+        boolean make() {
+            requireActive();
+            batch.forEach(listeners -> addresses.put(listeners, publishingAddress(listeners)));
+            if (settled()
+                    && addresses.entrySet().stream().allMatch(entry -> entry.getValue().publishes(entry.getKey()))) {
+                return false;
+            }
+            // Every frontend is checked before any of them changes.
+            Map<FrontendListeners, String> externalDevices = new HashMap<>();
+            addresses.forEach((listeners, address) ->
+                    externalDevices.put(listeners, externalDevice(listeners, address)));
+            addresses.forEach((listeners, address) -> {
+                address.listeners = listeners.ports();
+                address.dnsTransport = null;
+                address.externalTransport = listeners.externalTransport();
+                address.externalDevice = externalDevices.get(listeners);
+                address.externalIpv6 = listeners.externalIpv6();
+            });
+            return true;
+        }
+
+        @Override
+        void written() {
+            addresses.values().forEach(address -> address.dnsTransport =
+                    address.externalTransport == null ? address.transport : address.externalTransport);
+        }
+    }
+
+    /** Namespaces whose removal begins: no pass writes to them from now on, and the others lose their routes there. */
+    private final class Withdrawal extends Leaving {
+        private final Set<String> helpers;
+
+        Withdrawal(Set<String> helpers) {
+            this.helpers = Set.copyOf(helpers);
+        }
+
+        @Override
+        boolean make() {
+            // Retain the endpoints and their addresses until the owner confirms removal through unregister.
+            Set<String> owned = Stream.concat(endpoints.values().stream().map(endpoint -> endpoint.helper),
+                            publicAddresses.values().stream().map(address -> address.namespace.id()))
+                    .filter(helpers::contains).collect(Collectors.toSet());
+            return unavailableNamespaces.addAll(owned) || !owned.isEmpty() && !settled();
+        }
+    }
+
+    /** Interfaces whose namespaces have left: they give up their routes and public addresses. */
+    private final class Departure extends Leaving {
+        /** Asked again with the monitor held: an interface may have a new namespace by then. */
+        private final Supplier<List<String>> keys;
+        /** Those whose namespace Docker no longer has. */
+        private final Set<PublicAddress> gone = new HashSet<>();
+
+        /** Called without the monitor: Docker takes its time to answer, and a namespace that has left stays away. */
+        Departure(Supplier<List<String>> keys) {
+            this.keys = keys;
+            for (String key : keys.get()) {
+                PublicAddress address = publicAddresses.get(key);
+                if (address != null && hasLeft(address)) {
+                    gone.add(address);
+                }
+            }
+        }
+
+        /** What is not gone yet is asked for again when it is released, which then says why it stays. */
+        private boolean hasLeft(PublicAddress address) {
+            try {
+                requireLeft(address);
+                return true;
+            } catch (RuntimeException stays) {
+                return false;
+            }
+        }
+
+        @Override
+        boolean make() {
+            List<String> leaving = keys.get();
+            if (leaving.isEmpty()) {
+                return false;
+            }
+            boolean released = false;
+            for (String key : leaving) {
+                try {
+                    released |= release(key, gone);
+                } catch (RuntimeException failure) {
+                    if (refused == null) {
+                        refused = failure;
+                    } else {
+                        refused.addSuppressed(failure);
+                    }
+                }
+            }
+            if (refused != null && !released) {
+                throw refused;
+            }
+            forgetUnownedNamespaces();
+            // An interface that was never routed here, or already left, changes no route.
+            return released || !settled();
+        }
+
+        @Override
+        void written() {
+            removeEmptyPublicNetwork();
+        }
     }
 
     private PublicAddress publishingAddress(FrontendListeners listeners) {
@@ -1261,20 +1363,35 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         if (start != null) {
             start.ended.join();
         }
+        NatRuntime runtime;
         synchronized (this) {
-            NatRuntime runtime = nats.get(key);
+            runtime = nats.get(key);
             if (runtime != null) {
-                retireNat(runtime);
+                // No pass writes to it from here on, so its namespace goes without the monitor.
+                runtime.retiring = true;
             }
+        }
+        if (runtime != null) {
+            retireNat(runtime);
         }
     }
 
-    public synchronized void natDeleted(String account, String region, String id) {
-        nats.remove(key(account, region, id));
-        deletingNats.remove(key(account, region, id));
-        forgetUnownedNamespaces();
-        reconcile();
-        removeEmptyPublicNetwork();
+    public void natDeleted(String account, String region, String id) {
+        String key = key(account, region, id);
+        share(new Change() {
+            @Override
+            boolean make() {
+                nats.remove(key);
+                deletingNats.remove(key);
+                forgetUnownedNamespaces();
+                return true;
+            }
+
+            @Override
+            void written() {
+                removeEmptyPublicNetwork();
+            }
+        });
     }
 
     /**
@@ -2261,9 +2378,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
             runtime.applied = null;
             runtime.namespace.requireUnused(docker);
-            if (draining) {
-                NamespaceLinks.delete(docker, runtime.namespace.id());
-            }
+            // Docker would delete them in the queue in which it attaches those of whatever starts meanwhile.
+            NamespaceLinks.delete(docker, runtime.namespace.id());
             lifecycle.removeIfExistsStrict(runtime.namespace.id());
         }
         // The native owner releases the address only after this retirement succeeds.
@@ -2452,7 +2568,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
         }
         if (!left.isEmpty()) {
-            unregisterKeys(List.copyOf(left));
+            share(new Departure(() -> List.copyOf(left)));
         }
     }
 

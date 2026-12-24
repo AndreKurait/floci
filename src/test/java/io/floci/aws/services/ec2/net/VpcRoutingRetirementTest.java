@@ -30,6 +30,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -364,6 +365,29 @@ class VpcRoutingRetirementTest {
         verify(lifecycle, times(2)).removeIfExistsStrict("nat-helper-1");
         verify(lifecycle).removeIfExistsStrict("nat-helper-0");
         assertDoesNotThrow(((Resettable) manager)::clear);
+    }
+
+    @Test
+    void aDeletedGatewayHasNoInterfaceLeftWhenDockerRemovesItAndHoldsUpNoPass() throws Exception {
+        installNat("nat", new NetworkNamespaceLease("nat-helper", "/nat-helper"));
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class, RETURNS_DEEP_STUBS);
+        when(inspect.exec().getState().getRunning()).thenReturn(true);
+        when(docker.inspectContainerCmd("nat-helper")).thenReturn(inspect);
+        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(list.exec()).thenReturn(List.of());
+        when(docker.listContainersCmd()).thenReturn(list);
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "nat-helper", 0, "", "");
+        List<Boolean> deleted = new ArrayList<>();
+        doAnswer(invocation -> {
+            deleted.add(commands.getLast().getLast().contains("ip link del"));
+            assertFalse(Thread.holdsLock(manager), "a pass would wait until Docker has removed it");
+            return null;
+        }).when(lifecycle).removeIfExistsStrict("nat-helper");
+
+        manager.prepareNatDeletion(ACCOUNT, REGION, "nat");
+        manager.natDeleted(ACCOUNT, REGION, "nat");
+
+        assertEquals(List.of(true), deleted);
     }
 
     private void installNat(NetworkNamespaceLease namespace) throws Exception {

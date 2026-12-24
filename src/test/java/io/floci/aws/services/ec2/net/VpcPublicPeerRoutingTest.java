@@ -60,6 +60,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -1217,17 +1218,103 @@ class VpcPublicPeerRoutingTest {
         assertTrue(manager.publicFrontendTransport(ACCOUNT, REGION, "zone-b").isPresent());
     }
 
-    /** Publishes each in a call of its own while all wait for the monitor in this order; failures by frontend. */
     private Map<String, RuntimeException> publishAtOnce(VpcRoutingManager.FrontendListeners... each) throws Exception {
+        Map<String, Runnable> publications = new LinkedHashMap<>();
+        for (VpcRoutingManager.FrontendListeners listeners : each) {
+            publications.put(listeners.eni(), () -> manager.publishFrontendListeners(List.of(listeners)));
+        }
+        return sideBySide(publications);
+    }
+
+    /** Such as the nodes of a cluster: with passes for each of them, what starts meanwhile waits for all. */
+    @Test
+    void namespacesThatLeaveSideBySideShareThePasses() throws Exception {
+        List<String> leaving = List.of("zone-a", "zone-b", "zone-c");
+        leaving.forEach(helper -> frontend(helper, 2 + leaving.indexOf(helper)));
+        admit("peer", 9, true);
+        clearInvocations(ec2);
+
+        assertEquals(Map.of(), sideBySide(leaving.stream().collect(Collectors.toMap(helper -> helper,
+                helper -> () -> manager.prepareNamespaceRemoval(helper)))));
+
+        assertEquals(1, passes());
+        leaving.forEach(this::missing);
+        assertEquals(Map.of(), sideBySide(Map.of(
+                "zone-a", () -> manager.unregister(ACCOUNT, REGION, "zone-a"),
+                "zone-b", () -> manager.unregister(ACCOUNT, REGION, "zone-b"),
+                "zone-c", () -> manager.unregisterAll(List.of("zone-c")))));
+
+        assertEquals(2, passes());
+        for (String helper : leaving) {
+            assertTrue(manager.publicAddress(ACCOUNT, REGION, helper).isEmpty(), helper);
+            assertFalse(latest("peer").contains("198.51.100." + (1 + leaving.indexOf(helper))), latest("peer"));
+        }
+    }
+
+    @Test
+    void oneThatStaysAmongThoseThatLeaveSideBySideFailsAlone() throws Exception {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        manager.prepareNamespaceRemovals(Set.of("zone-a", "zone-b"));
+        missing("zone-a");
+
+        Map<String, RuntimeException> failures = sideBySide(Map.of(
+                "zone-a", () -> manager.unregister(ACCOUNT, REGION, "zone-a"),
+                "zone-b", () -> manager.unregister(ACCOUNT, REGION, "zone-b")));
+
+        assertEquals(Set.of("zone-b"), failures.keySet());
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "zone-a").isEmpty());
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "zone-b").isPresent());
+    }
+
+    /** Docker lists every container for the answer, and nothing starts meanwhile if the monitor is held. */
+    @Test
+    void whoStillUsesANamespaceThatLeftIsAskedWithoutTheMonitor() {
+        frontend("zone-a", 2);
+        manager.prepareNamespaceRemoval("zone-a");
+        missing("zone-a");
+        List<Boolean> held = new ArrayList<>();
+        when(docker.listContainersCmd().withShowAll(true).exec()).thenAnswer(invocation -> {
+            held.add(Thread.holdsLock(manager));
+            return List.of();
+        });
+
+        manager.unregister(ACCOUNT, REGION, "zone-a");
+
+        assertEquals(List.of(false), held);
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "zone-a").isEmpty());
+    }
+
+    @Test
+    void anInterfaceWithANewNamespaceKeepsItsRoutesWhenTheOldOneHasLeft() throws Exception {
+        frontend("zone-a", 2);
+        AtomicBoolean left = new AtomicBoolean(true);
+        clearInvocations(ec2);
+        Thread call;
+        synchronized (manager) {
+            call = Thread.ofPlatform().start(() -> manager.unregisterAll(List.of("zone-a"), eni -> left.get()));
+            while (call.getState() != Thread.State.BLOCKED) {
+                Thread.sleep(5);
+            }
+            left.set(false);
+        }
+        call.join(TimeUnit.SECONDS.toMillis(15));
+
+        assertEquals(0, passes());
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "zone-a").isPresent());
+    }
+
+    /** Makes each call in a thread of its own while all wait for the monitor in this order; the failures by name. */
+    private Map<String, RuntimeException> sideBySide(Map<String, Runnable> each) throws Exception {
         Map<String, RuntimeException> failures = new ConcurrentHashMap<>();
         List<Thread> calls = new ArrayList<>();
         synchronized (manager) {
-            for (VpcRoutingManager.FrontendListeners listeners : each) {
+            for (Map.Entry<String, Runnable> one : each.entrySet()) {
                 Thread call = Thread.ofPlatform().start(() -> {
                     try {
-                        manager.publishFrontendListeners(List.of(listeners));
+                        one.getValue().run();
                     } catch (RuntimeException failure) {
-                        failures.put(listeners.eni(), failure);
+                        failures.put(one.getKey(), failure);
                     }
                 });
                 calls.add(call);

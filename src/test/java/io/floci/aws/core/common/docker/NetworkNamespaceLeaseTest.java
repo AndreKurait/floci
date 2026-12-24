@@ -57,6 +57,14 @@ class NetworkNamespaceLeaseTest {
         verify(docker, never()).inspectContainerCmd("consumer");
     }
 
+    /** Docker answers an inspection only once nothing has the container locked, such as its own start. */
+    @Test
+    void theFullIdOfAnotherContainerNeedsNoAnswerFromDocker() {
+        DockerClient docker = dockerWithListedContainer("container:" + "b".repeat(64));
+        assertDoesNotThrow(() -> new NetworkNamespaceLease("a".repeat(64), "helper-name").requireUnused(docker));
+        verify(docker, never()).inspectContainerCmd("b".repeat(64));
+    }
+
     @Test
     void aShortReferenceResolvesToTheLeasedContainer() {
         DockerClient docker = dockerWithListedContainer("container:0123456789ab");
