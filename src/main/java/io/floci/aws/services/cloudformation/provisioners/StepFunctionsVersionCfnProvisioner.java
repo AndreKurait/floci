@@ -45,6 +45,7 @@ public class StepFunctionsVersionCfnProvisioner implements CfnResourceProvisione
             ReplacementCleanup.endRollbackRetry(resource);
         }
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
+        ctx.requireCreate(resource, props);
         StateMachineVersion version = stepFunctions.publishStateMachineVersion(stateMachineArn,
                 ctx.resolveOptionalWritten(props, "StateMachineRevisionId"),
                 ctx.resolveOptionalWritten(props, "Description"));

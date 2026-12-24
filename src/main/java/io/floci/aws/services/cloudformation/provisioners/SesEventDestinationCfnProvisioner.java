@@ -63,8 +63,11 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
         Address target = new Address(set, name, ctx.region());
         EventDestination destination = destination(definition, name);
 
-        deletePending(resource);
         boolean replacement = prior == null || !prior.equals(target);
+        if (replacement) {
+            ctx.requireCreate(resource, properties);
+        }
+        deletePending(resource);
         ObjectNode snapshot = ctx.isUpdate() ? snapshot(resource, prior, target, ctx) : null;
         if (snapshot != null && !replacement) {
             EventDestination previous = find(prior);

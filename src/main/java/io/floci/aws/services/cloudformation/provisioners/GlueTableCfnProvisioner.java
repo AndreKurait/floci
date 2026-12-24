@@ -110,6 +110,7 @@ public class GlueTableCfnProvisioner extends GlueCfnLifecycle {
         if (kept) {
             change(r, null, Map.of(), ctx, () -> call("Update" + entity(type), update, ctx.region()));
         } else {
+            ctx.requireCreate(r, props);
             create(type, id, create, Map.of(), ctx.region());
             r.setPhysicalId(id);
         }

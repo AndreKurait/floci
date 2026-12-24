@@ -37,6 +37,7 @@ public class SesReceiptRuleSetCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate() && !stub && !name.replaces()) {
             return;
         }
+        ctx.requireCreate(r, props);
         ruleSets.createReceiptRuleSet(name.name(), ctx.region());
         r.setPhysicalId(name.name());
     }

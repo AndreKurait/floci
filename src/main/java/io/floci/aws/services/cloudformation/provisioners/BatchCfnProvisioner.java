@@ -305,6 +305,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             putResolvedObject(req, "computeResources", props, "ComputeResources", ctx);
             putComputeEnvironmentSettings(req, props, ctx);
             putTags(req, props, ctx);
+            ctx.requireCreate(r, props);
             arn = JsonNodes.asText(batchService.createComputeEnvironment(req, ctx.region())
                     .path("computeEnvironmentArn"));
             setUpdatePolicyAfterCreate(arn, props, ctx);
@@ -388,6 +389,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             req.set("computeEnvironmentOrder", computeEnvironmentOrder(props, ctx));
             putJobQueueSettings(req, props, ctx);
             putTags(req, props, ctx);
+            ctx.requireCreate(r, props);
             arn = JsonNodes.asText(batchService.createJobQueue(req, ctx.region()).path("jobQueueArn"));
         }
         r.setPhysicalId(arn);
@@ -438,6 +440,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         putTags(req, props, ctx);
 
         String priorArn = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
+        ctx.requireCreate(r, props);
         ObjectNode response = batchService.registerJobDefinition(req, ctx.region());
         String arn = JsonNodes.asText(response.path("jobDefinitionArn"));
         r.setPhysicalId(arn);

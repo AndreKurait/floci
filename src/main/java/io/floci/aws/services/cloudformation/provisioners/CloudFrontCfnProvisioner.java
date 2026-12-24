@@ -252,7 +252,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         ConnectionGroup provisioned;
-        ConnectionGroup prior = prior(ctx, "connection group",
+        ConnectionGroup prior = prior(r, props, ctx, "connection group",
                 cloudFrontService::getConnectionGroup, ENTITY_NOT_FOUND);
         if (prior == null) {
             requireConnectionGroupName(name);
@@ -260,6 +260,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                     enabled, ipv6Enabled, viewerFallbackDistributionId, tags);
         } else if (name != null && !name.isBlank() && !name.equals(prior.getName())) {
             requireConnectionGroupName(name);
+            ctx.requireCreate(r, props);
             provisioned = cloudFrontService.createConnectionGroup(name, anycastIpListId,
                     enabled, ipv6Enabled, viewerFallbackDistributionId, tags);
         } else {
@@ -333,9 +334,10 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         ManagedCertificateRequest managedCertificate = managedCertificateRequest(props, ctx);
 
         DistributionTenant provisioned;
-        DistributionTenant prior = prior(ctx, "distribution tenant",
+        DistributionTenant prior = prior(r, props, ctx, "distribution tenant",
                 cloudFrontService::readDistributionTenant, ENTITY_NOT_FOUND);
         if (prior == null || !name.equals(prior.getName())) {
+            ctx.requireCreate(r, props);
             provisioned = cloudFrontService.createDistributionTenant(distributionId, name, domains, tags,
                     customizations, parameters, connectionGroupId, enabled, managedCertificate);
         } else {
@@ -432,7 +434,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         policy.setName(text(config, "Name"));
         policy.setComment(text(config, "Comment"));
         policy.setConfig(ResponseHeadersPolicyConfigCodec.fromItemsTree(toConfigMap(config)));
-        ResponseHeadersPolicy prior = prior(ctx, "response headers policy",
+        ResponseHeadersPolicy prior = prior(r, props, ctx, "response headers policy",
                 cloudFrontService::getResponseHeadersPolicy, NO_SUCH_RESPONSE_HEADERS_POLICY);
         ResponseHeadersPolicy provisioned = prior == null
                 ? cloudFrontService.createResponseHeadersPolicy(policy)
@@ -446,7 +448,8 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         policy.setName(text(config, "Name"));
         policy.setComment(text(config, "Comment"));
         policy.setConfig(toConfigMap(config));
-        CachePolicy prior = prior(ctx, "cache policy", cloudFrontService::getCachePolicy, NO_SUCH_CACHE_POLICY);
+        CachePolicy prior = prior(r, props, ctx, "cache policy",
+                cloudFrontService::getCachePolicy, NO_SUCH_CACHE_POLICY);
         CachePolicy provisioned = prior == null
                 ? cloudFrontService.createCachePolicy(policy)
                 : cloudFrontService.updateCachePolicy(prior.getId(), prior.getEtag(), policy);
@@ -459,7 +462,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         policy.setName(text(config, "Name"));
         policy.setComment(text(config, "Comment"));
         policy.setConfig(toConfigMap(config));
-        OriginRequestPolicy prior = prior(ctx, "origin request policy",
+        OriginRequestPolicy prior = prior(r, props, ctx, "origin request policy",
                 cloudFrontService::getOriginRequestPolicy, NO_SUCH_ORIGIN_REQUEST_POLICY);
         OriginRequestPolicy provisioned = prior == null
                 ? cloudFrontService.createOriginRequestPolicy(policy)
@@ -475,7 +478,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         oac.setSigningBehavior(text(config, "SigningBehavior"));
         oac.setSigningProtocol(text(config, "SigningProtocol"));
         oac.setOriginAccessControlOriginType(text(config, "OriginAccessControlOriginType"));
-        OriginAccessControl prior = prior(ctx, "origin access control",
+        OriginAccessControl prior = prior(r, props, ctx, "origin access control",
                 cloudFrontService::getOriginAccessControl, NO_SUCH_ORIGIN_ACCESS_CONTROL);
         OriginAccessControl provisioned = prior == null
                 ? cloudFrontService.createOriginAccessControl(oac)
@@ -496,7 +499,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         key.setName(text(config, "Name"));
         key.setEncodedKey(text(config, "EncodedKey"));
         key.setComment(text(config, "Comment"));
-        PublicKey prior = prior(ctx, "public key", cloudFrontService::getPublicKey, NO_SUCH_PUBLIC_KEY);
+        PublicKey prior = prior(r, props, ctx, "public key", cloudFrontService::getPublicKey, NO_SUCH_PUBLIC_KEY);
         PublicKey provisioned = prior == null
                 ? cloudFrontService.createPublicKey(key)
                 : cloudFrontService.updatePublicKey(prior.getId(), prior.getEtag(), key);
@@ -512,7 +515,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         group.setName(text(config, "Name"));
         group.setComment(text(config, "Comment"));
         group.setItems(textList(config, "Items"));
-        KeyGroup prior = prior(ctx, "key group", cloudFrontService::getKeyGroup, NO_SUCH_KEY_GROUP);
+        KeyGroup prior = prior(r, props, ctx, "key group", cloudFrontService::getKeyGroup, NO_SUCH_KEY_GROUP);
         KeyGroup provisioned = prior == null
                 ? cloudFrontService.createKeyGroup(group)
                 : cloudFrontService.updateKeyGroup(prior.getId(), prior.getEtag(), group);
@@ -557,8 +560,11 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
 
         String arn = cloudFrontService.arn(CloudFrontResourceType.FUNCTION.prefix() + name);
         CloudFrontFunction prior = arn.equals(ctx.priorPhysicalId())
-                ? prior(ctx, "function", this::developmentFunction, NO_SUCH_FUNCTION)
+                ? prior(r, props, ctx, "function", this::developmentFunction, NO_SUCH_FUNCTION)
                 : null;
+        if (prior == null) {
+            ctx.requireCreate(r, props);
+        }
         CloudFrontFunction provisioned = prior == null
                 ? cloudFrontService.createFunction(fn)
                 : cloudFrontService.updateFunction(name, prior.getEtag(), fn);
@@ -639,9 +645,10 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
     /**
      * The prior entity on an update, or null on a create or when the record is stale: a prior id the
      * service no longer knows (the emulator restarted without persistence) is recreated rather than
-     * failing the update on a policy nobody can see.
+     * failing the update on a policy nobody can see, for which the update needs what a create needs.
      */
-    private <T> T prior(ProvisionContext ctx, String description, Function<String, T> get, String notFound) {
+    private <T> T prior(StackResource r, JsonNode props, ProvisionContext ctx, String description,
+                        Function<String, T> get, String notFound) {
         if (!ctx.isUpdate() || ctx.priorPhysicalId() == null || ctx.priorPhysicalId().isBlank()) {
             return null;
         }
@@ -652,6 +659,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                 throw e;
             }
             LOG.debugv("Prior {0} {1} is gone; creating a new one", description, ctx.priorPhysicalId());
+            ctx.requireCreate(r, props);
             return null;
         }
     }

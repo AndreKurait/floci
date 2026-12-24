@@ -67,6 +67,7 @@ public class SesTemplateCfnProvisioner implements CfnResourceProvisioner {
         if (update) {
             update(r, template, tags, ctx);
         } else {
+            ctx.requireCreate(r, props);
             template.setTags(tagList(tags));
             templates.createTemplate(template, ctx.region(), ctx.accountId());
             r.setPhysicalId(name.name());

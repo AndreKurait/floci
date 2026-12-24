@@ -106,6 +106,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
                 }
                 snapshotUpdate(resource, identity, ctx);
             } else {
+                ctx.requireCreate(resource, props);
                 identity = sesService.createEmailIdentity(identityName, desired.configurationSet(),
                         desired.tags(), ctx.region());
                 created = true;
@@ -191,6 +192,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
                 && CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
         boolean created = !ctx.reusesPriorEntity(name) || priorStub;
         if (created) {
+            ctx.requireCreate(resource, props);
             sesService.createConfigurationSet(desired.toConfigurationSet(name), ctx.region());
         } else {
             updateConfigurationSet(resource, name, desired, ctx.changes(CONFIGURATION_SET_TYPE, props).dropped(),

@@ -89,6 +89,7 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
                         "CloudFormation cannot update a stack when a custom-named resource requires "
                                 + "replacing. Rename " + explicitName + " and update the stack again.", 400);
             }
+            ctx.requireCreate(r, props);
             mint(r, ctx, platformId, explicitName, period, validityValue, createOnly, tags(ctx, props));
         } else {
             replaceTags(r, ctx, tags(ctx, props));

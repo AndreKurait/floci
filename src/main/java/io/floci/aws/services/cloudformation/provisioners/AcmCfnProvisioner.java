@@ -124,6 +124,7 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
             reconcileTags(arn, tags, ctx.region());
             reconcileTransparencyLogging(existing, transparencyLogging, ctx.region());
         } else {
+            ctx.requireCreate(r, props);
             Certificate requested = acmService.requestCertificate(domainName, sans, validationMethod, null,
                     keyAlgorithm, authority, options, tags, Map.of(), amazonN2, ctx.region());
             arn = requested.getArn();

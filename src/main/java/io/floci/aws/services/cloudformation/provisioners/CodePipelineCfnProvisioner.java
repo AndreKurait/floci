@@ -133,6 +133,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
             if (tags != null && tags.isArray() && !tags.isEmpty()) {
                 request.set("tags", tags);
             }
+            ctx.requireCreate(r, props);
             response = codePipelineService.handle("CreatePipeline", request, ctx.region(), ctx.accountId());
         } else {
             response = codePipelineService.handle("UpdatePipeline", request, ctx.region(), ctx.accountId());
@@ -327,6 +328,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         // create the new identity, then best-effort delete the old one it superseded.
         if (previousPhysicalId == null || previousPhysicalId.isBlank()
                 || !previousPhysicalId.equals(physicalId)) {
+            ctx.requireCreate(r, props);
             codePipelineService.handle("CreateCustomActionType", request, ctx.region(), ctx.accountId());
             if (previousPhysicalId != null && !previousPhysicalId.isBlank()) {
                 delete("AWS::CodePipeline::CustomActionType", previousPhysicalId, ctx.region());
@@ -347,6 +349,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
             name = update ? previousPhysicalId : ctx.generatePhysicalName(r.getLogicalId(), 100, false);
             webhook.put("name", name);
         }
+        ctx.requireCreate(r, props);
         JsonNode response = codePipelineService.handle("PutWebhook",
                 mapper.createObjectNode().set("webhook", webhook), ctx.region(), ctx.accountId());
         if (register) {

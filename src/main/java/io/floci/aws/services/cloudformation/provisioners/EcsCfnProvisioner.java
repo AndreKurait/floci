@@ -211,6 +211,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         // behind; an existing one (this resource's own on an update, or one the idempotent create
         // returned) has them applied below.
         Map<String, String> tags = declaredTags(props, ctx);
+        if (!inPlace || ecsService.describeClusters(List.of(clusterName), ctx.region()).isEmpty()) {
+            ctx.requireCreate(r, props);
+        }
         EcsCluster cluster = ecsService.createCluster(clusterName, tags.isEmpty() ? null : tags, settings,
                 ctx.region());
         // Settings the previous template declared and this one drops go back to none, which is what a cluster
@@ -363,6 +366,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 linuxParameters.withArrayProperty("tmpfs");
             }
         }
+        ctx.requireCreate(r, template);
         TaskDefinition td = ecsService.registerTaskDefinition(ecsJsonHandler.parseTaskDefinition(request), ctx.region());
 
         r.setPhysicalId(td.getTaskDefinitionArn());
@@ -512,6 +516,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setUnparsed(storedMembers);
             create.setTags(tags.isEmpty() ? null : tags);
             restore = null;
+            ctx.requireCreate(r, props);
             svc = ecsService.createService(create, ctx.region());
         }
 

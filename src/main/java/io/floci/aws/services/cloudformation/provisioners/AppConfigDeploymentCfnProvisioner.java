@@ -106,6 +106,7 @@ public class AppConfigDeploymentCfnProvisioner implements CfnResourceProvisioner
             return;
         }
         Map<String, String> before = Map.copyOf(resource.getAttributes());
+        ctx.requireCreate(resource, properties);
         Deployment deployment = service.startDeployment(app, environment, request);
         resource.setPhysicalId(deployment.getApplicationId() + "|" + deployment.getEnvironmentId()
                 + "|" + deployment.getDeploymentNumber());

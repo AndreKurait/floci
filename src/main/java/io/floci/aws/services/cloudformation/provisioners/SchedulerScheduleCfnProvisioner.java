@@ -94,6 +94,9 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         boolean inPlace = ctx.isUpdate() && !change.replaces() && !priorIsStub;
         boolean sameAddress = inPlace && priorGroup.equals(group);
         boolean groupMove = inPlace && !sameAddress;
+        if (!sameAddress) {
+            ctx.requireCreate(resource, props);
+        }
 
         Schedule schedule;
         ObjectNode moveSnapshot = null;

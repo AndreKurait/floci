@@ -81,6 +81,7 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
             alias = stepFunctions.updateStateMachineAlias(previous.getStateMachineAliasArn(),
                     description, true, routing);
         } else {
+            ctx.requireCreate(resource, props);
             alias = stepFunctions.createStateMachineAlias(name, description, routing);
         }
         resource.setPhysicalId(alias.getStateMachineAliasArn());

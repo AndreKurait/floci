@@ -113,6 +113,7 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().put(UNCHANGED_CONFIG_ATTR, "true");
             return;
         }
+        ctx.requireCreate(resource, props);
         service.createDeploymentConfig(ctx.region(), name, hosts, platform, traffic, zones);
         resource.setPhysicalId(name);
         if (stub) {
@@ -202,6 +203,7 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
         if (reuses && applicationExists(ctx.region(), name)) {
             updateTagsInPlace(r, ctx, name, tags);
         } else {
+            ctx.requireCreate(r, props);
             service.createApplication(ctx.region(), name, ctx.resolveOptionalWritten(props, "ComputePlatform"),
                     toTagList(tags));
             if (reuses) {
@@ -245,6 +247,7 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
                 replaceTags(arn, desiredTags);
             });
         } else {
+            ctx.requireCreate(resource, props);
             service.createDeploymentGroup(ctx.region(), application, name, config, role, fields, List.of());
             resource.setPhysicalId(name);
             resource.getAttributes().put(APPLICATION_ATTR, application);

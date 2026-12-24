@@ -219,6 +219,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                 publishRuntime(r, runtime, region);
             });
         } else {
+            ctx.requireCreate(r, props);
             AgentRuntime runtime = runtimeService.createAgentRuntime(name, artifact, network, roleArn, description,
                     environment, authorizer, protocolConfiguration, settings, null, null, region);
             publishRuntime(r, runtime, region);
@@ -306,6 +307,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                 publishRuntimeEndpoint(r, prior.runtime(), endpoint, region);
             });
         } else {
+            ctx.requireCreate(r, props);
             AgentRuntimeEndpoint endpoint = runtimeService.createEndpoint(runtimeId, name, version, description,
                     tags, null, region);
             r.setPhysicalId(runtimeService.endpointArn(runtimeId, endpoint, region));
@@ -391,6 +393,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                 publishMemory(r, memory, region);
             });
         } else {
+            ctx.requireCreate(r, props);
             // CreateMemory stores the tags with the memory, so there is no step after it to undo.
             publishMemory(r, memoryService.create(name, eventExpiryDuration, description, encryptionKeyArn,
                     executionRoleArn, declared, tags, null, region), region);

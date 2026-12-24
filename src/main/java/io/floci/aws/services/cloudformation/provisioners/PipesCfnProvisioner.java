@@ -78,6 +78,9 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         // prior deploy, and all three create.
         Pipe existingPipe = ctx.reusesPriorEntity(name) ? pipeOnFile(name, ctx.region()) : null;
 
+        if (existingPipe == null) {
+            ctx.requireCreate(r, props);
+        }
         Pipe pipe = existingPipe != null
                 ? updateExistingPipe(r, existingPipe, name, source, target, roleArn, description,
                         desiredState, enrichment, sourceParameters, targetParameters,

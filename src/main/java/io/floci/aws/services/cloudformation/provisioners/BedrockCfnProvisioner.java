@@ -82,6 +82,7 @@ public class BedrockCfnProvisioner implements CfnResourceProvisioner {
                         ctx.region()));
             }
         } else {
+            ctx.requireCreate(resource, properties);
             ApplicationInferenceProfile created = bedrockService.createApplicationInferenceProfile(name,
                     description, source, tags, ctx.region());
             publish(resource, created);

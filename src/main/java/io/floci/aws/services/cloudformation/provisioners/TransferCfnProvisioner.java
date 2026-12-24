@@ -265,6 +265,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             user = updateUserInPlace(resource, serverId, userName, role, homeDirectory, homeDirectoryType, mappings,
                     sshKeys, tags, policy, posixProfile);
         } else {
+            ctx.requireCreate(resource, props);
             user = createUserWithKeys(serverId, ctx.region(), userName, role, homeDirectory, homeDirectoryType,
                     mappings, sshKeys, tags, policy, posixProfile);
         }

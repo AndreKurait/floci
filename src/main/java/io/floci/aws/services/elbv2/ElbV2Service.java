@@ -1092,7 +1092,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
-    LoadBalancer getLoadBalancer(String region, String arn) {
+    public LoadBalancer getLoadBalancer(String region, String arn) {
         return loadBalancers.getOrDefault(region, Map.of()).get(arn);
     }
 

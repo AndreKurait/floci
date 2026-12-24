@@ -215,6 +215,7 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
         if (target == null) {
             return;
         }
+        ctx.requireCreate(r, props);
         put(r, target, take(values, "ContextWords", "RegexString").put("Name", target.name()), null,
                 GlueResourceType.CUSTOM_ENTITY_TYPE, ctx.resolveTags(props, "Tags"), ctx);
     }
@@ -227,6 +228,9 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
         NamedChange change = ctx.changes(r.getResourceType(), props, name, r.getLogicalId(), NAME_MAX, false,
                 UnaryOperator.identity(), stub);
         boolean update = ctx.isUpdate() && !stub && !change.replaces();
+        if (!update) {
+            ctx.requireCreate(r, props);
+        }
         String digest = SettledValues.digest(props, ctx);
         return update && SettledValues.unchanged(r, props, digest, ctx) ? null
                 : new Target(change.name(), update, digest);

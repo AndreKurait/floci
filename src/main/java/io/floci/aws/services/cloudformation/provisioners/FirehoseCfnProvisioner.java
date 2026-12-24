@@ -137,6 +137,7 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
             reconcileEncryption(name, props, ctx);
             reconcileTags(name, existing, tags);
         } else {
+            ctx.requireCreate(r, props);
             arn = create(name, s3, redshift, http, source, tags, props, ctx);
         }
         // Ref returns the delivery stream name; Fn::GetAtt Arn returns the stream ARN.

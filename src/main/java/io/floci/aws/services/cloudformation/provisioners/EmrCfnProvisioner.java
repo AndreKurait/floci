@@ -251,6 +251,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         if (inPlace) {
             updateClusterInPlace(r, ctx, applied, tags);
         } else {
+            ctx.requireCreate(r, props);
             warnNotStored(r.getLogicalId(), template);
             EmrCluster created = emrService.runJobFlow(emrHandler.clusterFrom(runJobFlowRequest(template),
                     ctx.region()), ctx.region());

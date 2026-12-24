@@ -86,6 +86,7 @@ public class SchedulerScheduleGroupCfnProvisioner implements CfnResourceProvisio
                 reconcileTags(name, ctx.region(), managedKeys, tags);
             }
         } else {
+            ctx.requireCreate(r, props);
             group = schedulerService.createScheduleGroup(name, tags, ctx.region());
         }
         r.setPhysicalId(group.getName());

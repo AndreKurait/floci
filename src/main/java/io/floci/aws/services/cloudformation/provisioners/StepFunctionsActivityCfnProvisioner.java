@@ -75,6 +75,7 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
             if (replaces && name.equals(attributesBefore.get("Name"))) {
                 throw CfnExceptions.customNamedReplacement(name);
             }
+            ctx.requireCreate(r, props);
             Activity created;
             try {
                 created = stepFunctions.createActivity(name, ctx.region(), tags, encryption);

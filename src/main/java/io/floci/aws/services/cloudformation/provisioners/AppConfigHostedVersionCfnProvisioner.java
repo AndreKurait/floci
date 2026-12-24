@@ -78,6 +78,7 @@ public class AppConfigHostedVersionCfnProvisioner implements CfnResourceProvisio
             return;
         }
         Map<String, String> before = Map.copyOf(resource.getAttributes());
+        ctx.requireCreate(resource, properties);
         // Empty CFN labels create unlabeled versions; keep the original properties for replacement detection.
         HostedConfigurationVersion version = service.createHostedConfigurationVersion(
                 app, profile, content.getBytes(StandardCharsets.UTF_8), contentType, description,

@@ -212,6 +212,7 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
             }
             updateInPlace(resource, ctx, application, name, configName, serviceRole, fields, tags);
         } else {
+            ctx.requireCreate(resource, props);
             codeDeployService.createDeploymentGroup(ctx.region(), application, name, configName, serviceRole,
                     fields, tagList(tags));
         }

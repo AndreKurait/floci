@@ -863,6 +863,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                 throw failure;
             }
         } else {
+            ctx.requireCreate(resource, props);
             String callerReference = ctx.stackName() + "/" + resource.getLogicalId() + "/" + UUID.randomUUID();
             id = route53Service.createHealthCheck(callerReference, config, configNode.toString()).getId();
             try {
@@ -1072,6 +1073,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         final String id;
         final boolean createdHere = resource.getPhysicalId() == null;
         if (createdHere) {
+            ctx.requireCreate(resource, props);
             // CreateHostedZone only accepts a single VPC (a private zone becomes
             // resolvable from that VPC immediately); any further VPCs in the CFN
             // template's list are wired in afterward via AssociateVPCWithHostedZone,

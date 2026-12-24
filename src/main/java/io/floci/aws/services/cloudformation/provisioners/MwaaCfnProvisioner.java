@@ -151,6 +151,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         boolean replaces = ctx.changes(TYPE, props, name, r.getLogicalId(), NAME_MAX_LENGTH, false,
                 UnaryOperator.identity(), stub).replaces();
         if (!ctx.isUpdate() || stub || replaces) {
+            ctx.requireCreate(r, props);
             create(r, ctx, name, template);
         } else {
             updateInPlace(r, ctx, name, template);

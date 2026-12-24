@@ -74,6 +74,7 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
         boolean created = prior == null || !name.equals(ctx.priorPhysicalId());
         String physicalName = name;
         if (created) {
+            ctx.requireCreate(resource, properties);
             ClassicLoadBalancer loadBalancer = service.createLoadBalancer(ctx.region(), name, listeners,
                     ctx.resolveStringList(props, "AvailabilityZones"), ctx.resolveStringList(props, "Subnets"),
                     ctx.resolveStringList(props, "SecurityGroups"), scheme, ctx.resolveTags(props, "Tags"));

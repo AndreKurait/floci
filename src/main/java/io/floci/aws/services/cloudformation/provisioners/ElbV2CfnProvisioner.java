@@ -441,6 +441,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         List<String> securityGroups = ctx.resolveStringList(props, "SecurityGroups");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
+        LoadBalancer prior = ctx.isUpdate() ? elbV2Service.getLoadBalancer(ctx.region(), ctx.priorPhysicalId()) : null;
+        if (prior == null || !name.equals(prior.getLoadBalancerName())) {
+            ctx.requireCreate(r, props);
+        }
         LoadBalancer lb;
         List<String> onSubnets;
         boolean created;
@@ -600,6 +604,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         // keeps them as declared.
         String declaredRecord = MAPPER.valueToTree(targets).toString();
 
+        TargetGroup prior = ctx.isUpdate() ? elbV2Service.getTargetGroup(ctx.region(), ctx.priorPhysicalId()) : null;
+        if (prior == null || !name.equals(prior.getTargetGroupName())) {
+            ctx.requireCreate(r, props);
+        }
         TargetGroup tg;
         boolean created;
         try {
@@ -852,6 +860,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             listener = elbV2Service.modifyListener(ctx.region(), ctx.priorPhysicalId(), protocol, port, sslPolicy,
                     certificates, defaultActions, alpnPolicy);
         } else {
+            ctx.requireCreate(r, props);
             listener = elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy, certificates,
                     defaultActions, alpnPolicy, tags);
         }
@@ -893,6 +902,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 throw e;
             }
         } else {
+            ctx.requireCreate(r, props);
             rule = elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, tags);
         }
 

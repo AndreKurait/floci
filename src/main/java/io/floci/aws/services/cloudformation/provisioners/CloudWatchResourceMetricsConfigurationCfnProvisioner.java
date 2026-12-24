@@ -77,6 +77,7 @@ public class CloudWatchResourceMetricsConfigurationCfnProvisioner implements Cfn
                         .set("configuration", MAPPER.valueToTree(prior)).toString());
             }
         } else {
+            ctx.requireCreate(resource, props);
             configuration = create(region, arn, selections);
         }
         resource.setPhysicalId(arn);

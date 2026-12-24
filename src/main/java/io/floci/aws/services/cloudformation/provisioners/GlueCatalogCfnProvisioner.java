@@ -95,6 +95,7 @@ public class GlueCatalogCfnProvisioner extends GlueCfnLifecycle {
         if (kept) {
             change(r, null, Map.of(), ctx, () -> call("UpdateUserDefinedFunction", request, ctx.region()));
         } else {
+            ctx.requireCreate(r, props);
             create(FUNCTION, name, request, Map.of(), ctx.region());
             r.setPhysicalId(arn);
         }

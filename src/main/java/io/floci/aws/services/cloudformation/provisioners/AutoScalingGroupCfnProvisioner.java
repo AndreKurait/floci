@@ -323,6 +323,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> before = Map.copyOf(r.getAttributes());
         String associatePublicIp = ctx.resolveOptional(props, "AssociatePublicIpAddress");
+        ctx.requireCreate(r, props);
         LaunchConfiguration lc = autoScalingService.createLaunchConfiguration(region, name,
                 ctx.resolveOptional(props, "InstanceId"), ctx.resolveOptional(props, "ImageId"),
                 ctx.resolveOptional(props, "InstanceType"), ctx.resolveOptional(props, "KeyName"),
@@ -622,6 +623,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             reconcileLifecycleHooks(region, name, priorHooks, lifecycleHooks);
             asg = requireAutoScalingGroup(region, name);
         } else {
+            ctx.requireCreate(r, props);
             asg = autoScalingService.createAutoScalingGroup(region, name,
                     blankToNull(launchConfigName), instanceId,
                     blankToNull(launchTemplateId), blankToNull(launchTemplateName), blankToNull(launchTemplateVersion),

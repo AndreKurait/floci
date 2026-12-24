@@ -101,6 +101,7 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
                 : null;
 
         if (existing == null) {
+            ctx.requireCreate(r, props);
             ecsService.createCapacityProvider(name, clusterName, asgProvider, managedInstancesProvider, tags,
                     ctx.region());
         } else {

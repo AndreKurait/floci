@@ -94,6 +94,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
 
+        ctx.requireCreate(r, props);
         Operation op = switch (r.getResourceType()) {
             case HTTP_NAMESPACE -> cloudMapService.createHttpNamespace(name, null, description, tags, ctx.region());
             case PUBLIC_DNS_NAMESPACE ->
@@ -146,6 +147,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         }
 
         String serviceName = name == null || name.isBlank() ? generatedName(r.getLogicalId()) : name;
+        ctx.requireCreate(r, props);
         Service service = cloudMapService.createService(serviceName, namespaceId, null, description,
                 json(dnsConfig), json(healthCheckConfig), json(customConfig), type, tags, ctx.region());
         if (attributes != null && !attributes.isEmpty()) {

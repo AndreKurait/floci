@@ -51,6 +51,7 @@ public class XrayCfnProvisioner extends InPlaceCfnLifecycle {
             if (name != null && find(name, region).isPresent()) {
                 throw CfnExceptions.alreadyExists(RULE, name);
             }
+            ctx.requireCreate(r, props);
             rule.putIfAbsent("Version", MAPPER.getNodeFactory().numberNode(1));
             ObjectNode request = MAPPER.createObjectNode();
             request.set("SamplingRule", rule);
