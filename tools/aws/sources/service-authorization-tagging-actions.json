@@ -190,6 +190,11 @@
       "layout": "list"
     },
     {
+      "namespace": "codedeploy",
+      "page": "list_codedeploy",
+      "layout": "list"
+    },
+    {
       "namespace": "codeguru-reviewer",
       "page": "list_codeguru-reviewer",
       "layout": "list"
@@ -965,6 +970,26 @@
       "action": "codeartifact:UntagResource",
       "page": "list_codeartifact",
       "description": "Grants permission to remove a tag from a CodeArtifact resource"
+    },
+    {
+      "action": "codedeploy:AddTagsToOnPremisesInstances",
+      "page": "list_codedeploy",
+      "description": "Grants permission to add tags to one or more on-premises instances"
+    },
+    {
+      "action": "codedeploy:RemoveTagsFromOnPremisesInstances",
+      "page": "list_codedeploy",
+      "description": "Grants permission to remove tags from one or more on-premises instances"
+    },
+    {
+      "action": "codedeploy:TagResource",
+      "page": "list_codedeploy",
+      "description": "Grants permission to associate the list of tags in the input Tags parameter with the resource identified by the ResourceArn input parameter"
+    },
+    {
+      "action": "codedeploy:UntagResource",
+      "page": "list_codedeploy",
+      "description": "Grants permission to disassociate a resource from a list of tags. The resource is identified by the ResourceArn input parameter. The tags are identfied by the list of keys in the TagKeys input parameter"
     },
     {
       "action": "codeguru-reviewer:TagResource",
@@ -2384,6 +2409,15 @@
         "aws:TagKeys"
       ],
       "codeartifact:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "codedeploy:AddTagsToOnPremisesInstances": [],
+      "codedeploy:RemoveTagsFromOnPremisesInstances": [],
+      "codedeploy:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "codedeploy:UntagResource": [
         "aws:TagKeys"
       ],
       "codeguru-reviewer:TagResource": [

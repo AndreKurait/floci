@@ -2917,7 +2917,7 @@ object, keeps `User is not authorized to perform: <action>`.
 A request is checked against the resources it names. For S3, DynamoDB, SSM, KMS, IAM, API Gateway,
 Secrets Manager, Elastic Load Balancing, ECR,
 Step Functions, EventBridge, EventBridge Scheduler, Amazon Cognito user pools and identity pools, Amazon Data Firehose, Cloud
-Map, ACM, CodePipeline, CodeBuild, Amazon Managed Service for Apache Flink (Kinesis Data Analytics v2),
+Map, ACM, CodePipeline, CodeBuild, CodeDeploy, Amazon Managed Service for Apache Flink (Kinesis Data Analytics v2),
 Amazon EC2 Auto Scaling, Application Auto Scaling, AWS Budgets, Cost and Usage Reports, Service Quotas, Amazon Textract, Amazon Translate, Amazon Athena,
 AWS Data Exports, AWS Pricing Calculator, Cost Explorer, CloudTrail, Global Accelerator, Amazon
 Timestream for InfluxDB, Amazon Redshift, the Amazon Redshift Data API, AWS Payment Cryptography, AWS DataSync, Amazon EMR,
@@ -3060,7 +3060,10 @@ none yet, as for its create. An Auto Scaling group or launch configuration, whos
 mints before the name, `autoScalingGroup:<id>:autoScalingGroupName/<name>`, is checked the same way, with `*` for the
 id while there is none; `SetInstanceHealth` and `TerminateInstanceInAutoScalingGroup` are checked on the group the
 instance is in, `CreateOrUpdateTags` and `DeleteTags` on each group their tags name, and `DeletePolicy` naming a
-policy without its group on each group with that policy. An Application Auto Scaling scalable target, whose ARN ends in the id
+policy without its group on each group with that policy. A CodeDeploy `UpdateDeploymentGroup` is checked on the
+group's current name, not on the one it is to take, and a request naming a deployment on the deployment group that
+deployment is in. An on-premises instance is checked as `instance:<name>`, the format of the Service Reference, though
+its own ARN is `instance/<name>_<id>`. An Application Auto Scaling scalable target, whose ARN ends in the id
 Application Auto Scaling assigns it, `scalable-target/<id>`, while its requests name it by
 `ServiceNamespace`, `ResourceId` and `ScalableDimension`, is checked on the ARN it is stored under, and
 on `scalable-target/*` when there is none yet, as for a `RegisterScalableTarget` registering a new one;

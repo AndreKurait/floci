@@ -5757,6 +5757,25 @@ def test_a_record_field_named_after_the_end_of_a_types_name_reaches_that_type_an
                           {"microvmId": ["microvmImage"]}) == [{"types": ["microvmImage"], "through": "microvmIdentifier"}]
 
 
+def test_a_rename_names_the_resource_by_its_current_name():
+    formats = {"group": "arn:${Partition}:svc:${Region}:${Account}:group:${AppName}/${GroupName}"}
+    assert r.resources_for("svc:UpdateGroup", ["group"], formats,
+                           members("appName", "currentGroupName", "newGroupName")) == [
+        {"type": "group", "fill": {"AppName": "appName", "GroupName": "currentGroupName"}}]
+
+
+def test_a_type_named_as_a_things_configuration_does_not_name_the_thing():
+    formats = {"rolloutconfig": "arn:${Partition}:svc:${Region}:${Account}:rolloutconfig:${RolloutConfigName}",
+               "rolloutgroup": "arn:${Partition}:svc:${Region}:${Account}:rolloutgroup:${GroupName}"}
+    svc = model({"GetRollout": {"rolloutId": "String"}})
+    svc["shapes"]["RolloutInfo"] = {"type": "structure", "members": {
+        "rolloutId": {"shape": "String"}, "rolloutGroupName": {"shape": "String"}}}
+    assert r.through_members({"svc": svc}, formats) == {"rolloutId": ["rolloutgroup"]}
+    # A type of the thing itself is what its id names.
+    formats["rollout"] = "arn:${Partition}:svc:${Region}:${Account}:rollout:${RolloutId}"
+    assert r.through_members({"svc": svc}, formats) == {}
+
+
 def test_an_operation_documented_as_acting_on_a_thing_in_a_resource_reaches_that_resource_through_the_things_id():
     formats = {"durable execution": "arn:${Partition}:svc:${Region}:${Account}:function:${FunctionName}:${Version}"
                                     "/durable-execution/${ExecutionName}/${ExecutionId}"}

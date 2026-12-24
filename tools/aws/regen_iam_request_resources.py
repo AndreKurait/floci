@@ -1159,11 +1159,6 @@ NOT_COVERED: dict[str, str] = {
     "cloudhsm": "not read yet: its ARN formats end in ${CloudHsmClusterInstanceName} and "
                 "${CloudHsmBackupInstanceName}, names, while its requests give ClusterId and BackupId, ids, which the "
                 "rules do not fill a name from, so nearly every operation's resource would be left open",
-    "codedeploy": "not read yet: the Service Reference gives an on-premises instance's ARN as "
-                  "`instance:${InstanceName}`, while the CodeDeploy permissions reference gives "
-                  "arn:aws:codedeploy:region:account-id:instance/instance-ID and AWS's GetOnPremisesInstance example "
-                  "answers instance/<name>_<id>, an id the service mints after the name; reading it needs that format "
-                  "corrected",
     "execute-api": _REST,
     "s3express": "not read: Floci serves no directory bucket, and a request signed for S3 Express One Zone is checked on "
                  "S3's routes, as the `s3` action its route maps it to",
@@ -4815,6 +4810,11 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
     holds (`member_shapes` with `elements`), whose kind a member named with none takes, and `spelled` the member
     filling each variable of a format the request's route spells out (`spelled_variables`)."""
     members = {member: path for member, path in members.items() if member not in (foreign or set())}
+    # The name a rename gives names no resource yet, the request naming the one it renames by its current name:
+    # CodeDeploy's `newDeploymentGroupName` beside `currentDeploymentGroupName`.
+    current = {member.lower() for member in members if member.lower().startswith("current")}
+    members = {member: path for member, path in members.items()
+               if not member.lower().startswith("new") or "current" + member.lower()[3:] not in current}
     name = operation.split(":", 1)[1]
     created = stem(CREATING_RE.sub("", name)) if CREATING_RE.match(name) else None
     subject = stem(SUBJECT_RE.sub("", name))
@@ -10067,13 +10067,16 @@ def through_members(models: dict[str, dict], formats: dict[str, str]) -> dict[st
 @per_model
 def _through_members(model: dict, formats: dict[str, str]) -> dict[str, set[str]]:
     stems = {stem(kind): kind for kind in formats}
+    # A type named as the thing's configuration is not the thing: CodeDeploy's `deploymentconfig`, of a deployment.
+    configured = {known for known, kind in stems.items() if kind.lower() == known + "config"}
     found: dict[str, set[str]] = {}
     for shape_name, shape in model["shapes"].items():
         fields = shape.get("members", {}) if shape.get("type") == "structure" else {}
         for member in fields:
             thing = stem(member)
             if not member.endswith("Id") or not thing or not shape_name.lower().startswith(thing) \
-                    or any(related(thing, known) for known in stems):
+                    or any(related(thing, known) and not (thing == known and thing in configured)
+                           for known in stems):
                 continue
             # A field named after a type, or after the end of one's name: a MicroVM's `imageArn` beside its
             # `microvmId` names the `microvmImage` it runs.

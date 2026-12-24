@@ -63,9 +63,9 @@ public class CodeDeployJsonHandler {
             case "GetDeploymentConfig" -> getDeploymentConfig(request, region);
             case "DeleteDeploymentConfig" -> deleteDeploymentConfig(request, region);
             case "ListDeploymentConfigs" -> listDeploymentConfigs(request, region);
-            case "TagResource" -> tagResource(request);
-            case "UntagResource" -> untagResource(request);
-            case "ListTagsForResource" -> listTagsForResource(request);
+            case "TagResource" -> tagResource(request, region);
+            case "UntagResource" -> untagResource(request, region);
+            case "ListTagsForResource" -> listTagsForResource(request, region);
             case "CreateDeployment" -> createDeployment(request, region);
             case "GetDeployment" -> getDeployment(request, region);
             case "ListDeployments" -> listDeployments(request, region);
@@ -238,23 +238,26 @@ public class CodeDeployJsonHandler {
         return pagedList("deploymentConfigsList", page, new HashMap<>());
     }
 
-    private Response tagResource(JsonNode req) {
+    private Response tagResource(JsonNode req, String region) {
         String arn = JsonNodes.asText(req.path("ResourceArn"), null);
+        service.requireTaggable(region, arn);
         List<Map<String, String>> tags = parseTags(req, "Tags");
         service.tagResource(arn, tags);
         return Response.ok(Map.of()).build();
     }
 
-    private Response untagResource(JsonNode req) {
+    private Response untagResource(JsonNode req, String region) {
         String arn = JsonNodes.asText(req.path("ResourceArn"), null);
+        service.requireTaggable(region, arn);
         List<String> keys = new ArrayList<>();
         req.path("TagKeys").forEach(k -> keys.add(JsonNodes.asText(k)));
         service.untagResource(arn, keys);
         return Response.ok(Map.of()).build();
     }
 
-    private Response listTagsForResource(JsonNode req) {
+    private Response listTagsForResource(JsonNode req, String region) {
         String arn = JsonNodes.asText(req.path("ResourceArn"), null);
+        service.requireOwnArn(region, arn);
         List<Map<String, String>> tags = service.listTagsForResource(arn);
         return Response.ok(Map.of("Tags", tags)).build();
     }

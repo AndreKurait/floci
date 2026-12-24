@@ -217,6 +217,11 @@
       "package-group": {"tag": ["codeartifact:TagResource"], "untag": ["codeartifact:UntagResource"], "requestKeys": {"codeartifact:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "codeartifact:UntagResource": ["aws:TagKeys"]}},
       "repository": {"tag": ["codeartifact:TagResource"], "untag": ["codeartifact:UntagResource"], "requestKeys": {"codeartifact:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "codeartifact:UntagResource": ["aws:TagKeys"]}}
     },
+    "codedeploy": {
+      "application": {"tag": ["codedeploy:TagResource"], "untag": ["codedeploy:UntagResource"], "requestKeys": {"codedeploy:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "codedeploy:UntagResource": ["aws:TagKeys"]}},
+      "deploymentgroup": {"tag": ["codedeploy:TagResource"], "untag": ["codedeploy:UntagResource"], "requestKeys": {"codedeploy:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "codedeploy:UntagResource": ["aws:TagKeys"]}},
+      "instance": {"tag": ["codedeploy:AddTagsToOnPremisesInstances"], "untag": ["codedeploy:RemoveTagsFromOnPremisesInstances"]}
+    },
     "codeguru-reviewer": {
       "association": {"tag": ["codeguru-reviewer:TagResource"], "untag": ["codeguru-reviewer:UnTagResource"], "requestKeys": {"codeguru-reviewer:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "codeguru-reviewer:UnTagResource": ["aws:TagKeys"]}}
     },

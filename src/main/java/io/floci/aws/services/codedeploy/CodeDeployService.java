@@ -1221,6 +1221,14 @@ public class CodeDeployService {
         return d;
     }
 
+    /** The ARN of the deployment group the caller's deployment of the id is in; empty for an id it has none of. */
+    Optional<String> findDeploymentGroupArn(String region, String deploymentId) {
+        return Optional.ofNullable(deploymentsFor(region).get(deploymentId))
+                .filter(deployment -> deployment.getDeploymentGroupName() != null)
+                .map(deployment -> deploymentGroupArn(region, deployment.getApplicationName(),
+                        deployment.getDeploymentGroupName()));
+    }
+
     public List<String> listDeployments(String region, String appName, String groupName, List<String> statuses) {
         return listDeployments(region, appName, groupName, statuses, null, null);
     }
@@ -3004,6 +3012,39 @@ public class CodeDeployService {
 
     // ---- Tags ----
 
+    /** The resource of an ARN a tag call names, which has to be of the caller's account and the Region. */
+    AwsArnUtils.Arn requireOwnArn(String region, String arn) {
+        if (arn == null || arn.isBlank()) {
+            throw new AwsException("ResourceArnRequiredException", "The ARN of a resource is required, but was not found.",
+                    400);
+        }
+        AwsArnUtils.parseOrThrow(arn, () -> new AwsException("InvalidArnException",
+                "The specified ARN is not in a valid format.", 400));
+        return AwsArnUtils.parseIfArnIn(arn, "codedeploy", region)
+                .filter(own -> own.accountId().equals(regionResolver.getAccountId()))
+                .orElseThrow(CodeDeployService::arnNotSupported);
+    }
+
+    /** Refuses a tag change on anything but an application or a deployment group the caller has in the Region. */
+    void requireTaggable(String region, String arn) {
+        String resource = requireOwnArn(region, arn).resource();
+        if (resource.startsWith(CodeDeployResourceType.APPLICATION.prefix())) {
+            getApplication(region, resource.substring(CodeDeployResourceType.APPLICATION.prefix().length()));
+            return;
+        }
+        String[] group = resource.startsWith(CodeDeployResourceType.DEPLOYMENT_GROUP.prefix())
+                ? resource.substring(CodeDeployResourceType.DEPLOYMENT_GROUP.prefix().length()).split("/", 2)
+                : new String[0];
+        if (group.length != 2) {
+            throw arnNotSupported();
+        }
+        getDeploymentGroup(region, group[0], group[1]);
+    }
+
+    private static AwsException arnNotSupported() {
+        return new AwsException("ArnNotSupportedException", "The specified ARN is not supported.", 400);
+    }
+
     public void tagResource(String arn, List<Map<String, String>> tagList) {
         Map<String, String> tagMap = tags.computeIfAbsent(arn, k -> new ConcurrentHashMap<>());
         for (Map<String, String> t : tagList) {
@@ -3025,6 +3066,11 @@ public class CodeDeployService {
         return tagMap.entrySet().stream()
                 .map(e -> Map.of("Key", e.getKey(), "Value", e.getValue()))
                 .collect(Collectors.toList());
+    }
+
+    /** The tags of an application or deployment group, which {@code aws:ResourceTag/<key>} takes as its values. */
+    Map<String, String> storedTags(String arn) {
+        return Map.copyOf(tags.getOrDefault(arn, Map.of()));
     }
 
     public String applicationArn(String region, String name) {

@@ -6859,22 +6859,39 @@
       "needs": {
         "create": [
           {
-            "action": "codedeploy:CreateApplication"
+            "action": "codedeploy:CreateApplication",
+            "call": "codedeploy:CreateApplication",
+            "members": {
+              "applicationName": "ApplicationName"
+            },
+            "requestTags": true
           }
         ],
         "delete": [
           {
-            "action": "codedeploy:DeleteApplication"
+            "action": "codedeploy:DeleteApplication",
+            "call": "codedeploy:DeleteApplication",
+            "members": {
+              "applicationName": "ApplicationName"
+            }
           }
         ],
         "tag": [
           {
-            "action": "codedeploy:TagResource"
+            "action": "codedeploy:TagResource",
+            "call": "codedeploy:TagResource",
+            "members": {
+              "ResourceArn": "ApplicationName"
+            }
           }
         ],
         "untag": [
           {
-            "action": "codedeploy:UntagResource"
+            "action": "codedeploy:UntagResource",
+            "call": "codedeploy:UntagResource",
+            "members": {
+              "ResourceArn": "ApplicationName"
+            }
           }
         ]
       }
@@ -6886,12 +6903,20 @@
       "needs": {
         "create": [
           {
-            "action": "codedeploy:CreateDeploymentConfig"
+            "action": "codedeploy:CreateDeploymentConfig",
+            "call": "codedeploy:CreateDeploymentConfig",
+            "members": {
+              "deploymentConfigName": "DeploymentConfigName"
+            }
           }
         ],
         "delete": [
           {
-            "action": "codedeploy:DeleteDeploymentConfig"
+            "action": "codedeploy:DeleteDeploymentConfig",
+            "call": "codedeploy:DeleteDeploymentConfig",
+            "members": {
+              "deploymentConfigName": "DeploymentConfigName"
+            }
           }
         ]
       }
@@ -6904,39 +6929,68 @@
       "needs": {
         "create": [
           {
-            "action": "codedeploy:CreateDeploymentGroup"
+            "action": "codedeploy:CreateDeploymentGroup",
+            "call": "codedeploy:CreateDeploymentGroup",
+            "members": {
+              "applicationName": "ApplicationName",
+              "deploymentGroupName": "DeploymentGroupName"
+            },
+            "requestTags": true
           }
         ],
         "update": [
           {
-            "action": "codedeploy:UpdateDeploymentGroup"
+            "action": "codedeploy:UpdateDeploymentGroup",
+            "call": "codedeploy:UpdateDeploymentGroup",
+            "members": {
+              "applicationName": "ApplicationName",
+              "currentDeploymentGroupName": "DeploymentGroupName"
+            }
           },
           {
-            "action": "codedeploy:CreateDeployment"
+            "action": "codedeploy:CreateDeployment",
+            "call": "codedeploy:CreateDeployment",
+            "members": {
+              "applicationName": "ApplicationName",
+              "deploymentGroupName": "DeploymentGroupName"
+            }
           },
           {
-            "action": "codedeploy:StopDeployment"
+            "action": "codedeploy:StopDeployment",
+            "call": "codedeploy:StopDeployment"
           },
           {
-            "action": "codedeploy:RegisterApplicationRevision"
+            "action": "codedeploy:RegisterApplicationRevision",
+            "call": "codedeploy:RegisterApplicationRevision",
+            "members": {
+              "applicationName": "ApplicationName"
+            }
           },
           {
-            "action": "codedeploy:RegisterOnPremisesInstance"
+            "action": "codedeploy:RegisterOnPremisesInstance",
+            "call": "codedeploy:RegisterOnPremisesInstance"
           }
         ],
         "delete": [
           {
-            "action": "codedeploy:DeleteDeploymentGroup"
+            "action": "codedeploy:DeleteDeploymentGroup",
+            "call": "codedeploy:DeleteDeploymentGroup",
+            "members": {
+              "applicationName": "ApplicationName",
+              "deploymentGroupName": "DeploymentGroupName"
+            }
           }
         ],
         "tag": [
           {
-            "action": "codedeploy:TagResource"
+            "action": "codedeploy:TagResource",
+            "call": "codedeploy:TagResource"
           }
         ],
         "untag": [
           {
-            "action": "codedeploy:UntagResource"
+            "action": "codedeploy:UntagResource",
+            "call": "codedeploy:UntagResource"
           }
         ]
       },
@@ -6973,7 +7027,12 @@
       "creating": {
         "Deployment": [
           {
-            "action": "codedeploy:CreateDeployment"
+            "action": "codedeploy:CreateDeployment",
+            "call": "codedeploy:CreateDeployment",
+            "members": {
+              "applicationName": "ApplicationName",
+              "deploymentGroupName": "DeploymentGroupName"
+            }
           }
         ]
       }
