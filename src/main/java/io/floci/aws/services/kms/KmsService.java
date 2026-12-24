@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
@@ -293,7 +294,11 @@ public class KmsService implements ResourceProvider {
         KmsPolicyPrincipals.requireExisting(policy, principalExists);
         KmsPolicyLockout.require(policy, caller);
         String keyId = resolveKeyId(tags, multiRegion);
-        if (keyStore.get(region + "::" + keyId).isPresent()) {
+        // Only the operator's setting gives an ID again, to a stack made anew whose key of before still waits for its
+        // deletion. A tag is the caller's wish, and a key that waits can still be saved by CancelKeyDeletion.
+        Optional<KmsKey> before = keyStore.get(region + "::" + keyId);
+        if (before.isPresent() && (ReservedTags.extractOverrideKeyId(tags) != null
+                || !PENDING_DELETION.equals(before.get().getKeyState()))) {
             throw new AwsException("AlreadyExistsException", "Key already exists", 400);
         }
         String arn = regionResolver.buildArn("kms", region, KmsResourceType.KEY.prefix() + keyId);
@@ -329,17 +334,39 @@ public class KmsService implements ResourceProvider {
             generateKeyMaterial(key, region);
         }
 
+        before.ifPresent(gone -> removeWhatNames(gone, region));
         keyStore.put(region + "::" + keyId, key);
         LOG.infov("Created KMS key: {0} ({1}/{2}, origin {3}) in {4}",
                 keyId, key.getKeyUsage(), key.getKeySpec(), key.getOrigin(), region);
         return key;
     }
 
+    /** Removes what is stored by the ID of a key: its grants, its aliases and its last use. */
+    private void removeWhatNames(KmsKey key, String region) {
+        String prefix = region + "::";
+        grantsOn(key, region).forEach(grant -> grantStore.delete(prefix + grant.getGrantId()));
+        synchronized (aliasWriteLock) {
+            aliasStore.scan(name -> name.startsWith(prefix)).stream()
+                    .filter(alias -> key.getKeyId().equals(alias.getTargetKeyId()))
+                    .forEach(alias -> {
+                        aliasStore.delete(prefix + alias.getAliasName());
+                        forgetAliasRead(region, alias.getAliasName());
+                    });
+        }
+        usageStore.delete(prefix + key.getKeyId());
+    }
+
     private String resolveKeyId(Map<String, String> tags, boolean multiRegion) {
         String overrideId = ReservedTags.extractOverrideKeyId(tags);
         if (overrideId == null) {
-            String generatedId = UUID.randomUUID().toString();
-            return multiRegion ? "mrk-" + generatedId.replace("-", "") : generatedId;
+            String id = ChosenResourceId.orElse(multiRegion ? "mrk-" : "", () -> {
+                String generatedId = UUID.randomUUID().toString();
+                return multiRegion ? "mrk-" + generatedId.replace("-", "") : generatedId;
+            });
+            if (!KEY_ID_PATTERN.matcher(id).matches()) {
+                throw new AwsException("ValidationException", "The id '" + id + "' is not one of a KMS key", 400);
+            }
+            return id;
         }
 
         String normalized = overrideId.trim();
