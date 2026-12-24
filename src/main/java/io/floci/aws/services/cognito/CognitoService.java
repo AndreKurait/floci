@@ -2731,6 +2731,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             resolvedAttributes.put(aliasAttributeForValue(pool, username), username);
             canonicalUsername = UUID.randomUUID().toString();
             resolvedAttributes.put("sub", canonicalUsername);
+        } else {
+            requireUnusedSub(pool, resolvedAttributes.get("sub"));
         }
 
         validateCustomAttributes(pool, resolvedAttributes);
@@ -2865,6 +2867,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         } else {
             existing = findUserByUsername(pool, username);
             canonicalUsername = existing == null ? username : existing.getUsername();
+            if (existing == null) {
+                requireUnusedSub(pool, resolvedAttributes.get("sub"));
+            } else {
+                resolvedAttributes.put("sub", subjectOf(existing));
+            }
         }
         String key = userKey(userPoolId, canonicalUsername);
 
@@ -3009,6 +3016,40 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
+     * AWS fixes a user's sub: a write or a delete of it is refused with its own error, so a token never carries a sub
+     * the user chose. AWS's recorded answer is for DeleteUserAttributes; the other writes take the same answer.
+     */
+    static void requireMutableAttributes(Iterable<String> attributeNames) {
+        for (String name : attributeNames) {
+            if ("sub".equals(name)) {
+                throw new AwsException("InvalidParameterException",
+                        "Cannot modify the non-mutable attribute sub", 400);
+            }
+        }
+    }
+
+    /**
+     * Refuses the sub an administrator or a migration trigger gives a new user when a user of the pool has it, whose
+     * tokens the new user's would pass for. A sub no user has is kept, so a pool can be filled with known users.
+     */
+    private void requireUnusedSub(UserPool pool, String sub) {
+        String prefix = pool.getId() + "::";
+        if (sub != null && userStore.scan(key -> key.startsWith(prefix)).stream()
+                .anyMatch(user -> sub.equals(subjectOf(user)))) {
+            requireMutableAttributes(List.of("sub"));
+        }
+    }
+
+    /** A federated user's sub is Cognito's: a provider's attribute mapping that names it is not written. */
+    static void putFederatedAttributes(CognitoUser user, Map<String, String> mappedAttributes) {
+        mappedAttributes.forEach((name, value) -> {
+            if (!"sub".equals(name)) {
+                user.getAttributes().put(name, value);
+            }
+        });
+    }
+
+    /**
      * Whether what was issued to the user named {@code username}, with {@code subject} and at {@code issuedAt}, belongs
      * to another user now: a deleted user's session, code or cookie, once a user of the name exists again. A user that
      * does not exist has nothing issued to another user here. A record with no subject, stored before subjects were,
@@ -3086,6 +3127,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     public void adminUpdateUserAttributes(String userPoolId, String username, Map<String, String> attributes,
                                           Map<String, String> clientMetadata) {
+        requireMutableAttributes(attributes.keySet());
         CognitoUser resolvedUser = adminGetUser(userPoolId, username);
         List<AttributeCodeMessage> messages = new ArrayList<>();
         AttributeCodeSending sending;
@@ -3174,6 +3216,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     public void adminDeleteUserAttributes(String userPoolId, String username, List<String> attributeNames) {
+        requireMutableAttributes(attributeNames);
         CognitoUser resolvedUser = adminGetUser(userPoolId, username);
         synchronized (userLock(userPoolId, resolvedUser.getUsername())) {
             adminDeleteUserAttributesUnderUserLock(
@@ -3561,7 +3604,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     boolean linkedOrPermanent = existing.isPresent()
                             && (!user.isFederatedAutoProvisioned()
                                     || (user.getPasswordHash() != null && !user.isTemporaryPassword()));
-                    user.getAttributes().putAll(mappedAttributes);
+                    putFederatedAttributes(user, mappedAttributes);
                     if (existing.isEmpty()) {
                         verifyNewContact(pool, user, "email", signUp.response().autoVerifyEmail());
                         verifyNewContact(pool, user, "phone_number", signUp.response().autoVerifyPhone());
@@ -3695,7 +3738,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         user.setUsername(generatedFederatedUsername(pool, provider, subject));
         user.setUserPoolId(pool.getId());
         user.getAttributes().put("sub", UUID.randomUUID().toString());
-        user.getAttributes().putAll(mappedAttributes);
+        putFederatedAttributes(user, mappedAttributes);
         UserPoolClient client = clientId == null ? null : clientStore.get(clientId).orElse(null);
         try {
             return new FederatedSignUp(user, authFlowHandler.firePreSignUp(pool, client, user, null, null,
@@ -4266,6 +4309,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         boolean aliasPool = usesAliasUsernames(pool);
         Map<String, String> resolvedAttributes = attributes == null
                 ? new HashMap<>() : new HashMap<>(attributes);
+        requireMutableAttributes(resolvedAttributes.keySet());
         String canonicalUsername = username;
         if (aliasPool) {
             String aliasAttribute = aliasAttributeForValue(pool, username);
@@ -5600,6 +5644,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                           Map<String, String> clientMetadata) {
         VerifiedAccessToken token = verifyAccessToken(accessToken);
         requireScope(accessToken, USER_ADMIN_SCOPE);
+        requireMutableAttributes(attributes.keySet());
         String username = token.username();
         String poolId = token.poolId();
 
@@ -5775,6 +5820,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public void deleteUserAttributes(String accessToken, List<String> attributeNames) {
         VerifiedAccessToken token = verifyAccessToken(accessToken);
         requireScope(accessToken, USER_ADMIN_SCOPE);
+        requireMutableAttributes(attributeNames);
         String username = token.username();
         String poolId = token.poolId();
 

@@ -2769,6 +2769,74 @@ class CognitoServiceTest {
                 "adminCreateUser should not overwrite an explicitly provided sub");
     }
 
+    /** An administrator or a migration trigger cannot make a user whose tokens pass for another user's. */
+    @Test
+    void aNewUserCannotTakeTheSubOfAUserOfThePool() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "SubTaken"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");
+        String sub = CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice"));
+
+        assertSubRefused(() -> service.adminCreateUser(pool.getId(), "bob", Map.of("sub", sub), "TempPass1!"));
+        assertSubRefused(() -> service.adminCreateMigratedUser(pool.getId(), "carol", "Passw0rd!",
+                Map.of("sub", sub), null));
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
+
+        UserPool other = service.createUserPool(Map.of("PoolName", "OtherPool"), "us-east-1");
+        assertEquals(sub, CognitoService.subjectOf(
+                service.adminCreateUser(other.getId(), "bob", Map.of("sub", sub), "TempPass1!")));
+    }
+
+    /** A migration trigger that answers for a user the pool has does not change the user's sub. */
+    @Test
+    void aMigratedUserThatExistsKeepsItsSub() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "MigratedSub"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");
+        String sub = CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice"));
+
+        service.adminCreateMigratedUser(pool.getId(), "alice", "Passw0rd!",
+                Map.of("sub", "another-sub", "name", "Alice"), null);
+
+        CognitoUser migrated = service.adminGetUser(pool.getId(), "alice");
+        assertEquals(sub, CognitoService.subjectOf(migrated));
+        assertEquals("Alice", migrated.getAttributes().get("name"));
+    }
+
+    /** AWS fixes a user's sub: writes and deletes of it are refused by every path, and the sub stays as it was. */
+    @Test
+    void aWriteOrDeleteOfTheSubAttributeIsRefusedOnEveryPathAndKeepsTheSub() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "SubFixed"), "us-east-1");
+        UserPoolClient client = service.createUserPoolClient(pool.getId(), "c", false, false, List.of(), List.of());
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");
+        String sub = CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice"));
+        String token = service.generateSignedJwt(service.adminGetUser(pool.getId(), "alice"), pool, "access", client,
+                null);
+
+        assertSubRefused(() -> service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("sub", "x"), Map.of()));
+        assertSubRefused(() -> service.adminDeleteUserAttributes(pool.getId(), "alice", List.of("sub")));
+        assertSubRefused(() -> service.updateUserAttributes(token, Map.of("sub", "x")));
+        assertSubRefused(() -> service.deleteUserAttributes(token, List.of("sub")));
+        assertSubRefused(() -> service.signUp(client.getClientId(), "carol", "Pass1234!", Map.of("sub", "x"),
+                Map.of(), Map.of()));
+        assertEquals(sub, CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice")));
+    }
+
+    private static void assertSubRefused(Runnable call) {
+        AwsException refused = assertThrows(AwsException.class, call::run);
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals("Cannot modify the non-mutable attribute sub", refused.getMessage());
+    }
+
+    /** A provider's mapping that names the sub does not change the user's sub; its other attributes are written. */
+    @Test
+    void aFederatedMappingCannotSetTheSub() {
+        CognitoUser user = new CognitoUser();
+        user.getAttributes().put("sub", "keep-me");
+        CognitoService.putFederatedAttributes(user, Map.of("sub", "other", "email", "dana@example.com"));
+
+        assertEquals("keep-me", user.getAttributes().get("sub"));
+        assertEquals("dana@example.com", user.getAttributes().get("email"));
+    }
+
     @Test
     void adminCreateUserResendRefreshesExistingForceChangePasswordUser() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool"), "us-east-1");
