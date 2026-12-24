@@ -69,6 +69,16 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
             policyName = ctx.generatePhysicalName(r.getLogicalId(), POLICY_NAME_MAX, false);
         }
 
+        if (asgName != null) {
+            // PutScalingPolicy rewrites a policy of that name on the group and the stack would then count it as
+            // its own. The ARN is the physical id and is minted anew for every policy, so a policy the resource
+            // does not hold by that ARN, one made again by somebody after this one went, is refused rather than
+            // written over, on a rollback's replay as on an update.
+            List<ScalingPolicy> held = autoScalingService.describePolicies(ctx.region(), asgName, List.of(policyName));
+            if (!held.isEmpty() && !(ctx.isUpdate() && held.getFirst().getPolicyArn().equals(ctx.priorPhysicalId()))) {
+                throw CfnExceptions.alreadyExists(TYPE, held.getFirst().getPolicyArn());
+            }
+        }
         ScalingPolicy policy = autoScalingService.putScalingPolicy(ctx.region(), asgName, policyName,
                 ctx.resolveOptional(props, "PolicyType"),
                 ctx.resolveOptional(props, "AdjustmentType"),

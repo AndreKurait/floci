@@ -199,6 +199,48 @@ class AutoScalingScalingPolicyCfnIntegrationTest {
         }
     }
 
+    // Catches: an update, or a rollback's replay, that wrote over a policy somebody made again under the recorded
+    // name after the resource's own went, and counted it as the stack's own.
+    @Test
+    void aPolicyMadeAgainUnderTheRecordedNameIsRefusedAndLeftAsItWas() {
+        String stackName = "asg-policy-again-" + Long.toString(System.nanoTime(), 36);
+        String groupName = stackName + "-group";
+        String template = """
+                {"Resources": {
+                  "Lc": {"Type": "AWS::AutoScaling::LaunchConfiguration",
+                         "Properties": {"ImageId": "ami-11111111", "InstanceType": "t3.micro"}},
+                  "Asg": {"Type": "AWS::AutoScaling::AutoScalingGroup", "Properties": {
+                    "AutoScalingGroupName": "%s", "LaunchConfigurationName": {"Ref": "Lc"},
+                    "MinSize": "0", "MaxSize": "0", "AvailabilityZones": ["us-east-1a"]
+                  }},
+                  "Policy": {"Type": "AWS::AutoScaling::ScalingPolicy", "Properties": {
+                    "AutoScalingGroupName": {"Ref": "Asg"}, "PolicyType": "SimpleScaling",
+                    "AdjustmentType": "ChangeInCapacity", "ScalingAdjustment": %d
+                  }}
+                }}""";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             AutoScalingClient scaling = AwsTestClients.create(AutoScalingClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stackName, template.formatted(groupName, 1), "CREATE_COMPLETE");
+            try {
+                String policyName = scaling.describePolicies(request -> request.autoScalingGroupName(groupName))
+                        .scalingPolicies().getFirst().policyName();
+                scaling.deletePolicy(request -> request.autoScalingGroupName(groupName).policyName(policyName));
+                String madeAgain = scaling.putScalingPolicy(request -> request.autoScalingGroupName(groupName)
+                        .policyName(policyName).policyType("SimpleScaling").adjustmentType("ChangeInCapacity")
+                        .scalingAdjustment(7)).policyARN();
+
+                CfnStackWaits.updateStack(cfn, stackName, template.formatted(groupName, 3), "UPDATE_ROLLBACK_COMPLETE");
+
+                DescribePoliciesResponse after = scaling.describePolicies(request -> request.autoScalingGroupName(groupName));
+                assertEquals(1, after.scalingPolicies().size());
+                assertEquals(madeAgain, after.scalingPolicies().getFirst().policyARN());
+                assertEquals(7, after.scalingPolicies().getFirst().scalingAdjustment());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stackName);
+            }
+        }
+    }
+
     private ScalingPolicy tracking(String name) {
         return autoScalingService.describePolicies(REGION, ASG, List.of(name)).get(0);
     }

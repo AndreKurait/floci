@@ -296,10 +296,59 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
 
         verify(autoScaling).putScalingPolicy(eq(REGION), eq("my-asg"), eq("my-stack-MyPolicy-abc"), isNull(),
                 isNull(), eq(0), eq(120), isNull(), isNull(), any());
-        // Identity comes from the recorded group, so no lookup is needed at all.
-        verify(autoScaling, never()).describePolicies(any(), any(), anyList());
+        // Identity still comes from the recorded group and name: the only lookup is of that name on that group,
+        // to see that the policy held there is this resource's own, never one of the destination's.
+        verify(autoScaling).describePolicies(REGION, "my-asg", List.of("my-stack-MyPolicy-abc"));
         assertEquals(ARN, r.getPhysicalId());
         assertEquals("my-stack-MyPolicy-abc", r.getAttributes().get("PolicyName"));
+    }
+
+    private void aPolicyIsHeld(String arn) {
+        ScalingPolicy held = policy("my-asg", "my-stack-MyPolicy-abc");
+        held.setPolicyArn(arn);
+        when(autoScaling.describePolicies(REGION, "my-asg", List.of("my-stack-MyPolicy-abc")))
+                .thenReturn(List.of(held));
+    }
+
+    // Catches: a policy made again under the recorded name after the resource's own went was written over on an
+    // update or a rollback's replay, and counted as the stack's own.
+    @Test
+    void aPolicyHeldUnderTheRecordedNameByAnotherArnIsRefusedNotWrittenOver() {
+        aPolicyIsHeld(ARN + "-made-again");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource(ARN, "my-stack-MyPolicy-abc"),
+                mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"), ctx(ARN)));
+
+        assertEquals("AlreadyExists", e.getErrorCode());
+        assertTrue(e.getMessage().contains(ARN + "-made-again"), e.getMessage());
+        verify(autoScaling, never()).putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any());
+    }
+
+    // Catches: a create that lands on a policy of the same name on the group rewrote it.
+    @Test
+    void aCreateOntoAPolicyOfTheGeneratedNameThatExistsIsRefused() {
+        when(autoScaling.describePolicies(eq(REGION), eq("my-asg"), anyList()))
+                .thenReturn(List.of(policy("my-asg", "generated")));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource(null, null), mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"), ctx()));
+
+        assertEquals("AlreadyExists", e.getErrorCode());
+        verify(autoScaling, never()).putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any());
+    }
+
+    @Test
+    void anUpdateOfThePolicyItHoldsByItsOwnArnStillRewritesIt() {
+        aPolicyIsHeld(ARN);
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
+                .thenReturn(policy("my-asg", "my-stack-MyPolicy-abc"));
+
+        provisioner.provision(resource(ARN, "my-stack-MyPolicy-abc"),
+                mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"), ctx(ARN));
+
+        verify(autoScaling).putScalingPolicy(eq(REGION), eq("my-asg"), eq("my-stack-MyPolicy-abc"), isNull(),
+                isNull(), eq(0), eq(300), isNull(), isNull(), any());
     }
 
     @Test
