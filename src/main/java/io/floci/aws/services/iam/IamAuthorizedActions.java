@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.TaggingApiActions;
 import io.floci.aws.core.common.VendoredResources;
@@ -1621,6 +1622,17 @@ public final class IamAuthorizedActions {
     public static boolean rootPastPolicy(String principalArn, String action) {
         return AwsArnShapes.isAccountRoot(principalArn) && (QUEUE_POLICY_ACTIONS.contains(action)
                 || ownerAccountOnly(action).filter(OwnerAccount::rootPastPolicy).isPresent());
+    }
+
+    /**
+     * Whether {@code principalArn} is an account's root making {@code action}'s call on {@code resourceArn} past the
+     * resource's policy: one {@link #rootPastPolicy(String, String)} names, or any where the policies of the
+     * resource's service do not restrict its owner's root ({@link ResourcePolicyRequirements#restrictsOwnerRoot}). The
+     * caller decides whether that root is the owner's.
+     */
+    public static boolean rootPastPolicy(String principalArn, String action, String resourceArn) {
+        return rootPastPolicy(principalArn, action) || AwsArnShapes.isAccountRoot(principalArn)
+                && !ResourcePolicyRequirements.restrictsOwnerRoot(resourceArn);
     }
 
     /**

@@ -28,7 +28,7 @@ import static org.mockito.Mockito.when;
 /**
  * A call a service makes as its caller, as an API Gateway integration passing the caller's credentials through does,
  * meets a policy that denies everyone as the caller's own request does: the owner's root still calls the actions AWS
- * leaves it to replace the policy, and nothing else.
+ * leaves it to replace the policy, and nothing else, except on a DSQL cluster, whose policy does not restrict it.
  */
 class CallerCallAuthorizerRootPastPolicyTest {
 
@@ -36,6 +36,7 @@ class CallerCallAuthorizerRootPastPolicyTest {
     private static final String OTHER_ACCOUNT = "111122223333";
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String BUCKET = "arn:aws:s3:::locked";
+    private static final String CLUSTER = "arn:aws:dsql:us-east-1:000000000000:cluster/abc";
     private static final String ALLOWS_EVERYTHING = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}""";
     private static final String DENIES_EVERYONE = """
@@ -68,7 +69,8 @@ class CallerCallAuthorizerRootPastPolicyTest {
     @ParameterizedTest
     @CsvSource({
             "sqs:GetQueueUrl," + QUEUE, "sqs:GetQueueAttributes," + QUEUE, "sqs:SetQueueAttributes," + QUEUE,
-            "s3:GetBucketPolicy," + BUCKET, "s3:PutBucketPolicy," + BUCKET, "s3:DeleteBucketPolicy," + BUCKET})
+            "s3:GetBucketPolicy," + BUCKET, "s3:PutBucketPolicy," + BUCKET, "s3:DeleteBucketPolicy," + BUCKET,
+            "dsql:GetCluster," + CLUSTER, "dsql:DbConnectAdmin," + CLUSTER})
     void onlyTheOwnersRootCallsTheUnlockActionsPastThePolicy(String action, String resource) {
         assertEquals(Decision.ALLOW, decide("root-session", ACCOUNT, "root", action, resource));
         assertEquals(Decision.ALLOW, decide("test", ACCOUNT, "root", action, resource));

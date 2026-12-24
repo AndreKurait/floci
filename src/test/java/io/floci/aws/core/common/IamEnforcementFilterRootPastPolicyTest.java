@@ -40,11 +40,11 @@ import static org.mockito.Mockito.when;
 /**
  * The root of the account that owns a queue or a bucket calls the actions AWS leaves it for past a resource policy that
  * denies everyone ({@code GetQueueUrl}, {@code GetQueueAttributes} and {@code SetQueueAttributes} on the queue,
- * {@code GetBucketPolicy}, {@code PutBucketPolicy} and {@code DeleteBucketPolicy} on the bucket), and only that
- * policy is set aside: a service control policy and the policy of a VPC endpoint still refuse it, and every other
- * action and caller is still refused by the policy. Each case is asked of the three ways a request's caller is
- * decided: the request itself, a signed caller a handler checks, and a second resource a handler authorizes. The
- * decisions are the real evaluator's.
+ * {@code GetBucketPolicy}, {@code PutBucketPolicy} and {@code DeleteBucketPolicy} on the bucket), and every action on
+ * a DSQL cluster, whose policy does not restrict it. Only that policy is set aside: a service control policy and the
+ * policy of a VPC endpoint still refuse it, and every other action and caller is still refused by the policy. Each
+ * case is asked of the three ways a request's caller is decided: the request itself, a signed caller a handler checks,
+ * and a second resource a handler authorizes. The decisions are the real evaluator's.
  */
 class IamEnforcementFilterRootPastPolicyTest {
 
@@ -54,6 +54,7 @@ class IamEnforcementFilterRootPastPolicyTest {
     private static final String USER_ARN = "arn:aws:iam::000000000000:user/alice";
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String BUCKET = "arn:aws:s3:::locked";
+    private static final String CLUSTER = "arn:aws:dsql:us-east-1:000000000000:cluster/abc";
     private static final String KEY = "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
     private static final String ALLOWS_EVERYTHING = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}""";
@@ -63,6 +64,9 @@ class IamEnforcementFilterRootPastPolicyTest {
     private static final String BUCKET_DENIES_EVERYONE = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*",
               "Resource":["arn:aws:s3:::locked","arn:aws:s3:::locked/*"]}]}""";
+    private static final String CLUSTER_DENIES_EVERYONE = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"dsql:*",
+              "Resource":"*"}]}""";
     private static final String KEY_POLICY_SILENT_ON_THE_ROOT = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
               "Principal":{"AWS":"arn:aws:iam::000000000000:user/alice"},"Action":"kms:*","Resource":"*"}]}""";
@@ -111,7 +115,7 @@ class IamEnforcementFilterRootPastPolicyTest {
         requestContext.setAccountId(ACCOUNT);
         requestContext.setRegion("us-east-1");
         requestContext.setPartition("aws");
-        requestContext.setServedScopes(Set.of("sqs", "s3", "kms"));
+        requestContext.setServedScopes(Set.of("sqs", "s3", "kms", "dsql"));
         ResolvedServiceCatalog catalog = mock(ResolvedServiceCatalog.class);
         when(catalog.canonicalCredentialScope(anyString())).thenAnswer(call -> call.getArgument(0));
         routedOn = null;
@@ -129,6 +133,7 @@ class IamEnforcementFilterRootPastPolicyTest {
         ResourcePolicyProvider provider = (scope, arn) -> switch (arn) {
             case QUEUE -> List.of(new ResourcePolicyProvider.ResourcePolicy(QUEUE_DENIES_EVERYONE, ACCOUNT, false));
             case BUCKET -> List.of(new ResourcePolicyProvider.ResourcePolicy(BUCKET_DENIES_EVERYONE, ACCOUNT, false));
+            case CLUSTER -> List.of(new ResourcePolicyProvider.ResourcePolicy(CLUSTER_DENIES_EVERYONE, ACCOUNT, false));
             case KEY -> List.of(new ResourcePolicyProvider.ResourcePolicy(KEY_POLICY_SILENT_ON_THE_ROOT, ACCOUNT,
                     true));
             default -> List.of();
@@ -143,14 +148,23 @@ class IamEnforcementFilterRootPastPolicyTest {
                 mock(SessionAccountLookup.class), providers, null, Clock.systemUTC(), null, null, requestEndpoints);
     }
 
-    /** What AWS leaves the owner's root to unlock a policy that denies everyone with: a queue's and a bucket's. */
+    /**
+     * What AWS leaves the owner's root to unlock a policy that denies everyone with, a queue's and a bucket's, and two
+     * of the calls on a DSQL cluster, which are all left to it.
+     */
     static Stream<String> unlockActions() {
         return Stream.of("sqs:GetQueueUrl", "sqs:GetQueueAttributes", "sqs:SetQueueAttributes",
-                "s3:GetBucketPolicy", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy");
+                "s3:GetBucketPolicy", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy",
+                "dsql:GetCluster", "dsql:DeleteCluster");
     }
 
     private static String resourceOf(String action) {
-        return action.startsWith("sqs:") ? QUEUE : action.startsWith("kms:") ? KEY : BUCKET;
+        return switch (action.split(":", 2)[0]) {
+            case "sqs" -> QUEUE;
+            case "kms" -> KEY;
+            case "dsql" -> CLUSTER;
+            default -> BUCKET;
+        };
     }
 
     private static String scpDenying(String action) {

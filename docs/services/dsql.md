@@ -199,7 +199,9 @@ list of one value written as that value, condition values as text, an account id
 and `2008-10-17` when it has no `Version`. A policy's version is the time it was set, in epoch
 milliseconds. With IAM enforcement on, the cluster's policy is evaluated for every control plane
 call on the cluster, as DSQL evaluates it, and when a client connects (see
-[Authentication](#authentication)). Each control plane call is checked against the cluster it names,
+[Authentication](#authentication)), except for the root of the cluster's account, whom
+[no cluster policy restricts](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/resource-based-policies.html).
+Each control plane call is checked against the cluster it names,
 and `CreateCluster` and `ListClusters` against `cluster/*`.
 
 ## CloudFormation

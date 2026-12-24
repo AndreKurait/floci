@@ -320,7 +320,7 @@ public class CallerCallAuthorizer {
         // The owner's root calls these past the resource's policy, as IamEnforcementFilter decides them: only its own
         // policies and the Organizations policies, both still decided below, can refuse it.
         boolean pastPolicy = relationship == ResourceAccountRelationship.SAME_ACCOUNT
-                && IamAuthorizedActions.rootPastPolicy(arns.callerArn(), action);
+                && IamAuthorizedActions.rootPastPolicy(arns.callerArn(), action, resourceArn);
         ResourcePolicyDecision grant = ResourcePolicyProviders.decide(providers, evaluator,
                 pastPolicy ? List.of() : policies, RequestPrincipal.caller(arns), action, resourceArn, context);
         return evaluator.evaluateResolvedResourcePolicy(caller.withPrincipalArn(callerArn).withScpLevels(scps),

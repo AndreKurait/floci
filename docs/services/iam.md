@@ -4738,6 +4738,10 @@ A policy that denies everyone doesn't lock the root out. It still calls `GetBuck
 policy can still refuse them. The same holds wherever one of these calls is decided, including a
 check a service makes for the signed caller or for a second resource of the request. A KMS key has
 no such way back: a key policy that denies everyone `kms:*` refuses the root's `PutKeyPolicy` as well.
+An Aurora DSQL cluster's policy doesn't restrict the root of the cluster's account at all: "Resource-based policies
+don't restrict access for the root user"
+([Aurora DSQL User Guide](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/resource-based-policies.html)). An
+SCP and a VPC endpoint policy still limit the root there.
 
 ### Bypass rules
 
@@ -6848,7 +6852,7 @@ the emulator cannot reason about:
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3. Once Floci has removed an expired session it no longer knows the key, and answers as for one that exists nowhere. |
 | `Authorization` header with no readable credential | **Rejected** with `400`, in each protocol's own vocabulary: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. Without a key or a scope there is nothing to check, so allowing it would skip enforcement altogether. As with no header, an operation AWS serves without credentials is left alone, and a declared REST management route also rejects unreadable Basic or Bearer headers, with modeled Bearer operations retaining their token contract. Endpoint-owned alternative authentication remains separate. |
 | Known credential with no mappable caller context | Allowed. A stored session carrying no role ARN is a real credential, so it is not treated as unauthenticated. |
-| Bare account-id key with no SCP ceiling | Enforced as the account root with an allow-everything identity: a resource's policy refuses it where it explicitly denies it, and a KMS key's policy refuses it where the policy does not allow it. On another account's resource that account's resource policy has to allow it. |
+| Bare account-id key with no SCP ceiling | Enforced as the account root with an allow-everything identity: a resource's policy refuses it where it explicitly denies it, and a KMS key's policy refuses it where the policy does not allow it. An Aurora DSQL cluster's policy does not restrict the owner's root. On another account's resource that account's resource policy has to allow it. |
 | Bare account-id key **with** an SCP ceiling | Enforced as the account root, bounded by the SCP chain and the resource's own policy. |
 
 ## Service-linked roles
