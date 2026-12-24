@@ -21,11 +21,9 @@ import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.SubscriptionFilter;
-import software.amazon.awssdk.services.codeartifact.CodeartifactClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
-import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
@@ -179,18 +177,9 @@ class CloudFormationDataStoreAccessIntegrationTest {
                 "DomainName": "store-access", "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [
                     {"Effect": "Allow", "Principal": "*", "Action": "codeartifact:ReadFromRepository", "Resource": "*"}
                 ]}""", "codeartifact:CreateDomain", "codeartifact:PutDomainPermissionsPolicy",
-                "codeartifact:DeleteDomain", id -> {
-                    try (CodeartifactClient packages = AwsTestClients.create(CodeartifactClient.builder(), "test",
-                            Region.US_EAST_1)) {
-                        packages.deleteDomain(request -> request.domain("store-access"));
-                    }
-                }),
+                "codeartifact:DeleteDomain", null),
         CATALOG("AWS::Glue::Database", database("a"), database("b"), "glue:CreateDatabase", "glue:UpdateDatabase",
-                "glue:DeleteDatabase", id -> {
-                    try (GlueClient glue = AwsTestClients.create(GlueClient.builder(), "test", Region.US_EAST_1)) {
-                        glue.deleteDatabase(request -> request.name(id));
-                    }
-                }),
+                "glue:DeleteDatabase", null),
         ZONE("AWS::Route53::HostedZone", "\"Name\": \"store-access.example.com\"", """
                 "Name": "store-access.example.com", "HostedZoneConfig": {"Comment": "b"}""",
                 "route53:CreateHostedZone", "route53:UpdateHostedZoneComment", "route53:DeleteHostedZone", id -> {
@@ -304,9 +293,10 @@ class CloudFormationDataStoreAccessIntegrationTest {
         CfnStackWaits.deleteStack(deployer, stack);
     }
 
+    /** An update of one of the types left out fails when the resource is gone and makes none. */
     @ParameterizedTest
     @EnumSource(value = Store.class, mode = EnumSource.Mode.EXCLUDE,
-            names = {"HTTP_API", "GRAPHQL_API", "SHARE", "STACK_SET", "USER_POOL"})
+            names = {"HTTP_API", "GRAPHQL_API", "PACKAGES", "CATALOG", "SHARE", "STACK_SET", "USER_POOL"})
     void isMadeAgainOnlyByWhoMayCreateIt(Store store) {
         CfnStackWaits.createStack(root, stack, store.before, "CREATE_COMPLETE");
         store.remove.accept(root.describeStackResource(request -> request.stackName(stack).logicalResourceId("Store"))
