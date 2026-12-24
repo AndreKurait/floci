@@ -1343,9 +1343,14 @@ returns the management account id, while `Fn::GetAtt Org.Id` returns the organiz
 
 - `Organization` — as on AWS, an update that changes `FeatureSet` fails, either way; a template that
   leaves it out asks for `ALL`. `EnableAllFeatures` upgrades a consolidated-billing organization.
-- `OrganizationalUnit` — `ParentId` is create-only per the registry schema, so an update only
-  renames the OU in place; the physical id survives, keeping every `Ref` to it valid. A stack update
-  that fails puts the name and the tags of an OU it changed back.
+- `OrganizationalUnit` — an update renames the OU in place and keeps its id. Organizations cannot
+  move an OU, so another `ParentId` replaces it: the update makes a new OU, with a new id, and moves
+  to it the accounts, OUs and policies of the template that name the OU with `Ref`. The old OU is
+  deleted once the stack update is through, unless `UpdateReplacePolicy` is `Retain`. As on AWS that
+  delete fails while an account or an OU is still in it, so an account put there outside the
+  template, or named there by its id, keeps the old OU. Policies attached to the old OU outside the
+  template do not go to the new one. A stack update that fails keeps the old OU and deletes the new
+  one, and puts the name and the tags of an OU it changed back.
 - `Account` — `ParentIds` accepts a single entry and the account is moved there after creation
   (accounts are always created under the root). Because Floci resolves a 12-digit access key id
   straight to an account, `Ref`/`Fn::GetAtt AccountId` yields an id you can immediately use as a

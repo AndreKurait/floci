@@ -453,7 +453,7 @@ AWS::ObservabilityAdmin::TelemetryEnrichment	unchecked:not read yet
 AWS::OpenSearchService::Domain	engine
 AWS::Organizations::Account	unchecked:not read yet
 AWS::Organizations::Organization	unchecked:not read yet
-AWS::Organizations::OrganizationalUnit	unchecked:not read yet
+AWS::Organizations::OrganizationalUnit	engine
 AWS::Organizations::Policy	unchecked:not read yet
 AWS::Organizations::ResourcePolicy	unchecked:not read yet
 AWS::PaymentCryptography::Alias	engine

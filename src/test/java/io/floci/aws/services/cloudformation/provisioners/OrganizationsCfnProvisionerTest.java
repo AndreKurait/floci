@@ -246,6 +246,72 @@ class OrganizationsCfnProvisionerTest {
         assertEquals("ou-ab12-abcd1234", r.getPhysicalId());
     }
 
+    /** An update that puts the unit of the stack under another parent, which makes {@code replacement}. */
+    private StackResource moveUnit(OrganizationalUnit replacement) {
+        when(organizations.createOrganizationalUnit(ACCOUNT, "ou-ab12-parent22", "Workloads", null))
+                .thenReturn(replacement);
+        for (String id : List.of("ou-ab12-old11111", "ou-ab12-new22222")) {
+            when(organizations.findManagementAccountForResource(id)).thenReturn(Optional.of(ACCOUNT));
+        }
+        StackResource previous = resource("AWS::Organizations::OrganizationalUnit", "Ou");
+        previous.setPhysicalId("ou-ab12-old11111");
+        previous.getAttributes().putAll(Map.of("Id", "ou-ab12-old11111", "Path", OU_PATH));
+        JsonNode before = ProvisionContexts.props("""
+                {"Name": "Workloads", "ParentId": "ou-ab12-parent11"}""");
+        return ProvisionContexts.provisionUpdate(provisioner, previous, ProvisionContexts.props("""
+                {"Name": "Workloads", "ParentId": "ou-ab12-parent22"}"""), new ProvisionContext(engine(), "us-east-1",
+                ACCOUNT, "my-stack", "ou-ab12-old11111", event -> { }, before));
+    }
+
+    private static OrganizationalUnit replacement() {
+        OrganizationalUnit unit = new OrganizationalUnit();
+        unit.setId("ou-ab12-new22222");
+        unit.setArn("arn:new");
+        return unit;
+    }
+
+    @Test
+    void anotherParentReplacesTheUnitAndDeletesTheOldOneOnlyWhenTheUpdateIsThrough() {
+        when(organizations.organizationPath(ACCOUNT, "ou-ab12-new22222")).thenReturn("new/path/");
+
+        StackResource r = moveUnit(replacement());
+
+        assertEquals("ou-ab12-new22222", r.getPhysicalId());
+        assertEquals("ou-ab12-new22222", r.getAttributes().get("Id"));
+        assertEquals("new/path/", r.getAttributes().get("Path"));
+        verify(organizations, never()).updateOrganizationalUnit(anyString(), anyString(), anyString());
+        verify(organizations, never()).deleteOrganizationalUnit(anyString(), anyString());
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(organizations).deleteOrganizationalUnit(ACCOUNT, "ou-ab12-old11111");
+        verify(organizations, never()).deleteOrganizationalUnit(ACCOUNT, "ou-ab12-new22222");
+    }
+
+    @Test
+    void aFailedStackUpdateKeepsTheOldUnitAndDeletesItsReplacement() {
+        StackResource r = moveUnit(replacement());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("ou-ab12-old11111", r.getPhysicalId());
+        assertEquals("ou-ab12-old11111", r.getAttributes().get("Id"));
+        assertEquals(OU_PATH, r.getAttributes().get("Path"));
+        verify(organizations).deleteOrganizationalUnit(ACCOUNT, "ou-ab12-new22222");
+        verify(organizations, never()).deleteOrganizationalUnit(ACCOUNT, "ou-ab12-old11111");
+    }
+
+    @Test
+    void aReplacementThatFailsAfterItWasMadeIsDeletedAtOnce() {
+        when(organizations.organizationPath(ACCOUNT, "ou-ab12-new22222"))
+                .thenThrow(new AwsException("AWSOrganizationsNotInUseException", "gone", 400));
+
+        StackResource r = moveUnit(replacement());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(organizations).deleteOrganizationalUnit(ACCOUNT, "ou-ab12-new22222");
+        verify(organizations, never()).deleteOrganizationalUnit(ACCOUNT, "ou-ab12-old11111");
+    }
+
     // ──────────────────────────── Account ────────────────────────────
 
     private OrganizationAccount account(String parentId) {

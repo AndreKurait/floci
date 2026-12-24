@@ -156,9 +156,11 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         String parentId = ctx.resolveOptional(props, "ParentId");
         Map<String, String> tags = resolveTags(props, ctx);
 
+        ReplacementCleanup.endRollbackRetry(r);
         OrganizationalUnit unit;
-        if (r.getPhysicalId() != null) {
-            // ParentId is createOnly in the registry schema, so an update only renames.
+        boolean replaces = r.getPhysicalId() != null
+                && ctx.changes(ORGANIZATIONAL_UNIT, props).requiresReplacement();
+        if (r.getPhysicalId() != null && !replaces) {
             String caller = ctx.accountId();
             String id = r.getPhysicalId();
             unit = organizationsService.describeOrganizationalUnit(caller, id);
@@ -168,6 +170,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
                 replaceTags(caller, id, tags);
             });
         } else {
+            // No call moves a unit, so another ParentId makes a new one. The unit it replaces is deleted when the
+            // stack update is through, and only when nothing is in it any more.
             unit = organizationsService.createOrganizationalUnit(ctx.accountId(), parentId, name, tags);
             // The OU is real once createOrganizationalUnit returns, so mark it stack-owned before
             // the Path lookup below gets a chance to throw. CloudFormationService only deletes a
@@ -176,9 +180,12 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         r.setPhysicalId(unit.getId());
-        r.getAttributes().put("Id", unit.getId());
-        r.getAttributes().put("Arn", unit.getArn());
-        r.getAttributes().put("Path", organizationsService.organizationPath(ctx.accountId(), unit.getId()));
+        // The stack goes back to the previous unit when an update fails here, so its replacement is removed here, too.
+        CfnRollback.guarded(r, ctx, replaces, () -> delete(r, ctx.region()), () -> { }, () -> {
+            r.getAttributes().put("Id", unit.getId());
+            r.getAttributes().put("Arn", unit.getArn());
+            r.getAttributes().put("Path", organizationsService.organizationPath(ctx.accountId(), unit.getId()));
+        });
     }
 
     // ──────────────────────────── Account ────────────────────────────
@@ -375,13 +382,15 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * What an update changed is put back, even when the update that failed was of another resource; every
-     * resource is reported as restored, since one no update changed, as an organization never is, has
-     * nothing to restore.
+     * A unit an update replaced is the resource again and its replacement is deleted; what an update changed is
+     * put back. That is so even when the update that failed was of another resource, and every resource is
+     * reported as restored, since one no update changed, as an organization never is, has nothing to restore.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        restore(resource);
+        if (!CfnResourceProvisioner.super.rollbackUpdate(resource)) {
+            restore(resource);
+        }
         return true;
     }
 
