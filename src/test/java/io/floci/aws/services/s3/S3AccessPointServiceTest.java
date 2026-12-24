@@ -87,7 +87,7 @@ class S3AccessPointServiceTest {
         assertTrue(service.findByArn(created.arn() + "/object/foo").isEmpty());
         assertTrue(service.findByArn(created.arn() + "/").isEmpty());
         assertTrue(service.findByArn("arn:aws:s3:us-east-1:" + ACCOUNT + ":accesspoint:my-ap").isEmpty());
-        assertTrue(service.hasAccessPointsForBucket(ACCOUNT, "my-bucket"));
+        assertTrue(service.hasSameAccountAccessPoints(ACCOUNT, "my-bucket"));
 
         service.create("vpc-ap", "other-bucket", ACCOUNT, null, "vpc-12345678", null);
         S3AccessPoint vpcAp = service.get("vpc-ap", ACCOUNT, REGION);
@@ -105,7 +105,7 @@ class S3AccessPointServiceTest {
         assertEquals(1, page2.items().size());
 
         service.delete("my-ap", ACCOUNT, REGION);
-        assertFalse(service.hasAccessPointsForBucket(ACCOUNT, "my-bucket"));
+        assertFalse(service.hasSameAccountAccessPoints(ACCOUNT, "my-bucket"));
         assertTrue(service.findByAlias(created.getAlias()).isEmpty());
 
         AwsException notFound = assertThrows(AwsException.class, () -> service.get("my-ap", ACCOUNT, REGION));
@@ -293,6 +293,7 @@ class S3AccessPointServiceTest {
                 "cross-ap", "shared-bucket", ACCOUNT, bucketAccount, null, null);
         assertEquals(ACCOUNT, crossAccountAp.getAccountId());
         assertEquals(bucketAccount, crossAccountAp.getBucketAccountId());
+        assertFalse(service.hasSameAccountAccessPoints(bucketAccount, "shared-bucket"));
 
         // VPC-origin access points record NetworkOrigin=VPC and VpcId
         S3AccessPoint vpcAp = service.create("vpc-pub-ap", "my-bucket", ACCOUNT, null, "vpc-11223344", null);

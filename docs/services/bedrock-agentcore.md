@@ -90,6 +90,12 @@ runtimes reach `READY` immediately and hold metadata only. See
 A `DEFAULT` endpoint is created automatically with each runtime, and each runtime
 is associated with an auto-created, resolvable workload identity.
 
+With IAM enforcement on, a call on an API key or OAuth2 credential provider or on a workload identity is checked on the
+ARN of the one its `name` gives and on what it is kept in, `token-vault/default` or
+`workload-identity-directory/default`: a policy has to allow both, as
+[AWS's policies for one credential provider](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/scope-credential-provider-access.html)
+do.
+
 Responses use `runtime/<agentRuntimeId>` and `runtime/<agentRuntimeId>/runtime-endpoint/<name>`,
 and requests take those forms alone, the ones AgentCore's ARN formats give: the
 `agent/<uuid>:<version>` and `agentEndpoint/<uuid>` ARNs Floci wrote before name no AWS
@@ -99,6 +105,31 @@ with `ValidationException` and, with runtime existence validation enabled, an in
 `agentEndpoint/<uuid>` physical id still updates and deletes that endpoint.
 With runtime existence validation enabled, a harness runtime ARN is valid while its harness remains
 registered; unknown and deleted runtime ARNs return `ResourceNotFoundException`.
+
+Runtimes, runtime endpoints, gateways, memories, harnesses, custom browsers, browser profiles, custom
+code interpreters and credential providers take tags through `/tags/{resourceArn}`. AWS's own
+`aws.browser.v1` and `aws.codeinterpreter.v1` take none.
+
+A credential provider's own ARN is one of `acps`. The tag calls name it by its `bedrock-agentcore` ARN
+(`token-vault/default/apikeycredentialprovider/<name>`), the only service whose ARNs they take.
+No API key or client secret is stored: the secret ARN of a `MANAGED` provider names no secret in
+Secrets Manager, and an `EXTERNAL` one is not read.
+
+## Gateways
+
+A gateway and its targets are stored with the configuration a request gives and are `READY` at once.
+Floci routes no MCP or HTTP traffic through them and applies none of their authorizers,
+interceptors, policy engines or rules.
+
+- `name`, `authorizerType` and `roleArn` are required, and `authorizerConfiguration` for `CUSTOM_JWT`.
+  A second gateway of the same name in the Region is a `ConflictException`, and so is a second target
+  of the same name on a gateway. A repeated `clientToken` answers what the first call created.
+- `UpdateGateway` replaces the whole configuration: an optional member it leaves out is reset. The
+  `name` it gives has to be the one the gateway has.
+- `UpdateGatewayTarget` leaves a member the request does not give as it is. AWS does not document that
+  case.
+- A target's `protocolType` is `HTTP` for an `http` configuration and `MCP` for any other.
+- A rule takes up to three conditions, on principals, paths or models.
 
 ## Memory events
 
@@ -137,7 +168,7 @@ started for it, and `InvokeHarness` does not read it.
   the first call created.
 - Members a request leaves out are filled in as AWS fills them: `apiFormat` `converse_stream` on a
   `bedrockModelConfig`, empty `systemPrompt`, `tools`, `skills`, `allowedTools` and
-  `environmentVariables`, and a `sliding_window` truncation keeping 150 messages. `memory`,
+  `environmentVariables`, and a `sliding_window` truncation keeping 150 messages. `memory`, `hooks`,
   `maxIterations`, `maxTokens` and `timeoutSeconds` are returned only when given.
 - `environment.agentCoreRuntimeEnvironment` names the harness's runtime `harness_<name>`, with an
   id and ARN that stay the same across updates, a 900-second idle session timeout and an 8-hour
@@ -247,6 +278,15 @@ changing stored tags. An empty map is valid; keys omitted from a request stay un
   `UpdateMemory` applies `description`, `eventExpiryDuration`, and
   `memoryExecutionRoleArn`. As in AWS, memory tags are returned only by
   `ListTagsForResource`, never embedded in the `memory` response shape.
+- `CreateMemory` also stores `indexedKeys`, `namespaceKeys` and `streamDeliveryResources`, and
+  `GetMemory` returns them. `UpdateMemory` adds the keys of `addIndexedKeys` to the indexed keys
+  (a declared key is never removed), replaces the namespace keys and the stream delivery
+  configuration when the request carries them, and leaves them alone otherwise. A value outside
+  the API's limits is a `ValidationException`: 1 to 10 indexed keys of up to 128 characters with the type
+  `STRING`, `STRINGLIST` or `NUMBER`, at most 5 namespace keys (lowercase alphanumerics, not
+  `memoryStrategyId`, `actorId` or `sessionId`) with up to 10 allowed values each, and at most one
+  Kinesis stream with a single `MEMORY_RECORDS` content configuration. The stream ARN is checked for its shape only:
+  nothing is delivered, and the memory's role is not checked against it.
 
 ## CloudFormation
 
@@ -255,6 +295,13 @@ Floci provisions these resource types:
 - `AWS::BedrockAgentCore::Runtime`
 - `AWS::BedrockAgentCore::RuntimeEndpoint`
 - `AWS::BedrockAgentCore::Memory`
+- `AWS::BedrockAgentCore::BrowserCustom`, `AWS::BedrockAgentCore::BrowserProfile` and
+  `AWS::BedrockAgentCore::CodeInterpreterCustom`
+- `AWS::BedrockAgentCore::Gateway`, `AWS::BedrockAgentCore::GatewayTarget` and
+  `AWS::BedrockAgentCore::GatewayRule`
+- `AWS::BedrockAgentCore::ApiKeyCredentialProvider`, `AWS::BedrockAgentCore::OAuth2CredentialProvider` and
+  `AWS::BedrockAgentCore::Harness`
+- [`AWS::BedrockAgentCore::ResourcePolicy`](cloudformation.md#resource-policy-types)
 
 `Ref` follows each registry schema's `primaryIdentifier`: the runtime's `AgentRuntimeId`, the
 endpoint's `AgentRuntimeEndpointArn` and the memory's `MemoryArn`. Every read-only attribute the
@@ -281,10 +328,45 @@ its `CpuConfigurations` without a new `AgentRuntimeName` fails the update and ro
 does for any custom-named resource that would need replacing. Deleting the stack deletes the resources.
 
 Properties the emulated control plane has no model for are accepted rather than failing the stack,
-logged at `WARN` and named in the resource's stack event: the runtime's `CapacityProviderConfiguration`, `CpuConfigurations`,
-`FilesystemConfigurations`, `HooksConfiguration`, `LifecycleConfiguration`, `PlatformVersion`,
-`RequestHeaderConfiguration`, `ResourceConfigurations` and `WorkloadIdentityTemplateArn`; and the memory's `MemoryStrategies`,
-`IndexedKeys`, `NamespaceKeys` and `StreamDeliveryResources`.
+logged at `WARN` and named in the resource's stack event: the runtime's `CpuConfigurations`, `HooksConfiguration`,
+`ResourceConfigurations` and `WorkloadIdentityTemplateArn`; and the memory's `MemoryStrategies`.
+
+A runtime's `LifecycleConfiguration`, `RequestHeaderConfiguration`, `FilesystemConfigurations`, `PlatformVersion` and
+`CapacityProviderConfiguration` are stored in the API's camelCase shape and returned by `GetAgentRuntime`, per version, like
+the other configuration. `CreateAgentRuntime` and `UpdateAgentRuntime` accept the same five members and refuse a value
+outside the API's limits with a `ValidationException` (a lifetime or idle timeout of 60 to 1209600 seconds, 1 to 20 header
+names, at most 5 filesystems with a `/mnt/<name>` mount path, a platform version of 1 to 128 characters without whitespace,
+a capacity provider ARN of the documented shape). An update that omits them clears them, and a template's string-typed
+lifecycle numbers are stored as numbers. The filesystem's access point or volume is stored as given: nothing is mounted. The
+capacity provider ARN is checked for its shape only, as the emulated control plane has no capacity providers; the template's
+`CapacityProviderConfiguration.OperatingSystemConfiguration` has no field in the API, so it is accepted, logged at `WARN`
+and not stored.
+
+A memory's `IndexedKeys`, `NamespaceKeys` and `StreamDeliveryResources` are stored in the API's camelCase shape and returned by
+`GetMemory`, through the same service call as `CreateMemory` and `UpdateMemory`, so a value the API refuses fails the resource
+and an in-place update that fails is rolled back onto the previous settings. As the API never removes an indexed key,
+an update that drops one from the template leaves it indexed; the namespace keys and stream delivery are the template's
+whole declaration, so dropping them clears them.
+
+A browser, a browser profile or a code interpreter has its ID as `Ref`. Only its `Tags` change in place; any other changed
+property replaces it, and as its name is always custom, the replacement needs a new `Name`. No session is ever saved to a
+profile, so its `LastSaved` attributes are empty. The secret of a certificate is not read.
+
+A gateway's update sends its whole configuration to `UpdateGateway`, so a dropped property is reset,
+and a changed `Name` fails, as in the API. A target's and a rule's update leave a dropped property as
+it is. Another `GatewayIdentifier` replaces them. `Ref` of a target is `<gateway ID>|<target ID>`, as
+the template reference shows it, and of a rule `<gateway ID>|<rule ID>`, which it does not say. A
+target needs a `GatewayIdentifier`: Floci makes no default gateway. A create refuses a gateway or
+target name that is taken. The calls on a gateway, its targets and its rules are checked on the
+gateway's ARN (`CreateGateway` on `*`), and its `RoleArn` needs `iam:PassRole`.
+
+`Ref` of a credential provider and of a harness is the ARN, the schema's `primaryIdentifier`; their
+template references do not say. A create refuses a name that is taken, a new name replaces the
+resource, and a dropped property stays. A changed harness gets a new version, and so does one an
+update's rollback puts back; a change of its tags alone makes none. Its `ExecutionRoleArn` needs
+`iam:PassRole`. The calls on a credential provider are checked on its `bedrock-agentcore` ARN.
+Floci makes no managed memory, so `Memory.ManagedMemoryConfiguration.Arn` is empty. The secrets,
+KMS keys, functions and private endpoints a template names are stored as given.
 
 ## Examples
 

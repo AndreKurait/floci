@@ -1,9 +1,13 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbInstance;
+import io.floci.aws.services.neptune.NeptuneService;
+import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -11,24 +15,41 @@ import jakarta.inject.Inject;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
-/** The RDS ARN namespace is shared by RDS and DocumentDB. */
+/** The RDS ARN namespace is shared by RDS, DocumentDB and Neptune. */
 @ApplicationScoped
 public class RdsStoredResourceArns implements StoredResourceArns {
     private static final String DOCUMENT_ENGINE = "docdb";
+    private static final String GRAPH_ENGINE = "neptune";
     private static final String CLUSTER_MEMBERS = "DBClusterMembers.DBInstanceIdentifier";
+
+    private static final Map<String, String> NAMED_ALIKE = Map.of(
+            "TargetDBParameterGroupIdentifier", "DBParameterGroupName",
+            "TargetDBClusterParameterGroupIdentifier", "DBClusterParameterGroupName",
+            "TargetDBSnapshotIdentifier", "DBSnapshotIdentifier",
+            "TargetDBClusterSnapshotIdentifier", "DBClusterSnapshotIdentifier",
+            "TargetDbClusterIdentifier", "DBClusterIdentifier",
+            "DbClusterIdentifier", "DBClusterIdentifier",
+            "StaticMembers", "DBInstanceIdentifier",
+            "ExcludedMembers", "DBInstanceIdentifier");
 
     private final RdsService rds;
     private final DocDbService documentDb;
+    private final NeptuneService neptune;
     private final RdsExportTaskService exports;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public RdsStoredResourceArns(RdsService rds, DocDbService documentDb, RdsExportTaskService exports) {
+    public RdsStoredResourceArns(RdsService rds, DocDbService documentDb, NeptuneService neptune,
+                                 RdsExportTaskService exports, RegionResolver regionResolver) {
         this.rds = rds;
         this.documentDb = documentDb;
+        this.neptune = neptune;
         this.exports = exports;
+        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -38,17 +59,43 @@ public class RdsStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        if ("snapshot".equals(type) && names.size() == 1) {
-            return documentDb.findStoredSnapshotArn(names.getFirst(), region)
-                    .or(() -> rds.findStoredArn(type, names, region));
+        if (!RdsResourceType.DB_SNAPSHOT.stem().equals(type) || names.size() != 1) {
+            return rds.findStoredArn(type, names, region);
         }
-        return rds.findStoredArn(type, names, region);
+        String name = names.getFirst();
+        String lowerCase = name.toLowerCase(Locale.ROOT);
+        return lowerCase.equals(name) || AwsArnUtils.looksLikeArn(name) ? snapshot(name, region)
+                // A name in other letters than it is stored in; an older build stored a name with its capitals.
+                : RequestScopes.once(List.of(regionResolver.getAccountId(), type, name, region),
+                        () -> snapshot(name, region).or(() -> snapshot(lowerCase, region)));
+    }
+
+    private Optional<String> snapshot(String name, String region) {
+        return neptune.findStoredSnapshotArn(name)
+                .or(() -> documentDb.findStoredSnapshotArn(name, region))
+                .or(() -> rds.findStoredArn(RdsResourceType.DB_SNAPSHOT.stem(), List.of(name), region));
+    }
+
+    @Override
+    public Map<String, String> namedAlike() {
+        return NAMED_ALIKE;
+    }
+
+    /** A name that fills a DB snapshot's ARN is a DB snapshot's; {@link #find} looks for a cluster's snapshot too. */
+    @Override
+    public Optional<String> findByVariables(String type, Map<String, String> variables, String region) {
+        return RdsResourceType.DB_SNAPSHOT.stem().equals(type) ? Optional.empty()
+                : StoredResourceArns.super.findByVariables(type, variables, region);
     }
 
     @Override
     public List<String> through(String member, String value, String region) {
-        return "ExportTaskIdentifier".equals(member)
-                ? exports.storedSourceArn(value, region).stream().toList() : List.of();
+        return switch (member) {
+            case "ExportTaskIdentifier" -> exports.storedSourceArn(value, region).stream().toList();
+            case "DbiResourceId" -> rds.instanceBackupArnOf(region, value).stream().toList();
+            case "DbClusterResourceId" -> rds.clusterBackupArnOf(region, value).stream().toList();
+            default -> List.of();
+        };
     }
 
     @Override
@@ -73,13 +120,15 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         if (!AwsArnUtils.isArnFor(arn, "rds", "db")) {
             return members;
         }
+        Optional<NeptuneInstance> graph = neptune.storedInstance(arn);
+        if (graph.isPresent()) {
+            return clusterInstanceMembers(graph.get().getDbInstanceClass(), GRAPH_ENGINE,
+                    neptune.storageEncrypted(graph.get()));
+        }
         Optional<DocDbInstance> document = documentDb.storedInstance(arn);
         if (document.isPresent()) {
-            members.put("DBInstanceClass", document.get().getDbInstanceClass());
-            members.put("Engine", DOCUMENT_ENGINE);
-            members.put("MultiAZ", "false");
-            members.put("StorageEncrypted", String.valueOf(documentDb.storageEncrypted(document.get())));
-            return members;
+            return clusterInstanceMembers(document.get().getDbInstanceClass(), DOCUMENT_ENGINE,
+                    documentDb.storageEncrypted(document.get()));
         }
         rds.storedInstance(arn).ifPresent(instance -> {
             members.put("DBInstanceClass", instance.getDbInstanceClass());
@@ -93,10 +142,43 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         return members;
     }
 
+    /** What Neptune or DocumentDB reports of an instance, whose storage is its cluster's and in no other zone. */
+    private static Map<String, String> clusterInstanceMembers(String instanceClass, String engine, boolean encrypted) {
+        Map<String, String> members = new LinkedHashMap<>();
+        members.put("DBInstanceClass", instanceClass);
+        members.put("Engine", engine);
+        members.put("MultiAZ", "false");
+        members.put("StorageEncrypted", String.valueOf(encrypted));
+        return members;
+    }
+
+    /** Whether RDS, DocumentDB or Neptune holds the resource; unknown for an ARN none finds anything under. */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        return neptune.storedTags(arn).isPresent() || documentDb.storedResourceTags(arn).isPresent() || rds.holds(arn)
+                ? Optional.of(true) : Optional.empty();
+    }
+
+    /**
+     * The DB instance or cluster a describe finds by a name in another letter case than it is stored in: RDS's, as the
+     * request goes to Neptune only for the exact name. Any other call acts on the resource of exactly the name, or
+     * makes one under it.
+     */
+    @Override
+    public Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
+        RdsResourceType named = RdsResourceType.forKind(type);
+        if (!operation.startsWith("rds:Describe")
+                || named != RdsResourceType.DB_INSTANCE && named != RdsResourceType.DB_CLUSTER) {
+            return Optional.empty();
+        }
+        String arn = regionResolver.buildArn("rds", region, named.resource(name));
+        return holds(arn).isPresent() ? Optional.empty() : rds.describedArn(arn).or(() -> neptune.describedArn(arn));
+    }
+
     @Override
     public Map<String, String> storedTags(String arn) {
         // Match Query dispatch precedence, including an owner's empty tag set after untagging.
-        return documentDb.storedResourceTags(arn)
+        return neptune.storedTags(arn).or(() -> documentDb.storedResourceTags(arn))
                 .orElseGet(() -> rds.storedTags(arn));
     }
 }

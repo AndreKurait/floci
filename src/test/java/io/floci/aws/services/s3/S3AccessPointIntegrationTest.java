@@ -622,6 +622,39 @@ class S3AccessPointIntegrationTest {
         }
     }
 
+    /** "You can delete buckets only if they don't have any S3 Access Points [...] attached within the same account". */
+    @Test
+    void anAccessPointOfAnotherAccountDoesNotKeepABucketFromBeingDeleted() {
+        String owner = "111111111111";
+        String other = "222222222222";
+        String authorization = "AWS4-HMAC-SHA256 Credential=%s/20260101/us-east-1/s3/aws4_request, "
+                + "SignedHeaders=host, Signature=00";
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "deleted-ap-" + suffix;
+        String apName = "left-" + suffix;
+        String apHost = apName + "-" + other + ".s3-accesspoint.us-east-1.localhost";
+        given().header("Authorization", authorization.formatted(owner)).put("/" + bucket).then().statusCode(200);
+        given().header("Authorization", authorization.formatted(other)).header("x-amz-account-id", other)
+                .contentType("application/xml")
+                .body("<CreateAccessPointRequest><Bucket>" + bucket + "</Bucket><BucketAccountId>" + owner
+                        + "</BucketAccountId></CreateAccessPointRequest>")
+                .put("/v20180820/accesspoint/" + apName).then().statusCode(200);
+        try {
+            given().header("Authorization", authorization.formatted(owner)).delete("/" + bucket)
+                    .then().statusCode(204);
+
+            // A bucket the access point's own account then creates under the name is another bucket.
+            given().header("Authorization", authorization.formatted(other)).put("/" + bucket).then().statusCode(200);
+            given().header("Authorization", authorization.formatted(other)).header("Host", apHost).get("/note.txt")
+                    .then().statusCode(404).body(containsString("<Code>NoSuchBucket</Code>"));
+        } finally {
+            given().header("Authorization", authorization.formatted(other)).header("x-amz-account-id", other)
+                    .delete("/v20180820/accesspoint/" + apName).then().statusCode(200);
+            given().header("Authorization", authorization.formatted(other)).delete("/" + bucket)
+                    .then().statusCode(204);
+        }
+    }
+
     @Test
     void crossAccountAccessPointRouteUsesBucketAccountId() {
         String accountA = "111111111111";

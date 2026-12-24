@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -14,6 +15,8 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
@@ -39,14 +42,16 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -71,6 +76,32 @@ class NamedRequestConditionKeysIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @ParameterizedTest
+    @CsvSource({
+            "ListAssessments,AssessmentSummaryList",
+            "ListChangeSets,ChangeSetSummaryList",
+            "ListEntities,EntitySummaryList"
+    })
+    void aMarketplaceCatalogConditionControlsValidRestJsonRequests(String operation, String summaryMember) {
+        String body = "ListEntities".equals(operation)
+                ? "{\"Catalog\":\"AWSMarketplace\",\"EntityType\":\"SaaSProduct\"}"
+                : "{\"Catalog\":\"AWSMarketplace\"}";
+        UserCredentials matching = deniedWhen("aws-marketplace:" + operation,
+                "{\"StringEquals\":{\"aws-marketplace:Catalog\":\"AWSMarketplace\"}}");
+        UserCredentials nonmatching = deniedWhen("aws-marketplace:" + operation,
+                "{\"StringEquals\":{\"aws-marketplace:Catalog\":\"OtherCatalog\"}}");
+
+        given().port(endpoint.getPort()).contentType("application/json")
+                .header("Authorization", auth(matching.accessKeyId(), "aws-marketplace"))
+                .body(body).post("/" + operation).then().statusCode(403)
+                .body(containsString("AccessDenied"))
+                .body(containsString("with an explicit deny"));
+        given().port(endpoint.getPort()).contentType("application/json")
+                .header("Authorization", auth(nonmatching.accessKeyId(), "aws-marketplace"))
+                .body(body).post("/" + operation).then().statusCode(200)
+                .body(summaryMember, instanceOf(List.class));
+    }
 
     @Test
     void aSecretsManagerNameIsReadFromItsJsonBody() {
@@ -287,6 +318,54 @@ class NamedRequestConditionKeysIntegrationTest {
                 .statusCode(403).body(containsString("AccessDenied"));
     }
 
+    /**
+     * AddTags tags every resource it numbers, so each is checked on its own tags, past a gap and in the bare form: one
+     * with other tags, and one with none, which is not checked on those of the resource before it.
+     */
+    @Test
+    void aTargetGroupIsCheckedOnItsOwnTagsWhicheverNumberNamesIt() {
+        String open = targetGroup("Tags.member.1.Key", "access", "Tags.member.1.Value", "open");
+        String restricted = targetGroup("Tags.member.1.Key", "access", "Tags.member.1.Value", "restricted");
+        String untagged = targetGroup();
+        String caller = deniedWhen("elasticloadbalancing:AddTags",
+                "{\"StringEquals\":{\"aws:ResourceTag/access\":\"restricted\"}}").accessKeyId();
+        for (String second : new String[]{"ResourceArns.member.2", "ResourceArns.member.3", "ResourceArns.4"}) {
+            elb(caller, "2015-12-01", Map.of("Action", "AddTags", "ResourceArns.member.1", open, second, restricted,
+                    "Tags.member.1.Key", "team")).statusCode(403).body(containsString("AccessDenied"));
+        }
+        elb(caller, "2015-12-01", Map.of("Action", "AddTags", "ResourceArns.member.2", open,
+                "Tags.member.1.Key", "team")).statusCode(200);
+
+        String authorization = auth(ACCOUNT, "iam");
+        String name = "open-" + suffix();
+        String onlyOpen = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name)
+                .accessKeyId();
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "own-tags", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"elasticloadbalancing:AddTags",
+                "Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/access":"open"}}}]}""");
+        for (String second : new String[]{"ResourceArns.member.2", "ResourceArns.member.3", "ResourceArns.4"}) {
+            elb(onlyOpen, "2015-12-01", Map.of("Action", "AddTags", "ResourceArns.member.1", open, second, untagged,
+                    "Tags.member.1.Key", "team")).statusCode(403).body(containsString("AccessDenied"));
+        }
+        elb(onlyOpen, "2015-12-01", Map.of("Action", "AddTags", "ResourceArns.member.2", open,
+                "Tags.member.1.Key", "team")).statusCode(200);
+    }
+
+    /** A target group with the {@code tags} given as name, value, name, value, deleted after the test. */
+    private String targetGroup(String... tags) {
+        Map<String, String> parameters = new LinkedHashMap<>(Map.of("Action", "CreateTargetGroup",
+                "Name", "tags-" + suffix(), "Protocol", "HTTP", "Port", "80",
+                "VpcId", Ec2Service.defaultVpcId("us-east-1", ACCOUNT)));
+        for (int i = 0; i < tags.length; i += 2) {
+            parameters.put(tags[i], tags[i + 1]);
+        }
+        String arn = elb(ACCOUNT, "2015-12-01", parameters).statusCode(200)
+                .extract().path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
+        cleanup.register(() -> elb(ACCOUNT, "2015-12-01", Map.of("Action", "DeleteTargetGroup",
+                "TargetGroupArn", arn)).statusCode(200));
+        return arn;
+    }
+
     private ValidatableResponse elb(String accessKeyId, String version, Map<String, String> parameters) {
         RequestSpecification request = given().port(endpoint.getPort())
                 .header("Authorization", auth(accessKeyId, "elasticloadbalancing"))
@@ -472,6 +551,45 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * {@code ecs:task-definition} of a CreateService, UpdateService or CreateTaskSet naming its task definition by its
+     * family, by {@code family:revision} or by its ARN is the ARN of the revision it runs, so a condition on that ARN
+     * refuses the request each way, and serves one naming another family.
+     */
+    @Test
+    void anEcsTaskDefinitionNamedByItsFamilyIsCheckedOnTheArnOfTheRevisionItRuns() {
+        String id = suffix();
+        String denied = "denied-" + id;
+        String allowed = "allowed-" + id;
+        String deniedArn = registerTaskDefinition(denied);
+        registerTaskDefinition(allowed);
+        String condition = "{\"ArnEquals\":{\"ecs:task-definition\":\"" + deniedArn + "\"}}";
+        Map<String, String> bodies = Map.of(
+                "CreateService", "{\"cluster\":\"missing-" + id + "\",\"serviceName\":\"api\",\"taskDefinition\":\"%s\"}",
+                "UpdateService", "{\"cluster\":\"missing-" + id + "\",\"service\":\"api\",\"taskDefinition\":\"%s\"}",
+                "CreateTaskSet", "{\"cluster\":\"missing-" + id + "\",\"service\":\"api\",\"taskDefinition\":\"%s\"}");
+        for (Map.Entry<String, String> action : bodies.entrySet()) {
+            UserCredentials user = deniedWhen("ecs:" + action.getKey(), condition);
+            for (String named : List.of(denied, denied + ":1", deniedArn)) {
+                json("ecs", ECS + action.getKey(), user.accessKeyId(), action.getValue().formatted(named))
+                        .statusCode(400).body(containsString("AccessDenied"))
+                        .body(containsString("with an explicit deny"));
+            }
+            json("ecs", ECS + action.getKey(), user.accessKeyId(), action.getValue().formatted(allowed))
+                    .body(not(containsString("AccessDenied")));
+        }
+    }
+
+    /** The ARN of revision 1 of a new task definition of the family {@code family}, deregistered after the test. */
+    private String registerTaskDefinition(String family) {
+        String arn = json("ecs", ECS + "RegisterTaskDefinition", ACCOUNT, "{\"family\":\"" + family
+                + "\",\"containerDefinitions\":[{\"name\":\"app\",\"image\":\"busybox\",\"memory\":64}]}")
+                .statusCode(200).extract().jsonPath().getString("taskDefinition.taskDefinitionArn");
+        cleanup.register(() -> json("ecs", ECS + "DeregisterTaskDefinition", ACCOUNT,
+                "{\"taskDefinition\":\"" + arn + "\"}"));
+        return arn;
+    }
+
+    /**
      * Cloud Map's own requests name a namespace by its ID, which is never looked up as a name: a GetNamespace naming
      * one namespace's ID is checked on that namespace's ARN even where another namespace has that ID as its name, so a
      * deny on the ARN refuses it, and serves a GetNamespace naming the other namespace's ID.
@@ -564,6 +682,16 @@ class NamedRequestConditionKeysIntegrationTest {
         agentCore(byTenant, true, "POST", memory + "/events", stored.formatted(""));
     }
 
+    /** A Deny on {@code bedrock-agentcore:actorId} refuses GetEvent for the actor it names, and not another's read. */
+    @Test
+    void aDenyOnTheActorIdRefusesGetEventForThatActorOnly() {
+        String memory = "/memories/missing-0123456789";
+        String byActor = deniedOn("bedrock-agentcore:GetEvent", "*",
+                "{\"StringEquals\":{\"bedrock-agentcore:actorId\":\"team/alice\"}}").accessKeyId();
+        agentCore(byActor, true, "GET", memory + "/actor/team%2Falice/sessions/s1/events/0000001#0a", "");
+        agentCore(byActor, false, "GET", memory + "/actor/bob/sessions/s1/events/0000001#0a", "");
+    }
+
     /** Sends an AgentCore request and checks whether IAM refuses it; the memory it names does not exist. */
     private void agentCore(String accessKeyId, boolean refused, String method, String path, String body) {
         RequestSpecification request = rest(accessKeyId, "bedrock-agentcore").urlEncodingEnabled(false);
@@ -597,6 +725,42 @@ class NamedRequestConditionKeysIntegrationTest {
         createProject(byVariable, source.formatted("restricted")).statusCode(400)
                 .body(containsString("AccessDenied"));
         servedProject(byVariable, source.formatted("other"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"null,false", "missing,false", "null,true", "missing,true"})
+    void aCodeBuildEmptyEnvironmentValueCannotEvadeAnExplicitDeny(String value, boolean duplicate) {
+        UserCredentials user = deniedWhen("codebuild:CreateProject",
+                "{\"StringEquals\":{\"codebuild:environment.environmentVariables/MODE.value\":\"\"}}");
+        String variables = (duplicate ? "{\"name\":\"MODE\",\"value\":\"safe\"}," : "")
+                + "{\"name\":\"MODE\"" + ("null".equals(value) ? ",\"value\":null" : "") + "}";
+        projectWithVariables(user, variables).statusCode(400)
+                .body(containsString("AccessDenied")).body(containsString("with an explicit deny"));
+    }
+
+    @Test
+    void codeBuildEnvironmentConditionsPreserveExplicitEmptyAndNonemptyValues() {
+        UserCredentials user = deniedWhen("codebuild:CreateProject",
+                "{\"StringEquals\":{\"codebuild:environment.environmentVariables/MODE.value\":\"\"}}");
+        projectWithVariables(user, "{\"name\":\"MODE\",\"value\":\"\"}").statusCode(400)
+                .body(containsString("AccessDenied"));
+        projectWithVariables(user, "{\"name\":\"MODE\",\"value\":\"safe\"}").statusCode(200);
+    }
+
+    private ValidatableResponse projectWithVariables(UserCredentials user, String variables) {
+        String name = "empty-env-" + suffix();
+        ValidatableResponse response = json("codebuild", "CodeBuild_20161006.CreateProject", user.accessKeyId(),
+                """
+                {"name":"%s","source":{"type":"NO_SOURCE","buildspec":"version: 0.2"},
+                 "artifacts":{"type":"NO_ARTIFACTS"},"environment":{"type":"LINUX_CONTAINER",
+                 "image":"aws/codebuild/standard:7.0","computeType":"BUILD_GENERAL1_SMALL",
+                 "environmentVariables":[%s]},"serviceRole":"arn:aws:iam::%s:role/named-keys"}
+                """.formatted(name, variables, ACCOUNT));
+        if (response.extract().statusCode() == 200) {
+            json("codebuild", "CodeBuild_20161006.DeleteProject", ACCOUNT, "{\"name\":\"" + name + "\"}")
+                    .statusCode(200);
+        }
+        return response;
     }
 
     /**
@@ -1332,9 +1496,5 @@ class NamedRequestConditionKeysIntegrationTest {
         } catch (Throwable e) {
             throw new AssertionError(e);
         }
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

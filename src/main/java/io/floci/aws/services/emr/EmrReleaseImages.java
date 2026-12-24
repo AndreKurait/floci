@@ -9,6 +9,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
@@ -222,7 +223,7 @@ public class EmrReleaseImages implements ReleaseImages {
             Map<String, String> labels = new LinkedHashMap<>();
             labels.put(ContainerStorageHelper.SERVICE_LABEL, SERVICE);
             labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
-            labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+            labels.putAll(FlociOwnership.labels(config));
             labels.put(KIND_LABEL, kind);
             // Downloaded and checked before any container is made, and read again by a copy Docker makes retry; each
             // goes once the image is made, or a later download has failed.
@@ -331,7 +332,7 @@ public class EmrReleaseImages implements ReleaseImages {
             } finally {
                 for (String container : containers) {
                     try {
-                        docker.removeContainerCmd(container).withForce(true).exec();
+                        ContainerLifecycleManager.removeWithVolumes(docker, container);
                     } catch (RuntimeException e) {
                         LOG.warnv("Could not remove container {0}, left from making {1}:{2}: {3}", container,
                                 repository, tag, e.getMessage());

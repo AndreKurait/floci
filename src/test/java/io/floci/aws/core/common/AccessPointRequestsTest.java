@@ -18,8 +18,8 @@ class AccessPointRequestsTest {
     private static final String BUCKET = "arn:aws:s3:::reports-bucket";
 
     @Test
-    void anObjectReadThroughAnAccessPointIsCheckedOnTheObjectThroughItBeforeTheObject() {
-        assertEquals(List.of(POINT + "/object/q1/sales.csv", BUCKET + "/q1/sales.csv"),
+    void anObjectReadThroughAnAccessPointIsCheckedOnTheObjectAndThenThroughIt() {
+        assertEquals(List.of(BUCKET + "/q1/sales.csv", POINT + "/object/q1/sales.csv"),
                 AccessPointRequests.through("s3:GetObject", List.of(BUCKET + "/q1/sales.csv"), POINT));
     }
 
@@ -27,44 +27,37 @@ class AccessPointRequestsTest {
     @Test
     void anObjectWhoseKeyHoldsALineBreakIsCheckedThroughTheAccessPoint() {
         for (String key : new String[] {"line\nbreak.txt", "carriage\r\nreturn.txt", "\n"}) {
-            assertEquals(List.of(POINT + "/object/" + key, BUCKET + "/" + key),
+            assertEquals(List.of(BUCKET + "/" + key, POINT + "/object/" + key),
                     AccessPointRequests.through("s3:PutObject", List.of(BUCKET + "/" + key), POINT), key);
             assertEquals(POINT, AccessPointRequests.accessPointOf(POINT + "/object/" + key), key);
         }
     }
 
     @Test
-    void aBucketReadThroughAnAccessPointIsCheckedOnTheAccessPointBeforeTheBucket() {
-        assertEquals(List.of(POINT, BUCKET), AccessPointRequests.through("s3:ListObjectsV2", List.of(BUCKET), POINT));
+    void aBucketReadThroughAnAccessPointIsCheckedOnTheBucketAndThenTheAccessPoint() {
+        assertEquals(List.of(BUCKET, POINT), AccessPointRequests.through("s3:ListObjectsV2", List.of(BUCKET), POINT));
     }
 
     /**
-     * A read of a missing key checks s3:ListBucket on the bucket, which GetObject pairs with no access point type; the
-     * operations authorized as s3:ListBucket (HeadBucket, ListObjects, ListObjectsV2) pair the bucket with the access
-     * point, so the check is made on it first, as a listing through it is.
+     * GetObject pairs the bucket with no access point type, and neither does ListMultipartUploads, which the Service
+     * Reference gives the bucket alone: they are paired as the other operations pair the bucket, so the
+     * {@code s3:ListBucket} a read of a missing key checks, and the listing of uploads, need the access point too.
      */
     @Test
-    void aCheckOfAnotherActionIsPairedAsTheOperationsOfThatActionPairItsResource() {
-        assertEquals(List.of(BUCKET), AccessPointRequests.through("s3:GetObject", List.of(BUCKET), POINT));
-        assertEquals(List.of(POINT, BUCKET),
-                AccessPointRequests.through("s3:GetObject", "s3:ListBucket", List.of(BUCKET), POINT));
-        // The operation's own pairing holds for its own resource whatever the action checked on it.
-        assertEquals(List.of(POINT + "/object/a.txt", BUCKET + "/a.txt"), AccessPointRequests.through(
-                "s3:GetObject", "s3:GetObjectVersion", List.of(BUCKET + "/a.txt"), POINT));
-        // s3:ListBucketMultipartUploads is the action of no operation served through an access point.
-        assertEquals(List.of(BUCKET), AccessPointRequests.through("s3:GetObject", "s3:ListBucketMultipartUploads",
-                List.of(BUCKET), POINT));
-        assertEquals(List.of(BUCKET), AccessPointRequests.through("s3:GetObject", "s3:ListBucket", List.of(BUCKET),
-                null));
+    void aBucketIsPairedWithTheAccessPointForAnOperationThatPairsItWithNone() {
+        for (String operation : List.of("s3:GetObject", "s3:ListMultipartUploads", "s3:GetObjectLockConfiguration")) {
+            assertEquals(List.of(BUCKET, POINT), AccessPointRequests.through(operation, List.of(BUCKET), POINT),
+                    operation);
+        }
     }
 
     @Test
-    void aRequestThroughNoAccessPointOrOfAnOperationPairingNoTypeIsCheckedOnItsOwnResourcesAlone() {
+    void aRequestThroughNoAccessPointOrOfAnOperationNoneServesIsCheckedOnItsOwnResourcesAlone() {
         List<String> bucket = List.of(BUCKET);
         assertEquals(bucket, AccessPointRequests.through("s3:ListObjectsV2", bucket, null));
-        // s3:ListBucketMultipartUploads acts on no access point type.
-        assertEquals(bucket, AccessPointRequests.through("s3:ListMultipartUploads", bucket, POINT));
+        assertEquals(bucket, AccessPointRequests.through("s3:PutBucketPolicy", bucket, POINT));
         assertEquals(bucket, AccessPointRequests.through("s3:ListObjectsV2", bucket, BUCKET));
+        assertEquals(List.of("*"), AccessPointRequests.through("s3:ListObjectsV2", List.of("*"), POINT));
     }
 
     @Test

@@ -144,6 +144,37 @@ class S3ResourcePolicyProviderTest {
         verify(s3Service, never()).findBucketPolicyInfo("audit-source");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"s3:CreateBucket", "s3:PutBucketOwnershipControls", "s3:PutBucketAcl",
+            "s3:PutBucketObjectLockConfiguration", "s3:PutBucketVersioning"})
+    void foreignBucketPolicyCannotDecidePermissionsOfANewBucket(String action) {
+        S3Service service = mock(S3Service.class);
+        when(service.findBucketPolicyInfo("shared"))
+                .thenReturn(Optional.of(new S3Service.BucketPolicyInfo("deny", "111122223333")));
+        S3ResourcePolicyProvider provider = withoutAccessPoints(service);
+
+        assertEquals(List.of(), provider.getResourcePolicies(
+                "s3", action, "s3:CreateBucket", "arn:aws:s3:::shared"));
+
+        when(service.ownsBucket("shared")).thenReturn(true);
+        assertEquals(List.of(new ResourcePolicy("deny", "111122223333")), provider.getResourcePolicies(
+                "s3", action, "s3:CreateBucket", "arn:aws:s3:::shared"));
+    }
+
+    @Test
+    void changingAnExistingForeignBucketsSettingsStillUsesItsPolicy() {
+        S3Service service = mock(S3Service.class);
+        when(service.findBucketPolicyInfo("shared"))
+                .thenReturn(Optional.of(new S3Service.BucketPolicyInfo("deny", "111122223333")));
+        S3ResourcePolicyProvider provider = withoutAccessPoints(service);
+        List<ResourcePolicy> expected = List.of(new ResourcePolicy("deny", "111122223333"));
+
+        assertEquals(expected, provider.getResourcePolicies("s3", "s3:PutBucketOwnershipControls",
+                "s3:PutBucketOwnershipControls", "arn:aws:s3:::shared"));
+        assertEquals(expected, provider.getResourcePolicies("s3", "s3:PutBucketOwnershipControls",
+                "arn:aws:s3:::shared"));
+    }
+
     /**
      * An ACL grant names the caller's account, never the caller, so the request is decided as a policy naming the
      * account decides it. A request naming a version is decided by that version's ACL, and an object key holding a
@@ -233,6 +264,9 @@ class S3ResourcePolicyProviderTest {
         S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service, instance);
 
         List<ResourcePolicy> expected = List.of(new ResourcePolicy("{\"Statement\":[]}", "111111111111"));
+        // An operation on the access point itself, such as DeleteAccessPoint, is decided without its policy.
+        assertEquals(List.of(), provider.getResourcePolicies("s3", point));
+        when(s3Service.madeThrough(point)).thenReturn(true);
         assertEquals(expected, provider.getResourcePolicies("s3", point));
         assertEquals(expected, provider.getResourcePolicies("s3", point + "/object/q1/sales.csv"));
         assertEquals(List.of(), provider.getResourcePolicies("s3",
@@ -265,8 +299,11 @@ class S3ResourcePolicyProviderTest {
         assertTrue(provider.refuses(point, "s3:ListBucket", "222222222222"));
         assertTrue(provider.refuses(point + "/object/a/key.txt", "s3:GetObject", "222222222222"));
         assertFalse(provider.refuses(point + "/object/a/key.txt", "s3:GetObject", "111111111111"));
-        assertFalse(provider.refuses("arn:aws:s3:us-east-1:111111111111:accesspoint/missing", "s3:ListBucket",
-                "222222222222"));
+        String missing = "arn:aws:s3:us-east-1:111111111111:accesspoint/missing";
+        assertFalse(provider.refuses(missing, "s3:ListBucket", "111111111111"));
+        // Deleted once the request was routed through it: the policy that decides the request is gone.
+        when(s3Service.madeThrough(missing)).thenReturn(true);
+        assertTrue(provider.refuses(missing, "s3:ListBucket", "111111111111"));
         verify(s3Service, never()).restrictsAccount(anyString(), anyString());
     }
 

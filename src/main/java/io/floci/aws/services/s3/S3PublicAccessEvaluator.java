@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.PolicyDocument;
@@ -14,11 +15,13 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 final class S3PublicAccessEvaluator {
 
@@ -29,13 +32,25 @@ final class S3PublicAccessEvaluator {
      * principal out of Block Public Access's definition of public, by each name in lower case.
      * A key holding an IP address pins only a narrow range.
      */
-    private static final Map<String, TrustedKey> NON_PUBLIC_CONDITION_KEYS = PublicAccessTrustedKeys.ofAnyCase("s3");
+    private static final Map<String, TrustedKey> NON_PUBLIC_CONDITION_KEYS =
+            withOrganizationPaths(PublicAccessTrustedKeys.ofAnyCase("s3"));
     /** The same keys as an access point policy reads them, a key naming a set of access points no longer pinning. */
     private static final Map<String, TrustedKey> ACCESS_POINT_CONDITION_KEYS =
-            PublicAccessTrustedKeys.ofAccessPointPolicyAnyCase("s3");
+            withOrganizationPaths(PublicAccessTrustedKeys.ofAccessPointPolicyAnyCase("s3"));
     /** The network origins whose access point is never public, whatever its policy says. */
     private static final Set<String> NON_PUBLIC_NETWORK_ORIGINS =
             PublicAccessTrustedKeys.accessPointPoliciesOf("s3").nonPublicNetworkOrigins();
+
+    private static final String DATA_ACCESS_POINT_ARN_CONDITION_KEY = "s3:dataaccesspointarn";
+    private static final Pattern ARN_LOCATION = Pattern.compile("[a-z0-9-]+");
+    private static final Pattern ACCOUNT_ID = Pattern.compile("[0-9]{12}");
+    private static final Pattern ACCESS_POINT_NAME = Pattern.compile("[a-zA-Z0-9*?._-]+");
+
+    private static Map<String, TrustedKey> withOrganizationPaths(Map<String, TrustedKey> trusted) {
+        Map<String, TrustedKey> keys = new LinkedHashMap<>(trusted);
+        keys.putIfAbsent("aws:principalorgpaths", new TrustedKey("aws:PrincipalOrgPaths", "String", false));
+        return Map.copyOf(keys);
+    }
 
     enum PublicAccessDecision {
         ALLOW,
@@ -156,7 +171,16 @@ final class S3PublicAccessEvaluator {
             Iterator<Map.Entry<String, JsonNode>> entries = operator.getValue().properties().iterator();
             while (entries.hasNext()) {
                 Map.Entry<String, JsonNode> entry = entries.next();
-                TrustedKey key = trusted.get(entry.getKey().toLowerCase(Locale.ROOT));
+                String conditionKey = entry.getKey().toLowerCase(Locale.ROOT);
+                if ("aws:principalarn".equals(conditionKey)
+                        && principalArnEqualityPinsAccess(operatorName, entry.getValue())) {
+                    return true;
+                }
+                TrustedKey key = trusted.get(conditionKey);
+                if (DATA_ACCESS_POINT_ARN_CONDITION_KEY.equals(conditionKey) && key != null && key.fixedAccount()
+                        && allValuesFixed(entry.getValue(), S3PublicAccessEvaluator::isFixedAccountAccessPointArn)) {
+                    return true;
+                }
                 if (key == null || key.holdsIpAddress() != operatorName.equalsIgnoreCase("IpAddress")) {
                     continue;
                 }
@@ -170,6 +194,19 @@ final class S3PublicAccessEvaluator {
             }
         }
         return false;
+    }
+
+    private static boolean principalArnEqualityPinsAccess(String operator, JsonNode value) {
+        if (!"StringEquals".equalsIgnoreCase(operator) && !"ArnEquals".equalsIgnoreCase(operator)) {
+            return false;
+        }
+        // A signed principal has a non-empty ARN; anonymous requests omit the key, which cannot
+        // satisfy positive equality. Empty alternatives therefore grant nobody, including the
+        // empty default principal list in a bootstrap policy. Optional/negated operators cannot
+        // use this rule, and a wildcard or variable in another alternative still makes it public.
+        return value != null && (value.isArray() && value.isEmpty()
+                || allValuesFixed(value, candidate ->
+                        candidate.isEmpty() || PublicAccessConditions.isFixedValue(candidate)));
     }
 
     private static boolean operatorNarrowsAccess(String operator) {
@@ -199,6 +236,19 @@ final class S3PublicAccessEvaluator {
 
     private static boolean isFixedOrFixedAccountArn(String value) {
         return PublicAccessConditions.isFixedValue(value) || PublicAccessConditions.isFixedAccountArn(value);
+    }
+
+    private static boolean isFixedAccountAccessPointArn(String value) {
+        if (!AwsArnUtils.isArnFor(value, "s3")) {
+            return false;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(value);
+        String prefix = S3ResourceType.ACCESS_POINT.prefix();
+        return ARN_LOCATION.matcher(parsed.partition()).matches()
+                && ARN_LOCATION.matcher(parsed.region()).matches()
+                && ACCOUNT_ID.matcher(parsed.accountId()).matches()
+                && parsed.resource().startsWith(prefix)
+                && ACCESS_POINT_NAME.matcher(parsed.resource().substring(prefix.length())).matches();
     }
 
     private static boolean allSourceIpRangesNarrow(JsonNode value) {

@@ -1,5 +1,7 @@
 # RDS
 
+Set `floci.services.rds.proxy-bind-address` (`FLOCI_SERVICES_RDS_PROXY_BIND_ADDRESS`) to select a local address for database TCP listeners. Unset, the listeners are no wider than Floci's own API: every address when `QUARKUS_HTTP_HOST` is a wildcard, as in the Docker images, and otherwise `127.0.0.1`, the API's host and the `docker0` bridge address, where the containers Floci starts reach them. An address outside loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`. This is independent of the advertised `endpoint-host` and HTTP bind settings. An address that cannot be resolved or bound fails proxy startup.
+
 **Protocol:** Query (XML) for management API + PostgreSQL / MySQL / SQL Server wire protocol for data plane
 **Management Endpoint:** `POST http://localhost:4566/`
 **Data Endpoint:** `localhost:<proxy-port>` (TCP)
@@ -112,7 +114,7 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `CreateDBInstance` | Start a new database instance |
 | `DescribeDBInstances` | List instances and their connection info — the list form includes DocumentDB and Neptune instances and takes an `engine` filter |
 | `DeleteDBInstance` | Stop and remove an instance |
-| `ModifyDBInstance` | Update instance settings |
+| `ModifyDBInstance` | Update instance settings, or [rename](#renaming) the instance |
 | `RebootDBInstance` | Restart a database instance |
 | `StopDBInstance` | Stop a standalone instance temporarily: an optional `DBSnapshotIdentifier` first, then its container goes away while the record, endpoint and volume stay |
 | `StartDBInstance` | Start a stopped instance on the volume it kept, same endpoint |
@@ -156,12 +158,12 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `CreateDBCluster` | Create an Aurora-compatible cluster |
 | `DescribeDBClusters` | List clusters — the list form covers the RDS family, DocumentDB and Neptune clusters included, and takes an `engine` filter |
 | `DeleteDBCluster` | Delete a cluster; refused with `InvalidParameterCombination` while deletion protection is on |
-| `ModifyDBCluster` | Update cluster settings, including deletion protection |
+| `ModifyDBCluster` | Update cluster settings, including deletion protection, or [rename](#renaming) the cluster |
 | `CreateDBParameterGroup` | Create a parameter group |
 | `DescribeDBParameterGroups` | List parameter groups |
 | `DeleteDBParameterGroup` | Delete a parameter group |
 | `ModifyDBParameterGroup` | Update parameter group settings |
-| `CopyDBParameterGroup` | Copy a parameter group (by name or ARN) with its family and parameter overrides into a new group |
+| `CopyDBParameterGroup` | Copy a parameter group (by name or its own ARN) with its family and parameter overrides into a new group |
 | `ResetDBParameterGroup` | Reset named parameters, or all of them, to engine defaults |
 | `DescribeDBParameters` | List parameters in a group |
 | `CreateDBClusterParameterGroup` | Create an Aurora-compatible cluster parameter group |
@@ -172,7 +174,7 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `ResetDBClusterParameterGroup` | Reset named cluster parameters, or all of them, to engine defaults |
 | `DescribeDBClusterParameters` | List parameters in a cluster group |
 | `CreateOptionGroup` | Create an option group |
-| `CopyOptionGroup` | Copy an option group with its engine, major version and options into a new group |
+| `CopyOptionGroup` | Copy an option group (by name or its own ARN) with its engine, major version and options into a new group |
 | `DescribeOptionGroups` | List option groups, including the implicit `default:` groups |
 | `ModifyOptionGroup` | Add, update, or remove options in an option group |
 | `DeleteOptionGroup` | Delete an option group |
@@ -180,7 +182,7 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `DeleteDBSnapshot` | Delete an available manual DB snapshot and its saved data |
 | `CopyDBSnapshot` | Copy an available DB snapshot, optionally copying tags or overriding the option group and KMS key |
 | `ModifyDBSnapshot` | Change the engine version or option group of an available manual DB snapshot |
-| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from a snapshot |
+| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from the snapshot of an instance, or of a Multi-AZ DB cluster (`DBClusterSnapshotIdentifier`); an Aurora cluster's snapshot is refused |
 | `RestoreDBInstanceToPointInTime` | Create a new DB instance from a source instance at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
 | `DescribeDBInstanceAutomatedBackups` | List the Region's instance automated backups: `active` for live instances, `retained` and `replicating` ones; see [Automated backups](#automated-backups) |
 | `DeleteDBInstanceAutomatedBackup` | Delete a retained instance automated backup by `DbiResourceId` or `DBInstanceAutomatedBackupsArn` |
@@ -231,12 +233,14 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `DescribeBlueGreenDeployments` | List blue/green deployments, by identifier and the `blue-green-deployment-identifier`, `blue-green-deployment-name`, `source` and `target` filters |
 | `SwitchoverBlueGreenDeployment` | Make the green instance production: it takes the blue name, ARN, endpoint and tags, and blue becomes `<name>-old1` |
 | `DeleteBlueGreenDeployment` | Delete a deployment, with `DeleteTarget` also deleting the green instance before switchover |
-| `AddTagsToResource` | Add tags to a DB resource |
-| `ListTagsForResource` | List tags for a DB resource |
+| `AddTagsToResource` | Add tags to a DB resource, named by its ARN as RDS gives it; a bare identifier is an `InvalidParameterValue` |
+| `ListTagsForResource` | List tags for a DB resource, named by its ARN |
 | `RemoveTagsFromResource` | Remove tags from a DB resource |
 <!-- floci:actions:end -->
 
 DB subnet group names are stored in lower case, as on AWS: Create and Describe report the lower-case name and any case finds the group. A group persisted before this by an older build under a mixed-case name keeps working and is renamed to lower case, with its tags, the first time it is looked up, listed or tagged.
+
+The name of a DB instance, cluster, snapshot, parameter group, cluster endpoint or global cluster is stored in lower case too, as AWS stores it ["as a lowercase string"](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_CreateDBInstance.html), and an action finds it whatever letters the request gives. One saved by an older build under a name with capitals keeps that name, in its ARN, its container and a stack that made it, and is found, changed and deleted by exactly it; the name in lower case is another resource. `DescribeDBInstances` and `DescribeDBClusters` find such a one in any letter case, since the parameter ["isn't case-sensitive"](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DescribeDBInstances.html). IAM policies are checked against the ARN of the resource found.
 
 `CreateDBInstance` stores `StorageEncrypted`, `KmsKeyId`, `BackupRetentionPeriod`,
 `PreferredBackupWindow`, `PreferredMaintenanceWindow` and `CopyTagsToSnapshot`, and
@@ -249,7 +253,7 @@ returned as the key ARN; a key that does not exist or is not enabled is
 `KmsKeyId` encrypts the instance with the account's AWS managed `aws/rds` key, which
 `DescribeDBInstances` returns as its `KmsKeyId`, as AWS does. Only a standalone instance created through
 this request gets the default: an instance in a DB cluster does not, a read replica follows its source,
-and `AWS::RDS::DBInstance` still ignores `KmsKeyId`. The key is stored with the instance as its ARN, so
+and `AWS::RDS::DBInstance` sends the `KmsKeyId` its template declares. The key is stored with the instance as its ARN, so
 when RDS state is persisted but KMS state is not, a restore or copy that reuses the ARN fails with
 `KMSKeyNotAccessibleFault` after a restart, as it does for a key you created. Where AWS picks a random window,
 Floci uses `04:00-06:00` and `mon:00:00-mon:03:00` (or, when the window given on create overlaps the
@@ -310,9 +314,11 @@ Performance Insights is enabled.
     identifier and declares no fault for a request with nothing to change. Snapshots are
     region-scoped like DB instances and clusters: `DBSnapshotArn` reflects the request's signed region, and a snapshot is only visible to `Describe`/`Tag` calls signed
     for that same region. Cluster snapshots follow the same lifecycle: `CreateDBClusterSnapshot`
-    dumps the cluster's database, `RestoreDBClusterFromSnapshot` loads it into a new cluster, and
+    dumps a PostgreSQL or MySQL cluster's database as `CreateDBSnapshot` dumps an instance's,
+    `RestoreDBClusterFromSnapshot` loads it into a new cluster, and
     `Copy`, `Delete` and the `restore` attribute behave as they do for instance snapshots, under
-    `arn:aws:rds:<region>:<account>:cluster-snapshot:<name>`. RDS reserved instances aren't
+    `arn:aws:rds:<region>:<account>:cluster-snapshot:<name>`. A request may name a snapshot by that
+    ARN; one with another account or partition is not found. RDS reserved instances aren't
     modeled (there's no reserved-instance API), so tagging doesn't apply to them.
 
 !!! note "DB snapshot engines"
@@ -328,6 +334,32 @@ Performance Insights is enabled.
     `InvalidDBInstanceState`. The dump runs in one transaction, so InnoDB tables are copied as of
     one moment; as with `mysqldump --single-transaction` elsewhere, a MyISAM or other
     non-transactional table written to during the snapshot may not be.
+
+## Renaming
+
+`ModifyDBInstance` with `NewDBInstanceIdentifier` and `ModifyDBCluster` with `NewDBClusterIdentifier` rename a DB
+instance or cluster, on RDS, [DocumentDB](docdb.md) and [Neptune](neptune.md):
+
+- The new identifier is kept in lower case. A malformed one is refused with `InvalidParameterValue`, and one that
+  an instance or a cluster of any of the three services holds with `DBInstanceAlreadyExists` or
+  `DBClusterAlreadyExistsFault`, before anything else in the request is done. The old one is free afterwards.
+- The ARN changes, and so does an endpoint [in a VPC](#endpoints-in-a-vpc). The resource ID, the data, the tags and
+  the snapshots stay ([Renaming a DB instance](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_RenameInstance.html)).
+- Read replicas, cluster members, custom endpoints, the global cluster, DB proxy targets and
+  [blue/green deployments](#bluegreen-deployments) follow the new name.
+- A renamed DB instance is rebooted. A renamed cluster keeps running, and its instances keep their endpoints, as an
+  outage ["doesn't occur during this change"](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Modifying.html);
+  connections open at that moment are closed.
+- One that is not `available` is refused with `InvalidDBInstanceState` or `InvalidDBClusterStateFault`, and so is one
+  with a [zero-ETL integration](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/zero-etl.reqs-lims.html).
+- A rename that fails leaves everything under the old name, and one that a stop of Floci cuts short is finished at the
+  next start. A DB instance that does not come back from its reboot is `failed` under the new name.
+
+The rename is made at once, whether the request sets `ApplyImmediately` or not. These keep the old name: the source
+that a snapshot taken before reports, the tags of the secret that holds a managed master password, event subscriptions,
+Application Auto Scaling targets, IAM policies and the CloudFormation stack that made the resource. In a template both
+identifiers can only be set at create, so changing one there replaces the resource. The container of a renamed cluster
+writes its log to the log group of the old name until it next starts.
 
 ## Cluster settings read-back
 
@@ -436,6 +468,12 @@ member. Adding an id twice is a no-op, because the model declares no fault that 
 against the model's valid values, and a request naming `SourceIds` must also name the `SourceType`
 they belong to, as the model requires. An omitted `Enabled` activates the subscription.
 
+A CloudFormation stack makes the subscription with `AWS::RDS::EventSubscription`; `Ref` is its name.
+An update adds the `SourceIds` the template gained and removes the ones it dropped, and leaves source
+ids and tags added outside the stack alone. A dropped `SourceType` or `EventCategories` keeps its
+value, as `ModifyEventSubscription` has no way to unset one, and a dropped `Enabled` turns the
+subscription on again. Another `SubscriptionName` or `SnsTopicArn` replaces the subscription.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -448,11 +486,11 @@ they belong to, as the model requires. An omitted `Enabled` activates the subscr
 | `FLOCI_SERVICES_RDS_ENDPOINTS_IN_VPC` | `false` | `true` = a DB instance serves its `Port` at its own address in its VPC, under its RDS endpoint name, a DB cluster's endpoint names resolve to its instances, and a DB proxy's endpoints are served at their own addresses; see [Endpoints in a VPC](#endpoints-in-a-vpc) |
 | `FLOCI_SERVICES_RDS_ENDPOINT_HOST` | _(auto-detected)_ | Hostname advertised in RDS endpoints; when set in Docker, Floci advertises each proxy's published host port |
 | `FLOCI_SERVICES_RDS_IAM_TOKEN_ENDPOINT_BINDING` | `true` | Refuse a PostgreSQL IAM auth token generated for another hostname, port or region than the endpoint publishes, as RDS does; set `false` to accept such tokens. MySQL and MariaDB always refuse them |
-| `FLOCI_SERVICES_RDS_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine` | Docker image for PostgreSQL instances |
+| `FLOCI_SERVICES_RDS_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93` | Docker image for PostgreSQL instances |
 | `FLOCI_SERVICES_RDS_EXPORT_STAGING_BUCKET` | `floci-rds-export-staging` | S3 bucket where snapshot exports stage rows and Parquet; see [Exporting snapshots to Amazon S3](#exporting-snapshots-to-amazon-s3) |
-| `FLOCI_SERVICES_RDS_DEFAULT_MYSQL_IMAGE` | `mysql:8.0` | Docker image for MySQL instances |
-| `FLOCI_SERVICES_RDS_DEFAULT_MARIADB_IMAGE` | `mariadb:11` | Docker image for MariaDB instances |
-| `FLOCI_SERVICES_RDS_DEFAULT_SQL_SERVER_IMAGE` | `mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04` | Docker image for SQL Server instances |
+| `FLOCI_SERVICES_RDS_DEFAULT_MYSQL_IMAGE` | `mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b` | Docker image for MySQL instances |
+| `FLOCI_SERVICES_RDS_DEFAULT_MARIADB_IMAGE` | `mariadb:11@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8` | Docker image for MariaDB instances |
+| `FLOCI_SERVICES_RDS_DEFAULT_SQL_SERVER_IMAGE` | `mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd` | Docker image for SQL Server instances |
 | `FLOCI_SERVICES_RDS_PROXY_HANDSHAKE_TIMEOUT_MILLIS` | `10000` | Max time a client has to complete the startup/auth handshake before the proxy drops it |
 | `FLOCI_SERVICES_RDS_PROXY_BACKEND_CONNECT_TIMEOUT_MILLIS` | `5000` | Max time the proxy waits for the backend TCP connect |
 | `FLOCI_SERVICES_RDS_PROXY_MAX_CONNECTIONS` | `100` | Max concurrent connections per proxy before new ones are refused |
@@ -586,6 +624,18 @@ services:
     each names a hostname and DNS names ignore case. Endpoint names are unique per account and Region, a proxy
     holds at most 20 endpoints (`DBProxyEndpointQuotaExceededFault`), and an endpoint with no
     `VpcSecurityGroupIds` gets its VPC's default security group.
+    A CloudFormation update of an `AWS::RDS::DBProxy` changes its other settings in place and leaves tags
+    added outside the stack alone. `DBProxyName`, `EngineFamily`, `VpcSubnetIds`,
+    `EndpointNetworkType` and `TargetConnectionNetworkType` need a new proxy: a changed name makes one and
+    removes the old one, and a change to one of the others under the same name is refused, as
+    CloudFormation refuses it for any custom-named resource. A failed update puts the proxy back.
+    An `AWS::RDS::DBProxyTargetGroup` follows its proxy: when `DBProxyName` names another one, the
+    targets, pool settings and tags go on that proxy's `default` group and the old group is emptied. A failed
+    update puts the old group back as it was.
+    An `AWS::RDS::DBProxyEndpoint` changes its security groups and tags in place and keeps its groups
+    when the template names none. Another `DBProxyName`, `VpcSubnetIds` or `EndpointNetworkType` needs
+    another `DBProxyEndpointName` too, which makes a new endpoint. `ModifyDBProxyEndpoint` takes no
+    `TargetRole`, so an update that changes it is refused, as AWS refuses it.
 
 ## Aurora Serverless v2 scaling
 
@@ -826,7 +876,7 @@ restores, point-in-time copies and read replicas. It also survives persistent, h
 reloads. Legacy records without the member retain the existing `gp2` fallback.
 
 Storage type changes apply immediately to control-plane metadata; the backing container volume's
-performance is unchanged. `MultiAZ` changes remain unimplemented. `Iops` and `StorageThroughput` are stored from Create and
+performance is unchanged. `Iops` and `StorageThroughput` are stored from Create and
 Modify and described for the storage types that carry them (`Iops` on io1, io2 and gp3, throughput on gp3);
 every other type reports `StorageThroughput` as `0`; a gp3 instance that named neither reports the
 [gp3 baseline](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html#gp3-storage).
@@ -987,6 +1037,15 @@ aws rds describe-option-groups \
 Deleting a group that is still attached to a DB instance fails with
 `InvalidOptionGroupStateFault`, matching AWS.
 
+A CloudFormation stack makes the group with `AWS::RDS::OptionGroup`; `Ref` is its name, in lower
+case. An update sends the options the template gained or changed and removes the ones it dropped,
+and leaves options and tags added outside the stack alone. A setting dropped from an option that
+stays keeps its value, as `ModifyOptionGroup` has no way to unset one. A change to the engine, its
+major version, the description or the name replaces the group. With
+[IAM enforcement](iam.md) on, an option added or changed with an `IAM_ROLE_ARN` setting needs
+`iam:PassRole` on that role, as `ModifyOptionGroup` does: of the stack's execution role, or of whoever
+runs the operation when it has none. It is checked before the group is created or changed.
+
 Known gaps, all deliberate:
 
 | Behavior | Status |
@@ -999,7 +1058,7 @@ Known gaps, all deliberate:
 ## Pagination
 
 `DescribeDBInstances`, `DescribeDBClusters`, `DescribeDBSubnetGroups`,
-`DescribeDBParameterGroups`, `DescribeDBParameters`,
+`DescribeDBParameterGroups`, `DescribeDBClusterParameterGroups`, `DescribeDBParameters`,
 `DescribeDBClusterParameters`, `DescribeOrderableDBInstanceOptions` and `DescribeOptionGroups`
 return all matching results without a `Marker`. These handlers do not yet split results by
 `MaxRecords` or resume from `Marker`. An absent marker ends pagination, including for an empty
@@ -1012,7 +1071,8 @@ non-empty `Marker` only when another page is available.
 
 `CreateDBInstanceReadReplica` creates a standalone instance with its own container and endpoint.
 As on AWS it inherits the source's engine, version, credentials and database name and, unless the
-request overrides them, the instance class, storage and minor version upgrade setting. A replica
+request overrides them, the instance class, storage and minor version upgrade setting. `Port` is taken
+as `CreateDBInstance` takes it. A replica
 in the source's region also inherits the source's parameter group, option group, subnet group and
 security groups; a replica in another region (source given by ARN, `--region` set to the
 destination) gets that region's defaults. IAM authentication and `CopyTagsToSnapshot` are off
@@ -1067,7 +1127,10 @@ before the response; `SwitchoverTimeout` is checked against the 30 to 3600 secon
 nothing else to bound. The old instance is not made read only.
 
 Before switchover, a deployment whose blue or green instance has been deleted, or whose green
-instance was promoted, reports `INVALID_CONFIGURATION` and can no longer be switched over.
+instance was promoted, reports `INVALID_CONFIGURATION` and can no longer be switched over. An instance created later
+under the name of a deleted one
+[isn't part of the deployment](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/blue-green-deployments-considerations.html),
+so `DeleteTarget` leaves it alone; one that is [renamed](#renaming) stays part of it.
 `DeleteBlueGreenDeployment` deletes the green instance too with `DeleteTarget`, which is refused
 after switchover; without it the green instance is kept as a standalone instance. The blue
 instance is never touched. A deployment is tagged through its
@@ -1201,6 +1264,26 @@ manages its password (`InvalidParameterCombination`, "You must specify MasterUse
 stop managing the master user password..."), and a supplied `MasterUserPassword` shorter than 8 characters
 (`InvalidParameterValue`, "not a valid password because it is shorter than 8 characters") before the managed secret is released; on an unmanaged resource `false` is accepted. Refusals happen before anything is created or changed.
 
+### Managed passwords under IAM enforcement
+
+With [IAM enforcement](iam.md) on, the caller of `CreateDBCluster`, `CreateDBInstance` or `ModifyDBCluster` needs
+[the permissions AWS documents](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html#rds-secrets-manager-permissions)
+for the secret RDS manages, next to those for RDS itself:
+
+- To have RDS manage the password: `secretsmanager:CreateSecret` and `secretsmanager:TagResource` on the secret, and
+  `kms:DescribeKey` on its key, `aws/secretsmanager` when the request names none.
+- To name a customer managed key, on creation or for a password RDS already manages: also `kms:Decrypt`,
+  `kms:GenerateDataKey` and `kms:CreateGrant` on that key.
+- To rotate the password with `RotateMasterUserPassword`: `secretsmanager:RotateSecret` on the secret.
+
+A missing Secrets Manager permission is refused with `AccessDenied` (403), and a key the caller may not use with
+`KMSKeyNotAccessibleFault` (400). A refused request creates and changes nothing. A database of a stack is checked the
+same way, for [the stack's execution role or whoever runs the operation](cloudformation.md#managed-passwords-under-iam-enforcement).
+
+The secret is named `rds!` and the resource ID of the instance (`db-...`) or cluster (`cluster-...`), so a policy for
+`rds!*`, `rds!db-*` or `rds!cluster-*` matches it. AWS's examples have those prefixes; what follows them isn't
+documented.
+
 ## Aurora managed password rotation
 
 `ModifyDBCluster` supports `RotateMasterUserPassword=true` for an existing
@@ -1302,12 +1385,36 @@ from a replica copies the live source. `StopDBInstanceAutomatedBackupsReplicatio
 source, keeps the replica as `retained`; a stop with nothing replicating to the Region answers
 `InvalidDBInstanceState`.
 
+## Snapshots in a CloudFormation stack
+
+`AWS::RDS::DBSnapshot` and `AWS::RDS::ClusterSnapshot` take a manual snapshot of a DB instance and of a DB cluster, as
+`CreateDBSnapshot` and `CreateDBClusterSnapshot` do. `Ref` returns the ARN, the primary identifier of
+[the](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-rds-dbsnapshot.html)
+[schemas](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-rds-clustersnapshot.html).
+Only `Tags` update in place; another name or source makes a new snapshot. A snapshot is deleted with the stack.
+
 ## Exporting snapshots to Amazon S3
 
 `StartExportTask` exports a DB snapshot or a DB cluster snapshot to an S3 bucket in Floci as Apache
 Parquet, laid out as RDS lays it out, so a reader written against RDS exports (OpenSearch Data
 Prepper's `rds` source, Athena, Glue) reads Floci's. `ExportTaskIdentifier`, `SourceArn`,
 `S3BucketName`, `IamRoleArn` and `KmsKeyId` are required, `S3Prefix` and `ExportOnly` are optional.
+
+With [IAM enforcement](iam.md) on, the export is written as the task's `IamRoleArn`, as on RDS: the role must trust
+`export.rds.amazonaws.com`, with a trust policy condition on `aws:SourceArn` matched against the snapshot exported and
+`aws:SourceAccount` against its account, and its policies, the account's SCPs and the bucket's policy must allow
+`s3:PutObject` on each object of the export, and `kms:GenerateDataKey` on the export's key. A refused write fails the
+task with a `FailureCause` naming the role, the action and the object or key. `floci-duck` converts each table with a
+short-lived session that reaches only that table's objects in the staging bucket. With enforcement off, no role is
+checked.
+
+The export is encrypted with its `KmsKeyId`, so a reader needs `kms:Decrypt` on that key. The key may be named by its
+ARN, ID, alias ARN or alias name and is reported back as given; an ARN may name
+[another account's key](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ExportSnapshot.html#USER_ExportSnapshot.CMK).
+One that doesn't exist or isn't enabled is refused with `KMSKeyNotAccessibleFault`. Under IAM enforcement so is one the
+caller may not use for `kms:DescribeKey` and `kms:CreateGrant`, the permissions the
+[API reference](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_StartExportTask.html) names. AWS also
+wants the role to have decryption permissions on the key; Floci doesn't check for them.
 
 A task reports `STARTING` while the snapshot is restored, `IN_PROGRESS` with a `PercentProgress`
 while its tables are written, then `COMPLETE` or `FAILED` with a `FailureCause`. `CancelExportTask`
@@ -1359,9 +1466,8 @@ a table of its own.
 
 What differs from RDS:
 
-- The IAM role is not assumed and the KMS key encrypts nothing: both are recorded and reported back
-  as given. The bucket must exist, or the request fails with `InvalidS3BucketFault`. A bucket in
-  another region than the snapshot's is accepted and the task then ends `FAILED`, as on RDS.
+- The bucket must exist, or the request fails with `InvalidS3BucketFault`. A bucket in another region than
+  the snapshot's is accepted and the task then ends `FAILED`, as on RDS.
 - Only PostgreSQL snapshots can be exported: the export reads a `pg_dumpall`, and a MySQL or
   MariaDB snapshot holds a `mysqldump` instead.
   Any other source is refused with `InvalidExportSourceState`, and so is a snapshot that is not
@@ -1396,6 +1502,14 @@ or by its name.
 `CreateIntegration` reports `creating`, `ModifyIntegration` reports `modifying` and
 `DeleteIntegration` reports `deleting`, as on AWS. `ModifyIntegration` only accepts an `active`
 integration, otherwise it fails with `InvalidIntegrationStateFault`.
+
+A CloudFormation stack makes the integration with `AWS::RDS::Integration`; `Ref` is its ARN, and one
+without an `IntegrationName` gets a name from the stack. The name, `DataFilter`, `Description` and tags
+update in place, and each of the first three keeps its value when the template drops it, as
+`ModifyIntegration` cannot unset one. Another `SourceArn`, `TargetArn`, `KMSKeyId` or
+`AdditionalEncryptionContext` makes a new integration before the old one is deleted, so it needs another
+name, and another source or target as well: Floci refuses a second integration between the same two. A
+failed update puts the integration back.
 
 ### Initial load into a destination database
 
@@ -1509,7 +1623,18 @@ The response is the completed state; AWS answers with a pending `FailoverState` 
 operation runs asynchronously there. `RemoveFromGlobalCluster` detaches a member into a standalone
 cluster; the primary can only be removed once every secondary is gone, and deleting the primary
 cluster while secondaries remain is refused the same way. `DeleteGlobalCluster` needs an empty
-global cluster with deletion protection off.
+global cluster with deletion protection off. `EngineLifecycleSupport` is stored and reported,
+`open-source-rds-extended-support` when a create names none.
+
+A CloudFormation stack makes one with `AWS::RDS::GlobalCluster`; `Ref` is its identifier, in lower
+case. `DeletionProtection`, `EngineVersion` and `Tags` update in place: a version is sent only when the
+template changes it, its members follow and a major upgrade is allowed, a dropped `DeletionProtection`
+keeps its value, and tags added outside the stack stay. A changed `EngineLifecycleSupport` fails the
+update and any other change replaces the global cluster, both as on AWS. A rollback puts deletion
+protection and tags back and leaves an engine upgrade in place, as CloudFormation does. Deleting it
+detaches the last cluster it holds, which stays as a cluster of its own; a global cluster with more
+members or with deletion protection makes the delete fail. `GlobalEndpoint.Address` has no value,
+since the global writer endpoint is not emulated.
 
 `FailoverDBCluster` moves the writer role inside a DB cluster to the named reader instance, or to
 the first reader when none is named; a cluster with no reader has nothing to fail over to and is
@@ -1825,7 +1950,8 @@ botocore models. Parameter groups, subnet groups, DB instances and DB clusters
 use their named ARNs. Stored proxy and endpoint identities are resolved from
 request names, and target group lookups include the owning proxy. ARN-valued
 members, including `RemoveFromGlobalCluster`'s `DbClusterIdentifier`, are checked
-as ARNs. Unfiltered describe requests continue to require a wildcard grant.
+as ARNs, and a cluster that member gives by its name on that cluster's. Unfiltered
+describe requests continue to require a wildcard grant.
 
 For modeled taggable RDS resources (including endpoints and proxies) and
 DocumentDB clusters, instances and snapshots sharing the RDS ARN namespace,
@@ -1836,3 +1962,24 @@ legacy records; named lookups use direct account-scoped keys, and generated
 proxy identities only search their owning account. Create-time request tags
 remain separate from existing-resource tags. Resource types without modeled
 storage retain the generated wildcard fallback when no stored identity exists.
+
+## Multi-AZ and port changes
+
+`ModifyDBInstance` turns `MultiAZ` on and off at once. Turning it on needs a DB subnet group that contains
+the primary zone and at least one other. On a cluster member the parameter is ignored, as the cluster places it.
+`DBPortNumber` changes the port the endpoint reports when `FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT` is on. It is
+refused with `InvalidParameterCombination` for a cluster member, for an instance served in its VPC and for a port of
+the auth proxy range, as Floci cannot move those endpoints.
+
+## Network type
+
+`CreateDBInstance` and `ModifyDBInstance` store `NetworkType`, and the instance reports it, `IPV4` when none was given.
+Another value than `IPV4` or `DUAL`, and `DUAL` in a DB subnet group with a subnet that has no IPv6 CIDR block, are
+refused with `NetworkTypeNotSupported` before anything changes. The endpoint is served over IPv4 whatever the type.
+
+## Multi-AZ subnet changes
+
+Moving a standalone Multi-AZ instance to another DB subnet group requires the group to contain
+the primary zone and at least one other zone. Editing an in-use subnet group keeps every primary
+zone and updates standby placement within the remaining zones. A rejected placement change leaves
+the subnet group and instance settings unchanged. Single-AZ instances can still use one-zone groups.

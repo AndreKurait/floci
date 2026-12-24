@@ -3,6 +3,7 @@ package io.floci.aws.services.s3.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.services.s3.S3ResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -160,7 +161,8 @@ public class S3AccessPoint {
     public String arn() {
         String effectivePartition = (partition != null && !partition.isBlank())
                 ? partition : AwsRegions.partitionFor(region);
-        return new AwsArnUtils.Arn(effectivePartition, "s3", region, accountId, "accesspoint/" + name).toString();
+        return new AwsArnUtils.Arn(effectivePartition, "s3", region, accountId,
+                S3ResourceType.ACCESS_POINT.prefix() + name).toString();
     }
 
     public String objectArn(String key) {
