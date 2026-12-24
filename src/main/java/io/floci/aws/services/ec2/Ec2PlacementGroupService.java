@@ -41,7 +41,6 @@ public class Ec2PlacementGroupService {
         this.groups = groups;
         this.regionResolver = regionResolver;
         this.request = request;
-        groups.registerLegacyOwner(Ec2PlacementGroup::accountId);
     }
 
     public record Scope(String accountId, String region, String partition) {

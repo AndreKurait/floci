@@ -34,17 +34,6 @@ final class Ec2RunInstancesReplay {
 
     Ec2RunInstancesReplay(AccountAwareStorageBackend<RunInstancesReplayJournal> records) {
         this.records = records;
-        AccountAwareStorageBackend.registerLegacyOwnerByKey(records, Ec2RunInstancesReplay::accountOfKey);
-    }
-
-    /** The account a journal saved before accounts was kept for: the first component of its key, or null. */
-    private static String accountOfKey(String key) {
-        int separator = key.indexOf(':');
-        if (separator < 1 || separator > 4 || !key.substring(0, separator).chars().allMatch(c -> c >= '0' && c <= '9')) {
-            return null;
-        }
-        int length = Integer.parseInt(key.substring(0, separator));
-        return key.length() < separator + 1 + length ? null : key.substring(separator + 1, separator + 1 + length);
     }
 
     Result execute(String account, String region, String selectedZone, boolean regional, String token,

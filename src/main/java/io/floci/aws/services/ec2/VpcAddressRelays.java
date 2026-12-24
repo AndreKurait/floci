@@ -219,7 +219,6 @@ public final class VpcAddressRelays {
 
         /** Placements kept in the owning service's storage, by account, so a restart finds every one. */
         static Placements stored(AccountAwareStorageBackend<Placement> store) {
-            store.registerLegacyOwner(placement -> placement.relay() == null ? null : placement.relay().accountId());
             return new Placements() {
                 @Override
                 public void put(Placement placement) {

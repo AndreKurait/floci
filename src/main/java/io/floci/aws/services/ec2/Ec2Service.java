@@ -1373,66 +1373,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         new TypeReference<Map<String, InstanceConnectEndpoint>>() {}), ramService);
         this.replaceRootVolumeTasks = storageFactory.create("ec2", "ec2-replace-root-volume-tasks.json",
                 new TypeReference<Map<String, ReplaceRootVolumeTask>>() {});
-        registerLegacyOwners();
-    }
-
-    /**
-     * Gives what was saved before accounts to its owner: a record that names its owner to it, and a record that only
-     * refers to another (an address to its instance, a volume to what it is attached to, a tag to what it tags) to
-     * the owner of the record it refers to. A record that names none, or refers to none, stays the default account's.
-     * What refers to another is moved after it, and the tags last.
-     */
-    private void registerLegacyOwners() {
-        Ec2LegacyOwners owners = new Ec2LegacyOwners("::");
-        owners.leader(vpcs, Vpc::getOwnerId);
-        owners.leader(dhcpOptions, DhcpOptions::getOwnerId);
-        owners.leader(subnets, Subnet::getOwnerId);
-        owners.leader(securityGroups, SecurityGroup::getOwnerId);
-        owners.leader(securityGroupRules, SecurityGroupRule::getGroupOwnerId);
-        owners.leader(internetGateways, InternetGateway::getOwnerId);
-        owners.leader(routeTables, RouteTable::getOwnerId);
-        owners.leader(instances, Instance::getOwnerId);
-        owners.leader(registeredImages, Image::getOwnerId);
-        owners.leader(snapshots, Snapshot::getOwnerId);
-        owners.leader(networkAcls, NetworkAcl::getOwnerId);
-        owners.leader(managedPrefixLists, ManagedPrefixList::getOwnerId);
-        owners.leader(transitGateways, TransitGateway::getOwnerId);
-        owners.leader(transitGatewayVpcAttachments, TransitGatewayVpcAttachment::getVpcOwnerId);
-        owners.leader(transitGatewayPeeringAttachments, attachment -> attachment.getRequesterTgwInfo() == null
-                ? null : attachment.getRequesterTgwInfo().getOwnerId());
-        owners.leader(vpcPeeringConnections, connection -> connection.getRequesterVpcInfo() == null
-                ? null : connection.getRequesterVpcInfo().getOwnerId());
-        owners.leader(networkInterfaces, NetworkInterface::getOwnerId);
-        owners.leader(capacityReservations, CapacityReservation::getOwnerId);
-        owners.leader(hosts, Host::getOwnerId);
-        owners.leader(instanceConnectEndpoints, InstanceConnectEndpoint::getOwnerId);
-        owners.leader(launchTemplates, template -> AwsArnUtils.accountOrDefault(template.getCreatedBy(), null));
-        owners.follower(natGateways, (key, gateway) -> isSet(gateway.getCreationAccountId())
-                ? gateway.getCreationAccountId() : owners.accountOfSibling(key, gateway.getSubnetId()));
-        owners.follower(vpcEndpoints, (key, endpoint) -> owners.accountOfSibling(key, endpoint.getVpcId()));
-        owners.follower(addresses, (key, address) -> {
-            String account = owners.accountOfSibling(key, address.getInstanceId());
-            return account != null ? account : owners.accountOfSibling(key, address.getNetworkInterfaceId());
-        });
-        owners.follower(volumes, (key, volume) -> volume.getAttachments() == null ? null
-                : volume.getAttachments().stream()
-                        .map(attachment -> owners.accountOfSibling(key, attachment.getInstanceId()))
-                        .filter(Objects::nonNull).findFirst().orElse(null));
-        owners.follower(spotInstanceRequests, (key, request) -> owners.accountOfSibling(key, request.getInstanceId()));
-        owners.follower(volumeModifications,
-                (key, modification) -> owners.accountOfSibling(key, modification.getVolumeId()));
-        owners.follower(transitGatewayRouteTables,
-                (key, routeTable) -> owners.accountOfSibling(key, routeTable.getTransitGatewayId()));
-        owners.follower(transitGatewayPropagations, (key, propagation) ->
-                owners.accountOfSibling(key, propagation.getTransitGatewayRouteTableId()));
-        owners.follower(transitGatewayRoutes,
-                (key, route) -> owners.accountOfSibling(key, route.getTransitGatewayRouteTableId()));
-        owners.follower(egressOnlyInternetGateways, (key, gateway) -> gateway.getAttachments() == null ? null
-                : gateway.getAttachments().stream()
-                        .map(attachment -> owners.accountOfSibling(key, attachment.getVpcId()))
-                        .filter(Objects::nonNull).findFirst().orElse(null));
-        owners.follower(replaceRootVolumeTasks, (key, task) -> owners.accountOfSibling(key, task.getInstanceId()));
-        AccountAwareStorageBackend.moveLegacyEntriesToKnownOwners(tags, (key, tagged) -> owners.accountOfTagged(key));
     }
 
     // Package-private for hermetic tests (pass in-memory or temp-dir-backed StorageBackends directly).
