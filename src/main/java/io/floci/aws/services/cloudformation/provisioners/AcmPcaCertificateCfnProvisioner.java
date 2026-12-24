@@ -60,6 +60,12 @@ public class AcmPcaCertificateCfnProvisioner implements CfnResourceProvisioner {
         return "floci.services.acm-pca.enabled";
     }
 
+    /** An activation has the id of its authority, so a stack that drops both in one update deletes it first. */
+    @Override
+    public boolean takesParentPhysicalId(String resourceType) {
+        return ACTIVATION.equals(resourceType);
+    }
+
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         if (ctx.isUpdate()) {
@@ -99,6 +105,7 @@ public class AcmPcaCertificateCfnProvisioner implements CfnResourceProvisioner {
         if (passthrough.isObject()) {
             request.set("ApiPassthrough", passthrough);
         }
+        ctx.requireCreate(resource, props);
         String arn = acmPca.issue(request, ctx.region()).path("CertificateArn").asString();
         JsonNode issued = acmPca.certificate(request(authority).put("CertificateArn", arn), ctx.region());
         resource.setPhysicalId(arn + "|" + authority);
@@ -120,12 +127,14 @@ public class AcmPcaCertificateCfnProvisioner implements CfnResourceProvisioner {
             if (present(chain)) {
                 request.put("CertificateChain", blob(chain));
             }
+            ctx.requireCreate(resource, props);
             acmPca.importCertificate(request, ctx.region());
         }
+        // Before the status, so that a create which fails there is rolled back.
+        resource.setPhysicalId(authority);
         if (!status.equals(status(authority, ctx.region()))) {
             acmPca.update(request(authority).put("Status", status), ctx.region());
         }
-        resource.setPhysicalId(authority);
         resource.getAttributes().put("CompleteCertificateChain", complete);
     }
 
