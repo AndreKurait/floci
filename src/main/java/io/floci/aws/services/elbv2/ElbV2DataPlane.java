@@ -2835,7 +2835,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 req.response().setStatusCode(400).end("WebSockets are not supported for Lambda targets");
                 return;
             }
-            List<TargetDescription> targets = tg.getTargets();
+            List<TargetDescription> targets = List.copyOf(tg.getTargets());
             if (targets.isEmpty()) {
                 req.response().setStatusCode(503).end("No Lambda targets registered");
                 return;
@@ -2936,7 +2936,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
 
     /** Healthy targets, falling back to all registered ones; null when none are registered at all. */
     private List<TargetDescription> targetCandidates(String tgArn, TargetGroup tg) {
-        List<TargetDescription> all = tg.getTargets();
+        List<TargetDescription> all = List.copyOf(tg.getTargets());
         List<TargetDescription> healthy = all.stream()
                 .filter(t -> healthChecker.isHealthy(tgArn, t, ElbV2HealthChecker.effectivePort(t, tg)))
                 .toList();

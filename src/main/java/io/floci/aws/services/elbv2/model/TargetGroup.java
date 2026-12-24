@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -34,7 +35,8 @@ public class TargetGroup {
     private Integer targetControlPort;
     private String region;
     private Map<String, String> attributes = new LinkedHashMap<>();
-    private List<TargetDescription> targets = new ArrayList<>();
+    /** Requests and health checks read it while other calls register and deregister targets. */
+    private List<TargetDescription> targets = new CopyOnWriteArrayList<>();
 
     public TargetGroup() {}
 
@@ -105,5 +107,7 @@ public class TargetGroup {
     public void setAttributes(Map<String, String> attributes) { this.attributes = attributes; }
 
     public List<TargetDescription> getTargets() { return targets; }
-    public void setTargets(List<TargetDescription> targets) { this.targets = targets; }
+    public void setTargets(List<TargetDescription> targets) {
+        this.targets = targets == null ? null : new CopyOnWriteArrayList<>(targets);
+    }
 }
