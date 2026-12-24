@@ -625,6 +625,10 @@ Supported rule behavior:
   names no role: the function's policy has to let `iot.amazonaws.com` invoke it for the rule, as the
   [Lambda action page](https://docs.aws.amazon.com/iot/latest/developerguide/lambda-rule-action.html) says. An action
   that is refused fails like any other failed action, and the rule's `errorAction` receives it.
+- An `s3` action to a bucket whose default encryption is SSE-KMS needs `kms:GenerateDataKey` on the bucket's key for
+  the action's role too, as the
+  [S3 action page](https://docs.aws.amazon.com/iot/latest/developerguide/s3-rule-action.html) says: "the service must
+  have permission to use the AWS KMS key on the caller's behalf".
 - With IAM enforcement on, an `sqs`, `sns` or `kinesis` action to a queue, topic or stream encrypted with a customer
   managed KMS key is checked as the role the action's `roleArn` names, on that key's policy and the role's policies, as
   for the [SQS](sqs.md#the-queues-kms-key), [SNS](sns.md#the-topics-kms-key) and

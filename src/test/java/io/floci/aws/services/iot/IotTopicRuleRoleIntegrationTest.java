@@ -3,6 +3,7 @@ package io.floci.aws.services.iot;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
@@ -93,6 +94,9 @@ class IotTopicRuleRoleIntegrationTest {
     S3Service s3;
 
     @Inject
+    KmsService kms;
+
+    @Inject
     KinesisService kinesis;
 
     @Inject
@@ -165,6 +169,25 @@ class IotTopicRuleRoleIntegrationTest {
 
         assertTrue(failureOf(MESSAGE).contains("is not a valid ARN"));
         assertEquals(0, s3.listObjects(target, "", null, 10).size());
+    }
+
+    /** S3 asks AWS KMS for the bucket's key as who writes the object, which is the action's role. */
+    @Test
+    void anObjectIsWrittenToABucketWithAKeyOnlyByARoleThatMayUseTheKey() {
+        s3.putBucketEncryption(target, """
+                <ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault>
+                <SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>%s</KMSMasterKeyID>
+                </ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>"""
+                .formatted(kms.createKey(target, REGION).getArn()));
+        createRule("s3", "\"bucketName\":\"" + target + "\",\"key\":\"reading\"," + namedRole());
+        allow(target, "s3:PutObject", "*");
+
+        String failure = failureOf(MESSAGE);
+        assertTrue(failure.contains(target) && failure.contains("kms:GenerateDataKey"), failure);
+
+        allow(target, "*", "*");
+        assertEquals("", failureOf(MESSAGE));
+        assertEquals(1, s3.listObjects(target, "", null, 10).size());
     }
 
     @Test

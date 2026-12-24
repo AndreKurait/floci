@@ -11,6 +11,7 @@ import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iot.model.IotTopicRule;
 import io.floci.aws.services.lambda.LambdaArnUtils;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -59,6 +60,12 @@ public class IotRuleActionAccess {
                     region, ruleArn.accountId());
         }
         refusal.ifPresent(IotRuleActionAccess::refuse);
+    }
+
+    /** The options of an object an action writes as {@code roleArn}, whom S3 asks AWS KMS for the bucket's key as. */
+    PutObjectOptions writtenBy(String roleArn) {
+        PutObjectOptions options = new PutObjectOptions();
+        return config.services().iam().enforcementEnabled() ? options.withCallerRole(roleArn) : options;
     }
 
     /** Refuses to invoke {@code function} for {@code rule} in {@code region} unless its policy lets AWS IoT. */

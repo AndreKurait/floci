@@ -2427,7 +2427,8 @@ public class IotService {
                 if (bucketName != null && !bucketName.isBlank() && key != null && !key.isBlank()) {
                     ruleActions.requireRole(rule, roleArn, "s3:PutObject",
                             request().put("Bucket", bucketName).put("Key", key), region);
-                    s3Service.putObject(bucketName, key, payload, "application/octet-stream", Map.of());
+                    s3Service.putObject(bucketName, key, payload, "application/octet-stream", Map.of(),
+                            ruleActions.writtenBy(roleArn));
                 }
             }
             case "kinesis" -> {
