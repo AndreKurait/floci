@@ -2125,6 +2125,12 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (placement.launchType() == LaunchType.EC2 && placement.capacityProviderName() == null) {
                 placedInstance = placeOnContainerInstance(cluster, containerInstanceArn, taskDef, i);
                 placedInstanceArn = placedInstance.getContainerInstanceArn();
+            } else if (placement.launchType() == LaunchType.EC2 && containerInstanceArn == null) {
+                // A capacity provider's task runs on an instance of the cluster, as a service's does: the instance
+                // is what AWS's awslogs driver writes its logs with when the task has no execution role.
+                placedInstanceArn = containerInstanceFor(cluster, placement, taskDef.getTaskDefinitionArn(), region);
+                placedInstance = placedInstanceArn == null ? null
+                        : resolveContainerInstance(cluster.getClusterArn(), placedInstanceArn);
             }
 
             EcsTask task = new EcsTask();
