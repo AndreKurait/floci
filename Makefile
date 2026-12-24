@@ -147,10 +147,11 @@
 # tools/aws/fetch_public_access_trusted_keys.py vendors, and what AWS was measured to accept beyond
 # them, by tools/aws/regen_public_access_trusted_keys.py (make public-access-trusted-keys-sync).
 # src/main/resources/aws/sns-publisher-keys.json, each source key a service publishing to an SNS topic
-# sets beside the global ones, with the services granted under it and the key whose value it holds, is
-# generated from the Amazon SNS developer guide's paragraph on those keys and its policy statements,
-# which tools/aws/fetch_sns_source_keys.py vendors, and the global condition keys table, by
-# tools/aws/regen_sns_publisher_keys.py (make sns-source-owner-sync).
+# sets beside the global ones, with the services setting it or granted under it and the key whose value it
+# holds, is generated from the Amazon SNS developer guide's paragraph on those keys, its list of the
+# services setting one and its policy statements, which tools/aws/fetch_sns_source_keys.py vendors, its
+# table of those services' principals, which tools/aws/fetch_sns_kms_permissions.py does, and the global
+# condition keys table, by tools/aws/regen_sns_publisher_keys.py (make sns-source-owner-sync).
 # src/main/resources/aws/lambda-permission-conditions.json, the condition each AddPermission member
 # becomes in the statement Lambda adds, as Lambda spells it, is generated from the AWS Lambda developer
 # guide's add-permission examples that print the statement, which
@@ -1439,8 +1440,8 @@ APS_EKS_ACCESS_ENTRY_PATHS := src/main/resources/aws/aps-eks-access-entry.json t
 	tools/aws/test_regen_aps_eks_access_entry.py tools/aws/regen_aps_prometheus_apis.py tools/aws/request_shapes.py \
 	tools/aws/regen_partitions.py tools/aws/requirements.txt
 SNS_SOURCE_OWNER_PATHS := src/main/resources/aws/sns-publisher-keys.json \
-	tools/aws/sources/sns-source-keys.json tools/aws/fetch_sns_source_keys.py \
-	tools/aws/test_fetch_sns_source_keys.py tools/aws/regen_sns_publisher_keys.py \
+	tools/aws/sources/sns-source-keys.json tools/aws/sources/sns-kms-permissions.json \
+	tools/aws/fetch_sns_source_keys.py tools/aws/test_fetch_sns_source_keys.py tools/aws/regen_sns_publisher_keys.py \
 	tools/aws/test_regen_sns_publisher_keys.py
 PUBLIC_ACCESS_TRUSTED_KEYS_PATHS := src/main/resources/aws/public-access-trusted-keys.json \
 	tools/aws/sources/public-access-trusted-keys.json tools/aws/fetch_public_access_trusted_keys.py \

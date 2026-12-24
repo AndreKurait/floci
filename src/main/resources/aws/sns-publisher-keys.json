@@ -1,18 +1,43 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sns_publisher_keys.py",
-    "source": "tools/aws/sources/sns-source-keys.json",
+    "sources": [
+      "tools/aws/sources/sns-source-keys.json",
+      "tools/aws/sources/sns-kms-permissions.json"
+    ],
     "pages": [
       "https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html",
-      "https://docs.aws.amazon.com/sns/latest/dg/toc-contents.json"
+      "https://docs.aws.amazon.com/sns/latest/dg/toc-contents.json",
+      "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"
     ],
-    "note": "Each key the Amazon SNS developer guide says a service publishing to a topic sets that the IAM user guide's global condition keys page does not describe, with the key of the guide's paragraph the page describes, whose value it holds, and the principals the guide's policy statements grant under it, each with the namespaces of the actions granted."
+    "note": "Each key the Amazon SNS developer guide says a service publishing to a topic sets that the IAM user guide's global condition keys page does not describe, with the key of the guide's paragraph the page describes, whose value it holds, and the principals of the services the guide lists as setting it, as its table of services publishing to an encrypted topic names them, and those its policy statements grant under it, each with the namespaces of the actions."
   },
   "keys": {
     "aws:SourceOwner": {
       "valueOf": "aws:SourceAccount",
       "principals": {
+        "cloudwatch.amazonaws.com": [
+          "sns"
+        ],
+        "codecommit.amazonaws.com": [
+          "sns"
+        ],
+        "ds.amazonaws.com": [
+          "sns"
+        ],
+        "events.rds.amazonaws.com": [
+          "sns"
+        ],
+        "redshift.amazonaws.com": [
+          "sns"
+        ],
         "ses.amazonaws.com": [
+          "sns"
+        ],
+        "ssm-contacts.amazonaws.com": [
+          "sns"
+        ],
+        "ssm-incidents.amazonaws.com": [
           "sns"
         ]
       }

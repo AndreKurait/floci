@@ -3578,8 +3578,8 @@ public class IamConditionContextResolver {
      * {@code aws:EpochTime} carry the time of the request, as on every request. The keys that describe an IAM principal,
      * {@code aws:PrincipalArn} and {@code aws:PrincipalAccount} among them, are left out: no IAM
      * principal makes the call. A call to an SNS topic also carries each key the Amazon SNS developer guide
-     * grants the service under, from {@link SnsPublisherKeys}: {@code aws:SourceOwner}, the source account, for
-     * SES.
+     * says the service sets, from {@link SnsPublisherKeys}: {@code aws:SourceOwner}, the source account, for
+     * CloudWatch, SES and the others it lists.
      */
     public static Map<String, List<String>> serviceCallContext(String servicePrincipal, String resourceArn,
                                                                String resourceOwnerAccountId,

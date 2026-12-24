@@ -92,7 +92,9 @@ notification-body schema in the API reference; this message format is Floci's
 representation of the event details, not a claim of byte-for-byte AWS parity.
 With IAM enforcement on, the topic's policy must allow the `redshift.amazonaws.com`
 principal to `sns:Publish` (conditions on `aws:SourceArn`, the subscription's ARN, and
-`aws:SourceAccount` apply); otherwise nothing is published and the subscription becomes
+`aws:SourceAccount` apply), as the policy a new topic of the subscription's account has does,
+since the [Amazon SNS Developer Guide](https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html)
+lists Redshift as setting the `aws:SourceOwner` it checks; otherwise nothing is published and the subscription becomes
 `no-permission`. A deleted topic changes subscription status to `topic-not-exist`;
 other authorization failures also change it to `no-permission`. Notification delivery failures are logged
 and do not roll back the Redshift operation.

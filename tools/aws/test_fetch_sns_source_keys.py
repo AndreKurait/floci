@@ -16,6 +16,10 @@ HOLDS = ('<p>The <code class="code">aws:SourceAccount</code> and\n          <cod
          'condition keys are each set by some\n        AWS services when they publish to an Amazon SNS topic. When '
          'supported, the value will be the\n        12-digit AWS account ID on whose behalf the service is publishing '
          'data. Some services\n        support one, and some support the other.</p>')
+SETTING = ('<p>When publishing events to Amazon SNS, the following services support\n          <code class="code">'
+           'aws:SourceOwner</code>:</p>\n      <div class="itemizedlist">\n   \n      <ul class="itemizedlist">'
+           '<li class="listitem">\n          <p>Amazon CloudWatch</p>\n        </li><li class="listitem">\n'
+           '          <p>Amazon SES</p>\n        </li></ul></div>')
 SES = {"Sid": "__default_statement_ID", "Effect": "Allow", "Principal": {"Service": "ses.amazonaws.com"},
        "Action": "sns:Publish", "Resource": "arn:aws:sns:us-east-2:444455556666:MyTopic",
        "Condition": {"StringEquals": {"aws:SourceOwner": "111122223333"}}}
@@ -35,7 +39,7 @@ def block(document: dict) -> str:
     return f'<pre class="programlisting" data-example-id="x"><code class="json ">{text}</code></pre>'
 
 
-USE_CASES_PAGE = ("<html><body>" + HOLDS + block({"Version": "2012-10-17", "Statement": [SES, ANYONE]})
+USE_CASES_PAGE = ("<html><body>" + HOLDS + SETTING + block({"Version": "2012-10-17", "Statement": [SES, ANYONE]})
                   + '<pre class="programlisting"><code>aws sns publish</code></pre></body></html>')
 OTHER_PAGE = "<html><body>" + block({"Statement": UNCONDITIONED}) + block({"Statement": [DENIED]}) + block(BARE) + (
     "</body></html>")
@@ -54,6 +58,7 @@ def test_the_paragraph_and_each_statement_granting_a_service_under_its_keys_are_
                     "ID on whose behalf the service is publishing data. Some services support one, and some support "
                     "the other.",
         "keys": ["aws:SourceAccount", "aws:SourceOwner"]}
+    assert built["services"] == {"aws:SourceOwner": ["Amazon CloudWatch", "Amazon SES"]}
     assert built["statements"] == [{"page": USE_CASES, "statement": SES}, {"page": OTHER, "statement": BARE}]
     assert built["_source"]["pages"] == [f.KEYS_PAGE, f.TOC_PAGE]
 
@@ -85,9 +90,19 @@ def test_a_page_no_longer_saying_what_the_keys_hold_is_refused(page, message):
 
 
 def test_a_guide_granting_no_service_under_the_keys_is_refused():
-    bare = "<html><body>" + HOLDS + block({"Statement": [ANYONE]}) + "</body></html>"
+    bare = "<html><body>" + HOLDS + SETTING + block({"Statement": [ANYONE]}) + "</body></html>"
     denying = "<html><body>" + block({"Statement": [UNCONDITIONED, DENIED]}) + "</body></html>"
     with pytest.raises(ValueError, match="grants a service under aws:SourceAccount, aws:SourceOwner"):
         f.build(fetcher({f.TOC_PAGE: TOC, USE_CASES: bare, OTHER: denying}))
     with pytest.raises(ValueError, match="lists no page"):
         f.build(fetcher({f.TOC_PAGE: json.dumps({"contents": []}), USE_CASES: USE_CASES_PAGE}))
+
+
+@pytest.mark.parametrize("page, message", [
+    (USE_CASES_PAGE.replace("the following services support", "these services support"), "setting no key"),
+    (USE_CASES_PAGE.replace(SETTING, SETTING.replace("aws:SourceOwner", "aws:SourceOther")), "aws:SourceOther, not"),
+    (USE_CASES_PAGE.replace(SETTING, SETTING.replace("listitem", "item")), "aws:SourceOwner, not"),
+])
+def test_a_page_no_longer_listing_the_services_setting_a_key_is_refused(page, message):
+    with pytest.raises(ValueError, match=message):
+        f.build(fetcher({f.TOC_PAGE: TOC, USE_CASES: page, OTHER: OTHER_PAGE}))

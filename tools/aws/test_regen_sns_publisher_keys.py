@@ -17,7 +17,13 @@ SOURCE = {"_source": {"pages": [USE_CASES]},
           "keys": {"page": USE_CASES, "keys": ["aws:SourceAccount", "aws:SourceOwner"],
                    "sentence": "When supported, the value will be the 12-digit AWS account ID on whose behalf the "
                                "service is publishing data."},
+          "services": {"aws:SourceOwner": ["Amazon CloudWatch", "Directory Service", "AWS Lambda", "Amazon SES"]},
           "statements": [{"page": USE_CASES, "statement": SES}, {"page": USE_CASES, "statement": S3}]}
+KEY_PAGE = "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"
+PRINCIPALS = {"_source": {"pages": [KEY_PAGE]}, "eventSources": {"sources": {
+    "Amazon CloudWatch": ["cloudwatch.amazonaws.com"], "AWS Directory Service": ["ds.amazonaws.com"],
+    "Amazon Simple Storage Service": ["s3.amazonaws.com"]}}}
+LISTED = {"cloudwatch.amazonaws.com": ["sns"], "ds.amazonaws.com": ["sns"]}
 GLOBAL_KEYS = {"keys": {"aws:SourceAccount": {}, "aws:SourceArn": {}}}
 
 
@@ -27,19 +33,19 @@ def changed(change) -> dict:
     return source
 
 
-def test_a_key_the_global_page_does_not_describe_gives_the_services_granted_under_it():
-    built = r.build(SOURCE, GLOBAL_KEYS, "generator")
+def test_a_key_the_global_page_does_not_describe_gives_the_services_setting_it_and_those_granted_under_it():
+    built = r.build(SOURCE, GLOBAL_KEYS, PRINCIPALS, "generator")
     assert built["keys"] == {"aws:SourceOwner": {"valueOf": "aws:SourceAccount",
-                                                 "principals": {"ses.amazonaws.com": ["sns"]}}}
-    assert built["_source"]["pages"] == [USE_CASES]
+                                                 "principals": {**LISTED, "ses.amazonaws.com": ["sns"]}}}
+    assert built["_source"]["pages"] == [USE_CASES, KEY_PAGE]
 
 
 def test_the_actions_of_every_statement_granting_a_principal_under_the_key_are_read():
     other = copy.deepcopy(SES)
     other.update(Action=["SNS:Publish", "sqs:SendMessage"], Principal={"Service": ["ses.amazonaws.com"]})
     built = r.build(changed(lambda s: s["statements"].append({"page": USE_CASES, "statement": other})),
-                    GLOBAL_KEYS, "generator")
-    assert built["keys"]["aws:SourceOwner"]["principals"] == {"ses.amazonaws.com": ["sns", "sqs"]}
+                    GLOBAL_KEYS, PRINCIPALS, "generator")
+    assert built["keys"]["aws:SourceOwner"]["principals"] == {**LISTED, "ses.amazonaws.com": ["sns", "sqs"]}
 
 
 @pytest.mark.parametrize("condition", [
@@ -50,15 +56,15 @@ def test_the_actions_of_every_statement_granting_a_principal_under_the_key_are_r
 def test_a_statement_not_comparing_the_key_with_a_value_of_the_form_it_holds_grants_nothing(condition):
     other = dict(SES, Condition=condition, Principal={"Service": "events.amazonaws.com"})
     built = r.build(changed(lambda s: s["statements"].append({"page": USE_CASES, "statement": other})),
-                    GLOBAL_KEYS, "generator")
-    assert built["keys"]["aws:SourceOwner"]["principals"] == {"ses.amazonaws.com": ["sns"]}
+                    GLOBAL_KEYS, PRINCIPALS, "generator")
+    assert built["keys"]["aws:SourceOwner"]["principals"] == {**LISTED, "ses.amazonaws.com": ["sns"]}
 
 
 def test_a_statement_denying_the_action_grants_nothing():
     denied = dict(SES, Effect="Deny")
     with pytest.raises(ValueError, match="no statement of the guide grants a service under aws:SourceOwner"):
         r.build(changed(lambda s: s["statements"].__setitem__(0, {"page": USE_CASES, "statement": denied})),
-                GLOBAL_KEYS, "generator")
+                GLOBAL_KEYS, PRINCIPALS, "generator")
 
 
 @pytest.mark.parametrize("source, global_keys, message", [
@@ -67,6 +73,8 @@ def test_a_statement_denying_the_action_grants_nothing():
      "names aws:SourceAccount, aws:SourceOwner of the global condition keys page"),
     (changed(lambda s: s["statements"].pop(0)), GLOBAL_KEYS, "no statement of the guide grants a service under "
                                                              "aws:SourceOwner"),
+    (changed(lambda s: s["services"].update({"aws:SourceOwner": ["AWS Lambda"]})), GLOBAL_KEYS,
+     "names none of the services setting aws:SourceOwner: AWS Lambda"),
     (changed(lambda s: s["keys"].update(sentence="When supported, the value will be the AWS account ID.")),
      GLOBAL_KEYS, "no longer says the keys hold"),
     (changed(lambda s: s["statements"][0]["statement"].update(Action="*")), GLOBAL_KEYS,
@@ -75,7 +83,7 @@ def test_a_statement_denying_the_action_grants_nothing():
 def test_a_paragraph_or_a_grant_the_table_cannot_be_given_from_is_refused(
         source, global_keys, message):
     with pytest.raises(ValueError, match=message):
-        r.build(source, global_keys, "generator")
+        r.build(source, global_keys, PRINCIPALS, "generator")
 
 
 def test_check_compares_the_file_with_what_its_sources_give(tmp_path, monkeypatch):
@@ -83,7 +91,10 @@ def test_check_compares_the_file_with_what_its_sources_give(tmp_path, monkeypatc
     src.write_text(json.dumps(SOURCE))
     keys = tmp_path / "global.json"
     keys.write_text(json.dumps(GLOBAL_KEYS))
+    principals = tmp_path / "principals.json"
+    principals.write_text(json.dumps(PRINCIPALS))
     monkeypatch.setattr(r, "SOURCE", src)
+    monkeypatch.setattr(r, "PRINCIPALS", principals)
     monkeypatch.setattr(r, "GLOBAL_KEYS", keys)
     monkeypatch.setattr(r, "REPO_ROOT", tmp_path)
     output = tmp_path / "sns-publisher-keys.json"

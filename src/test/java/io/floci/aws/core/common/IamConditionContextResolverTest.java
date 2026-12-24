@@ -4442,6 +4442,9 @@ class IamConditionContextResolverTest {
 
     @Test
     void onlyACallToATopicFromAServiceSnsListsCarriesSourceOwner() {
+        Map<String, List<String>> fromCloudWatch = IamConditionContextResolver.serviceCallContext(
+                "cloudwatch.amazonaws.com", "arn:aws:sns:eu-west-2:111122223333:events", "111122223333",
+                "arn:aws:cloudwatch:eu-west-2:111122223333:alarm:load", "111122223333");
         Map<String, List<String>> fromS3 = IamConditionContextResolver.serviceCallContext(
                 "s3.amazonaws.com", "arn:aws:sns:eu-west-2:111122223333:events", "111122223333",
                 "arn:aws:s3:::bucket", "111122223333");
@@ -4449,6 +4452,7 @@ class IamConditionContextResolverTest {
                 "ses.amazonaws.com", "arn:aws:sqs:eu-west-2:111122223333:events", "111122223333",
                 "arn:aws:ses:eu-west-2:111122223333:configuration-set/my-set", "111122223333");
 
+        assertEquals(List.of("111122223333"), fromCloudWatch.get("aws:SourceOwner"));
         assertFalse(fromS3.containsKey("aws:SourceOwner"));
         assertEquals(List.of("111122223333"), fromS3.get("aws:SourceAccount"));
         assertFalse(toQueue.containsKey("aws:SourceOwner"));

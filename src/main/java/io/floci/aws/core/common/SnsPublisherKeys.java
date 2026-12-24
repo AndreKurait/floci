@@ -13,13 +13,13 @@ import java.util.Set;
 /**
  * The source keys a service sets beside the global ones when it publishes to an SNS topic, read from the table
  * {@code tools/aws/regen_sns_publisher_keys.py} generates from the Amazon SNS developer guide: each key, the global key
- * whose value it holds, and the principals the guide's policy statements grant under it, each with the namespaces of
- * the actions granted. The guide says these keys hold "the 12-digit AWS account ID on whose behalf the service is
- * publishing data", and grants {@code ses.amazonaws.com} {@code sns:Publish} under {@code aws:SourceOwner}.
+ * whose value it holds, and the principals of the services the guide lists as setting it or grants under it, each with
+ * the namespaces of the actions. The guide says these keys hold "the 12-digit AWS account ID on whose behalf the
+ * service is publishing data", and lists CloudWatch, SES and others under {@code aws:SourceOwner}.
  */
 final class SnsPublisherKeys {
 
-    /** A key, the global key whose value it holds, and the principals granted under it with their namespaces. */
+    /** A key, the global key whose value it holds, and the principals setting it with their namespaces. */
     record Key(String name, String valueOf, Map<String, Set<String>> principals) {}
 
     private static final List<Key> KEYS = VendoredResources.read(
@@ -51,8 +51,8 @@ final class SnsPublisherKeys {
     private SnsPublisherKeys() {}
 
     /**
-     * Adds to {@code conditions} each key the guide grants {@code servicePrincipal}, in any partition's form, under,
-     * on a resource of a namespace it is granted, holding the value {@code conditions} gives the key it holds the
+     * Adds to {@code conditions} each key the guide says {@code servicePrincipal}, in any partition's form, sets on a
+     * call to a resource of the namespace, holding the value {@code conditions} gives the key it holds the
      * value of; none when that key has no value.
      */
     static void put(Map<String, List<String>> conditions, String servicePrincipal, String resourceArn) {

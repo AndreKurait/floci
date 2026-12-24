@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Vendor what the Amazon SNS developer guide says the source keys of a service publishing to a topic hold, and every
-policy statement of the guide granting a service under a condition on one of them, into
+"""Vendor what the Amazon SNS developer guide says the source keys of a service publishing to a topic hold, which
+services it says set one of them, and every policy statement of the guide granting a service under a condition on one of
+them, into
 tools/aws/sources/sns-source-keys.json, a source of the SNS source owner table.
 
 The guide's access control examples give the two keys a service may set when it publishes to a topic, and what they
@@ -12,6 +13,11 @@ hold:
 
     https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html
 
+name the services setting one of them:
+
+    When publishing events to Amazon SNS, the following services support aws:SourceOwner: Amazon API Gateway,
+    Amazon CloudWatch, ...
+
 and grant a service under them by its principal:
 
     "Principal": { "Service": "ses.amazonaws.com" },
@@ -19,10 +25,11 @@ and grant a service under them by its principal:
     "Resource": "arn:aws:sns:us-east-2:444455556666:MyTopic",
     "Condition": { "StringEquals": { "aws:SourceOwner": "111122223333" } }
 
-This script copies that paragraph, as its text reads, with the keys it names, and reads every page the guide's table of
+This script copies that paragraph, as its text reads, with the keys it names, and the names of the services in that
+list, and reads every page the guide's table of
 contents lists for each statement allowing a service principal an action under a condition on one of those keys, which
-it copies as the JSON it is; a statement denying one grants it nothing. A page no longer saying what the keys hold, or a
-guide granting no service under them, is refused, so a reworked guide fails rather than leaving the table without a
+it copies as the JSON it is; a statement denying one grants it nothing. A page no longer saying what the keys hold or
+which services set one, or a guide granting no service under them, is refused, so a reworked guide fails rather than leaving the table without a
 source. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
@@ -51,11 +58,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/sns-source-keys.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("keys", "statements")
+FIELDS = ("keys", "services", "statements")
 
 # The words of the paragraph saying what the keys hold, which the paragraph names in code.
 HOLDS = ("condition keys are each set by some AWS services when they publish to an Amazon SNS topic. When supported, "
          "the value will be the 12-digit AWS account ID on whose behalf the service is publishing data.")
+# How the page opens its list of the services setting a key, which it names in code.
+SERVICES_RE = re.compile(r'<p>When publishing events to Amazon SNS, the following services\s+support\s+'
+                         r'<code class="code">([^<]+)</code>:</p>\s*<div class="itemizedlist">\s*'
+                         r'<ul class="itemizedlist">(.*?)</ul>', re.S)
+ITEM_RE = re.compile(r'<li class="listitem">(.*?)</li>', re.S)
 PARAGRAPH_RE = re.compile(r"<p>(.*?)</p>", re.S)
 CODE_RE = re.compile(r'<code class="code">([^<]+)</code>')
 CODE_BLOCK_RE = re.compile(r'<pre class="programlisting"[^>]*>(.*?)</pre>', re.S)
@@ -97,6 +109,16 @@ def source_keys(page: str) -> dict:
     return {"page": KEYS_PAGE, "sentence": text(said), "keys": keys}
 
 
+def services_setting(page: str, keys: list[str]) -> dict[str, list[str]]:
+    """The services the page says set each key of `keys` it lists them for, by the names it gives them, in its order."""
+    found = {html.unescape(key): [text(item) for item in ITEM_RE.findall(listed)]
+             for key, listed in SERVICES_RE.findall(page)}
+    if not found or not set(found) <= set(keys) or not all(found.values()):
+        raise ValueError(f"{KEYS_PAGE} lists the services setting {', '.join(found) or 'no key'}, not those setting one "
+                         f"of {', '.join(keys)}: it was reworked")
+    return found
+
+
 def conditioned_on(statement: dict, keys: list[str]) -> list[str]:
     """The keys of `keys` the statement's condition compares, by any operator, letter case aside."""
     condition = statement.get("Condition")
@@ -124,6 +146,7 @@ def page_statements(url: str, page: str, keys: list[str]) -> list[dict]:
 
 def build(fetch) -> dict:
     keys = source_keys(fetch(KEYS_PAGE))
+    services = services_setting(fetch(KEYS_PAGE), keys["keys"])
     granted = [found for url in guide_pages(fetch(TOC_PAGE))
                for found in page_statements(url, fetch(url), keys["keys"])]
     if not granted:
@@ -135,11 +158,12 @@ def build(fetch) -> dict:
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The Amazon SNS developer guide's paragraph saying what the keys a service publishing to a topic "
-                    "sets hold, with the keys it names, and each policy statement of a page the guide's table of "
-                    "contents lists allowing a service principal an action under a condition on one of them, as they "
-                    "stand.",
+                    "sets hold, with the keys it names, the services it says set one of them, and each policy "
+                    "statement of a page the guide's table of contents lists allowing a service principal an action "
+                    "under a condition on one of them, as they stand.",
         },
         "keys": keys,
+        "services": services,
         "statements": granted,
     }
 

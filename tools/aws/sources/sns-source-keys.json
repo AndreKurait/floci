@@ -5,8 +5,8 @@
       "https://docs.aws.amazon.com/sns/latest/dg/toc-contents.json"
     ],
     "fetcher": "tools/aws/fetch_sns_source_keys.py",
-    "retrieved": "2026-12-21",
-    "note": "The Amazon SNS developer guide's paragraph saying what the keys a service publishing to a topic sets hold, with the keys it names, and each policy statement of a page the guide's table of contents lists allowing a service principal an action under a condition on one of them, as they stand."
+    "retrieved": "2026-12-24",
+    "note": "The Amazon SNS developer guide's paragraph saying what the keys a service publishing to a topic sets hold, with the keys it names, the services it says set one of them, and each policy statement of a page the guide's table of contents lists allowing a service principal an action under a condition on one of them, as they stand."
   },
   "keys": {
     "page": "https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html",
@@ -14,6 +14,22 @@
     "keys": [
       "aws:SourceAccount",
       "aws:SourceOwner"
+    ]
+  },
+  "services": {
+    "aws:SourceOwner": [
+      "Amazon API Gateway",
+      "Amazon CloudWatch",
+      "Amazon DevOps Guru",
+      "Amazon GameLift Servers",
+      "Amazon Pinpoint SMS and Voice API",
+      "Amazon RDS",
+      "Amazon Redshift",
+      "Amazon SES",
+      "AWS CodeCommit",
+      "Directory Service",
+      "AWS Lambda",
+      "AWS Systems Manager Incident Manager"
     ]
   },
   "statements": [
