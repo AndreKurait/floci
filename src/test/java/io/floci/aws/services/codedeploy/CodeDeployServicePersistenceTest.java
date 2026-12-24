@@ -336,13 +336,13 @@ class CodeDeployServicePersistenceTest {
         });
         doAnswer(call -> {
             Deployment deployment = call.getArgument(2);
-            Consumer<CodeDeployAgentDeployment.Outcome> complete = call.getArgument(5);
+            Consumer<CodeDeployAgentDeployment.Outcome> complete = call.getArgument(6);
             boolean failed = "bad".equals(((Map<?, ?>) deployment.getRevision().get("s3Location")).get("version"));
             mailbox.close(call.getArgument(1));
             complete.accept(new CodeDeployAgentDeployment.Outcome(failed ? "Failed" : "Succeeded",
                     failed ? "HEALTH_CONSTRAINTS" : null, null));
             return null;
-        }).when(agent).run(any(), any(), any(), anyList(), any(AtomicBoolean.class), any());
+        }).when(agent).run(any(), any(), any(), anyList(), any(AtomicBoolean.class), any(), any());
         return agent;
     }
 
