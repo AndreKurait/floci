@@ -149,6 +149,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final int MAX_TOPIC_LENGTH = 249;
     private static final int MAX_TOPICS = 1;
     private static final int MAX_SOURCE_ACCESS_CONFIGURATIONS = 23;
+    // In the order AWS's answer to another value lists them.
+    private static final List<String> SOURCE_ACCESS_TYPES = List.of("CLIENT_CERTIFICATE_TLS_AUTH",
+            "OAUTHBEARER_AUDIENCE", "OAUTHBEARER_SCOPE", "OAUTHBEARER_AUTH", "IAM_AUTH", "VPC_SUBNET",
+            "OAUTHBEARER_IDENTITY_POOL", "VPC_SECURITY_GROUP", "SERVER_ROOT_CA_CERTIFICATE", "IAM_OAUTHBEARER_AUTH",
+            "BASIC_AUTH", "SASL_SCRAM_512_AUTH", "VIRTUAL_HOST", "OAUTHBEARER_LOGICAL_CLUSTER", "SASL_SCRAM_256_AUTH");
     private static final int LIST_FUNCTIONS_PAGE_SIZE = 50;
     private static final int FUNCTION_URL_CONFIGS_PAGE_SIZE = 50;
     private static final int MAX_LIST_FUNCTIONS_ITEMS = 10_000;
@@ -2381,9 +2386,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 && AwsArnUtils.isArnFor(arn, "kafka");
         boolean isSelfManagedKafka = hasKafkaSource || hasTopics && !isManagedKafka;
 
-        // The SourceAccessConfigurations cap applies to every source type, not only self-managed Kafka
-        if (request.get("SourceAccessConfigurations") instanceof List<?> accessToCap) {
-            validateMaxItems(accessToCap, "sourceAccessConfigurations", MAX_SOURCE_ACCESS_CONFIGURATIONS);
+        // The limits on SourceAccessConfigurations apply to every source type, not only self-managed Kafka
+        if (request.get("SourceAccessConfigurations") instanceof List<?> sourceAccess) {
+            validateSourceAccess(sourceAccess);
         }
 
         String eventSourceArn;
@@ -4326,7 +4331,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             throw new AwsException("InvalidParameterValueException",
                     "SourceAccessConfigurations must be a list", 400);
         }
-        validateMaxItems(list, "sourceAccessConfigurations", MAX_SOURCE_ACCESS_CONFIGURATIONS);
+        validateSourceAccess(list);
         List<Map<String, Object>> access = new ArrayList<>();
         for (Object item : list) {
             if (!(item instanceof Map<?, ?> entry)) {
@@ -4336,6 +4341,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             access.add((Map<String, Object>) entry);
         }
         return access;
+    }
+
+    private static void validateSourceAccess(List<?> access) {
+        validateMaxItems(access, "sourceAccessConfigurations", MAX_SOURCE_ACCESS_CONFIGURATIONS);
+        for (int i = 0; i < access.size(); i++) {
+            if (access.get(i) instanceof Map<?, ?> entry) {
+                validateEnum(entry.get("Type"), "sourceAccessConfigurations." + (i + 1) + ".member.type",
+                        SOURCE_ACCESS_TYPES);
+            }
+        }
     }
 
     private static void validateS3CodeLocation(String bucket, String key, String objectVersion) {

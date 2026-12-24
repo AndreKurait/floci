@@ -2345,6 +2345,13 @@ one has to empty the other. Any other value or source is rejected with
     Floci stores and returns the setting. Its SQS poller works the same with it,
     and the limits of a poller group (100 mappings, 2,000 pollers) are not checked.
 
+### SourceAccessConfigurations
+
+`CreateEventSourceMapping` and `UpdateEventSourceMapping` take up to 23 entries. An entry whose `Type` is not one
+of the API's is rejected with a `ValidationException` that lists them all, on create
+[before the function is looked up](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/lambda/rmq-traj-mapping-request-shape-mistakes.json).
+Floci does not check that a type fits the kind of source.
+
 ### LoggingConfig (Kafka only)
 
 A Kafka mapping's `LoggingConfig.SystemLogLevel` may be `DEBUG`, `INFO` or `WARN`. It is

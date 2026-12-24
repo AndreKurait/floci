@@ -3618,6 +3618,49 @@ class LambdaServiceTest {
         assertEquals(accessBefore, stored.getSourceAccessConfigurations());
     }
 
+    @Test
+    void createEventSourceMapping_unknownSourceAccessType_isRejectedBeforeTheFunctionIsLookedUp() {
+        Map<String, Object> request = new HashMap<>();
+        request.put("FunctionName", "no-such-fn");
+        request.put("EventSourceArn", "arn:aws:mq:us-east-1:000000000000:broker:shop:b-1234");
+        request.put("SourceAccessConfigurations", List.of(Map.of("Type", "VIRTUAL_HOST", "URI", "/"),
+                Map.of("Type", "basic_auth", "URI", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s")));
+
+        AwsException error = assertThrows(AwsException.class, () -> service.createEventSourceMapping(REGION, request));
+
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(unknownSourceAccessType(2), error.getMessage());
+    }
+
+    @Test
+    void updateEventSourceMapping_unknownSourceAccessType_isRejectedAndLeavesTheMappingUnchanged() {
+        service.createFunction(REGION, baseRequest("kafka-update-type-fn"));
+        List<Map<String, Object>> access = List.of(Map.of("Type", "SASL_SCRAM_512_AUTH", "URI",
+                "arn:aws:secretsmanager:us-east-1:000000000000:secret:s"));
+        EventSourceMapping esm = service.createEventSourceMapping(REGION,
+                kafkaMappingRequest("kafka-update-type-fn", List.of("my-topic"), access));
+        int batchSizeBefore = esm.getBatchSize();
+
+        AwsException error = assertThrows(AwsException.class, () -> service.updateEventSourceMapping(esm.getUuid(),
+                Map.of("BatchSize", 5, "SourceAccessConfigurations", List.of(Map.of("Type", "basic_auth")))));
+
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(unknownSourceAccessType(1), error.getMessage());
+        EventSourceMapping stored = service.getEventSourceMapping(esm.getUuid());
+        assertEquals(batchSizeBefore, stored.getBatchSize());
+        assertEquals(access, stored.getSourceAccessConfigurations());
+    }
+
+    /** The answer to a {@code basic_auth} as AWS's evaluation suite records it. */
+    private static String unknownSourceAccessType(int position) {
+        return "1 validation error detected: Value 'basic_auth' at 'sourceAccessConfigurations." + position
+                + ".member.type' failed to satisfy constraint: Member must satisfy enum value set: "
+                + "[CLIENT_CERTIFICATE_TLS_AUTH, OAUTHBEARER_AUDIENCE, OAUTHBEARER_SCOPE, OAUTHBEARER_AUTH, IAM_AUTH, "
+                + "VPC_SUBNET, OAUTHBEARER_IDENTITY_POOL, VPC_SECURITY_GROUP, SERVER_ROOT_CA_CERTIFICATE, "
+                + "IAM_OAUTHBEARER_AUTH, BASIC_AUTH, SASL_SCRAM_512_AUTH, VIRTUAL_HOST, OAUTHBEARER_LOGICAL_CLUSTER, "
+                + "SASL_SCRAM_256_AUTH]";
+    }
+
     private static Map<String, Object> kafkaMappingRequest(String functionName, List<String> topics,
                                                             List<Map<String, Object>> sourceAccessConfigurations) {
         Map<String, Object> request = new HashMap<>();
