@@ -68,6 +68,11 @@ class Ec2InternalControlDnsPacketIntegrationTest extends Ec2PublicPeerPacketInte
     }
 
     @Override
+    void publicInstanceReachesALoadBalancerThroughItsInternetGatewayFromItsPublicAddress() {
+        // Run by Ec2PublicPeerPacketIntegrationTest under the same profile and control network resource.
+    }
+
+    @Override
     void stoppedNamespaceWithdrawsItsPublicRouteWithoutQuarantiningSurvivors() {
         // Run by Ec2PublicPeerPacketIntegrationTest under the same profile and control network resource.
     }
