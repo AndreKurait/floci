@@ -40,7 +40,7 @@ descriptor keeps the `AdditionalLocations`, `BucketColumns`, `SortColumns`, `Ske
 |--------|-------------|
 | CreateTable | Creates a table definition in the local Glue Data Catalog. |
 | GetTable | Returns a stored table definition and resolves schema references when possible. |
-| GetTables | Lists table definitions for a database in pages using `MaxResults` and `NextToken`. |
+| GetTables | Lists table definitions for a database in pages using `MaxResults` and `NextToken`. `Expression` is read as AWS reads it, as a table pattern of Hive's metastore: `\|` separates alternatives, `*` stands for any characters, and the rest is a regular expression for the whole name. |
 | UpdateTable | Replaces a table definition; the previous version is archived unless `SkipArchive` is set. |
 | DeleteTable | Deletes a table definition from a database. |
 | BatchDeleteTable | Deletes several tables of a database, reporting the missing ones in `Errors`. |
