@@ -1411,9 +1411,13 @@ public final class TestFixtures {
     }
 
     public static Wafv2Client wafv2Client() {
+        return wafv2Client(REGION);
+    }
+
+    public static Wafv2Client wafv2Client(Region region) {
         return Wafv2Client.builder()
                 .endpointOverride(ENDPOINT)
-                .region(REGION)
+                .region(region)
                 .credentialsProvider(CREDENTIALS)
                 .build();
     }

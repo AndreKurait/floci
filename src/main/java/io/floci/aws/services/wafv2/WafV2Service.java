@@ -128,7 +128,7 @@ public class WafV2Service {
     // ──────────────────────────── Web ACL ────────────────────────────
 
     public synchronized WebAcl createWebAcl(WebAcl acl, String scope, String name, String region) {
-        validateScope(scope);
+        validateScope(scope, region);
         requireName(name);
         if (findByName(webAclStore, scope, name, region) != null) {
             throw new AwsException("WAFDuplicateItemException",
@@ -277,7 +277,7 @@ public class WafV2Service {
     // ──────────────────────────── IP set ────────────────────────────
 
     public IpSet createIpSet(IpSet ipSet, String scope, String name, String region) {
-        validateScope(scope);
+        validateScope(scope, region);
         requireName(name);
         if (findByName(ipSetStore, scope, name, region) != null) {
             throw new AwsException("WAFDuplicateItemException", "Duplicate IPSet name: " + name, 400);
@@ -323,7 +323,7 @@ public class WafV2Service {
     // ──────────────────────────── Regex pattern set ────────────────────────────
 
     public RegexPatternSet createRegexPatternSet(RegexPatternSet set, String scope, String name, String region) {
-        validateScope(scope);
+        validateScope(scope, region);
         requireName(name);
         if (findByName(regexStore, scope, name, region) != null) {
             throw new AwsException("WAFDuplicateItemException", "Duplicate RegexPatternSet name: " + name, 400);
@@ -367,7 +367,7 @@ public class WafV2Service {
     // ──────────────────────────── Rule group ────────────────────────────
 
     public synchronized RuleGroup createRuleGroup(RuleGroup group, String scope, String name, String region) {
-        validateScope(scope);
+        validateScope(scope, region);
         requireName(name);
         if (findByName(ruleGroupStore, scope, name, region) != null) {
             throw new AwsException("WAFDuplicateItemException", "Duplicate RuleGroup name: " + name, 400);
@@ -872,6 +872,13 @@ public class WafV2Service {
         }
     }
 
+    private void validateScope(String scope, String region) {
+        validateScope(scope);
+        if ("CLOUDFRONT".equals(scope)) {
+            requireCloudFrontScope(region);
+        }
+    }
+
     private void requireName(String name) {
         if (name == null || name.isBlank()) {
             throw new AwsException("WAFInvalidParameterException", "Name is required.", 400);
@@ -979,7 +986,7 @@ public class WafV2Service {
     /**
      * Builds a {@code WAFInvalidParameterException} with the Field/Parameter/Reason triple
      * carried as structured extendedData, matching the real WAFV2 {@code ParameterExceptionField}
-     * enum (e.g. {@code IP_ADDRESS}, {@code IP_ADDRESS_VERSION}) rather than a free-text message.
+     * enum (e.g. {@code IP_ADDRESS}, {@code IP_ADDRESS_VERSION}), and in the message as AWS words it.
      */
     private static AwsException invalidParameter(String field, String parameter, String reason) {
         Map<String, Object> extendedData = new LinkedHashMap<>();
@@ -987,7 +994,7 @@ public class WafV2Service {
         extendedData.put("Parameter", parameter);
         extendedData.put("Reason", reason);
         return new AwsException("WAFInvalidParameterException",
-                "Field: " + field + ", Parameter: " + parameter + ", Reason: " + reason, 400, extendedData);
+                "Error reason: " + reason + ", field: " + field + ", parameter: " + parameter, 400, extendedData);
     }
 
     /**
@@ -1026,16 +1033,18 @@ public class WafV2Service {
 
     /** A CLOUDFRONT-scoped resource lives in the partition's implicit global region (us-east-1, cn-northwest-1). */
     private String cloudFrontScopeRegion(String region) {
-        requireCloudFrontScope(region);
+        cloudFrontPartition(region);
         return AwsRegions.globalRegionFor(region);
     }
 
     /**
-     * Refuses the CLOUDFRONT scope for a request sent to a partition without CloudFront, for every
-     * operation, so a List or Get answers the same error a Create does.
+     * Refuses the CLOUDFRONT scope for a request sent to another Region than the one CloudFront's resources live in,
+     * or to a partition without CloudFront, for every operation, so a List or Get answers the same error a Create does.
      */
     public void requireCloudFrontScope(String region) {
-        cloudFrontPartition(region);
+        if (!cloudFrontScopeRegion(region).equals(region)) {
+            throw invalidParameter("SCOPE_VALUE", "CLOUDFRONT", "The scope is not valid.");
+        }
     }
 
     /**

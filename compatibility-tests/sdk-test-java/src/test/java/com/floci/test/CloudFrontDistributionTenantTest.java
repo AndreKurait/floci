@@ -156,7 +156,7 @@ class CloudFrontDistributionTenantTest {
                 "the CLOUDFRONT web ACL scope exists only in the partitions that have CloudFront");
         String unique = TestFixtures.uniqueName();
         try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient();
-             Wafv2Client waf = TestFixtures.wafv2Client()) {
+             Wafv2Client waf = TestFixtures.wafv2Client(TestFixtures.globalRegion())) {
             String aclName = "compat-tenant-acl-" + unique;
             WebACLSummary acl = waf.createWebACL(request -> request
                             .name(aclName).scope(Scope.CLOUDFRONT)

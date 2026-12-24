@@ -19,13 +19,15 @@ import static org.hamcrest.Matchers.startsWith;
 /**
  * WAF v2's {@code REGIONAL} web ACLs, IP sets, regex pattern sets and rule groups are Regional: each is listed and
  * reached only in the Region it was created in, by its Id or its ARN, and its name can be used again in another
- * Region. A {@code CLOUDFRONT} one lives in the partition's CloudFront Region, which a request reaches from any Region.
+ * Region. A {@code CLOUDFRONT} one lives in the partition's CloudFront Region, and only a request sent there reaches it.
  */
 @QuarkusTest
 class WafV2RegionScopingIntegrationTest {
 
     private static final String HOME = "eu-west-1";
     private static final String OTHER = "eu-central-1";
+    /** The Region CloudFront's resources live in. */
+    private static final String EDGE = "us-east-1";
     private static final String VISIBILITY = "\"VisibilityConfig\":{\"SampledRequestsEnabled\":false,"
             + "\"CloudWatchMetricsEnabled\":false,\"MetricName\":\"m\"}";
 
@@ -106,29 +108,32 @@ class WafV2RegionScopingIntegrationTest {
     }
 
     @Test
-    void aCloudFrontWebAclIsReachedFromEveryRegion() {
+    void aCloudFrontResourceIsReachedOnlyInCloudFrontsRegion() {
         String name = "edge-" + UUID.randomUUID().toString().substring(0, 8);
-        ValidatableResponse created = waf("CreateWebACL", HOME, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\","
-                + "\"DefaultAction\":{\"Allow\":{}}," + VISIBILITY + "}").statusCode(200)
-                .body("Summary.ARN", startsWith("arn:aws:wafv2:us-east-1:"));
+        String create = "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\",\"IPAddressVersion\":\"IPV4\","
+                + "\"Addresses\":[\"192.0.2.0/24\"]}";
+        wrongScope(waf("CreateIPSet", HOME, create));
+        ValidatableResponse created = waf("CreateIPSet", EDGE, create).statusCode(200)
+                .body("Summary.ARN", startsWith("arn:aws:wafv2:" + EDGE + ":"));
         String byId = "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\",\"Id\":\"" + created.extract().path("Summary.Id")
                 + "\"";
+        String delete = byId + ",\"LockToken\":\"" + created.extract().path("Summary.LockToken") + "\"}";
         try {
-            waf("ListWebACLs", OTHER, "{\"Scope\":\"CLOUDFRONT\"}").statusCode(200)
-                    .body("WebACLs.Name", hasItem(name));
-            waf("GetWebACL", OTHER, byId + "}").statusCode(200).body("WebACL.Name", equalTo(name));
+            wrongScope(waf("ListIPSets", HOME, "{\"Scope\":\"CLOUDFRONT\"}"));
+            wrongScope(waf("GetIPSet", HOME, byId + "}"));
+            wrongScope(waf("DeleteIPSet", HOME, delete));
+            waf("GetIPSet", EDGE, byId + "}").statusCode(200).body("IPSet.Name", equalTo(name));
         } finally {
-            waf("DeleteWebACL", OTHER, byId + ",\"LockToken\":\"" + created.extract().path("Summary.LockToken")
-                    + "\"}");
+            waf("DeleteIPSet", EDGE, delete).statusCode(200);
         }
     }
 
     @Test
-    void aCloudFrontIpSetAWebAclReferencesIsNotDeletedFromAnotherRegion() {
+    void aCloudFrontIpSetAWebAclReferencesIsNotDeleted() {
         String name = "edge-" + UUID.randomUUID().toString().substring(0, 8);
-        ValidatableResponse set = waf("CreateIPSet", HOME, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\","
+        ValidatableResponse set = waf("CreateIPSet", EDGE, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\","
                 + "\"IPAddressVersion\":\"IPV4\",\"Addresses\":[\"192.0.2.0/24\"]}").statusCode(200);
-        ValidatableResponse acl = waf("CreateWebACL", HOME, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\","
+        ValidatableResponse acl = waf("CreateWebACL", EDGE, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\","
                 + "\"DefaultAction\":{\"Allow\":{}}," + VISIBILITY + ",\"Rules\":[{\"Name\":\"r\",\"Priority\":0,"
                 + "\"Action\":{\"Block\":{}},\"Statement\":{\"IPSetReferenceStatement\":{\"ARN\":\""
                 + set.extract().path("Summary.ARN") + "\"}}," + VISIBILITY + "}]}").statusCode(200);
@@ -136,14 +141,21 @@ class WafV2RegionScopingIntegrationTest {
                 + set.extract().path("Summary.Id") + "\",\"LockToken\":\"" + set.extract().path("Summary.LockToken")
                 + "\"}";
         try {
-            waf("DeleteIPSet", OTHER, deleteSet).statusCode(400)
+            waf("DeleteIPSet", EDGE, deleteSet).statusCode(400)
                     .body("__type", equalTo("WAFAssociatedItemException"));
         } finally {
-            waf("DeleteWebACL", OTHER, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\",\"Id\":\""
+            waf("DeleteWebACL", EDGE, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\",\"Id\":\""
                     + acl.extract().path("Summary.Id") + "\",\"LockToken\":\""
                     + acl.extract().path("Summary.LockToken") + "\"}");
-            waf("DeleteIPSet", OTHER, deleteSet);
+            waf("DeleteIPSet", EDGE, deleteSet);
         }
+    }
+
+    private static void wrongScope(ValidatableResponse response) {
+        response.statusCode(400).body("__type", equalTo("WAFInvalidParameterException"))
+                .body("Field", equalTo("SCOPE_VALUE")).body("Parameter", equalTo("CLOUDFRONT"))
+                .body("message", equalTo("Error reason: The scope is not valid., field: SCOPE_VALUE, "
+                        + "parameter: CLOUDFRONT"));
     }
 
     private static void nonexistent(ValidatableResponse response) {

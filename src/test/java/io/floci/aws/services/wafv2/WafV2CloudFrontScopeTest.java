@@ -5,9 +5,15 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.wafv2.model.IpSet;
+import io.floci.aws.services.wafv2.model.RegexPatternSet;
+import io.floci.aws.services.wafv2.model.RuleGroup;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -56,5 +62,17 @@ class WafV2CloudFrontScopeTest {
                 () -> service.createWebAcl(new WebAcl(), "CLOUDFRONT", "edge", "us-gov-west-1"));
 
         assertEquals("WAFInvalidParameterException", error.getErrorCode());
+    }
+
+    @Test
+    void aStackOfAnotherRegionThanCloudFrontsIsRefusedTheScopeForEveryType() {
+        for (Executable create : List.<Executable>of(
+                () -> service.createWebAcl(new WebAcl(), "CLOUDFRONT", "edge", "eu-west-1"),
+                () -> service.createIpSet(new IpSet(), "CLOUDFRONT", "edge", "eu-west-1"),
+                () -> service.createRegexPatternSet(new RegexPatternSet(), "CLOUDFRONT", "edge", "eu-west-1"),
+                () -> service.createRuleGroup(new RuleGroup(), "CLOUDFRONT", "edge", "eu-west-1"))) {
+            assertEquals("Error reason: The scope is not valid., field: SCOPE_VALUE, parameter: CLOUDFRONT",
+                    assertThrows(AwsException.class, create).getMessage());
+        }
     }
 }

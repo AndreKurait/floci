@@ -14,6 +14,7 @@ import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -236,13 +237,14 @@ class PartitionRegionGatesIntegrationTest {
     @Test
     void cloudFrontScopeLivesInThePartitionsImplicitGlobalRegion() {
         String name = "cn-" + Long.toString(System.nanoTime(), 36);
-        Response created = createIpSet("cn-north-1", name);
+        createIpSet("cn-north-1", name).then().statusCode(400).body("Field", equalTo("SCOPE_VALUE"));
+        Response created = createIpSet("cn-northwest-1", name);
         created.then().statusCode(200);
         String arn = created.jsonPath().getString("Summary.ARN");
         String id = created.jsonPath().getString("Summary.Id");
         String lockToken = created.jsonPath().getString("Summary.LockToken");
         cleanup.register(() -> given()
-            .header("Authorization", PartitionMatrix.sigV4Auth("cn-north-1", "wafv2"))
+            .header("Authorization", PartitionMatrix.sigV4Auth("cn-northwest-1", "wafv2"))
             .header("X-Amz-Target", "AWSWAF_20190729.DeleteIPSet")
             .contentType(JSON_1_1)
             .body("{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\",\"Id\":\"" + id + "\",\"LockToken\":\"" + lockToken + "\"}")

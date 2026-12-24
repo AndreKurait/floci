@@ -161,17 +161,19 @@ class WafV2Test {
     void cloudfrontScopeIsolated() {
         Assumptions.assumeTrue(List.of("aws", "aws-cn").contains(TestFixtures.partition()),
                 "the CLOUDFRONT scope exists only in the partitions that have CloudFront");
-        waf.createIPSet(r -> r
-                .name(ipSetName).scope(Scope.CLOUDFRONT)
-                .ipAddressVersion(IPAddressVersion.IPV4)
-                .addresses("172.16.0.0/12"));
-        List<IPSetSummary> cf = waf.listIPSets(r -> r.scope(Scope.CLOUDFRONT)).ipSets();
-        IPSetSummary found = cf.stream().filter(s -> s.name().equals(ipSetName)).findFirst().orElseThrow();
-        assertThat(found.arn()).isNotEqualTo(ipSetArn).contains("global/ipset");
+        try (Wafv2Client edge = TestFixtures.wafv2Client(TestFixtures.globalRegion())) {
+            edge.createIPSet(r -> r
+                    .name(ipSetName).scope(Scope.CLOUDFRONT)
+                    .ipAddressVersion(IPAddressVersion.IPV4)
+                    .addresses("172.16.0.0/12"));
+            List<IPSetSummary> cf = edge.listIPSets(r -> r.scope(Scope.CLOUDFRONT)).ipSets();
+            IPSetSummary found = cf.stream().filter(s -> s.name().equals(ipSetName)).findFirst().orElseThrow();
+            assertThat(found.arn()).isNotEqualTo(ipSetArn).contains("global/ipset");
 
-        // cleanup the cloudfront ip set
-        String lock = waf.getIPSet(r -> r.name(ipSetName).scope(Scope.CLOUDFRONT).id(found.id())).lockToken();
-        waf.deleteIPSet(r -> r.name(ipSetName).scope(Scope.CLOUDFRONT).id(found.id()).lockToken(lock));
+            // cleanup the cloudfront ip set
+            String lock = edge.getIPSet(r -> r.name(ipSetName).scope(Scope.CLOUDFRONT).id(found.id())).lockToken();
+            edge.deleteIPSet(r -> r.name(ipSetName).scope(Scope.CLOUDFRONT).id(found.id()).lockToken(lock));
+        }
     }
 
     @Test

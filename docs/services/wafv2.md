@@ -64,7 +64,7 @@ rule group.
 
 ## Scope
 
-WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSync) or `CLOUDFRONT`. Pass `--scope` on every call; `CLOUDFRONT`-scoped requests target the partition's CloudFront region (`us-east-1`, or `cn-northwest-1` in China) as on real AWS. The `CLOUDFRONT` scope exists only where CloudFront does, the commercial and China partitions; elsewhere it is a `WAFInvalidParameterException`. See [AWS Partitions](../configuration/partitions.md).
+WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSync) or `CLOUDFRONT`. Pass `--scope` on every call. `CLOUDFRONT`-scoped requests, and stacks with `CLOUDFRONT`-scoped resources, [have to be sent to](https://docs.aws.amazon.com/waf/latest/APIReference/API_CreateWebACL.html) `us-east-1`; any other Region answers `WAFInvalidParameterException`, as on AWS. The `CLOUDFRONT` scope exists only where CloudFront does, the commercial and China partitions; elsewhere it is a `WAFInvalidParameterException`. In China, where AWS WAF is [not available for CloudFront](https://docs.amazonaws.cn/en_us/aws/latest/userguide/cloudfront.html), Floci still serves the scope, in `cn-northwest-1`. See [AWS Partitions](../configuration/partitions.md).
 
 ## IP set addresses
 
