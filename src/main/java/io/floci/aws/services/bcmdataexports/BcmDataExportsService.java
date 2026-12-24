@@ -191,6 +191,24 @@ public class BcmDataExportsService {
         return incoming;
     }
 
+    /** Gives the export {@code tags} and no others, as a stack does; UpdateExport takes none. */
+    public void replaceTags(String exportArn, Map<String, String> tags) {
+        Export existing = getExport(exportArn);
+        Export tagged = new Export();
+        tagged.setExportArn(existing.getExportArn());
+        tagged.setName(existing.getName());
+        tagged.setDescription(existing.getDescription());
+        tagged.setDataQuery(existing.getDataQuery());
+        tagged.setDestinationConfigurations(existing.getDestinationConfigurations());
+        tagged.setRefreshCadence(existing.getRefreshCadence());
+        tagged.setCreatedAt(existing.getCreatedAt());
+        tagged.setLastUpdatedAt(existing.getLastUpdatedAt());
+        tagged.setExportStatus(existing.getExportStatus());
+        tagged.setOwnerAccountId(existing.getOwnerAccountId());
+        tagged.setResourceTags(new HashMap<>(tags));
+        exportStore.put(exportKey(exportArn), tagged);
+    }
+
     /** {@code DeleteExport} — removes an export. Idempotent. */
     public Export deleteExport(String exportArn) {
         requireNonEmpty(exportArn, "ExportArn");

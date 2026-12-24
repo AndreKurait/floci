@@ -43,6 +43,7 @@ AWS::AppConfig::Deployment	DeploymentNumber,State	ApplicationId,ConfigurationPro
 AWS::AppConfig::DeploymentStrategy	Id	DeploymentDurationInMinutes,Description,FinalBakeTimeInMinutes,GrowthFactor,GrowthType,Name,ReplicateTo,Tags
 AWS::AppConfig::Environment	EnvironmentId	ApplicationId,DeletionProtectionCheck,Description,Monitors,Name,Tags	iam:PassRole
 AWS::AppConfig::HostedConfigurationVersion	VersionNumber	ApplicationId,ConfigurationProfileId,Content,ContentType,Description,LatestVersionNumber,VersionLabel
+AWS::AppIntegrations::EventIntegration	EventIntegrationArn	Description,EventBridgeBus,EventFilter,Name,Tags
 AWS::AppSync::ApiKey	ApiKey,ApiKeyId,Arn	ApiId,Description,Expires
 AWS::AppSync::DataSource	DataSourceArn	ApiId,Description,DynamoDBConfig,EventBridgeConfig,HttpConfig,LambdaConfig,MetricsConfig,Name,OpenSearchServiceConfig,RelationalDatabaseConfig,ServiceRoleArn,Type	iam:PassRole
 AWS::AppSync::DomainName	AppSyncDomainName,DomainNameArn,HostedZoneId	CertificateArn,Description,DomainName,Tags
@@ -63,6 +64,7 @@ AWS::AutoScaling::LifecycleHook		AutoScalingGroupName,DefaultResult,HeartbeatTim
 AWS::AutoScaling::ScalingPolicy	Arn,PolicyName	AdjustmentType,AutoScalingGroupName,Cooldown,EstimatedInstanceWarmup,MetricAggregationType,MinAdjustmentMagnitude,PolicyType,PredictiveScalingConfiguration,ScalingAdjustment,StepAdjustments,TargetTrackingConfiguration
 AWS::AutoScaling::ScheduledAction	ScheduledActionName	AutoScalingGroupName,DesiredCapacity,EndTime,MaxSize,MinSize,Recurrence,StartTime,TimeZone
 AWS::AutoScaling::WarmPool		AutoScalingGroupName,InstanceReusePolicy,MaxGroupPreparedCapacity,MinSize,PoolState
+AWS::BCMDataExports::Export	ExportArn	Export,Tags
 AWS::Backup::BackupPlan	BackupPlanArn,BackupPlanId,VersionId	BackupPlan,BackupPlanTags	iam:PassRole
 AWS::Backup::BackupSelection	Id,SelectionId	BackupPlanId,BackupSelection	iam:PassRole
 AWS::Backup::BackupVault	BackupVaultArn	AccessPolicy,BackupVaultName,BackupVaultTags,EncryptionKeyArn,LockConfiguration,Notifications
@@ -84,6 +86,7 @@ AWS::Budgets::Budget	Id	Budget,NotificationsWithSubscribers,ResourceTags
 AWS::Budgets::BudgetsAction	ActionId	ActionThreshold,ActionType,ApprovalModel,BudgetName,Definition,ExecutionRoleArn,NotificationType,ResourceTags,Subscribers	iam:PassRole
 AWS::CE::AnomalyMonitor	CreationDate,DimensionalValueCount,LastEvaluatedDate,LastUpdatedDate,MonitorArn	MonitorDimension,MonitorName,MonitorSpecification,MonitorType,ResourceTags
 AWS::CE::AnomalySubscription	AccountId,SubscriptionArn	Frequency,MonitorArnList,ResourceTags,Subscribers,SubscriptionName,Threshold,ThresholdExpression
+AWS::CUR::ReportDefinition		AdditionalArtifacts,AdditionalSchemaElements,BillingViewArn,Compression,Format,RefreshClosedReports,ReportName,ReportVersioning,S3Bucket,S3Prefix,S3Region,Tags,TimeUnit
 AWS::CertificateManager::Certificate	CertificateArn	CertificateAuthorityArn,CertificateExport,CertificateTransparencyLoggingPreference,CertificateUsage,DomainName,DomainValidationOptions,KeyAlgorithm,RootHierarchyType,SubjectAlternativeNames,Tags,ValidationMethod
 AWS::CloudFormation::CustomResource	Id	ServiceTimeout,ServiceToken
 AWS::CloudFormation::StackSet	StackSetId	AdministrationRoleARN,AutoDeployment,CallAs,Capabilities,Description,ExecutionRoleName,ManagedExecution,OperationPreferences,Parameters,PermissionModel,StackInstancesGroup,StackSetName,Tags,TemplateBody,TemplateURL	iam:PassRole
@@ -258,6 +261,7 @@ AWS::EMR::SecurityConfiguration		Name,SecurityConfiguration
 AWS::EMR::Step	Id	ActionOnFailure,EncryptionKeyArn,HadoopJarStep,JobFlowId,LogUri,Name
 AWS::EMR::Studio	Arn,StudioId,Url	AuthMode,DefaultS3Location,Description,EncryptionKeyArn,EngineSecurityGroupId,IdcInstanceArn,IdcUserAssignment,IdpAuthUrl,IdpRelayStateParameterName,Name,ServiceRole,SubnetIds,Tags,TrustedIdentityPropagationEnabled,UserRole,VpcId,WorkspaceSecurityGroupId	iam:PassRole
 AWS::EMR::StudioSessionMapping		IdentityName,IdentityType,SessionPolicyArn,StudioId
+AWS::EMRContainers::JobTemplate	Arn,CreatedAt,CreatedBy,Id	JobTemplateData,Name,Tags
 AWS::EMRContainers::VirtualCluster	Arn,Id	ContainerProvider,Name,SecurityConfigurationId,SessionEnabled,Tags
 AWS::EMRServerless::Application	ApplicationId,Arn	Architecture,AutoStartConfiguration,AutoStopConfiguration,IdentityCenterConfiguration,ImageConfiguration,InitialCapacity,InteractiveConfiguration,MaximumCapacity,MonitoringConfiguration,Name,NetworkConfiguration,ReleaseLabel,RuntimeConfiguration,SchedulerConfiguration,Tags,Type,WorkerTypeSpecifications
 AWS::ElastiCache::CacheCluster	ConfigurationEndpoint,RedisEndpoint	AZMode,AutoMinorVersionUpgrade,CacheNodeType,CacheParameterGroupName,CacheSubnetGroupName,ClusterName,Engine,EngineVersion,IpDiscovery,LogDeliveryConfigurations,NetworkType,NotificationTopicArn,NumCacheNodes,Port,PreferredAvailabilityZone,PreferredAvailabilityZones,PreferredMaintenanceWindow,SnapshotArns,SnapshotName,SnapshotRetentionLimit,SnapshotWindow,Tags,TransitEncryptionEnabled,VpcSecurityGroupIds
@@ -436,6 +440,7 @@ AWS::RDS::EventSubscription		Enabled,EventCategories,SnsTopicArn,SourceIds,Sourc
 AWS::RDS::GlobalCluster	GlobalEndpoint	DeletionProtection,Engine,EngineLifecycleSupport,EngineVersion,GlobalClusterIdentifier,SourceDBClusterIdentifier,StorageEncrypted,Tags
 AWS::RDS::Integration	CreateTime,IntegrationArn,Statistics	AdditionalEncryptionContext,DataFilter,DataRules,Description,IntegrationName,KMSKeyId,SourceArn,Tags,TargetArn
 AWS::RDS::OptionGroup		EngineName,MajorEngineVersion,OptionConfigurations,OptionGroupDescription,OptionGroupName,Tags
+AWS::RUM::AppMonitor	Id	AppMonitorConfiguration,CustomEvents,CwLogEnabled,DeobfuscationConfiguration,Domain,DomainList,Name,Platform,ResourcePolicy,Tags	iam:PassRole
 AWS::Redshift::Cluster	ClusterNamespaceArn,DeferMaintenanceIdentifier,MasterPasswordSecretArn	AllowVersionUpgrade,AquaConfigurationStatus,AutomatedSnapshotRetentionPeriod,AvailabilityZone,AvailabilityZoneRelocation,AvailabilityZoneRelocationStatus,Classic,ClusterIdentifier,ClusterParameterGroupName,ClusterSecurityGroups,ClusterSubnetGroupName,ClusterType,ClusterVersion,DBName,DeferMaintenance,DeferMaintenanceDuration,DeferMaintenanceEndTime,DeferMaintenanceStartTime,DestinationRegion,ElasticIp,Encrypted,Endpoint,EnhancedVpcRouting,HsmClientCertificateIdentifier,HsmConfigurationIdentifier,IamRoles,KmsKeyId,LoggingProperties,MaintenanceTrackName,ManageMasterPassword,ManualSnapshotRetentionPeriod,MasterPasswordSecretKmsKeyId,MasterUserPassword,MasterUsername,MultiAZ,NamespaceResourcePolicy,NodeType,NumberOfNodes,OwnerAccount,Port,PreferredMaintenanceWindow,PubliclyAccessible,ResourceAction,RevisionTarget,RotateEncryptionKey,SnapshotClusterIdentifier,SnapshotCopyGrantName,SnapshotCopyManual,SnapshotCopyRetentionPeriod,SnapshotIdentifier,Tags,VpcSecurityGroupIds	iam:PassRole
 AWS::Redshift::ClusterParameterGroup		Description,ParameterGroupFamily,ParameterGroupName,Parameters,Tags
 AWS::Redshift::ClusterSecurityGroup	Id	Description,Tags
@@ -447,6 +452,7 @@ AWS::Redshift::SnapshotCopyGrant	Arn	KmsKeyId,SnapshotCopyGrantName,Tags
 AWS::Redshift::SnapshotSchedule	Arn,AssociatedClusterCount	ScheduleDefinitions,ScheduleDescription,ScheduleIdentifier,Tags
 AWS::RedshiftServerless::Namespace	Namespace	AdminPasswordSecretKmsKeyId,AdminUserPassword,AdminUsername,DbName,DefaultIamRoleArn,FinalSnapshotName,FinalSnapshotRetentionPeriod,IamRoles,KmsKeyId,LogExports,ManageAdminPassword,NamespaceName,NamespaceResourcePolicy,RedshiftIdcApplicationArn,SnapshotCopyConfigurations,SystemTableIntegration,Tags	iam:PassRole
 AWS::RedshiftServerless::Workgroup		BaseCapacity,ConfigParameters,EnhancedVpcRouting,MaxCapacity,NamespaceName,Port,PricePerformanceTarget,PubliclyAccessible,RecoveryPointId,SecurityGroupIds,SnapshotArn,SnapshotName,SnapshotOwnerAccount,SubnetIds,Tags,TrackName,Workgroup,WorkgroupName
+AWS::Rekognition::Collection	Arn	CollectionId,Tags
 AWS::Route53::HealthCheck	HealthCheckId	HealthCheckConfig,HealthCheckTags
 AWS::Route53::HostedZone	Id,NameServers	DelegationSetId,HostedZoneConfig,HostedZoneFeatures,HostedZoneTags,Name,QueryLoggingConfig,VPCs
 AWS::Route53::RecordSet		AZAffinity,AliasTarget,CidrRoutingConfig,Comment,Failover,GeoLocation,HealthCheckId,HostedZoneId,HostedZoneName,MultiValueAnswer,Name,Region,ResourceRecords,SetIdentifier,TTL,Type,Weight

@@ -109,6 +109,13 @@ public class RekognitionCollectionService implements Resettable {
                 .put("FaceModelVersion", collection.modelVersion());
     }
 
+    /** Gives the collection {@code tags} and no others, as a stack does. */
+    public synchronized void replaceTags(String id, Map<String, String> tags, String region) {
+        FaceCollection collection = requireCollection(mapper.createObjectNode().put("CollectionId", id), region);
+        collections.put(key(region, id), new FaceCollection(id, collection.arn(), collection.modelVersion(),
+                collection.creationTimestamp(), Map.copyOf(tags)));
+    }
+
     public synchronized ObjectNode deleteCollection(JsonNode request, String region) {
         FaceCollection collection = requireCollection(request, region);
         indexedFaces.delete(key(region, collection.id()));

@@ -324,6 +324,8 @@ REPOSITORY_POLICY = {
     "own": {"PermissionsPolicyDocument": ("codeartifact:PutRepositoryPermissionsPolicy",
                                           "codeartifact:DeleteRepositoryPermissionsPolicy")}}
 REFERENCE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_{}.html"
+MONITOR_POLICY = {"page": REFERENCE.format("rum"),
+                  "own": {"ResourcePolicy": ("rum:PutResourcePolicy", "rum:DeleteResourcePolicy")}}
 # "add an access policy to the backup vault" and "delete backup vault access policy", "add an SNS topic to the backup
 # vault" and "remove the notifications from a backup vault": the actions of any vault.
 AIR_GAPPED_VAULT = {
@@ -614,6 +616,10 @@ PAGES = {
     ("AWS::ECS::TaskSet", "untag"): {
         "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UntagResource.html",
         "members": {"resourceArn": "Id"}},
+    # "assign a resource policy to a RUM app monitor" and "delete a resource policy attached to a RUM app monitor"; the
+    # schema lists the actions of that name CloudWatch Logs has too.
+    ("AWS::RUM::AppMonitor", CREATE): MONITOR_POLICY,
+    ("AWS::RUM::AppMonitor", UPDATE): MONITOR_POLICY,
     # "The ID of the EBS snapshot", of a type that its ARN identifies.
     ("AWS::EC2::Snapshot", DELETE): {
         "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteSnapshot.html",
@@ -1262,8 +1268,8 @@ class Needs:
                     kind = CREATE if operation == CREATE else "give" if verb in giving else "take"
                     for each in (*self.properties[resource_type], *filter(is_part, page.get("own", {}))):
                         if each not in identifier and each not in page.get("covers", ()) and (
-                                action in page.get("own", {}).get(each, ())
-                                or said in {noun + stem(each) for noun in ("", *nouns(resource_type))}):
+                                action in page["own"][each] if each in page.get("own", {})
+                                else said in {noun + stem(each) for noun in ("", *nouns(resource_type))}):
                             unless = page.get("unless", {}).get(each)
                             if each in page.get("elsewhere", {}):
                                 members = page["elsewhere"][each] if operation == UPDATE else {}

@@ -43,6 +43,7 @@ AWS::AppConfig::Deployment	own
 AWS::AppConfig::DeploymentStrategy	own
 AWS::AppConfig::Environment	own
 AWS::AppConfig::HostedConfigurationVersion	own
+AWS::AppIntegrations::EventIntegration	own
 AWS::AppSync::ApiKey	own
 AWS::AppSync::DataSource	own
 AWS::AppSync::DomainName	own
@@ -63,6 +64,7 @@ AWS::AutoScaling::LifecycleHook	none:the update cannot clear every property
 AWS::AutoScaling::ScalingPolicy	replay
 AWS::AutoScaling::ScheduledAction	own
 AWS::AutoScaling::WarmPool	own
+AWS::BCMDataExports::Export	own
 AWS::Backup::BackupPlan	own
 AWS::Backup::BackupSelection	own
 AWS::Backup::BackupVault	own
@@ -85,6 +87,7 @@ AWS::Budgets::BudgetsAction	own
 AWS::CDK::Metadata	none:an update changes nothing
 AWS::CE::AnomalyMonitor	own
 AWS::CE::AnomalySubscription	own
+AWS::CUR::ReportDefinition	own
 AWS::CertificateManager::Certificate	replay
 AWS::CloudFormation::CustomResource	own
 AWS::CloudFormation::StackSet	own
@@ -259,6 +262,7 @@ AWS::EMR::SecurityConfiguration	none:no property is updated in place
 AWS::EMR::Step	none:no property is updated in place
 AWS::EMR::Studio	own
 AWS::EMR::StudioSessionMapping	own
+AWS::EMRContainers::JobTemplate	own
 AWS::EMRContainers::VirtualCluster	own
 AWS::EMRServerless::Application	own
 AWS::ElastiCache::CacheCluster	none:an update changes nothing
@@ -437,6 +441,7 @@ AWS::RDS::EventSubscription	own
 AWS::RDS::GlobalCluster	own
 AWS::RDS::Integration	own
 AWS::RDS::OptionGroup	own
+AWS::RUM::AppMonitor	own
 AWS::Redshift::Cluster	none:the update cannot clear every property
 AWS::Redshift::ClusterParameterGroup	none:the update cannot clear every property
 AWS::Redshift::ClusterSecurityGroup	none:an update changes nothing
@@ -448,6 +453,7 @@ AWS::Redshift::SnapshotCopyGrant	own
 AWS::Redshift::SnapshotSchedule	own
 AWS::RedshiftServerless::Namespace	own
 AWS::RedshiftServerless::Workgroup	none:the update cannot clear every property
+AWS::Rekognition::Collection	own
 AWS::Route53::HealthCheck	own
 AWS::Route53::HostedZone	none:the update makes several calls and clears by the previous template
 AWS::Route53::RecordSet	own

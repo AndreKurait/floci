@@ -154,6 +154,13 @@ table = ds.dataset("s3://my-billing/reports/monthly-report/", format="parquet").
 print(table.column_names)
 ```
 
+## CloudFormation
+
+A stack makes `AWS::CUR::ReportDefinition`, whose `Ref` is the report's name. An update sends the whole definition with
+`ModifyReportDefinition`, so an optional setting that the template no longer has is gone; the tags become those of the
+template. A create or an update writes the report as the API's calls do. A report in another format than Parquet fails
+the stack, as `PutReportDefinition` refuses it.
+
 ## Out of Scope
 
 - Resource-tag-keyed report selection beyond what the bundled

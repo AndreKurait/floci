@@ -156,6 +156,12 @@ resp = client.create_export(Export={
 print(resp["ExportArn"])
 ```
 
+## CloudFormation
+
+A stack makes `AWS::BCMDataExports::Export`, whose `Ref` is its ARN. An update sends the whole definition with
+`UpdateExport` and gives the export the tags of the template. A create or an update writes the export as the API's calls
+do.
+
 ## Out of Scope
 
 - Custom SQL evaluation in `DataQuery.QueryStatement` — Floci ignores

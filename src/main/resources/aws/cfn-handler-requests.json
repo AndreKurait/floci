@@ -2449,6 +2449,59 @@
         ]
       }
     },
+    "AWS::AppIntegrations::EventIntegration": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "app-integrations:CreateEventIntegration",
+            "call": "app-integrations:CreateEventIntegration",
+            "members": {
+              "Name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "app-integrations:UpdateEventIntegration",
+            "call": "app-integrations:UpdateEventIntegration",
+            "members": {
+              "Name": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "app-integrations:DeleteEventIntegration",
+            "call": "app-integrations:DeleteEventIntegration",
+            "members": {
+              "Name": "Name"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "app-integrations:TagResource",
+            "call": "app-integrations:TagResource",
+            "members": {
+              "resourceArn": "Name"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "app-integrations:UntagResource",
+            "call": "app-integrations:UntagResource",
+            "members": {
+              "resourceArn": "Name"
+            }
+          }
+        ]
+      }
+    },
     "AWS::AppSync::ApiKey": {
       "identifier": [
         "ApiId",
@@ -3409,6 +3462,57 @@
         "delete": [
           {
             "action": "autoscaling:DeleteWarmPool"
+          }
+        ]
+      }
+    },
+    "AWS::BCMDataExports::Export": {
+      "identifier": [
+        "ExportArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "bcm-data-exports:CreateExport",
+            "call": "bcm-data-exports:CreateExport",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "bcm-data-exports:UpdateExport",
+            "call": "bcm-data-exports:UpdateExport",
+            "members": {
+              "Export.ExportArn": "ExportArn",
+              "ExportArn": "ExportArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "bcm-data-exports:DeleteExport",
+            "call": "bcm-data-exports:DeleteExport",
+            "members": {
+              "ExportArn": "ExportArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "bcm-data-exports:TagResource",
+            "call": "bcm-data-exports:TagResource",
+            "members": {
+              "ResourceArn": "ExportArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "bcm-data-exports:UntagResource",
+            "call": "bcm-data-exports:UntagResource",
+            "members": {
+              "ResourceArn": "ExportArn"
+            }
           }
         ]
       }
@@ -4586,6 +4690,59 @@
             "call": "ce:DeleteAnomalySubscription",
             "members": {
               "SubscriptionArn": "SubscriptionArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::CUR::ReportDefinition": {
+      "identifier": [
+        "ReportName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cur:PutReportDefinition",
+            "call": "cur:PutReportDefinition",
+            "members": {
+              "ReportDefinition.ReportName": "ReportName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "cur:ModifyReportDefinition",
+            "call": "cur:ModifyReportDefinition",
+            "members": {
+              "ReportName": "ReportName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cur:DeleteReportDefinition",
+            "call": "cur:DeleteReportDefinition",
+            "members": {
+              "ReportName": "ReportName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "cur:TagResource",
+            "call": "cur:TagResource",
+            "members": {
+              "ReportName": "ReportName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "cur:UntagResource",
+            "call": "cur:UntagResource",
+            "members": {
+              "ReportName": "ReportName"
             }
           }
         ]
@@ -14604,6 +14761,47 @@
             "call": "elasticmapreduce:DeleteStudioSessionMapping",
             "members": {
               "StudioId": "StudioId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EMRContainers::JobTemplate": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "emr-containers:CreateJobTemplate",
+            "call": "emr-containers:CreateJobTemplate",
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "emr-containers:DeleteJobTemplate",
+            "call": "emr-containers:DeleteJobTemplate",
+            "members": {
+              "id": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "emr-containers:TagResource",
+            "call": "emr-containers:TagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "emr-containers:UntagResource",
+            "call": "emr-containers:UntagResource",
+            "members": {
+              "resourceArn": "Arn"
             }
           }
         ]
@@ -25558,6 +25756,143 @@
         ]
       }
     },
+    "AWS::RUM::AppMonitor": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rum:CreateAppMonitor",
+            "call": "rum:CreateAppMonitor",
+            "members": {
+              "Name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rum:UpdateAppMonitor",
+            "call": "rum:UpdateAppMonitor",
+            "members": {
+              "Name": "Name"
+            }
+          },
+          {
+            "action": "rum:PutRumMetricsDestination",
+            "call": "rum:PutRumMetricsDestination",
+            "members": {
+              "AppMonitorName": "Name"
+            }
+          },
+          {
+            "action": "rum:DeleteRumMetricsDestination",
+            "call": "rum:DeleteRumMetricsDestination",
+            "members": {
+              "AppMonitorName": "Name"
+            }
+          },
+          {
+            "action": "rum:BatchCreateRumMetricDefinitions",
+            "call": "rum:BatchCreateRumMetricDefinitions",
+            "members": {
+              "AppMonitorName": "Name"
+            }
+          },
+          {
+            "action": "rum:BatchDeleteRumMetricDefinitions",
+            "call": "rum:BatchDeleteRumMetricDefinitions",
+            "members": {
+              "AppMonitorName": "Name"
+            }
+          },
+          {
+            "action": "rum:UpdateRumMetricDefinition",
+            "call": "rum:UpdateRumMetricDefinition",
+            "members": {
+              "AppMonitorName": "Name"
+            }
+          },
+          {
+            "action": "rum:PutResourcePolicy",
+            "call": "rum:PutResourcePolicy",
+            "members": {
+              "Name": "Name"
+            }
+          },
+          {
+            "action": "rum:DeleteResourcePolicy",
+            "call": "rum:DeleteResourcePolicy"
+          }
+        ],
+        "delete": [
+          {
+            "action": "rum:DeleteAppMonitor",
+            "call": "rum:DeleteAppMonitor",
+            "members": {
+              "Name": "Name"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rum:UntagResource",
+            "call": "rum:UntagResource",
+            "members": {
+              "ResourceArn": "Name"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rum:TagResource",
+            "call": "rum:TagResource",
+            "members": {
+              "ResourceArn": "Name"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "rum:UpdateAppMonitor": [
+          "AppMonitorConfiguration",
+          "CustomEvents",
+          "CwLogEnabled",
+          "DeobfuscationConfiguration",
+          "Domain",
+          "DomainList"
+        ]
+      },
+      "granting": {
+        "ResourcePolicy": {
+          "create": [
+            {
+              "action": "rum:PutResourcePolicy",
+              "call": "rum:PutResourcePolicy",
+              "members": {
+                "Name": "Name"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "rum:PutResourcePolicy",
+              "call": "rum:PutResourcePolicy",
+              "members": {
+                "Name": "Name"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "rum:DeleteResourcePolicy",
+              "call": "rum:DeleteResourcePolicy"
+            }
+          ]
+        }
+      }
+    },
     "AWS::Redshift::Cluster": {
       "identifier": [
         "ClusterIdentifier"
@@ -26427,6 +26762,47 @@
           "SubnetIds",
           "TrackName",
           "Workgroup"
+        ]
+      }
+    },
+    "AWS::Rekognition::Collection": {
+      "identifier": [
+        "CollectionId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rekognition:CreateCollection",
+            "call": "rekognition:CreateCollection",
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "rekognition:DeleteCollection",
+            "call": "rekognition:DeleteCollection",
+            "members": {
+              "CollectionId": "CollectionId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rekognition:TagResource",
+            "call": "rekognition:TagResource",
+            "members": {
+              "ResourceArn": "CollectionId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rekognition:UntagResource",
+            "call": "rekognition:UntagResource",
+            "members": {
+              "ResourceArn": "CollectionId"
+            }
+          }
         ]
       }
     },
@@ -31811,6 +32187,7 @@
     "AWS::RDS::DBSnapshot update": "its handler lists no action that changes something",
     "AWS::Redshift::ClusterSecurityGroup": "AWS publishes no permissions of its handlers",
     "AWS::Redshift::SnapshotCopyGrant update": "its handler lists no action that changes something",
+    "AWS::Rekognition::Collection update": "its handler lists no action that changes something",
     "AWS::Route53::RecordSetGroup": "AWS publishes no permissions of its handlers",
     "AWS::SageMaker::EndpointConfig update": "its handler lists no action that changes something",
     "AWS::SageMaker::Model update": "its handler lists no action that changes something",

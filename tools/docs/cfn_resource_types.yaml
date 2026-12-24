@@ -79,6 +79,7 @@ order:
   - AWS::KinesisVideo
   - AWS::Oam
   - AWS::EventsV2
+  - AWS::AppIntegrations
   - AWS::Scheduler
   - AWS::MWAA
   - AWS::Transfer
@@ -96,12 +97,16 @@ order:
   - AWS::CloudFront
   - AWS::GlobalAccelerator
   - AWS::CloudWatch
+  - AWS::RUM
   - AWS::Logs
   - AWS::XRay
   - AWS::ObservabilityAdmin
   - AWS::WAFv2
   - AWS::Config
   - AWS::Budgets
+  - AWS::Rekognition
+  - AWS::CUR
+  - AWS::BCMDataExports
   - AWS::CE
   - AWS::Bedrock
   - AWS::BedrockAgentCore
@@ -246,6 +251,11 @@ service_labels:
   AWS::DataSync: DataSync
   AWS::KinesisVideo: Kinesis Video Streams
   AWS::Oam: CloudWatch Observability Access Manager
+  AWS::AppIntegrations: AppIntegrations
+  AWS::BCMDataExports: BCM Data Exports
+  AWS::CUR: Cost and Usage Report
+  AWS::Rekognition: Rekognition
+  AWS::RUM: CloudWatch RUM
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -450,6 +460,12 @@ notes:
   AWS::ECS::PrimaryTaskSet: '`Ref` returns `<cluster name>|<service name>`; deleting it leaves the service its primary task set'
   AWS::ECS::TaskSet: 'for a service with the `EXTERNAL` deployment controller; `Ref` returns `<cluster name>|<service name>|<Id>`; a dropped `Scale` stays; deleting it does not wait for a scale of zero'
   AWS::VerifiedPermissions::PolicyStoreAlias: '`Ref` returns the name; deleting it frees the name at once'
+  AWS::AppIntegrations::EventIntegration: 'the description and tags update in place; a dropped description stays'
+  AWS::BCMDataExports::Export: '`Ref` returns the ARN; an update sends the whole definition'
+  AWS::CUR::ReportDefinition: 'an update sends the whole definition'
+  AWS::EMRContainers::JobTemplate: '`Ref` returns the ARN; every change makes another template'
+  AWS::RUM::AppMonitor: 'a dropped setting stays; `ResourcePolicy` and the `MetricDestinations` of `AppMonitorConfiguration` are ignored'
+  AWS::Rekognition::Collection: 'only its tags update in place'
   AWS::ECR::PullThroughCacheRule: 'every change replaces it, and one that keeps `EcrRepositoryPrefix` fails; `UpstreamRoleArn` is accepted and ignored'
   AWS::ECR::RegistryScanningConfiguration: 'the one scanning configuration of the registry in the stack''s Region, whatever it held before; deleting it leaves basic scanning without rules'
   AWS::ECR::ReplicationConfiguration: 'the one replication configuration of the registry in the stack''s Region, whatever it held before; deleting it removes every rule'

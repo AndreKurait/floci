@@ -264,6 +264,7 @@ AWS::RDS::DBInstance	SourceRegion	accepted and ignored
 AWS::RDS::DBInstance	Timezone	accepted and ignored
 AWS::RDS::DBInstance	UseDefaultProcessorFeatures	accepted and ignored
 AWS::RDS::Integration	DataRules	accepted and ignored: CreateIntegration in Floci takes no data rules
+AWS::RUM::AppMonitor	ResourcePolicy	accepted and ignored: Floci has no PutResourcePolicy of RUM
 AWS::Redshift::Cluster	AquaConfigurationStatus	accepted and ignored
 AWS::Redshift::Cluster	Classic	accepted and ignored
 AWS::Redshift::Cluster	ClusterSecurityGroups	accepted and ignored

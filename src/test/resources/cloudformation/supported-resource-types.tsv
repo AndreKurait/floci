@@ -43,6 +43,7 @@ AWS::AppConfig::Deployment	AppConfigDeploymentCfnProvisioner
 AWS::AppConfig::DeploymentStrategy	AppConfigCfnProvisioner
 AWS::AppConfig::Environment	AppConfigCfnProvisioner
 AWS::AppConfig::HostedConfigurationVersion	AppConfigHostedVersionCfnProvisioner
+AWS::AppIntegrations::EventIntegration	AppIntegrationsCfnProvisioner
 AWS::AppSync::ApiKey	AppSyncCfnProvisioner
 AWS::AppSync::DataSource	AppSyncCfnProvisioner
 AWS::AppSync::DomainName	AppSyncDomainCfnProvisioner
@@ -63,6 +64,7 @@ AWS::AutoScaling::LifecycleHook	AutoScalingLifecycleHookCfnProvisioner
 AWS::AutoScaling::ScalingPolicy	AutoScalingScalingPolicyCfnProvisioner
 AWS::AutoScaling::ScheduledAction	AutoScalingScheduledActionCfnProvisioner
 AWS::AutoScaling::WarmPool	AutoScalingWarmPoolCfnProvisioner
+AWS::BCMDataExports::Export	CostReportCfnProvisioner
 AWS::Backup::BackupPlan	BackupPlanCfnProvisioner
 AWS::Backup::BackupSelection	BackupPlanCfnProvisioner
 AWS::Backup::BackupVault	BackupVaultCfnProvisioner
@@ -85,6 +87,7 @@ AWS::Budgets::BudgetsAction	BudgetsCfnProvisioner
 AWS::CDK::Metadata	CdkMetadataCfnProvisioner
 AWS::CE::AnomalyMonitor	CostAnomalyCfnProvisioner
 AWS::CE::AnomalySubscription	CostAnomalyCfnProvisioner
+AWS::CUR::ReportDefinition	CostReportCfnProvisioner
 AWS::CertificateManager::Certificate	AcmCfnProvisioner
 AWS::CloudFormation::CustomResource	CustomResourceCfnProvisioner
 AWS::CloudFormation::StackSet	StackSetCfnProvisioner
@@ -259,6 +262,7 @@ AWS::EMR::SecurityConfiguration	EmrCfnProvisioner
 AWS::EMR::Step	EmrCfnProvisioner
 AWS::EMR::Studio	EmrStudioCfnProvisioner
 AWS::EMR::StudioSessionMapping	EmrStudioCfnProvisioner
+AWS::EMRContainers::JobTemplate	EmrContainersJobTemplateCfnProvisioner
 AWS::EMRContainers::VirtualCluster	EmrContainersCfnProvisioner
 AWS::EMRServerless::Application	EmrServerlessCfnProvisioner
 AWS::ElastiCache::CacheCluster	ElastiCacheCfnProvisioner
@@ -437,6 +441,7 @@ AWS::RDS::EventSubscription	RdsEventSubscriptionCfnProvisioner
 AWS::RDS::GlobalCluster	RdsGlobalClusterCfnProvisioner
 AWS::RDS::Integration	RdsIntegrationCfnProvisioner
 AWS::RDS::OptionGroup	RdsOptionGroupCfnProvisioner
+AWS::RUM::AppMonitor	RumCfnProvisioner
 AWS::Redshift::Cluster	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterParameterGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterSecurityGroup	RedshiftClusterCfnProvisioner
@@ -448,6 +453,7 @@ AWS::Redshift::SnapshotCopyGrant	RedshiftSnapshotCfnProvisioner
 AWS::Redshift::SnapshotSchedule	RedshiftSnapshotCfnProvisioner
 AWS::RedshiftServerless::Namespace	RedshiftServerlessCfnProvisioner
 AWS::RedshiftServerless::Workgroup	RedshiftServerlessCfnProvisioner
+AWS::Rekognition::Collection	RekognitionCfnProvisioner
 AWS::Route53::HealthCheck	Route53CfnProvisioner
 AWS::Route53::HostedZone	Route53CfnProvisioner
 AWS::Route53::RecordSet	Route53CfnProvisioner

@@ -13,6 +13,7 @@ import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.appconfig.AppConfigService;
+import io.floci.aws.services.appintegrations.AppIntegrationsService;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.aps.ApsAnomalyDetectorService;
@@ -26,6 +27,8 @@ import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.backup.BackupAuditService;
 import io.floci.aws.services.backup.BackupService;
 import io.floci.aws.services.batch.BatchService;
+import io.floci.aws.services.bcmdataexports.BcmDataExportsJsonHandler;
+import io.floci.aws.services.bcmdataexports.BcmDataExportsService;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
@@ -52,6 +55,7 @@ import io.floci.aws.services.cloudformation.provisioners.ApiGatewayVpcLinkCfnPro
 import io.floci.aws.services.cloudformation.provisioners.AppConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigDeploymentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigHostedVersionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AppIntegrationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppSyncCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppSyncDomainCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApplicationAutoScalingCfnProvisioner;
@@ -108,6 +112,7 @@ import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserToGr
 import io.floci.aws.services.cloudformation.provisioners.ConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ConfigServiceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CostAnomalyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CostReportCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CustomResourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DataSyncCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DataSyncLocationCfnProvisioner;
@@ -164,6 +169,7 @@ import io.floci.aws.services.cloudformation.provisioners.ElbClassicCfnProvisione
 import io.floci.aws.services.cloudformation.provisioners.ElbV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EmrCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EmrContainersCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EmrContainersJobTemplateCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EmrServerlessCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EmrStudioCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsArchiveCfnProvisioner;
@@ -253,9 +259,11 @@ import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvi
 import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscriptionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftSnapshotCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RekognitionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53ResolverCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RumCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3TablesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3TablesPolicyCfnProvisioner;
@@ -328,6 +336,8 @@ import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
 import io.floci.aws.services.configservice.AwsConfigService;
 import io.floci.aws.services.configservice.ConfigServiceJsonHandler;
+import io.floci.aws.services.cur.CurJsonHandler;
+import io.floci.aws.services.cur.CurService;
 import io.floci.aws.services.datasync.DataSyncService;
 import io.floci.aws.services.dlm.DlmService;
 import io.floci.aws.services.dms.DmsService;
@@ -421,8 +431,10 @@ import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSharedSnapshots;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService;
+import io.floci.aws.services.rekognition.RekognitionCollectionService;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53resolver.Route53ResolverService;
+import io.floci.aws.services.rum.RumService;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.S3TablesService;
@@ -843,6 +855,11 @@ final class CfnProvisionerFixture {
             discovered.add(new NeptuneCfnProvisioner(mock(NeptuneService.class)));
             discovered.add(new GlueSchemaRegistryCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueCatalogCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
+            discovered.add(new RumCfnProvisioner(mock(RumService.class)));
+            discovered.add(new CostReportCfnProvisioner(mock(CurJsonHandler.class), mock(CurService.class),
+                    mock(BcmDataExportsJsonHandler.class), mock(BcmDataExportsService.class)));
+            discovered.add(new AppIntegrationsCfnProvisioner(mock(AppIntegrationsService.class)));
+            discovered.add(new RekognitionCfnProvisioner(mock(RekognitionCollectionService.class)));
             discovered.add(new GlueTableCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueDefinitionCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             if (logsService != null) {
@@ -1124,6 +1141,7 @@ final class CfnProvisionerFixture {
             }
             if (emrContainersService != null) {
                 discovered.add(new EmrContainersCfnProvisioner(emrContainersService));
+                discovered.add(new EmrContainersJobTemplateCfnProvisioner(emrContainersService));
             }
             if (emrServerlessService != null && emrServerlessJobRunService != null) {
                 discovered.add(new EmrServerlessCfnProvisioner(emrServerlessService, emrServerlessJobRunService));

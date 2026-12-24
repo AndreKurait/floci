@@ -45,6 +45,12 @@ consuming service (Amazon Connect and friends) when it binds a client to the
 integration. Floci has no path that creates one, so an empty list is the true state
 rather than a placeholder.
 
+## CloudFormation
+
+A stack makes `AWS::AppIntegrations::EventIntegration`, whose `Ref` is its name. The description and the tags change in
+place, everything else makes another integration. A description that the template no longer has stays, as after an
+`UpdateEventIntegration` without one.
+
 ## Not implemented
 
 These return a clean `UnknownOperationException` rather than a stub success:

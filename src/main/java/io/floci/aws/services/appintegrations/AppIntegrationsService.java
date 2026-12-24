@@ -96,6 +96,13 @@ public class AppIntegrationsService implements TagHandler {
         return integration;
     }
 
+    /** Gives the integration {@code description}, null for none, which an update cannot take away. */
+    public void describeEventIntegrationAs(String name, String description, String region) {
+        EventIntegration integration = getEventIntegration(name, region);
+        integration.setDescription(description);
+        eventIntegrations.put(key(region, integration.getName()), integration);
+    }
+
     public void deleteEventIntegration(String name, String region) {
         EventIntegration integration = getEventIntegration(name, region);
         eventIntegrations.delete(key(region, integration.getName()));

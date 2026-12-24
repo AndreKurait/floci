@@ -137,6 +137,12 @@ are Floci's own.
 Resources are scoped to the request's account and Region, and IDs follow AWS's lengths: 25 characters for
 a virtual cluster, 13 for a managed endpoint and 19 for the others.
 
+## Job templates of a stack
+
+A stack makes `AWS::EMRContainers::JobTemplate`, and `Ref` returns its ARN. EMR on EKS cannot change a job template, so
+every change makes another one; the template before it goes when the update is through. As for `CreateJobTemplate`, no
+`iam:PassRole` is asked for the `ExecutionRoleArn`.
+
 ## Running job runs
 
 With `runner-mode` set to `docker` (`FLOCI_SERVICES_EMRCONTAINERS_RUNNER_MODE=docker`), a job run executes.

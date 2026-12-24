@@ -186,6 +186,11 @@
     "LatestVersionNumber",
     "VersionLabel"
   ],
+  "AWS::AppIntegrations::EventIntegration": [
+    "EventBridgeBus",
+    "EventFilter",
+    "Name"
+  ],
   "AWS::AppSync::ApiKey": [
     "ApiId"
   ],
@@ -277,6 +282,7 @@
   "AWS::AutoScaling::WarmPool": [
     "AutoScalingGroupName"
   ],
+  "AWS::BCMDataExports::Export": [],
   "AWS::Backup::BackupPlan": [],
   "AWS::Backup::BackupSelection": [
     "BackupPlanId",
@@ -359,6 +365,13 @@
   ],
   "AWS::CE::AnomalySubscription": [
     "ResourceTags"
+  ],
+  "AWS::CUR::ReportDefinition": [
+    "AdditionalSchemaElements",
+    "BillingViewArn",
+    "ReportName",
+    "ReportVersioning",
+    "TimeUnit"
   ],
   "AWS::CertificateManager::Certificate": [
     "SubjectAlternativeNames",
@@ -1223,6 +1236,11 @@
     "IdentityType",
     "IdentityName"
   ],
+  "AWS::EMRContainers::JobTemplate": [
+    "JobTemplateData",
+    "Name",
+    "Tags"
+  ],
   "AWS::EMRContainers::VirtualCluster": [
     "ContainerProvider",
     "Name",
@@ -2046,6 +2064,10 @@
     "OptionGroupDescription",
     "OptionGroupName"
   ],
+  "AWS::RUM::AppMonitor": [
+    "Name",
+    "Platform"
+  ],
   "AWS::Redshift::Cluster": [
     "ClusterIdentifier",
     "OwnerAccount",
@@ -2088,6 +2110,9 @@
   "AWS::RedshiftServerless::Workgroup": [
     "WorkgroupName",
     "NamespaceName"
+  ],
+  "AWS::Rekognition::Collection": [
+    "CollectionId"
   ],
   "AWS::Route53::HealthCheck": [
     "HealthCheckConfig/Type",

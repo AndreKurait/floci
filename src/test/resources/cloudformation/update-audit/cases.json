@@ -1794,6 +1794,41 @@
     "a": {"AliasName": "policy-store-alias/a-{S}"},
     "b": {"AliasName": "policy-store-alias/b-{S}"}
   },
+  "EventIntegration": {
+    "type": "AWS::AppIntegrations::EventIntegration",
+    "fixed": {"Name": "i-{S}", "EventBridgeBus": "default", "EventFilter": {"Source": "aws.partner/example.com"}},
+    "a": {"Description": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Description": "two", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataExport": {
+    "type": "AWS::BCMDataExports::Export",
+    "a": {"Export": {"Name": "e-{S}", "Description": "one", "DataQuery": {"QueryStatement": "SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT", "TableConfigurations": {"COST_AND_USAGE_REPORT": {"TIME_GRANULARITY": "DAILY"}}}, "RefreshCadence": {"Frequency": "SYNCHRONOUS"}, "DestinationConfigurations": {"S3Destination": {"S3Bucket": "@{BucketA}", "S3Prefix": "one", "S3Region": "us-east-1", "S3OutputConfigurations": {"Compression": "PARQUET", "Format": "PARQUET", "OutputType": "CUSTOM", "Overwrite": "OVERWRITE_REPORT"}}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Export": {"Name": "e-{S}", "Description": "two", "DataQuery": {"QueryStatement": "SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT", "TableConfigurations": {"COST_AND_USAGE_REPORT": {"TIME_GRANULARITY": "DAILY"}}}, "RefreshCadence": {"Frequency": "SYNCHRONOUS"}, "DestinationConfigurations": {"S3Destination": {"S3Bucket": "@{BucketB}", "S3Prefix": "two", "S3Region": "us-east-1", "S3OutputConfigurations": {"Compression": "PARQUET", "Format": "PARQUET", "OutputType": "CUSTOM", "Overwrite": "OVERWRITE_REPORT"}}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "CostReport": {
+    "type": "AWS::CUR::ReportDefinition",
+    "fixed": {"ReportName": "r-{S}", "TimeUnit": "DAILY", "S3Region": "us-east-1", "ReportVersioning": "OVERWRITE_REPORT", "AdditionalSchemaElements": ["RESOURCES"], "Format": "Parquet", "Compression": "Parquet"},
+    "a": {"S3Bucket": "@{BucketA}", "S3Prefix": "a", "RefreshClosedReports": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"S3Bucket": "@{BucketB}", "S3Prefix": "b", "RefreshClosedReports": false, "AdditionalArtifacts": ["ATHENA"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "EmrJobTemplate": {
+    "type": "AWS::EMRContainers::JobTemplate",
+    "fixed": {"Name": "t-{S}"},
+    "a": {"JobTemplateData": {"ExecutionRoleArn": "@{RoleAArn}", "ReleaseLabel": "emr-7.0.0-latest", "JobDriver": {"SparkSubmitJobDriver": {"EntryPoint": "s3://b/app.py", "EntryPointArguments": ["${Day}"], "SparkSubmitParameters": "--conf spark.executor.cores=1"}}, "ConfigurationOverrides": {"ApplicationConfiguration": [{"Classification": "spark-defaults", "Properties": {"spark.Driver.memory": "1g"}}]}, "ParameterConfiguration": {"Day": {"Type": "STRING", "DefaultValue": "today"}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"JobTemplateData": {"ExecutionRoleArn": "@{RoleBArn}", "ReleaseLabel": "emr-7.1.0-latest", "JobDriver": {"SparkSubmitJobDriver": {"EntryPoint": "s3://b/app.py", "EntryPointArguments": ["${Day}"], "SparkSubmitParameters": "--conf spark.executor.cores=1"}}, "ConfigurationOverrides": {"ApplicationConfiguration": [{"Classification": "spark-defaults", "Properties": {"spark.Driver.memory": "1g"}}]}, "ParameterConfiguration": {"Day": {"Type": "STRING", "DefaultValue": "today"}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "RumAppMonitor": {
+    "type": "AWS::RUM::AppMonitor",
+    "fixed": {"Name": "m-{S}", "Platform": "Web"},
+    "a": {"Domain": "a.example.com", "CwLogEnabled": false, "AppMonitorConfiguration": {"AllowCookies": true, "SessionSampleRate": 0.5, "Telemetries": ["errors"]}, "CustomEvents": {"Status": "DISABLED"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"DomainList": ["b.example.com", "c.example.com"], "CwLogEnabled": true, "AppMonitorConfiguration": {"AllowCookies": false, "SessionSampleRate": 1, "Telemetries": ["http"]}, "CustomEvents": {"Status": "ENABLED"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "FaceCollection": {
+    "type": "AWS::Rekognition::Collection",
+    "fixed": {"CollectionId": "c-{S}"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

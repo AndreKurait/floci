@@ -188,6 +188,12 @@ public class RumService implements ResourceProvider {
         monitorStore.put(key, updated);
     }
 
+    /** Stores {@code definition} in place of the monitor of its name, for a stack that puts one back or tags it. */
+    public synchronized void replaceAppMonitor(String region, AppMonitor definition) {
+        definition.setOwnerAccountId(getAppMonitor(region, definition.getName()).getOwnerAccountId());
+        monitorStore.put(storageKey(region, definition.getName()), definition);
+    }
+
     public synchronized void deleteAppMonitor(String region, String name) {
         validateName(name);
         String key = storageKey(region, name);

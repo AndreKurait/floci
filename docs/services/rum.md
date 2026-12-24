@@ -48,6 +48,12 @@ aws rum update-app-monitor \
 aws rum delete-app-monitor --name local-app
 ```
 
+## CloudFormation
+
+A stack makes `AWS::RUM::AppMonitor`, whose `Ref` is the monitor's name. An update goes through `UpdateAppMonitor`,
+which leaves a setting the template no longer has; the tags become those of the template. `ResourcePolicy` and the
+`MetricDestinations` of `AppMonitorConfiguration` are accepted and ignored, as Floci has neither API.
+
 ## Current Scope
 
 - App-monitor configuration, domains, platforms, create-time tags, state, timestamps, and pagination are modeled.

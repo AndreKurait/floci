@@ -43,6 +43,7 @@ AWS::AppConfig::Deployment	provisioner
 AWS::AppConfig::DeploymentStrategy	engine
 AWS::AppConfig::Environment	engine
 AWS::AppConfig::HostedConfigurationVersion	provisioner
+AWS::AppIntegrations::EventIntegration	engine
 AWS::AppSync::ApiKey	provisioner
 AWS::AppSync::DataSource	provisioner
 AWS::AppSync::DomainName	engine
@@ -63,6 +64,7 @@ AWS::AutoScaling::LifecycleHook	own:A changed hook name or group is refused, so 
 AWS::AutoScaling::ScalingPolicy	unchecked:not read yet
 AWS::AutoScaling::ScheduledAction	engine
 AWS::AutoScaling::WarmPool	engine
+AWS::BCMDataExports::Export	engine
 AWS::Backup::BackupPlan	engine
 AWS::Backup::BackupSelection	engine
 AWS::Backup::BackupVault	unchecked:not read yet
@@ -85,6 +87,7 @@ AWS::Budgets::BudgetsAction	engine
 AWS::CDK::Metadata	unchecked:not read yet
 AWS::CE::AnomalyMonitor	engine
 AWS::CE::AnomalySubscription	engine
+AWS::CUR::ReportDefinition	engine
 AWS::CertificateManager::Certificate	engine
 AWS::CloudFormation::CustomResource	own:The provider receives a Delete request with the displaced physical id and its properties.
 AWS::CloudFormation::StackSet	own:The replacement is recorded before stack instances are created, which can still fail.
@@ -259,6 +262,7 @@ AWS::EMR::SecurityConfiguration	engine
 AWS::EMR::Step	engine
 AWS::EMR::Studio	engine
 AWS::EMR::StudioSessionMapping	engine
+AWS::EMRContainers::JobTemplate	engine
 AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
 AWS::ElastiCache::CacheCluster	engine
@@ -437,6 +441,7 @@ AWS::RDS::EventSubscription	engine
 AWS::RDS::GlobalCluster	engine
 AWS::RDS::Integration	engine
 AWS::RDS::OptionGroup	engine
+AWS::RUM::AppMonitor	engine
 AWS::Redshift::Cluster	provisioner
 AWS::Redshift::ClusterParameterGroup	provisioner
 AWS::Redshift::ClusterSecurityGroup	unchecked:not read yet
@@ -448,6 +453,7 @@ AWS::Redshift::SnapshotCopyGrant	engine
 AWS::Redshift::SnapshotSchedule	engine
 AWS::RedshiftServerless::Namespace	provisioner
 AWS::RedshiftServerless::Workgroup	provisioner
+AWS::Rekognition::Collection	engine
 AWS::Route53::HealthCheck	provisioner
 AWS::Route53::HostedZone	own:Recreating a missing zone changes its id without displacing a zone.
 AWS::Route53::RecordSet	own:Rollback restores the prior record in its hosted zone.

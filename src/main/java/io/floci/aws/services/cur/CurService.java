@@ -212,12 +212,12 @@ public class CurService {
 
     /** {@code ListTagsForResource}: the tags of the named report definition. */
     public Map<String, String> listTags(String reportName, String region) {
-        return existingReport(reportName, region).getTags();
+        return reportDefinition(reportName, region).getTags();
     }
 
     /** {@code TagResource}: adds the tags, replacing the value of a key the report already has. */
     public synchronized void tagResource(String reportName, Map<String, String> tags, String region) {
-        ReportDefinition report = existingReport(reportName, region);
+        ReportDefinition report = reportDefinition(reportName, region);
         Map<String, String> merged = new LinkedHashMap<>(report.getTags());
         merged.putAll(tags);
         requireTagLimit(merged);
@@ -227,7 +227,7 @@ public class CurService {
 
     /** {@code UntagResource}: removes the keys; a key the report does not have is ignored. */
     public synchronized void untagResource(String reportName, List<String> tagKeys, String region) {
-        ReportDefinition report = existingReport(reportName, region);
+        ReportDefinition report = reportDefinition(reportName, region);
         Map<String, String> remaining = new LinkedHashMap<>(report.getTags());
         tagKeys.forEach(remaining::remove);
         report.setTags(remaining);
@@ -241,7 +241,7 @@ public class CurService {
         }
     }
 
-    private ReportDefinition existingReport(String reportName, String region) {
+    public ReportDefinition reportDefinition(String reportName, String region) {
         requireNonEmpty(reportName, "ReportName");
         return store.get(compositeKey(region, reportName)).orElseThrow(() -> new AwsException(
                 "ResourceNotFoundException",

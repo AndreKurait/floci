@@ -19,11 +19,13 @@
     "AWS::ApiGateway::VpcLink": "AWS::ApiGateway::VpcLink",
     "AWS::ApiGatewayV2::IntegrationResponse": "AWS::ApiGatewayV2::IntegrationResponse",
     "AWS::ApiGatewayV2::RouteResponse": "AWS::ApiGatewayV2::RouteResponse",
+    "AWS::AppIntegrations::EventIntegration": "AWS::AppIntegrations::EventIntegration",
     "AWS::Athena::DataCatalog": "AWS::Athena::DataCatalog",
     "AWS::Athena::NamedQuery": "AWS::Athena::NamedQuery",
     "AWS::Athena::PreparedStatement": "AWS::Athena::PreparedStatement",
     "AWS::Athena::WorkGroup": "AWS::Athena::WorkGroup",
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
+    "AWS::BCMDataExports::Export": "AWS::BCMDataExports::Export",
     "AWS::Backup::BackupPlan": "AWS::Backup::BackupPlan",
     "AWS::Backup::BackupSelection": "AWS::Backup::BackupSelection",
     "AWS::Backup::Framework": "AWS::Backup::Framework",
@@ -33,6 +35,7 @@
     "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
     "AWS::CE::AnomalyMonitor": "AWS::CE::AnomalyMonitor",
     "AWS::CE::AnomalySubscription": "AWS::CE::AnomalySubscription",
+    "AWS::CUR::ReportDefinition": "AWS::CUR::ReportDefinition",
     "AWS::CloudFront::CloudFrontOriginAccessIdentity": "AWS::CloudFront::CloudFrontOriginAccessIdentity",
     "AWS::CloudFront::ContinuousDeploymentPolicy": "AWS::CloudFront::ContinuousDeploymentPolicy",
     "AWS::CloudFront::FieldLevelEncryptionConfig": "AWS::CloudFront::FieldLevelEncryptionConfig",
@@ -112,6 +115,7 @@
     "AWS::EMR::Step": "AWS::EMR::Step",
     "AWS::EMR::Studio": "AWS::EMR::Studio",
     "AWS::EMR::StudioSessionMapping": "AWS::EMR::StudioSessionMapping",
+    "AWS::EMRContainers::JobTemplate": "AWS::EMRContainers::JobTemplate",
     "AWS::EMRContainers::VirtualCluster": "AWS::EMRContainers::VirtualCluster",
     "AWS::EMRServerless::Application": "AWS::EMRServerless::Application",
     "AWS::ElastiCache::Snapshot": "AWS::ElastiCache::Snapshot",
@@ -202,10 +206,12 @@
     "AWS::RAM::ResourceShare": "AWS::RAM::ResourceShare",
     "AWS::RDS::ClusterSnapshot": "AWS::RDS::ClusterSnapshot",
     "AWS::RDS::DBSnapshot": "AWS::RDS::DBSnapshot",
+    "AWS::RUM::AppMonitor": "AWS::RUM::AppMonitor",
     "AWS::Redshift::ScheduledAction": "AWS::Redshift::ScheduledAction",
     "AWS::Redshift::Snapshot": "AWS::Redshift::Snapshot",
     "AWS::Redshift::SnapshotCopyGrant": "AWS::Redshift::SnapshotCopyGrant",
     "AWS::Redshift::SnapshotSchedule": "AWS::Redshift::SnapshotSchedule",
+    "AWS::Rekognition::Collection": "AWS::Rekognition::Collection",
     "AWS::Route53Resolver::ResolverDNSSECConfig": "AWS::Route53Resolver::ResolverDNSSECConfig",
     "AWS::Route53Resolver::ResolverEndpoint": "AWS::Route53Resolver::ResolverEndpoint",
     "AWS::Route53Resolver::ResolverRule": "AWS::Route53Resolver::ResolverRule",
@@ -1421,6 +1427,88 @@
     "AWS::ApiGatewayV2::RouteResponse/RouteParameters": {
       "type": "json"
     },
+    "AWS::AppIntegrations::EventIntegration": {
+      "type": "structure",
+      "members": {
+        "Description": "AWS::AppIntegrations::EventIntegration.Description",
+        "EventIntegrationArn": "AWS::AppIntegrations::EventIntegration.EventIntegrationArn",
+        "Name": "AWS::AppIntegrations::EventIntegration.Name",
+        "EventBridgeBus": "AWS::AppIntegrations::EventIntegration.EventBridgeBus",
+        "EventFilter": "AWS::AppIntegrations::EventIntegration/EventFilter",
+        "Tags": "AWS::AppIntegrations::EventIntegration.Tags"
+      },
+      "required": [
+        "Name",
+        "EventBridgeBus",
+        "EventFilter"
+      ]
+    },
+    "AWS::AppIntegrations::EventIntegration.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "AWS::AppIntegrations::EventIntegration.EventBridgeBus": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[a-zA-Z0-9/\\._\\-]+$"
+    },
+    "AWS::AppIntegrations::EventIntegration.EventIntegrationArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:aws[-a-z]*:[A-Za-z0-9][A-Za-z0-9_/.-]{0,62}:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9][A-Za-z0-9:_/+=,@.-]{0,1023}$"
+    },
+    "AWS::AppIntegrations::EventIntegration.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[a-zA-Z0-9/\\._\\-]+$"
+    },
+    "AWS::AppIntegrations::EventIntegration.Tags": {
+      "type": "list",
+      "member": "AWS::AppIntegrations::EventIntegration/Tag",
+      "minItems": 0,
+      "maxItems": 200
+    },
+    "AWS::AppIntegrations::EventIntegration/EventFilter": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::AppIntegrations::EventIntegration/EventFilter.Source"
+      },
+      "required": [
+        "Source"
+      ]
+    },
+    "AWS::AppIntegrations::EventIntegration/EventFilter.Source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^aws\\.(partner\\/.*|cases)$"
+    },
+    "AWS::AppIntegrations::EventIntegration/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AppIntegrations::EventIntegration/Tag.Key",
+        "Value": "AWS::AppIntegrations::EventIntegration/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::AppIntegrations::EventIntegration/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:)[a-zA-Z+-=._:/]+$"
+    },
+    "AWS::AppIntegrations::EventIntegration/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
     "AWS::Athena::DataCatalog": {
       "type": "structure",
       "members": {
@@ -1923,6 +2011,203 @@
         "HttpTokens": "String",
         "HttpEndpoint": "String"
       }
+    },
+    "AWS::BCMDataExports::Export": {
+      "type": "structure",
+      "members": {
+        "Export": "AWS::BCMDataExports::Export/Export",
+        "ExportArn": "AWS::BCMDataExports::Export.ExportArn",
+        "Tags": "AWS::BCMDataExports::Export.Tags"
+      },
+      "required": [
+        "Export"
+      ]
+    },
+    "AWS::BCMDataExports::Export.ExportArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws[-a-z0-9]*:(bcm-data-exports):[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+$"
+    },
+    "AWS::BCMDataExports::Export.Tags": {
+      "type": "list",
+      "member": "AWS::BCMDataExports::Export/ResourceTag",
+      "minItems": 0,
+      "maxItems": 200
+    },
+    "AWS::BCMDataExports::Export/CompressionOption": {
+      "type": "string"
+    },
+    "AWS::BCMDataExports::Export/DataQuery": {
+      "type": "structure",
+      "members": {
+        "QueryStatement": "AWS::BCMDataExports::Export/DataQuery.QueryStatement",
+        "TableConfigurations": "AWS::BCMDataExports::Export/TableConfigurations"
+      },
+      "required": [
+        "QueryStatement"
+      ]
+    },
+    "AWS::BCMDataExports::Export/DataQuery.QueryStatement": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 36000,
+      "pattern": "^[\\S\\s]*$"
+    },
+    "AWS::BCMDataExports::Export/DestinationConfigurations": {
+      "type": "structure",
+      "members": {
+        "S3Destination": "AWS::BCMDataExports::Export/S3Destination"
+      },
+      "required": [
+        "S3Destination"
+      ]
+    },
+    "AWS::BCMDataExports::Export/Export": {
+      "type": "structure",
+      "members": {
+        "ExportArn": "AWS::BCMDataExports::Export/Export.ExportArn",
+        "Name": "AWS::BCMDataExports::Export/Export.Name",
+        "Description": "AWS::BCMDataExports::Export/Export.Description",
+        "DataQuery": "AWS::BCMDataExports::Export/DataQuery",
+        "DestinationConfigurations": "AWS::BCMDataExports::Export/DestinationConfigurations",
+        "RefreshCadence": "AWS::BCMDataExports::Export/RefreshCadence"
+      },
+      "required": [
+        "DataQuery",
+        "DestinationConfigurations",
+        "Name",
+        "RefreshCadence"
+      ]
+    },
+    "AWS::BCMDataExports::Export/Export.Description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "^[\\S\\s]*$"
+    },
+    "AWS::BCMDataExports::Export/Export.ExportArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws[-a-z0-9]*:(bcm-data-exports):[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+$"
+    },
+    "AWS::BCMDataExports::Export/Export.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[0-9A-Za-z\\-_]+$"
+    },
+    "AWS::BCMDataExports::Export/FormatOption": {
+      "type": "string"
+    },
+    "AWS::BCMDataExports::Export/FrequencyOption": {
+      "type": "string"
+    },
+    "AWS::BCMDataExports::Export/OverwriteOption": {
+      "type": "string"
+    },
+    "AWS::BCMDataExports::Export/RefreshCadence": {
+      "type": "structure",
+      "members": {
+        "Frequency": "AWS::BCMDataExports::Export/FrequencyOption"
+      },
+      "required": [
+        "Frequency"
+      ]
+    },
+    "AWS::BCMDataExports::Export/ResourceTag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::BCMDataExports::Export/ResourceTag.Key",
+        "Value": "AWS::BCMDataExports::Export/ResourceTag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::BCMDataExports::Export/ResourceTag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::BCMDataExports::Export/ResourceTag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::BCMDataExports::Export/S3Destination": {
+      "type": "structure",
+      "members": {
+        "S3Bucket": "AWS::BCMDataExports::Export/S3Destination.S3Bucket",
+        "S3BucketOwner": "AWS::BCMDataExports::Export/S3Destination.S3BucketOwner",
+        "S3Prefix": "AWS::BCMDataExports::Export/S3Destination.S3Prefix",
+        "S3Region": "AWS::BCMDataExports::Export/S3Destination.S3Region",
+        "S3OutputConfigurations": "AWS::BCMDataExports::Export/S3OutputConfigurations"
+      },
+      "required": [
+        "S3Bucket",
+        "S3OutputConfigurations",
+        "S3Prefix",
+        "S3Region"
+      ]
+    },
+    "AWS::BCMDataExports::Export/S3Destination.S3Bucket": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "^[\\S\\s]*$"
+    },
+    "AWS::BCMDataExports::Export/S3Destination.S3BucketOwner": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 12,
+      "pattern": "^[0-9]{12}$"
+    },
+    "AWS::BCMDataExports::Export/S3Destination.S3Prefix": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "^[\\S\\s]*$"
+    },
+    "AWS::BCMDataExports::Export/S3Destination.S3Region": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "^[\\S\\s]*$"
+    },
+    "AWS::BCMDataExports::Export/S3OutputConfigurations": {
+      "type": "structure",
+      "members": {
+        "OutputType": "AWS::BCMDataExports::Export/S3OutputType",
+        "Format": "AWS::BCMDataExports::Export/FormatOption",
+        "Compression": "AWS::BCMDataExports::Export/CompressionOption",
+        "Overwrite": "AWS::BCMDataExports::Export/OverwriteOption"
+      },
+      "required": [
+        "Compression",
+        "Format",
+        "OutputType",
+        "Overwrite"
+      ]
+    },
+    "AWS::BCMDataExports::Export/S3OutputType": {
+      "type": "string"
+    },
+    "AWS::BCMDataExports::Export/TableConfigurations": {
+      "type": "map",
+      "value": "AWS::BCMDataExports::Export/TableProperties"
+    },
+    "AWS::BCMDataExports::Export/TableProperties": {
+      "type": "map",
+      "value": "AWS::BCMDataExports::Export/TableProperties.*"
+    },
+    "AWS::BCMDataExports::Export/TableProperties.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 16384,
+      "pattern": "^[\\S\\s]*$"
     },
     "AWS::Backup::BackupPlan": {
       "type": "structure",
@@ -2937,6 +3222,94 @@
     "AWS::CE::AnomalySubscription/Subscriber.Address": {
       "type": "string",
       "pattern": "(^[a-zA-Z0-9.!#$%&'*+=?^_\u2018{|}~-]+@[a-zA-Z0-9_-]+(\\.[a-zA-Z0-9_-]+)+$)|(^arn:(aws[a-zA-Z-]*):sns:[a-zA-Z0-9-]+:[0-9]{12}:[a-zA-Z0-9_-]+(\\.fifo)?$)"
+    },
+    "AWS::CUR::ReportDefinition": {
+      "type": "structure",
+      "members": {
+        "ReportName": "AWS::CUR::ReportDefinition.ReportName",
+        "TimeUnit": "String",
+        "Format": "String",
+        "Compression": "String",
+        "AdditionalSchemaElements": "AWS::CUR::ReportDefinition.AdditionalSchemaElements",
+        "S3Bucket": "AWS::CUR::ReportDefinition.S3Bucket",
+        "S3Prefix": "AWS::CUR::ReportDefinition.S3Prefix",
+        "S3Region": "String",
+        "AdditionalArtifacts": "AWS::CUR::ReportDefinition.AdditionalArtifacts",
+        "RefreshClosedReports": "Boolean",
+        "ReportVersioning": "String",
+        "BillingViewArn": "AWS::CUR::ReportDefinition.BillingViewArn",
+        "Tags": "AWS::CUR::ReportDefinition.Tags"
+      },
+      "required": [
+        "ReportName",
+        "TimeUnit",
+        "Format",
+        "Compression",
+        "S3Bucket",
+        "S3Prefix",
+        "S3Region",
+        "RefreshClosedReports",
+        "ReportVersioning"
+      ]
+    },
+    "AWS::CUR::ReportDefinition.AdditionalArtifacts": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::CUR::ReportDefinition.AdditionalSchemaElements": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::CUR::ReportDefinition.BillingViewArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "(arn:aws(-cn)?:billing::[0-9]{12}:billingview/)?[a-zA-Z0-9_\\+=\\.\\-@].{1,30}"
+    },
+    "AWS::CUR::ReportDefinition.ReportName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "[0-9A-Za-z!\\-_.*\\'()]+"
+    },
+    "AWS::CUR::ReportDefinition.S3Bucket": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "[A-Za-z0-9_\\.\\-]+"
+    },
+    "AWS::CUR::ReportDefinition.S3Prefix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "[0-9A-Za-z!\\-_.*\\'()/]*"
+    },
+    "AWS::CUR::ReportDefinition.Tags": {
+      "type": "list",
+      "member": "AWS::CUR::ReportDefinition/Tag",
+      "minItems": 0,
+      "maxItems": 100
+    },
+    "AWS::CUR::ReportDefinition/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::CUR::ReportDefinition/Tag.Key",
+        "Value": "AWS::CUR::ReportDefinition/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::CUR::ReportDefinition/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::CUR::ReportDefinition/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::CloudFront::CloudFrontOriginAccessIdentity": {
       "type": "structure",
@@ -12234,6 +12607,275 @@
       "type": "string",
       "pattern": "^arn:aws(-(cn|us-gov|iso-f|iso-e))?:iam::([0-9]{12})?:policy\\/[^.]+$"
     },
+    "AWS::EMRContainers::JobTemplate": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::EMRContainers::JobTemplate.Name",
+        "JobTemplateData": "AWS::EMRContainers::JobTemplate/JobTemplateData",
+        "Tags": "AWS::EMRContainers::JobTemplate.Tags",
+        "Id": "AWS::EMRContainers::JobTemplate.Id",
+        "Arn": "AWS::EMRContainers::JobTemplate.Arn",
+        "CreatedAt": "String",
+        "CreatedBy": "AWS::EMRContainers::JobTemplate.CreatedBy"
+      },
+      "required": [
+        "Name",
+        "JobTemplateData"
+      ]
+    },
+    "AWS::EMRContainers::JobTemplate.Arn": {
+      "type": "string",
+      "minLength": 60,
+      "maxLength": 1024,
+      "pattern": "^arn:(aws[a-zA-Z0-9-]*):emr-containers:.+:(\\d{12}):\\/jobtemplates\\/[0-9a-zA-Z]+$"
+    },
+    "AWS::EMRContainers::JobTemplate.CreatedBy": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws[a-zA-Z0-9-]*):(iam|sts)::(\\d{12})?:[\\w/+=,.@-]+$"
+    },
+    "AWS::EMRContainers::JobTemplate.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[0-9a-z]+$"
+    },
+    "AWS::EMRContainers::JobTemplate.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[\\.\\-_/#A-Za-z0-9]+$"
+    },
+    "AWS::EMRContainers::JobTemplate.Tags": {
+      "type": "list",
+      "member": "AWS::EMRContainers::JobTemplate/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::EMRContainers::JobTemplate/Configuration": {
+      "type": "structure",
+      "members": {
+        "Classification": "AWS::EMRContainers::JobTemplate/Configuration.Classification",
+        "Properties": "AWS::EMRContainers::JobTemplate/Configuration.Properties",
+        "Configurations": "AWS::EMRContainers::JobTemplate/Configuration.Configurations"
+      },
+      "required": [
+        "Classification"
+      ]
+    },
+    "AWS::EMRContainers::JobTemplate/Configuration.Classification": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "\\S"
+    },
+    "AWS::EMRContainers::JobTemplate/Configuration.Configurations": {
+      "type": "list",
+      "member": "AWS::EMRContainers::JobTemplate/Configuration",
+      "maxItems": 100
+    },
+    "AWS::EMRContainers::JobTemplate/Configuration.Properties": {
+      "type": "map",
+      "value": "AWS::EMRContainers::JobTemplate/Configuration.Properties.*"
+    },
+    "AWS::EMRContainers::JobTemplate/Configuration.Properties.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "\\S"
+    },
+    "AWS::EMRContainers::JobTemplate/JobDriver": {
+      "type": "structure",
+      "members": {
+        "SparkSubmitJobDriver": "AWS::EMRContainers::JobTemplate/SparkSubmitJobDriver",
+        "SparkSqlJobDriver": "AWS::EMRContainers::JobTemplate/SparkSqlJobDriver"
+      }
+    },
+    "AWS::EMRContainers::JobTemplate/JobTemplateData": {
+      "type": "structure",
+      "members": {
+        "ExecutionRoleArn": "AWS::EMRContainers::JobTemplate/JobTemplateData.ExecutionRoleArn",
+        "ReleaseLabel": "AWS::EMRContainers::JobTemplate/JobTemplateData.ReleaseLabel",
+        "ConfigurationOverrides": "AWS::EMRContainers::JobTemplate/ParametricConfigurationOverrides",
+        "JobDriver": "AWS::EMRContainers::JobTemplate/JobDriver",
+        "ParameterConfiguration": "AWS::EMRContainers::JobTemplate/JobTemplateData.ParameterConfiguration",
+        "JobTags": "AWS::EMRContainers::JobTemplate/JobTemplateData.JobTags"
+      },
+      "required": [
+        "ExecutionRoleArn",
+        "ReleaseLabel",
+        "JobDriver"
+      ]
+    },
+    "AWS::EMRContainers::JobTemplate/JobTemplateData.ExecutionRoleArn": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 2048,
+      "pattern": "^(^arn:(aws[a-zA-Z0-9-]*):iam::(\\d{12})?:(role((\\u002F)|(\\u002F[\\u0021-\\u007F]+\\u002F))[\\w+=,.@-]+)$)|([\\.\\-_\\#A-Za-z0-9\\$\\{\\}]+)$"
+    },
+    "AWS::EMRContainers::JobTemplate/JobTemplateData.JobTags": {
+      "type": "map",
+      "value": "AWS::EMRContainers::JobTemplate/JobTemplateData.JobTags.*"
+    },
+    "AWS::EMRContainers::JobTemplate/JobTemplateData.JobTags.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::EMRContainers::JobTemplate/JobTemplateData.ParameterConfiguration": {
+      "type": "map",
+      "value": "AWS::EMRContainers::JobTemplate/TemplateParameterConfiguration"
+    },
+    "AWS::EMRContainers::JobTemplate/JobTemplateData.ReleaseLabel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^([\\.\\-_/A-Za-z0-9]+|\\$\\{[a-zA-Z]\\w*\\})$"
+    },
+    "AWS::EMRContainers::JobTemplate/ParametricCloudWatchMonitoringConfiguration": {
+      "type": "structure",
+      "members": {
+        "LogGroupName": "AWS::EMRContainers::JobTemplate/ParametricCloudWatchMonitoringConfiguration.LogGroupName",
+        "LogStreamNamePrefix": "AWS::EMRContainers::JobTemplate/ParametricCloudWatchMonitoringConfiguration.LogStreamNamePrefix"
+      }
+    },
+    "AWS::EMRContainers::JobTemplate/ParametricCloudWatchMonitoringConfiguration.LogGroupName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[\\.\\-_/#A-Za-z0-9\\$\\{\\}]+$"
+    },
+    "AWS::EMRContainers::JobTemplate/ParametricCloudWatchMonitoringConfiguration.LogStreamNamePrefix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "\\S"
+    },
+    "AWS::EMRContainers::JobTemplate/ParametricConfigurationOverrides": {
+      "type": "structure",
+      "members": {
+        "ApplicationConfiguration": "AWS::EMRContainers::JobTemplate/ParametricConfigurationOverrides.ApplicationConfiguration",
+        "MonitoringConfiguration": "AWS::EMRContainers::JobTemplate/ParametricMonitoringConfiguration"
+      }
+    },
+    "AWS::EMRContainers::JobTemplate/ParametricConfigurationOverrides.ApplicationConfiguration": {
+      "type": "list",
+      "member": "AWS::EMRContainers::JobTemplate/Configuration",
+      "maxItems": 100
+    },
+    "AWS::EMRContainers::JobTemplate/ParametricMonitoringConfiguration": {
+      "type": "structure",
+      "members": {
+        "PersistentAppUI": "AWS::EMRContainers::JobTemplate/ParametricMonitoringConfiguration.PersistentAppUI",
+        "CloudWatchMonitoringConfiguration": "AWS::EMRContainers::JobTemplate/ParametricCloudWatchMonitoringConfiguration",
+        "S3MonitoringConfiguration": "AWS::EMRContainers::JobTemplate/ParametricS3MonitoringConfiguration"
+      }
+    },
+    "AWS::EMRContainers::JobTemplate/ParametricMonitoringConfiguration.PersistentAppUI": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[\\.\\-_/#A-Za-z0-9\\$\\{\\}]+$"
+    },
+    "AWS::EMRContainers::JobTemplate/ParametricS3MonitoringConfiguration": {
+      "type": "structure",
+      "members": {
+        "LogUri": "AWS::EMRContainers::JobTemplate/ParametricS3MonitoringConfiguration.LogUri"
+      }
+    },
+    "AWS::EMRContainers::JobTemplate/ParametricS3MonitoringConfiguration.LogUri": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 10280,
+      "pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDBFF-\\uDC00\\uDFFF\\r\\n\\t]*$"
+    },
+    "AWS::EMRContainers::JobTemplate/SparkSqlJobDriver": {
+      "type": "structure",
+      "members": {
+        "EntryPoint": "AWS::EMRContainers::JobTemplate/SparkSqlJobDriver.EntryPoint",
+        "SparkSqlParameters": "AWS::EMRContainers::JobTemplate/SparkSqlJobDriver.SparkSqlParameters"
+      }
+    },
+    "AWS::EMRContainers::JobTemplate/SparkSqlJobDriver.EntryPoint": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "\\S"
+    },
+    "AWS::EMRContainers::JobTemplate/SparkSqlJobDriver.SparkSqlParameters": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 102400,
+      "pattern": "\\S"
+    },
+    "AWS::EMRContainers::JobTemplate/SparkSubmitJobDriver": {
+      "type": "structure",
+      "members": {
+        "EntryPoint": "AWS::EMRContainers::JobTemplate/SparkSubmitJobDriver.EntryPoint",
+        "EntryPointArguments": "AWS::EMRContainers::JobTemplate/SparkSubmitJobDriver.EntryPointArguments",
+        "SparkSubmitParameters": "AWS::EMRContainers::JobTemplate/SparkSubmitJobDriver.SparkSubmitParameters"
+      },
+      "required": [
+        "EntryPoint"
+      ]
+    },
+    "AWS::EMRContainers::JobTemplate/SparkSubmitJobDriver.EntryPoint": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "\\S"
+    },
+    "AWS::EMRContainers::JobTemplate/SparkSubmitJobDriver.EntryPointArguments": {
+      "type": "list",
+      "member": "AWS::EMRContainers::JobTemplate/SparkSubmitJobDriver.EntryPointArguments[]"
+    },
+    "AWS::EMRContainers::JobTemplate/SparkSubmitJobDriver.EntryPointArguments[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 10280,
+      "pattern": "\\S"
+    },
+    "AWS::EMRContainers::JobTemplate/SparkSubmitJobDriver.SparkSubmitParameters": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 102400,
+      "pattern": "\\S"
+    },
+    "AWS::EMRContainers::JobTemplate/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EMRContainers::JobTemplate/Tag.Key",
+        "Value": "AWS::EMRContainers::JobTemplate/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EMRContainers::JobTemplate/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::EMRContainers::JobTemplate/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::EMRContainers::JobTemplate/TemplateParameterConfiguration": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "DefaultValue": "AWS::EMRContainers::JobTemplate/TemplateParameterConfiguration.DefaultValue"
+      }
+    },
+    "AWS::EMRContainers::JobTemplate/TemplateParameterConfiguration.DefaultValue": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "\\S"
+    },
     "AWS::EMRContainers::VirtualCluster": {
       "type": "structure",
       "members": {
@@ -21355,6 +21997,261 @@
       "minLength": 0,
       "maxLength": 256
     },
+    "AWS::RUM::AppMonitor": {
+      "type": "structure",
+      "members": {
+        "Id": "AWS::RUM::AppMonitor.Id",
+        "Name": "AWS::RUM::AppMonitor.Name",
+        "Domain": "AWS::RUM::AppMonitor.Domain",
+        "DomainList": "AWS::RUM::AppMonitor.DomainList",
+        "CwLogEnabled": "Boolean",
+        "Tags": "AWS::RUM::AppMonitor/TagDef",
+        "AppMonitorConfiguration": "AWS::RUM::AppMonitor/AppMonitorConfiguration",
+        "CustomEvents": "AWS::RUM::AppMonitor/CustomEvents",
+        "ResourcePolicy": "AWS::RUM::AppMonitor/ResourcePolicy",
+        "DeobfuscationConfiguration": "AWS::RUM::AppMonitor/DeobfuscationConfiguration",
+        "Platform": "String"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::RUM::AppMonitor.Domain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253,
+      "pattern": "^(localhost)$|^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$|(?=^[a-zA-Z0-9\\.\\*-]{4,253}$)(?!.*\\.-)(?!.*-\\.)(?!.*\\.\\.)(?!.*[^\\.]{64,})^(\\*\\.)?(?![-\\.\\*])[^\\*]{1,}\\.(\\*|(?!.*--)(?=.*[a-zA-Z])[^\\*]{1,}[^\\*-])$"
+    },
+    "AWS::RUM::AppMonitor.DomainList": {
+      "type": "list",
+      "member": "AWS::RUM::AppMonitor.DomainList[]",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::RUM::AppMonitor.DomainList[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253,
+      "pattern": "^(localhost)$|^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$|(?=^[a-zA-Z0-9\\.\\*-]{4,253}$)(?!.*\\.-)(?!.*-\\.)(?!.*\\.\\.)(?!.*[^\\.]{64,})^(\\*\\.)?(?![-\\.\\*])[^\\*]{1,}\\.(\\*|(?!.*--)(?=.*[a-zA-Z])[^\\*]{1,}[^\\*-])$"
+    },
+    "AWS::RUM::AppMonitor.Id": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$"
+    },
+    "AWS::RUM::AppMonitor.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "[\\.\\-_/#A-Za-z0-9]+"
+    },
+    "AWS::RUM::AppMonitor/AppMonitorConfiguration": {
+      "type": "structure",
+      "members": {
+        "IdentityPoolId": "AWS::RUM::AppMonitor/AppMonitorConfiguration.IdentityPoolId",
+        "ExcludedPages": "AWS::RUM::AppMonitor/Pages",
+        "IncludedPages": "AWS::RUM::AppMonitor/Pages",
+        "FavoritePages": "AWS::RUM::AppMonitor/FavoritePages",
+        "SessionSampleRate": "Double",
+        "GuestRoleArn": "AWS::RUM::AppMonitor/Arn",
+        "AllowCookies": "Boolean",
+        "Telemetries": "AWS::RUM::AppMonitor/AppMonitorConfiguration.Telemetries",
+        "EnableXRay": "Boolean",
+        "MetricDestinations": "AWS::RUM::AppMonitor/AppMonitorConfiguration.MetricDestinations"
+      }
+    },
+    "AWS::RUM::AppMonitor/AppMonitorConfiguration.IdentityPoolId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 55,
+      "pattern": "[\\w-]+:[0-9a-f-]+"
+    },
+    "AWS::RUM::AppMonitor/AppMonitorConfiguration.MetricDestinations": {
+      "type": "list",
+      "member": "AWS::RUM::AppMonitor/MetricDestination",
+      "minItems": 0,
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "AWS::RUM::AppMonitor/AppMonitorConfiguration.Telemetries": {
+      "type": "list",
+      "member": "AWS::RUM::AppMonitor/Telemetry"
+    },
+    "AWS::RUM::AppMonitor/Arn": {
+      "type": "string",
+      "pattern": "arn:[^:]*:[^:]*:[^:]*:[^:]*:.*"
+    },
+    "AWS::RUM::AppMonitor/CustomEvents": {
+      "type": "structure",
+      "members": {
+        "Status": "AWS::RUM::AppMonitor/CustomEventsStatus"
+      }
+    },
+    "AWS::RUM::AppMonitor/CustomEventsStatus": {
+      "type": "string"
+    },
+    "AWS::RUM::AppMonitor/DeobfuscationConfiguration": {
+      "type": "structure",
+      "members": {
+        "JavaScriptSourceMaps": "AWS::RUM::AppMonitor/DeobfuscationConfiguration.JavaScriptSourceMaps"
+      }
+    },
+    "AWS::RUM::AppMonitor/DeobfuscationConfiguration.JavaScriptSourceMaps": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "S3Uri": "AWS::RUM::AppMonitor/DeobfuscationConfiguration.JavaScriptSourceMaps.S3Uri"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::RUM::AppMonitor/DeobfuscationConfiguration.JavaScriptSourceMaps.S3Uri": {
+      "type": "string",
+      "pattern": "^s3://[a-z0-9][-.a-z0-9]{1,62}(?:/[-!_*'().a-z0-9A-Z]+(?:/[-!_*'().a-z0-9A-Z]+)*)?/?$"
+    },
+    "AWS::RUM::AppMonitor/FavoritePages": {
+      "type": "list",
+      "member": "String",
+      "minItems": 0,
+      "maxItems": 50
+    },
+    "AWS::RUM::AppMonitor/MetricDefinition": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::RUM::AppMonitor/MetricDefinition.Name",
+        "Namespace": "AWS::RUM::AppMonitor/MetricDefinition.Namespace",
+        "ValueKey": "AWS::RUM::AppMonitor/MetricDefinition.ValueKey",
+        "UnitLabel": "AWS::RUM::AppMonitor/MetricDefinition.UnitLabel",
+        "DimensionKeys": "AWS::RUM::AppMonitor/MetricDefinition.DimensionKeys",
+        "EventPattern": "AWS::RUM::AppMonitor/MetricDefinition.EventPattern"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::RUM::AppMonitor/MetricDefinition.DimensionKeys": {
+      "type": "map",
+      "value": "AWS::RUM::AppMonitor/MetricDefinition.DimensionKeys.*"
+    },
+    "AWS::RUM::AppMonitor/MetricDefinition.DimensionKeys.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": ".*[^\\s].*"
+    },
+    "AWS::RUM::AppMonitor/MetricDefinition.EventPattern": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "AWS::RUM::AppMonitor/MetricDefinition.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::RUM::AppMonitor/MetricDefinition.Namespace": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 237,
+      "pattern": "[a-zA-Z0-9-._/#:]+$"
+    },
+    "AWS::RUM::AppMonitor/MetricDefinition.UnitLabel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::RUM::AppMonitor/MetricDefinition.ValueKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": ".*"
+    },
+    "AWS::RUM::AppMonitor/MetricDestination": {
+      "type": "structure",
+      "members": {
+        "Destination": "String",
+        "DestinationArn": "AWS::RUM::AppMonitor/MetricDestination.DestinationArn",
+        "IamRoleArn": "AWS::RUM::AppMonitor/MetricDestination.IamRoleArn",
+        "MetricDefinitions": "AWS::RUM::AppMonitor/MetricDestination.MetricDefinitions"
+      },
+      "required": [
+        "Destination"
+      ]
+    },
+    "AWS::RUM::AppMonitor/MetricDestination.DestinationArn": {
+      "type": "string",
+      "pattern": "arn:[^:]*:[^:]*:[^:]*:[^:]*:.*"
+    },
+    "AWS::RUM::AppMonitor/MetricDestination.IamRoleArn": {
+      "type": "string",
+      "pattern": "arn:[^:]*:[^:]*:[^:]*:[^:]*:.*"
+    },
+    "AWS::RUM::AppMonitor/MetricDestination.MetricDefinitions": {
+      "type": "list",
+      "member": "AWS::RUM::AppMonitor/MetricDefinition",
+      "minItems": 0,
+      "maxItems": 2000,
+      "uniqueItems": true
+    },
+    "AWS::RUM::AppMonitor/Pages": {
+      "type": "list",
+      "member": "AWS::RUM::AppMonitor/Url",
+      "minItems": 0,
+      "maxItems": 50
+    },
+    "AWS::RUM::AppMonitor/ResourcePolicy": {
+      "type": "structure",
+      "members": {
+        "PolicyDocument": "String",
+        "PolicyRevisionId": "AWS::RUM::AppMonitor/ResourcePolicy.PolicyRevisionId"
+      },
+      "required": [
+        "PolicyDocument"
+      ]
+    },
+    "AWS::RUM::AppMonitor/ResourcePolicy.PolicyRevisionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::RUM::AppMonitor/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::RUM::AppMonitor/Tag.Key",
+        "Value": "AWS::RUM::AppMonitor/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::RUM::AppMonitor/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:)[a-zA-Z+-=._:/]+$"
+    },
+    "AWS::RUM::AppMonitor/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::RUM::AppMonitor/TagDef": {
+      "type": "list",
+      "member": "AWS::RUM::AppMonitor/Tag",
+      "uniqueItems": true
+    },
+    "AWS::RUM::AppMonitor/Telemetry": {
+      "type": "string"
+    },
+    "AWS::RUM::AppMonitor/Url": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1260,
+      "pattern": "https?:\\/\\/(www\\.)?[-a-zA-Z0-9@:%._\\+~#=]{1,256}\\.[a-zA-Z0-9()]{1,6}\\b([-a-zA-Z0-9()@:%_\\+.~#?&//=]*)"
+    },
     "AWS::Redshift::ScheduledAction": {
       "type": "structure",
       "members": {
@@ -21541,6 +22438,54 @@
       "type": "string",
       "minLength": 0,
       "maxLength": 255
+    },
+    "AWS::Rekognition::Collection": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::Rekognition::Collection/Arn",
+        "CollectionId": "AWS::Rekognition::Collection/CollectionId",
+        "Tags": "AWS::Rekognition::Collection.Tags"
+      },
+      "required": [
+        "CollectionId"
+      ]
+    },
+    "AWS::Rekognition::Collection.Tags": {
+      "type": "list",
+      "member": "AWS::Rekognition::Collection/Tag",
+      "minItems": 0,
+      "maxItems": 200,
+      "uniqueItems": true
+    },
+    "AWS::Rekognition::Collection/Arn": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::Rekognition::Collection/CollectionId": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "\\A[a-zA-Z0-9_\\.\\-]+$"
+    },
+    "AWS::Rekognition::Collection/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Rekognition::Collection/Tag.Key",
+        "Value": "AWS::Rekognition::Collection/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Rekognition::Collection/Tag.Key": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "\\A(?!aws:)[a-zA-Z0-9+\\-=\\._\\:\\/@]+$"
+    },
+    "AWS::Rekognition::Collection/Tag.Value": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "\\A[a-zA-Z0-9+\\-=\\._\\:\\/@]+$"
     },
     "AWS::Route53Resolver::ResolverDNSSECConfig": {
       "type": "structure",

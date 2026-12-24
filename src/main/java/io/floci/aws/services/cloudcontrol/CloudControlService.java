@@ -861,6 +861,11 @@ public class CloudControlService {
             case "AWS::VerifiedPermissions::PolicyStoreAlias" -> "AliasName";
             case "AWS::Cognito::LogDeliveryConfiguration" -> "Id";
             case "AWS::ECR::PullTimeUpdateExclusion" -> "PrincipalArn";
+            case "AWS::EMRContainers::JobTemplate" -> "Arn";
+            case "AWS::Rekognition::Collection" -> "CollectionId";
+            case "AWS::BCMDataExports::Export" -> "ExportArn";
+            case "AWS::AppIntegrations::EventIntegration", "AWS::RUM::AppMonitor" -> "Name";
+            case "AWS::CUR::ReportDefinition" -> "ReportName";
             default -> "Id";
         };
     }

@@ -162,7 +162,7 @@ those results. Tokens are scoped to the account, region, operation, and filters,
 within the 255-character limit, and expire when the emulator restarts.
 `ListFaces` also supports `FaceIds` filtering. User association actions are not implemented,
 so `UserCount` is zero and a `UserId` filter returns no faces. Creation-time tags are
-retained; collection tagging APIs are not implemented.
+retained; collection tagging APIs are not implemented, though a stack changes the tags of its collection.
 
 Search is deterministic and does no biometric analysis. A match requires the same image
 reference and bounding-box position, and returns similarity `100`. S3 references include
@@ -179,6 +179,11 @@ They do not reproduce AWS's face recognition model or quality filtering.
 The AWS action contracts are documented in the
 [Rekognition API Reference](https://docs.aws.amazon.com/rekognition/latest/APIReference/API_CreateCollection.html)
 and [face collection guide](https://docs.aws.amazon.com/rekognition/latest/dg/collections.html).
+
+## CloudFormation
+
+A stack makes `AWS::Rekognition::Collection`, whose `Ref` is the collection's ID. Its tags change in place; another
+`CollectionId` makes another collection, and the one before goes with its faces when the update is through.
 
 ## Examples
 
