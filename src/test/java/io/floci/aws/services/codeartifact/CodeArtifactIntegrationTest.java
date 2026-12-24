@@ -22,7 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CodeArtifactIntegrationTest {
-    private static final String AUTH = "AWS4-HMAC-SHA256 Credential=AKID/20260904/us-east-1/codeartifact/aws4_request";
+    /** An account of this class's own: its domains fill the account's quota of ten. */
+    private static final String ACCOUNT = "731000000208";
+    private static final String AUTH =
+            "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260904/us-east-1/codeartifact/aws4_request";
 
     @BeforeAll
     static void configureRestAssured() { RestAssuredJsonUtils.configureAwsContentTypes(); }
@@ -76,7 +79,7 @@ class CodeArtifactIntegrationTest {
         given().contentType("application/json").header("Authorization", AUTH)
                 .body("{}").post("/v1/domain?domain=tag-domain").then().statusCode(200);
 
-        String arn = "arn:aws:codeartifact:us-east-1:000000000000:domain/tag-domain";
+        String arn = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":domain/tag-domain";
 
         given().contentType("application/json").header("Authorization", AUTH)
                 .body("{\"tags\":[{\"key\":\"team\",\"value\":\"data\"}]}")
@@ -471,15 +474,15 @@ class CodeArtifactIntegrationTest {
                 .post("/v1/domain?domain=session-token-domain")
                 .then().statusCode(200);
         String roleName = "token-session-" + UUID.randomUUID().toString().substring(0, 8);
-        given().header("Authorization", signedFor("000000000000", "iam")).formParam("Action", "CreateRole")
+        given().header("Authorization", signedFor(ACCOUNT, "iam")).formParam("Action", "CreateRole")
                 .formParam("RoleName", roleName).formParam("AssumeRolePolicyDocument", """
                         {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                          "Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"sts:AssumeRole"}]}""")
+                          "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"sts:AssumeRole"}]}""".formatted(ACCOUNT))
                 .post("/").then().statusCode(200);
         try {
-            XmlPath credentials = given().header("Authorization", signedFor("000000000000", "sts"))
+            XmlPath credentials = given().header("Authorization", signedFor(ACCOUNT, "sts"))
                     .formParam("Action", "AssumeRole")
-                    .formParam("RoleArn", "arn:aws:iam::000000000000:role/" + roleName)
+                    .formParam("RoleArn", "arn:aws:iam::" + ACCOUNT + ":role/" + roleName)
                     .formParam("RoleSessionName", "token").post("/")
                     .then().statusCode(200).extract().xmlPath();
             String prefix = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
@@ -492,11 +495,11 @@ class CodeArtifactIntegrationTest {
                     .then().statusCode(200).extract().jsonPath().getLong("expiration");
             // AssumeRole's session lasts an hour when the request asks for no duration.
             assertTrue(expiration > now + 3500 && expiration <= now + 3605, "expires in " + (expiration - now));
-            given().header("Authorization", signedFor("000000000000", "codeartifact"))
+            given().header("Authorization", signedFor(ACCOUNT, "codeartifact"))
                     .post("/v1/authorization-token?domain=session-token-domain")
                     .then().statusCode(200).body("authorizationToken", notNullValue());
         } finally {
-            given().header("Authorization", signedFor("000000000000", "iam")).formParam("Action", "DeleteRole")
+            given().header("Authorization", signedFor(ACCOUNT, "iam")).formParam("Action", "DeleteRole")
                     .formParam("RoleName", roleName).post("/");
             given().header("Authorization", AUTH).delete("/v1/domain?domain=session-token-domain");
         }
@@ -512,7 +515,7 @@ class CodeArtifactIntegrationTest {
                 .post("/v1/domain?domain=federated-token-domain")
                 .then().statusCode(200);
         try {
-            XmlPath credentials = given().header("Authorization", signedFor("000000000000", "sts"))
+            XmlPath credentials = given().header("Authorization", signedFor(ACCOUNT, "sts"))
                     .formParam("Action", "GetFederationToken").formParam("Name", "token-federated")
                     .formParam("DurationSeconds", "900").post("/")
                     .then().statusCode(200).extract().xmlPath();
