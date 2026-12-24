@@ -473,12 +473,31 @@ public final class ContainerStorageHelper {
             ContainerLifecycleManager lifecycleManager,
             String name,
             String service) {
+        return lifecycleManager.flociCreatedContainerId(name, labels -> isAdoptable(config, labels, service));
+    }
+
+    /** Whether this Floci may adopt a container with these labels, by the rule of {@link #adoptableContainerId}. */
+    public static boolean isAdoptable(EmulatorConfig config, Map<String, String> labels, String service) {
         String namespace = resourceNamespace(config);
-        String owner = ownerIdentity(config);
-        return lifecycleManager.flociCreatedContainerId(name, labels -> service.equals(labels.get(SERVICE_LABEL))
+        return labels != null && service.equals(labels.get(SERVICE_LABEL))
                 && (labelValue(labels, OWNER_LABEL) == null
-                || CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, owner))
-                && (namespace.isBlank() || namespace.equals(labels.get(FlociLabels.RESOURCE_NAMESPACE))));
+                || CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, ownerIdentity(config)))
+                && (namespace.isBlank() || namespace.equals(labels.get(FlociLabels.RESOURCE_NAMESPACE)));
+    }
+
+    /**
+     * The ID of the container a stored record names, for its removal, while it is there. The record tells whose a
+     * container from before owner labels is, so the rule of {@link #isAdoptable} applies. One that carries another
+     * deployment's owner is logged and left alone, as records can be copied to a second Floci. Empty when the record
+     * names none.
+     */
+    public static Optional<String> recordedContainerId(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String recordedId,
+            String service) {
+        return recordedId == null ? Optional.empty()
+                : lifecycleManager.ownContainerId(recordedId, labels -> isAdoptable(config, labels, service));
     }
 
     /**
@@ -494,6 +513,21 @@ public final class ContainerStorageHelper {
                 .flatMap(form -> lifecycleManager.ownContainerId(form, createdUnder(config, form.equals(name)))
                         .stream())
                 .toList();
+    }
+
+    /**
+     * Removes {@link #ownContainerIds} for a stop or a rollback that goes on whatever Docker answers: a container that
+     * could not be looked up or removed is only logged.
+     */
+    public static void removeOwnContainers(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name) {
+        try {
+            ownContainerIds(config, lifecycleManager, name).forEach(lifecycleManager::removeIfExists);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not look for a container left under the name {0}: {1}", name, e.getMessage());
+        }
     }
 
     /**

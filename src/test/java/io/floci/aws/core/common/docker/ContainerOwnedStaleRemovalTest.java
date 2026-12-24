@@ -332,6 +332,46 @@ class ContainerOwnedStaleRemovalTest {
             assertThrows(IllegalStateException.class, this::ownContainerIds);
         }
 
+        @Test
+        void aStopOrARollbackGoesOnWhenDockerDoesNotSayWhoseAContainerIs() {
+            doThrow(new DockerException("inspection unavailable", 500)).when(unscopedCurrentProbe).exec();
+
+            ContainerStorageHelper.removeOwnContainers(config, manager, UNSCOPED_CURRENT);
+            verify(docker, never()).removeContainerCmd(anyString());
+
+            doReturn(labelled(CURRENT_ID, Map.of(FlociLabels.SERVICE, "eks", FlociLabels.OWNER, OWNER)))
+                    .when(unscopedCurrentProbe).exec();
+            ContainerStorageHelper.removeOwnContainers(config, manager, UNSCOPED_CURRENT);
+            verify(docker).removeContainerCmd(CURRENT_ID);
+        }
+
+        /** A record says whose a container from before owner labels is. One with another owner stays that one's. */
+        @Test
+        void aRecordedContainerIsThisFlocisUnlessItsLabelsSayOtherwise() {
+            InspectContainerCmd probe = mock(InspectContainerCmd.class);
+            when(docker.inspectContainerCmd(CURRENT_ID)).thenReturn(probe);
+            assertEquals(Optional.empty(), recorded(null));
+
+            for (Map<String, String> own : List.of(Map.of(FlociLabels.SERVICE, "eks"),
+                    Map.of(FlociLabels.SERVICE, "eks", FlociLabels.OWNER, OWNER))) {
+                doReturn(labelled(CURRENT_ID, own)).when(probe).exec();
+                assertEquals(Optional.of(CURRENT_ID), recorded(CURRENT_ID));
+            }
+            for (Map<String, String> another : List.of(Map.of(FlociLabels.SERVICE, "eks", FlociLabels.OWNER, "4567"),
+                    Map.of(FlociLabels.SERVICE, "msk"), Map.<String, String>of())) {
+                doReturn(labelled(CURRENT_ID, another)).when(probe).exec();
+                assertEquals(Optional.empty(), recorded(CURRENT_ID));
+            }
+            doThrow(new NotFoundException("gone")).when(probe).exec();
+            assertEquals(Optional.empty(), recorded(CURRENT_ID));
+            doThrow(new DockerException("inspection unavailable", 500)).when(probe).exec();
+            assertThrows(IllegalStateException.class, () -> recorded(CURRENT_ID));
+        }
+
+        private Optional<String> recorded(String containerId) {
+            return ContainerStorageHelper.recordedContainerId(config, manager, containerId, "eks");
+        }
+
         private List<String> ownContainerIds() {
             return ContainerStorageHelper.ownContainerIds(config, manager, UNSCOPED_CURRENT);
         }

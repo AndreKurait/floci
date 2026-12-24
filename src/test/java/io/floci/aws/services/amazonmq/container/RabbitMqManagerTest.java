@@ -1,5 +1,6 @@
 package io.floci.aws.services.amazonmq.container;
 
+import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Container;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
@@ -16,6 +17,7 @@ import io.floci.aws.services.amazonmq.model.MqUser;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -220,7 +222,8 @@ class RabbitMqManagerTest {
                 portAllocator, configWithDefaultPortRanges(), regionResolver()).restoreContainer(broker);
 
         verify(builder).withLabels(Map.of("io.floci", "aws", "io.floci.service", "amazonmq",
-                "io.floci.resource-id", "b-1", "io.floci.account", "111111111111", "io.floci.region", "eu-west-1"));
+                "io.floci.resource-id", "b-1", "io.floci.account", "111111111111", "io.floci.region", "eu-west-1",
+                ContainerStorageHelper.OWNER_LABEL, "0"));
         verify(logStreamer).attachPolledForAccount(eq("111111111111"), eq("container-id"), anyString(), any(),
                 eq("eu-west-1"), anyString());
     }
@@ -282,15 +285,68 @@ class RabbitMqManagerTest {
     }
 
     @Test
-    void aBrokerOfAnEarlierRunIsRemovedByItsContainersNames() {
+    void aBrokerOfAnEarlierRunIsRemovedByItsRecordAndItsContainersNames() {
         ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
         RabbitMqManager manager = managerWithARunningBroker(lifecycleManager, Mockito.mock(PortAllocator.class));
+        Broker earlier = broker("b-2");
+        earlier.setContainerId("recorded-id");
+        when(lifecycleManager.ownContainerId(eq("recorded-id"), any())).thenReturn(Optional.of("recorded-id"));
+        when(lifecycleManager.ownContainerId(eq("floci-aws-amazonmq-b-2"), any())).thenReturn(Optional.of("left-id"));
+        when(lifecycleManager.ownContainerId(eq("floci-amazonmq-b-2"), any())).thenReturn(Optional.of("legacy-id"));
 
-        manager.removeBrokerForReset(broker("b-2"));
+        manager.removeBrokerForReset(earlier);
 
-        verify(lifecycleManager).removeIfExistsStrict("floci-aws-amazonmq-b-2");
-        verify(lifecycleManager).removeIfExistsStrict("floci-amazonmq-b-2");
+        verify(lifecycleManager).removeIfExistsStrict("recorded-id");
+        verify(lifecycleManager).removeIfExistsStrict("left-id");
+        verify(lifecycleManager).removeIfExistsStrict("legacy-id");
         verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any());
+    }
+
+    // Catches: a start, a delete or a reset that removes a container this Floci did not make, or a delete or a reset
+    // that such a container fails for good. The copied record names the container too.
+    @Test
+    void anotherFlocisContainerUnderTheBrokersNameStaysAndFailsOnlyAStart() {
+        String name = "floci-aws-amazonmq-b-1";
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis(name, "amazonmq");
+        RabbitMqManager onSharedDaemon = managerOn(SharedDaemon.lifecycleOn(docker));
+        Broker copied = broker("b-1");
+        copied.setContainerId(SharedDaemon.HELD_ID);
+
+        SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.stopContainer(broker("b-1")));
+        SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.removeBroker(broker("b-1")));
+        SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.removeBrokerForReset(broker("b-1")));
+        SharedDaemon.assertRefusesToStart(docker, name, () -> onSharedDaemon.startContainer(broker("b-1")));
+        SharedDaemon.assertRefusesToStart(docker, name, () -> onSharedDaemon.restoreContainer(copied));
+    }
+
+    // Catches: a restart after an update that fails on the container this Floci itself left before it set owner labels.
+    @Test
+    void aStartRemovesTheContainerItsRecordNamesFromBeforeOwnerLabels() {
+        DockerClient docker = SharedDaemon.holding("floci-aws-amazonmq-b-1",
+                Map.of(ContainerStorageHelper.SERVICE_LABEL, "amazonmq"));
+        PortAllocator portAllocator = Mockito.mock(PortAllocator.class);
+        when(portAllocator.allocateIfFree(Mockito.anyInt())).thenThrow(new IllegalStateException("no port left"));
+        ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+        selfReturningBuilder(containerBuilder);
+        Broker recorded = restoredBroker(5680, 15680);
+        recorded.setContainerId(SharedDaemon.HELD_ID);
+
+        // Past the leftover, the start ends at its ports.
+        IllegalStateException ended = assertThrows(IllegalStateException.class, () -> new RabbitMqManager(
+                containerBuilder, SharedDaemon.lifecycleOn(docker), Mockito.mock(ContainerLogStreamer.class),
+                Mockito.mock(ContainerDetector.class), portAllocator, configWithDefaultPortRanges(), regionResolver())
+                .restoreContainer(recorded));
+
+        assertEquals("no port left", ended.getMessage());
+        verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
+    }
+
+    private static RabbitMqManager managerOn(ContainerLifecycleManager lifecycleManager) {
+        EmulatorConfig config = configWithDefaultPortRanges();
+        when(config.storage().mode()).thenReturn("memory");
+        return new RabbitMqManager(Mockito.mock(ContainerBuilder.class), lifecycleManager,
+                Mockito.mock(ContainerLogStreamer.class), Mockito.mock(ContainerDetector.class),
+                Mockito.mock(PortAllocator.class), config, regionResolver());
     }
 
     // Catches: a container of this process given up for want of Docker, or a reset that fails for one that is not.
@@ -384,9 +440,12 @@ class RabbitMqManagerTest {
             Container running = Mockito.mock(Container.class);
             when(running.getState()).thenReturn("running");
             when(running.getId()).thenReturn("survivor");
+            EmulatorConfig config = configWithDefaultPortRanges();
+            String owner = ContainerStorageHelper.ownerIdentity(config);
+            when(running.getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "amazonmq",
+                    ContainerStorageHelper.OWNER_LABEL, owner));
             Container stopped = Mockito.mock(Container.class);
             when(stopped.getState()).thenReturn("exited");
-            EmulatorConfig config = configWithDefaultPortRanges();
             when(lifecycleManager.findByName(ContainerStorageHelper.dockerName(config, "amazonmq-b-running")))
                     .thenReturn(Optional.of(running));
             when(lifecycleManager.findByName(ContainerStorageHelper.dockerName(config, "amazonmq-b-stopped")))
@@ -394,11 +453,20 @@ class RabbitMqManagerTest {
             Container silent = Mockito.mock(Container.class);
             when(silent.getState()).thenReturn("running");
             when(silent.getId()).thenReturn("silent");
+            when(silent.getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "amazonmq"));
             when(lifecycleManager.findByName(ContainerStorageHelper.dockerName(config, "amazonmq-b-silent")))
                     .thenReturn(Optional.of(silent));
             Container legacy = Mockito.mock(Container.class);
             when(legacy.getState()).thenReturn("running");
             when(legacy.getId()).thenReturn("legacy-survivor");
+            when(legacy.getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "amazonmq"));
+            Container another = Mockito.mock(Container.class);
+            when(another.getState()).thenReturn("running");
+            when(another.getId()).thenReturn("another-flocis");
+            when(another.getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "amazonmq",
+                    ContainerStorageHelper.OWNER_LABEL, "another-floci"));
+            when(lifecycleManager.findByName(ContainerStorageHelper.dockerName(config, "amazonmq-b-another")))
+                    .thenReturn(Optional.of(another));
             when(lifecycleManager.findByName(ContainerStorageHelper.legacyDockerName(config,
                     ContainerStorageHelper.dockerName(config, "amazonmq-b-legacy")))).thenReturn(Optional.of(legacy));
             RabbitMqManager manager = new RabbitMqManager(Mockito.mock(ContainerBuilder.class), lifecycleManager,
@@ -409,6 +477,7 @@ class RabbitMqManagerTest {
             assertTrue(manager.adoptRunningContainer(brokerAnswering("b-running", consoleUrl)));
             assertFalse(manager.adoptRunningContainer(brokerAnswering("b-stopped", consoleUrl)));
             assertFalse(manager.adoptRunningContainer(brokerAnswering("b-gone", consoleUrl)));
+            assertFalse(manager.adoptRunningContainer(brokerAnswering("b-another", consoleUrl)));
             String silentUrl = "http://127.0.0.1:" + FreePorts.anyInterfacePort();
             assertFalse(manager.adoptRunningContainer(brokerAnswering("b-silent", silentUrl)));
             // A broker created before the floci-aws- prefix runs in a container of the old name.
@@ -417,6 +486,7 @@ class RabbitMqManagerTest {
             manager.stopAll();
             verify(lifecycleManager).stopAndRemove(eq("survivor"), any());
             verify(lifecycleManager).stopAndRemove(eq("legacy-survivor"), any());
+            verify(lifecycleManager, never()).stopAndRemove(eq("another-flocis"), any());
             assertFalse(manager.adoptRunningContainer(brokerAnswering("b-running", consoleUrl)),
                     "nothing is adopted once shutdown removed the containers");
         } finally {
@@ -516,7 +586,8 @@ class RabbitMqManagerTest {
                 "io.floci.service", "amazonmq",
                 "io.floci.resource-id", "b-1",
                 "io.floci.account", "000000000000",
-                "io.floci.region", "us-east-1"));
+                "io.floci.region", "us-east-1",
+                ContainerStorageHelper.OWNER_LABEL, "0"));
     }
 
     @Test
@@ -697,12 +768,17 @@ class RabbitMqManagerTest {
                 Mockito.mock(ContainerLogStreamer.class), Mockito.mock(ContainerDetector.class),
                 portAllocator, config, regionResolver());
 
+        when(lifecycleManager.ownContainerId(eq("floci-aws-amazonmq-b-1"), any()))
+                .thenReturn(Optional.of("partial-id"));
+
         assertThrows(RuntimeException.class, () -> manager.startContainer(broker("b-1")));
 
-        // Once for the stale-container sweep before create, once for the rollback; the sweep also
-        // clears the pre-migration name so a survivor cannot keep the broker's ports.
-        verify(lifecycleManager, Mockito.times(2)).removeIfExists("floci-aws-amazonmq-b-1");
-        verify(lifecycleManager).removeIfExists("floci-amazonmq-b-1");
+        // The stale-container sweep before create also clears the pre-migration name so a survivor cannot keep the
+        // broker's ports. The rollback then removes what the failed start itself left.
+        for (String name : List.of("floci-aws-amazonmq-b-1", "floci-amazonmq-b-1")) {
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq(name), eq(true), any());
+        }
+        verify(lifecycleManager).removeIfExists("partial-id");
         verify(portAllocator).release(5672);
         verify(portAllocator).release(15672);
     }
@@ -720,14 +796,16 @@ class RabbitMqManagerTest {
 
     @Test
     void stopContainerFallsBackToDeterministicNameWhenIdMissing() {
-        // After an emulator restart containerId is null (not persisted); teardown
-        // must still remove the container by its deterministic name.
+        // With no container recorded, teardown must still remove one this Floci made under the deterministic name.
         Broker broker = broker("b-2");
+        when(lifecycleManager.ownContainerId(eq("floci-aws-amazonmq-b-2"), any())).thenReturn(Optional.of("left-id"));
+        when(lifecycleManager.ownContainerId(eq("floci-amazonmq-b-2"), any())).thenReturn(Optional.of("legacy-id"));
 
         manager.stopContainer(broker);
 
-        verify(lifecycleManager).removeIfExists("floci-aws-amazonmq-b-2");
-        verify(lifecycleManager).removeIfExists("floci-amazonmq-b-2");
+        verify(lifecycleManager, Mockito.times(2)).ownContainerId(anyString(), any());
+        verify(lifecycleManager).removeIfExists("left-id");
+        verify(lifecycleManager).removeIfExists("legacy-id");
         verifyNoMoreInteractions(lifecycleManager);
     }
 }

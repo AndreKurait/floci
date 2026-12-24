@@ -50,6 +50,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class RabbitMqManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(RabbitMqManager.class);
+    private static final String SERVICE = "amazonmq";
     private static final int AMQP_PORT = 5672;
     private static final int MGMT_PORT = 15672;
     /**
@@ -132,8 +133,10 @@ public class RabbitMqManager implements ShutdownHook {
         LOG.infov("Starting RabbitMQ container for broker {0} using image {1}",
                 broker.getBrokerName(), image);
 
-        // Remove any stale container with the same name (e.g. leftover from a crash).
-        ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, containerName);
+        // Remove what an earlier run left (e.g. after a crash): the container the broker's record names, and one this
+        // Floci created under its name. A name held by anything else fails the start and is kept.
+        removeRecordedContainer(broker);
+        ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, containerName, true);
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
@@ -141,8 +144,8 @@ public class RabbitMqManager implements ShutdownHook {
                 .withLogRotation()
                 .withPushedLogs()
                 .withEnv("RABBITMQ_NODENAME", NODE_NAME)
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "amazonmq", broker.getBrokerId(), brokerAccount(broker), brokerRegion(broker)));
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(
+                        config, SERVICE, broker.getBrokerId(), brokerAccount(broker), brokerRegion(broker)));
 
         // Seed the broker's admin user. RabbitMQ's built-in `guest` user is
         // loopback-only, so it cannot authenticate over the mapped host port; a user
@@ -191,7 +194,7 @@ public class RabbitMqManager implements ShutdownHook {
             // Roll back a partially-created container so a failed CreateBroker
             // does not leave an orphaned container behind, and hand the reserved
             // ports back so the failure does not leak them.
-            lifecycleManager.removeIfExists(containerName);
+            ContainerStorageHelper.removeOwnContainers(config, lifecycleManager, containerName);
             portAllocator.release(ports.amqp());
             portAllocator.release(ports.console());
             throw e;
@@ -236,7 +239,7 @@ public class RabbitMqManager implements ShutdownHook {
      * Keeps a broker's container that outlived Floci, as one does when Floci is killed rather than shut down,
      * when it still answers on the console its record names: whatever its node name, its node is the one holding
      * the broker's data. The container is tracked again, so shutdown removes it, and its logs are streamed again.
-     * Returns whether the container was kept.
+     * Another Floci's container is never kept. Returns whether the container was kept.
      */
     public boolean adoptRunningContainer(Broker broker) {
         String name = containerName(broker.getBrokerId());
@@ -246,7 +249,9 @@ public class RabbitMqManager implements ShutdownHook {
             // A broker created before the floci-aws- prefix runs in a container of the old name.
             container = lifecycleManager.findByName(legacyName);
         }
-        if (container.isEmpty() || !"running".equals(container.get().getState()) || !isReady(broker)) {
+        if (container.isEmpty() || !"running".equals(container.get().getState())
+                || !ContainerStorageHelper.isAdoptable(config, container.get().getLabels(), SERVICE)
+                || !isReady(broker)) {
             return false;
         }
         String containerId = container.get().getId();
@@ -334,11 +339,9 @@ public class RabbitMqManager implements ShutdownHook {
             lifecycleManager.stopAndRemove(containerId, logHandle);
             LOG.infov("RabbitMQ container {0} stopped and removed", containerId);
         } else {
-            // containerId is in-memory bookkeeping and is null after an emulator
-            // restart (it is intentionally not persisted; see Broker). Fall back to
-            // the deterministic container name so an explicit DeleteBroker still
-            // removes a container left running from a previous run.
-            ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, containerName(broker.getBrokerId()));
+            // No container is recorded, e.g. after a start that failed part way. Fall back to the deterministic
+            // container name so an explicit DeleteBroker still removes one this Floci left running.
+            ContainerStorageHelper.removeOwnContainers(config, lifecycleManager, containerName(broker.getBrokerId()));
         }
     }
 
@@ -348,7 +351,14 @@ public class RabbitMqManager implements ShutdownHook {
      */
     public void removeBroker(Broker broker) {
         removeContainerStrict(broker.getBrokerId());
+        removeRecordedContainer(broker);
         ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager, resolveVolumeName(broker));
+    }
+
+    /** Removes the container the broker's record names, unless it is another Floci's; fails while it may be there. */
+    private void removeRecordedContainer(Broker broker) {
+        ContainerStorageHelper.recordedContainerId(config, lifecycleManager, broker.getContainerId(), SERVICE)
+                .ifPresent(lifecycleManager::removeIfExistsStrict);
     }
 
     /** As {@link #removeBroker}, unless a reset gives up the container of an earlier run of Floci. */
@@ -369,12 +379,8 @@ public class RabbitMqManager implements ShutdownHook {
         if (containerId != null) {
             lifecycleManager.stopAndRemoveStrict(containerId, logStreams.get(brokerId));
         } else {
-            String name = containerName(brokerId);
-            lifecycleManager.removeIfExistsStrict(name);
-            String legacyName = ContainerStorageHelper.legacyDockerName(config, name);
-            if (!legacyName.equals(name)) {
-                lifecycleManager.removeIfExistsStrict(legacyName);
-            }
+            ContainerStorageHelper.ownContainerIds(config, lifecycleManager, containerName(brokerId))
+                    .forEach(lifecycleManager::removeIfExistsStrict);
         }
         containerIds.remove(brokerId);
         logStreams.remove(brokerId);

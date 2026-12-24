@@ -27,6 +27,7 @@ import io.floci.aws.services.msk.model.Sasl;
 import io.floci.aws.services.msk.model.Scram;
 import io.floci.aws.services.msk.model.Unauthenticated;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.AfterEach;
@@ -115,6 +116,7 @@ class RedpandaManagerTest {
 
     RedpandaManager manager;
 
+    private ContainerBuilder containerBuilder;
     private HttpServer adminServer;
 
     @BeforeEach
@@ -140,10 +142,8 @@ class RedpandaManagerTest {
         // The real retry loop, driven by the stubbed allocate() and verified release().
         lenient().when(portAllocator.allocateAndStart(eq(9300), eq(9399), any())).thenCallRealMethod();
 
-        ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
-        manager = new RedpandaManager(containerBuilder, lifecycleManager, logStreamer, containerDetector,
-                config, regionResolver, portAllocator, JacksonConfig.jsonMapper(), backendNetworks,
-                brokerAddresses);
+        containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
+        manager = managerOn(lifecycleManager);
         // MSK's own backend network, which the broker publishes from, as when Floci runs natively.
         lenient().when(backendNetworks.network("msk", Optional.empty())).thenReturn(NETWORK);
         lenient().when(backendNetworks.networkName("msk")).thenReturn(NETWORK);
@@ -155,6 +155,12 @@ class RedpandaManagerTest {
         lenient().when(regionResolver.regionOf(any())).thenCallRealMethod();
         lenient().when(regionResolver.getAccountId()).thenReturn("000000000000");
         lenient().when(regionResolver.getDefaultAccountId()).thenReturn("000000000000");
+    }
+
+    private RedpandaManager managerOn(ContainerLifecycleManager lifecycle) {
+        return new RedpandaManager(containerBuilder, lifecycle, logStreamer, containerDetector,
+                config, regionResolver, portAllocator, JacksonConfig.jsonMapper(), backendNetworks,
+                brokerAddresses);
     }
 
     @AfterEach
@@ -217,6 +223,7 @@ class RedpandaManagerTest {
         lenient().when(containerDetector.isRunningInContainer()).thenReturn(true);
         lenient().when(backendNetworks.joinsBackendNetwork(Optional.empty())).thenReturn(true);
         lenient().when(backendNetworks.publishingNetwork("msk")).thenReturn(PUBLISHING_NETWORK);
+        lenient().when(lifecycleManager.ownContainerId(eq(HOST_RELAY), any())).thenReturn(Optional.of("relay-1"));
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
         lenient().when(config.services().ec2()).thenReturn(ec2);
         lenient().when(ec2.socatImage()).thenReturn("alpine/socat:1.8.0.3");
@@ -753,6 +760,7 @@ class RedpandaManagerTest {
                         "io.floci.resource-id", "test-cluster",
                         "io.floci.account", "000000000000",
                         "io.floci.region", "us-east-1",
+                        ContainerStorageHelper.OWNER_LABEL, "0",
                         "io.floci.backend-network", "msk"),
                 specCaptor.getValue().labels());
     }
@@ -932,7 +940,8 @@ class RedpandaManagerTest {
         assertEquals("container:broker-1", spec.networkMode());
         assertEquals(List.of("--web.listen-address=:11002"), spec.cmd());
         assertEquals("node-exporter", spec.labels().get(ContainerStorageHelper.COMPONENT_LABEL));
-        verify(lifecycleManager).removeIfExists("floci-aws-msk-abc123-node-exporter");
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-aws-msk-abc123-node-exporter"), eq(true),
+                any());
     }
 
     // Catches: a broker removed from under the node exporter sharing its network namespace, or the exporter left behind.
@@ -1429,7 +1438,7 @@ class RedpandaManagerTest {
 
         assertThrows(IllegalStateException.class, () -> manager.startContainer(newCluster()));
 
-        verify(lifecycleManager).removeIfExistsStrict(HOST_RELAY);
+        verify(lifecycleManager).removeIfExistsStrict("relay-1");
         verify(portAllocator).release(9301);
     }
 
@@ -1446,22 +1455,22 @@ class RedpandaManagerTest {
         } else {
             when(lifecycleManager.createAndStart(any())).thenThrow(new IllegalStateException("start reply lost"));
         }
-        doThrow(new IllegalStateException("Docker is busy")).when(lifecycleManager).removeIfExistsStrict(HOST_RELAY);
+        doThrow(new IllegalStateException("Docker is busy")).when(lifecycleManager).removeIfExistsStrict("relay-1");
         MskCluster failed = newCluster();
 
         assertThrows(IllegalStateException.class, () -> manager.startContainer(failed));
-        verify(lifecycleManager).stop(HOST_RELAY, 0);
+        verify(lifecycleManager).stop("relay-1", 0);
         manager.stopContainer(failed);
-        verify(lifecycleManager, times(2)).stop(HOST_RELAY, 0);
+        verify(lifecycleManager, times(2)).stop("relay-1", 0);
 
-        doNothing().when(lifecycleManager).removeIfExistsStrict(HOST_RELAY);
+        doNothing().when(lifecycleManager).removeIfExistsStrict("relay-1");
         doReturn(new ContainerInfo("any", Map.of())).when(lifecycleManager).createAndStart(any());
         MskCluster retry = newCluster();
         retry.setVolumeId("def456");
         manager.startContainer(retry);
         manager.startContainer(retry);
 
-        verify(lifecycleManager, times(3)).removeIfExistsStrict(HOST_RELAY);
+        verify(lifecycleManager, times(3)).removeIfExistsStrict("relay-1");
     }
 
     // Catches: a stopping cluster still published while its node exporter and broker go.
@@ -1475,7 +1484,7 @@ class RedpandaManagerTest {
         manager.stopContainer(cluster);
 
         InOrder order = inOrder(lifecycleManager);
-        order.verify(lifecycleManager).removeIfExistsStrict(HOST_RELAY);
+        order.verify(lifecycleManager).removeIfExistsStrict("relay-1");
         order.verify(lifecycleManager).stopAndRemove("exporter-1", null);
         order.verify(lifecycleManager).stopAndRemove("broker-1", null);
     }
@@ -1492,7 +1501,7 @@ class RedpandaManagerTest {
 
         manager.stopContainer(cluster);
 
-        verify(lifecycleManager).removeIfExistsStrict(HOST_RELAY);
+        verify(lifecycleManager).removeIfExistsStrict("relay-1");
         verify(lifecycleManager).stopAndRemove("broker-1", null);
     }
 
@@ -1506,8 +1515,63 @@ class RedpandaManagerTest {
         manager.startContainer(newCluster());
 
         InOrder order = inOrder(lifecycleManager);
-        order.verify(lifecycleManager).removeIfExists(HOST_RELAY);
+        order.verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq(HOST_RELAY), eq(true), any());
         order.verify(lifecycleManager).createAndStart(any());
+    }
+
+    // Catches: a start that removes a container this Floci did not make, or the undoing of that start that does.
+    @ParameterizedTest
+    @ValueSource(strings = {HOST_RELAY, BROKER})
+    void aStartFailsOnAnotherFlocisContainerUnderItsNamesAndNothingRemovesIt(String name) {
+        inContainerOnMsksNetwork();
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis(name, "msk");
+        RedpandaManager onSharedDaemon = managerOn(SharedDaemon.lifecycleOn(docker));
+        MskCluster copied = newCluster();
+        copied.setContainerId(SharedDaemon.HELD_ID);
+
+        SharedDaemon.assertRefusesToStart(docker, name, () -> onSharedDaemon.startContainer(newCluster()));
+        onSharedDaemon.stopContainer(newCluster());
+        SharedDaemon.assertRefusesToStart(docker, name, () -> onSharedDaemon.startContainer(copied));
+    }
+
+    @Test
+    void aNodeExporterDoesNotReplaceAnotherFlocisContainer() {
+        String name = BROKER + "-node-exporter";
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis(name, "msk");
+
+        SharedDaemon.assertRefusesToStart(docker, name,
+                () -> managerOn(SharedDaemon.lifecycleOn(docker)).startNodeExporter(newCluster()));
+    }
+
+    // Catches: a stop that removes a host listener's relay this Floci did not make.
+    @Test
+    void aStopLeavesAnotherFlocisContainerUnderItsHostRelaysName() {
+        inContainerOnMsksNetwork();
+        lenient().when(lifecycleManager.ownContainerId(eq(HOST_RELAY), any())).thenReturn(Optional.empty());
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("broker-1");
+
+        manager.stopContainer(cluster);
+
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        verify(lifecycleManager, never()).stop(anyString(), anyInt());
+        verify(lifecycleManager).stopAndRemove("broker-1", null);
+    }
+
+    // Catches: a restart after an update that fails on the broker this Floci itself left before it set owner labels.
+    @Test
+    void aStartRemovesTheBrokerItsRecordNamesFromBeforeOwnerLabels() {
+        DockerClient docker = SharedDaemon.holding(BROKER, Map.of(ContainerStorageHelper.SERVICE_LABEL, "msk"));
+        when(portAllocator.allocate(9300, 9399)).thenThrow(new IllegalStateException("no port left"));
+        MskCluster recorded = newCluster();
+        recorded.setContainerId(SharedDaemon.HELD_ID);
+
+        // Past the leftover, the start ends at its port.
+        IllegalStateException ended = assertThrows(IllegalStateException.class,
+                () -> managerOn(SharedDaemon.lifecycleOn(docker)).startContainer(recorded));
+
+        assertEquals("no port left", ended.getMessage());
+        verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
     }
 
     // Catches: a client given an address only the brokers' network reaches, or not given one it can reach.

@@ -213,10 +213,12 @@ public class RedpandaManager {
 
         String containerName = containerName(cluster);
 
-        // Cleanup stale container
+        // Cleanup stale containers: the broker the cluster's record names, and what this Floci created under its names.
+        // A name held by anything else fails the start and is kept.
         removeHostRelaysNotRemoved();
-        lifecycleManager.removeIfExists(hostRelayName(cluster));
-        ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, containerName);
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, hostRelayName(cluster), true);
+        removeRecorded(cluster.getContainerId());
+        ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, containerName, true);
 
         // Redpanda embeds broker addresses in Kafka protocol responses (Metadata,
         // FindCoordinator, ...) and clients reconnect directly to whatever address
@@ -380,18 +382,29 @@ public class RedpandaManager {
 
     /**
      * Removes the relay of a host listener. One Docker does not confirm removed is stopped, so that it listens on the
-     * Docker host no longer, and removed as the next broker starts, its cluster is deleted or Floci stops.
+     * Docker host no longer, and removed as the next broker starts, its cluster is deleted or Floci stops. A container
+     * under the relay's name that this Floci did not create is left alone.
      */
     private void removeHostRelay(String relay) {
+        String relayId = null;
         try {
-            lifecycleManager.removeIfExistsStrict(relay);
+            relayId = ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager, relay).orElse(null);
+            if (relayId != null) {
+                lifecycleManager.removeIfExistsStrict(relayId);
+            }
             hostRelaysNotRemoved.remove(relay);
         } catch (RuntimeException e) {
             hostRelaysNotRemoved.add(relay);
-            boolean stopped = lifecycleManager.stop(relay, 0);
+            boolean stopped = relayId != null && lifecycleManager.stop(relayId, 0);
             LOG.errorv(e, "MSK host listener relay {0} stays until Docker confirms it removed; stopped: {1}", relay,
                     stopped);
         }
+    }
+
+    /** Removes a container the cluster's record names, unless it is another Floci's, or fails while it may be there. */
+    private void removeRecorded(String containerId) {
+        ContainerStorageHelper.recordedContainerId(config, lifecycleManager, containerId, SERVICE)
+                .ifPresent(lifecycleManager::removeIfExistsStrict);
     }
 
     /** Tries again to remove every host listener's relay Docker did not confirm removed. */
@@ -423,7 +436,7 @@ public class RedpandaManager {
     }
 
     private Map<String, String> identityLabels(MskCluster cluster) {
-        return ContainerStorageHelper.resourceIdentityLabels("msk", cluster.getClusterName(),
+        return ContainerStorageHelper.ownedIdentityLabels(config, SERVICE, cluster.getClusterName(),
                 AwsArnUtils.accountOrDefault(cluster.getClusterArn(), regionResolver.getAccountId()),
                 regionResolver.regionOf(cluster.getClusterArn()));
     }
@@ -649,7 +662,8 @@ public class RedpandaManager {
      */
     public String startNodeExporter(MskCluster cluster) {
         String name = containerName(cluster) + NODE_EXPORTER_SUFFIX;
-        ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, name);
+        removeRecorded(cluster.getNodeExporterContainerId());
+        ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, name, true);
         Map<String, String> labels = new HashMap<>(identityLabels(cluster));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, NODE_EXPORTER_COMPONENT);
         ContainerSpec spec = containerBuilder.newContainer(config.services().msk().nodeExporterImage())
