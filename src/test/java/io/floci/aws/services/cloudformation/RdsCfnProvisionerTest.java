@@ -3124,7 +3124,7 @@ class RdsCfnProvisionerTest {
     private static final String MOVED_TO_SG_SECOND =
             "{\"Engine\":\"postgres\",\"DBSubnetGroupName\":\"app-subnets\",\"VPCSecurityGroups\":[\"sg-second\"]}";
     private static final String ENCRYPTED = "{\"Engine\":\"postgres\",\"StorageEncrypted\":true}";
-    private static final String MEMBER = "{\"DBClusterIdentifier\":\"cluster\"";
+    private static final String MEMBER = "{\"Engine\":\"aurora-postgresql\",\"DBClusterIdentifier\":\"cluster\"";
     private static final String MEMBER_ON_PARAMETER = MEMBER + ",\"VPCSecurityGroups\":[{\"Ref\":\"Value\"}]}";
     private static final String ENCRYPTED_BY_PARAMETER =
             "{\"Engine\":\"postgres\",\"StorageEncrypted\":{\"Ref\":\"Value\"}}";
@@ -4263,6 +4263,18 @@ class RdsCfnProvisionerTest {
         assertEquals("CREATE_FAILED", r.getStatus());
         assertTrue(r.getStatusReason().contains("Modify vpc security group for the DB Cluster"), r.getStatusReason());
         assertInstanceUntouched();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"AWS::RDS::DBInstance | {}", "AWS::RDS::DBCluster | {}",
+        "AWS::RDS::DBInstance | {\"DBClusterIdentifier\":\"cluster\"}"})
+    void aNewDatabaseWhoseTemplateNamesNoEngineIsNotMade(String type, String template) {
+        StackResource r = provision("Db", type, template);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertTrue(r.getStatusReason().contains("must contain the parameter Engine"), r.getStatusReason());
+        assertTrue(mockingDetails(rdsService).getInvocations().stream()
+                .noneMatch(call -> call.getMethod().getName().startsWith("createDb")));
     }
 
     @Test

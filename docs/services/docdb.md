@@ -12,7 +12,7 @@ Floci emulates Amazon DocumentDB by managing real [MongoDB](https://www.mongodb.
 > - **Real mode, Floci itself in a container** (shared Docker network): the endpoint is the container host on `27017`.
 > - **Mock mode** (`FLOCI_SERVICES_DOCDB_MOCK=true`): no container is started; the cluster reports `localhost:27017`.
 
-The management API shares the RDS Query endpoint (`POST /` with an `Action=` parameter). Requests are routed to DocumentDB when `Engine=docdb` is supplied, or when the referenced cluster/instance is a known DocumentDB resource.
+The management API shares the RDS Query endpoint (`POST /` with an `Action=` parameter). Requests are routed to DocumentDB when `Engine=docdb` is supplied, or when the referenced cluster/instance is a known DocumentDB resource. `CreateDBCluster` and `CreateDBInstance` need an `Engine`, which has to be `docdb`.
 
 ## Supported Actions
 

@@ -42,6 +42,24 @@ public final class RdsFamilyQuerySupport {
         return false;
     }
 
+    /**
+     * Refuses a create that names no {@code Engine}, which CreateDBInstance and CreateDBCluster require of all three
+     * services: {@code rds:DatabaseEngine} compares the one the request gives, so none is chosen for it.
+     */
+    public static void requireEngine(String engine) {
+        if (engine == null || engine.isBlank()) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter Engine.", 400);
+        }
+    }
+
+    /** As {@link #requireEngine(String)}, for a service of the one engine {@code own}, in any letter case. */
+    public static void requireEngine(String engine, String own) {
+        requireEngine(engine);
+        if (!own.equalsIgnoreCase(engine)) {
+            throw new AwsException("InvalidParameterValue", "Engine must be " + own + ".", 400);
+        }
+    }
+
     /** The identifier a filter value names: the value itself, or the identifier of a cluster ARN in the instance's scope. */
     private static String clusterIdentifier(String wanted, String instanceArn) {
         if (!AwsArnUtils.isArn(wanted)) {

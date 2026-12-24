@@ -372,6 +372,7 @@ public class RdsQueryHandler {
         }
 
         String engine = params.getFirst("Engine");
+        RdsFamilyQuerySupport.requireEngine(engine);
         String engineVersion = params.getFirst("EngineVersion");
         String masterUsername = params.getFirst("MasterUsername");
         String masterPassword = params.getFirst("MasterUserPassword");
@@ -1485,6 +1486,7 @@ public class RdsQueryHandler {
         }
 
         String engine = params.getFirst("Engine");
+        RdsFamilyQuerySupport.requireEngine(engine);
         String engineVersion = params.getFirst("EngineVersion");
         String masterUsername = params.getFirst("MasterUsername");
         String masterPassword = params.getFirst("MasterUserPassword");

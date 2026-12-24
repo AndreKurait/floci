@@ -66,7 +66,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
 
     private static final String ARN = "arn:aws:rds:us-east-1:000000000000:db:db";
     private static final String START = "startDbInstanceAutomatedBackupsReplication";
-    private static final String WEST = "\"AutomaticBackupReplicationRegion\":\"us-west-2\"";
+    private static final String WEST = "\"Engine\":\"postgres\",\"AutomaticBackupReplicationRegion\":\"us-west-2\"";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     /** The replicas of the instance's automated backups, by Region. */
@@ -385,7 +385,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
             "\"DBSnapshotIdentifier\":\"one\"  | \"DBSnapshotIdentifier\":\"two\"       | true",
             "\"DBSnapshotIdentifier\":\"one\"  | \"DBClusterSnapshotIdentifier\":\"one\" | true",
             "\"Engine\":\"postgres\"           | \"SourceDBInstanceIdentifier\":\"two\" | true",
-            "\"UseLatestRestorableTime\":false | \"UseLatestRestorableTime\":true,\"SourceDbiResourceId\":\"db-1\" | true",
+            "\"Engine\":\"postgres\",\"UseLatestRestorableTime\":false | \"UseLatestRestorableTime\":true,\"SourceDbiResourceId\":\"db-1\" | true",
             "\"DBSnapshotIdentifier\":\"one\"  | \"Engine\":\"postgres\"                | false",
             "\"DBSnapshotIdentifier\":\"one\"  | \"DBSnapshotIdentifier\":\"one\"       | false"})
     void anotherSourceReplacesTheInstanceAndADroppedOneKeepsIt(String before, String after, boolean replaces) {

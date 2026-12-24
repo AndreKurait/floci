@@ -81,6 +81,7 @@ public class DocDbQueryHandler {
             return AwsQueryResponse.error("InvalidParameterValue",
                     "DBClusterIdentifier is required.", AwsNamespaces.RDS, 400);
         }
+        RdsFamilyQuerySupport.requireEngine(params.getFirst("Engine"), "docdb");
         String engineVersion = params.getFirst("EngineVersion");
         String masterUsername = params.getFirst("MasterUsername");
         String masterPassword = params.getFirst("MasterUserPassword");
@@ -294,6 +295,7 @@ public class DocDbQueryHandler {
             return AwsQueryResponse.error("InvalidParameterValue",
                     "DBClusterIdentifier is required for DocDB instances.", AwsNamespaces.RDS, 400);
         }
+        RdsFamilyQuerySupport.requireEngine(params.getFirst("Engine"), "docdb");
         String dbInstanceClass = params.getFirst("DBInstanceClass");
         String engineVersion = params.getFirst("EngineVersion");
         boolean iamEnabled = "true".equalsIgnoreCase(params.getFirst("EnableIAMDatabaseAuthentication"));

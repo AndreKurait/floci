@@ -3491,7 +3491,8 @@ def test_the_airflow_access_check_reads_each_key_the_guide_gives_and_the_values_
     source = json.loads(r.PARAMETER_SOURCES["airflow"]["source"].read_text(encoding="utf-8"))
     assert table["members"][source["action"]] == {
         entry["key"]: ["?" + entry["key"].split(":", 1)[1]] for entry in sorted(source["keys"], key=lambda e: e["key"])}
-    assert table["keyValues"] == {entry["key"]: entry["values"] for entry in source["keys"] if "values" in entry}
+    assert {key: values for key, values in table["keyValues"].items() if key.startswith("airflow:")} == {
+        entry["key"]: entry["values"] for entry in source["keys"] if "values" in entry}
 
 
 def test_the_airflow_access_check_is_authorized_as_the_action_its_records_name():
@@ -3503,4 +3504,30 @@ def test_the_airflow_access_check_is_authorized_as_the_action_its_records_name()
 
 def test_values_of_a_key_no_action_takes_are_refused():
     with pytest.raises(ValueError, match="no action takes it"):
-        r.key_values({"airflow:AccessAirflowResource": ["airflow:ResourceId"]})
+        r.key_values({"airflow:AccessAirflowResource": ["airflow:ResourceId"]}, r.REPO_ROOT)
+
+
+def engine_model(documentation: str | None, operation: str = "CreateDBInstance") -> dict:
+    member = {"shape": "String", **({"documentation": documentation} if documentation else {})}
+    return {"operations": {operation: {"input": {"shape": "Request"}}},
+            "shapes": {"Request": {"type": "structure", "members": {"Engine": member}}}}
+
+
+def test_a_key_whose_row_names_a_request_member_has_the_values_every_model_lists_for_it():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    row = next(entry["row"] for grant in r.CONDITION_SOURCES["rds"]
+               for entry in json.loads(grant["source"].read_text(encoding="utf-8"))["keys"]
+               if entry["key"] == "rds:DatabaseEngine")
+    named = r.REFERRED_VALUES_RE.search(row)
+    assert named.groupdict() == {"member": "engine", "operation": "CreateDBInstance"}
+    assert {"mysql", "aurora-postgresql", "docdb", "neptune"} <= set(table["keyValues"]["rds:DatabaseEngine"])
+
+    listed = ("<p>The engine, <code>EngineVersion</code> aside.</p> <p>Valid Values:</p> <ul> <li> <p> "
+              "<code>mysql</code> (for MySQL)</p> </li> <li> <p> <code>postgres</code> </p> </li> </ul>")
+    models = {"rds": engine_model(listed), "docdb": engine_model("<p>Valid value: <code>docdb</code> </p>"),
+              "other": engine_model(None, "CreateOther")}
+    assert r.referred_values("rds:DatabaseEngine", named, models) == ["docdb", "mysql", "postgres"]
+    with pytest.raises(ValueError, match="docdb lists no values of the engine of CreateDBInstance"):
+        r.referred_values("rds:DatabaseEngine", named, {**models, "docdb": engine_model("<p>The engine.</p>")})
+    with pytest.raises(ValueError, match="no model has CreateDBInstance"):
+        r.referred_values("rds:DatabaseEngine", named, {"other": models["other"]})

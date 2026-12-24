@@ -149,7 +149,7 @@ THING = "AWS::Test::Thing"
 
 def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn",), properties=("ThingName", "Size"),
           tagging=None, keys=None, tagged=None, grants=(), unknown=(), part="needs", methods=None, members=None,
-          others=(), associated=None, shapes=None):
+          others=(), associated=None, shapes=None, values=None):
     """What each operation of the type needs, given the actions its schema lists for each handler."""
     entry = {"handlers": handlers, "identifier": list(identifier), **({"tagging": tagging} if tagging else {})}
     actions = sorted({action for listed in handlers.values() for action in listed} - set(unknown))
@@ -162,7 +162,7 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
     given |= {call: {"action": call, "types": ["thing"], "resources": resources}
               for call, resources in (operations or {}).items()}
     built = r.build({"types": {}, "unread": []}, {"types": {resource_type: entry}}, {"operations": given},
-                    {"members": keys or {}, "associatedKeys": associated or {}},
+                    {"members": keys or {}, "associatedKeys": associated or {}, "keyValues": values or {}},
                     {"writes": writes, "tagging": tags, "permissions": {name: list(grants) for name in writes},
                      "unknown": {"test": [action.split(":")[1].lower() for action in unknown]}},
                     {"operations": tagged or {}}, *(methods or NO_METHODS),
@@ -627,6 +627,21 @@ def test_a_tag_request_reaches_the_resource_through_its_id():
     assert members(("ThingId",)) == {"update": None, "tag": named, "untag": named}
     # Which of two parts the id is nobody says.
     assert members(("ThingId", "Name")) == {"update": None, "tag": None, "untag": None}
+
+
+def test_a_create_no_property_gives_the_engine_has_the_one_its_service_is():
+    handlers = {"create": ["test:CreateThing"], "update": ["test:UpdateThing"]}
+    calls = {call: [] for call in ("test:CreateThing", "test:UpdateThing")}
+    keys = {call: {"test:Engine": ["Engine"], "test:Size": ["Size"]} for call in calls}
+
+    def fixed(values, properties=("ThingName", "Size")):
+        needed, _ = needs(handlers, operations=calls, keys=keys, values=values, properties=properties)
+        return {operation: found[0].get("fixed") for operation, found in needed.items()}
+
+    own = r.service_of(THING).lower()
+    assert fixed({"test:Engine": ["mysql", own]}) == {"create": {"Engine": own}, "update": None}
+    assert fixed({"test:Engine": ["mysql", own]}, ("ThingName", "Engine")) == {"create": None, "update": None}
+    assert fixed({"test:Engine": ["mysql"]}) == {"create": None, "update": None}
 
 
 def test_a_tag_request_says_of_what_kind_the_resource_is():

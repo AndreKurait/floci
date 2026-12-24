@@ -6406,7 +6406,11 @@ floci populates:
   it on `"*"` where `rds:Piops` is not 0. Every other key is on the resources whose row in the reference lists it.
   `ModifyDBInstance`'s `Engine`, "The target Oracle DB engine when you convert a non-CDB to a CDB", is not the
   instance's engine and is not read. A restore or a read replica leaving a member out carries no key for it, though
-  AWS takes it from the source. A stack's create is checked with what its template gives of them. `tools/aws/fetch_rds_conditions.py` vendors the rows of the [Service Authorization
+  AWS takes it from the source. A stack's create is checked with what its template gives of them, and that of a
+  DocumentDB or Neptune type, which has no property for its engine, with `docdb` or `neptune`. RDS reads an `Engine` in
+  any letter case, so `rds:DatabaseEngine` is given as AWS lists the engine: `mysql`, for `MySQL`. The reference says
+  "For possible values refer to the engine parameter in CreateDBInstance API", and botocore lists them in what it says
+  of that member. `tools/aws/fetch_rds_conditions.py` vendors the rows of the [Service Authorization
   Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html) with the members of
   botocore's `DBInstance` they name into `tools/aws/sources/rds-condition-keys.json`.
 - `ssm:DocumentType` on every operation acting on a Systems Manager document: the `DocumentType` of the document

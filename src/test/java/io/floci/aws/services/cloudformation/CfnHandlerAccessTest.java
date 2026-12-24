@@ -292,7 +292,7 @@ class CfnHandlerAccessTest {
         String statements = """
                 {"Effect": "Allow", "Action": "rds:CreateDBInstance", "Resource": "*",
                  "Condition": {"StringEquals": {"rds:DatabaseClass": "db.t3.micro"},
-                               "StringEqualsIfExists": {"rds:DatabaseEngine": "mysql"},
+                               "StringEqualsIfExists": {"rds:DatabaseEngine": ["mysql", "docdb", "neptune"]},
                                "BoolIfExists": {"rds:MultiAz": "false"},
                                "NumericLessThanEqualsIfExists": {"rds:StorageSize": "100", "rds:Piops": "3000"}}}""";
         Executable create = () -> create(statements, "AWS::" + type, "{" + properties + "}");
@@ -301,6 +301,21 @@ class CfnHandlerAccessTest {
             assertDoesNotThrow(create);
         } else {
             assertRefused(create);
+        }
+    }
+
+    /** A type of a service with one engine has no property for it, and its request gives the engine all the same. */
+    @ParameterizedTest
+    @CsvSource({"DocDB, docdb, neptune", "Neptune, neptune, docdb"})
+    void theEngineOfAServiceThatHasOneIsCompared(String service, String engine, String other) {
+        String statements = """
+                {"Effect": "Allow", "Action": "rds:*", "Resource": "*"},
+                {"Effect": "Deny", "Action": "rds:CreateDB*", "Resource": "*",
+                 "Condition": {"StringEquals": {"rds:DatabaseEngine": "%s"}}}""";
+        for (String type : List.of("DBInstance", "DBCluster")) {
+            Executable refused = () -> create(statements.formatted(engine), "AWS::" + service + "::" + type, "{}");
+            assertRefused(refused);
+            assertDoesNotThrow(() -> create(statements.formatted(other), "AWS::" + service + "::" + type, "{}"));
         }
     }
 

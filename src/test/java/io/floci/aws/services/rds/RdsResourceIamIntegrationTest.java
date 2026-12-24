@@ -23,6 +23,7 @@ import software.amazon.awssdk.services.rds.model.CreateDbInstanceRequest;
 import software.amazon.awssdk.services.rds.model.RdsException;
 import software.amazon.awssdk.services.rds.model.Tag;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -202,6 +203,50 @@ class RdsResourceIamIntegrationTest {
             }
             limited.createDBInstance(allowed);
             delete(root, "db", name);
+        }
+    }
+
+    /** An engine is read in any letter case and compared as the one AWS lists, and one that is not given is refused. */
+    @ParameterizedTest
+    @CsvSource({"mysql, MySQL, postgres", "docdb, DocDB, postgres", "neptune, NEPTUNE, postgres"})
+    void anEngineIsComparedAsAwsListsIt(String engine, String spelled, String other) {
+        String name = "iam-engine-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-engine-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        String statements = """
+                [{"Effect":"Allow","Action":["rds:CreateDBInstance","rds:CreateDBCluster"],"Resource":"*"},
+                 {"Effect":"Deny","Action":["rds:CreateDBInstance","rds:CreateDBCluster"],"Resource":"*",
+                  "Condition":{"StringEquals":{"rds:DatabaseEngine":"%s"}}}]
+                """;
+        CreateDbInstanceRequest instance = CreateDbInstanceRequest.builder().dbInstanceIdentifier(name)
+                .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("admin")
+                .masterUserPassword("Password12345").build();
+        try (RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                credentials.secretAccessKey(), Region.US_EAST_1)) {
+            policy(user, statements.formatted(engine));
+            for (String given : List.of(engine, spelled)) {
+                denied(() -> limited.createDBInstance(instance.toBuilder().engine(given).build()));
+                denied(() -> limited.createDBCluster(r -> r.dbClusterIdentifier(name).engine(given)));
+            }
+            policy(user, statements.formatted(other));
+            assertEquals("MissingParameter", assertThrows(RdsException.class,
+                    () -> limited.createDBInstance(instance)).awsErrorDetails().errorCode());
+            assertEquals("MissingParameter", assertThrows(RdsException.class,
+                    () -> limited.createDBCluster(r -> r.dbClusterIdentifier(name))).awsErrorDetails().errorCode());
+            if (!"mysql".equals(engine)) {
+                limited.createDBCluster(r -> r.dbClusterIdentifier(name).engine(spelled)
+                        .masterUsername("neptune".equals(engine) ? null : "admin")
+                        .masterUserPassword("neptune".equals(engine) ? null : "Password12345"));
+                deleteAfterwards(client -> delete(client, "cluster", name));
+                // What is made in the cluster has its engine, so another is refused and not made as that one.
+                for (String refused : Arrays.asList(null, "mysql")) {
+                    assertEquals(refused == null ? "MissingParameter" : "InvalidParameterValue",
+                            assertThrows(RdsException.class, () -> limited.createDBInstance(r -> r
+                                    .dbInstanceIdentifier(name).dbClusterIdentifier(name).engine(refused)
+                                    .dbInstanceClass("db.r5.large"))).awsErrorDetails().errorCode());
+                }
+            }
         }
     }
 

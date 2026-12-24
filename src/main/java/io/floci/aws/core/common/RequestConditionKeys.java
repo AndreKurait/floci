@@ -49,8 +49,9 @@ final class RequestConditionKeys {
 
     /**
      * {@code value} as the documentation writes it among the values {@code key} supports, letter case and underscores
-     * aside: Airflow's {@code asset_alias} is the {@code AssetAlias} of {@code airflow:ResourceType}. As it is where
-     * the key's values are not listed, or none is it.
+     * aside: Airflow's {@code asset_alias} is the {@code AssetAlias} of {@code airflow:ResourceType}, and an RDS
+     * {@code Engine} of {@code MySQL}, which RDS reads in any letter case, the {@code mysql} of
+     * {@code rds:DatabaseEngine}. As it is where the key's values are not listed, or none is it.
      */
     static String supportedValue(String key, String value) {
         String plain = value.replace("_", "");

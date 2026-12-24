@@ -2131,18 +2131,13 @@ public class IamConditionContextResolver {
 
     /**
      * As {@link #requestConditions(String, Function)}, for a request already read into its members, each with its
-     * values, which are spelled as the key's documentation does ({@link RequestConditionKeys#supportedValue}).
+     * values; empty when it carries none.
      */
     static Map<String, List<String>> requestConditions(String action, Map<String, List<String>> members) {
         Map<String, List<String>> carried = requestConditions(action,
                 member -> members.getOrDefault(member.startsWith("?") ? member.substring(1) : member, List.of()),
                 NOTHING_FILLED, member -> false, NAMING_NOTHING, FINDING_NOTHING, null);
-        Map<String, List<String>> conditions = new HashMap<>();
-        if (carried != null) {
-            carried.forEach((key, values) -> conditions.put(key, values.stream()
-                    .map(value -> RequestConditionKeys.supportedValue(key, value)).toList()));
-        }
-        return conditions;
+        return carried == null ? Map.of() : carried;
     }
 
     /**
@@ -2737,7 +2732,9 @@ public class IamConditionContextResolver {
                                 : qualifiers(given, key.substring(0, key.indexOf(':')), qualified);
                         addConditions(conditions, key, held, false, null, null, false);
                     } else {
-                        addConditions(conditions, key, prefix == null ? given
+                        addConditions(conditions, key, prefix == null
+                                ? given.stream().filter(Objects::nonNull)
+                                        .map(value -> RequestConditionKeys.supportedValue(key, value)).toList()
                                 : prefixedNames(given, prefix, key.substring(0, key.indexOf(':'))), arns,
                                 shape, spelling, false);
                     }

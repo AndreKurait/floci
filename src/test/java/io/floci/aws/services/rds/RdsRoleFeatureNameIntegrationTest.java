@@ -151,9 +151,8 @@ class RdsRoleFeatureNameIntegrationTest {
 
     @Test
     @Order(4)
-    void createDbClusterWithoutAnEngineChecksTheFeatureOnceTheClusterExists() {
-        // No Engine means PostgreSQL, which lists no Comprehend: the roles are refused after the
-        // cluster is made, and the cluster is deleted again.
+    void createDbClusterWithoutAnEngineMakesNone() {
+        // CreateDBCluster requires the Engine, so no engine's features are taken for it.
         query("CreateDBCluster")
                 .formParam("DBClusterIdentifier", "feature-no-engine")
                 .formParam("MasterUsername", "admin")
@@ -161,7 +160,7 @@ class RdsRoleFeatureNameIntegrationTest {
                 .formParam("AssociatedRoles.DBClusterAssociatedRole.1.RoleArn", ROLE)
                 .formParam("AssociatedRoles.DBClusterAssociatedRole.1.FeatureName", "Comprehend")
         .when().post("/").then().statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("InvalidParameterValue"));
+                .body("ErrorResponse.Error.Code", equalTo("MissingParameter"));
         query("DescribeDBClusters").formParam("DBClusterIdentifier", "feature-no-engine")
         .when().post("/").then().statusCode(404);
     }

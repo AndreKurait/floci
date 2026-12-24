@@ -9997,6 +9997,9 @@
               "GlobalClusterIdentifier": "GlobalClusterIdentifier",
               "DBSubnetGroupName": "DBSubnetGroupName"
             },
+            "fixed": {
+              "Engine": "docdb"
+            },
             "conditions": {
               "ManageMasterUserPassword": "ManageMasterUserPassword",
               "StorageEncrypted": "StorageEncrypted"
@@ -10169,6 +10172,9 @@
             "members": {
               "DBClusterIdentifier": "DBClusterIdentifier",
               "DBInstanceIdentifier": "DBInstanceIdentifier"
+            },
+            "fixed": {
+              "Engine": "docdb"
             },
             "conditions": {
               "DBInstanceClass": "DBInstanceClass"
@@ -25263,6 +25269,9 @@
               "GlobalClusterIdentifier": "GlobalClusterIdentifier",
               "DBSubnetGroupName": "DBSubnetGroupName"
             },
+            "fixed": {
+              "Engine": "neptune"
+            },
             "conditions": {
               "StorageEncrypted": "StorageEncrypted"
             },
@@ -25492,6 +25501,9 @@
               "DBInstanceIdentifier": "DBInstanceIdentifier",
               "DBParameterGroupName": "DBParameterGroupName",
               "DBSubnetGroupName": "DBSubnetGroupName"
+            },
+            "fixed": {
+              "Engine": "neptune"
             },
             "conditions": {
               "DBInstanceClass": "DBInstanceClass",

@@ -41,6 +41,7 @@ class NeptuneQueryHandlerTest {
 
         MultivaluedMap<String, String> p = new MultivaluedHashMap<>();
         p.add("DBClusterIdentifier", "mycluster");
+        p.add("Engine", "neptune");
 
         Response response = handler.handle("CreateDBCluster", p);
         assertEquals(500, response.getStatus());
@@ -61,6 +62,7 @@ class NeptuneQueryHandlerTest {
         MultivaluedMap<String, String> p = new MultivaluedHashMap<>();
         p.add("DBInstanceIdentifier", "myinstance");
         p.add("DBClusterIdentifier", "mycluster");
+        p.add("Engine", "neptune");
 
         Response response = handler.handle("CreateDBInstance", p);
         assertEquals(500, response.getStatus());

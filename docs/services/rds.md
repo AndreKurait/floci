@@ -957,6 +957,9 @@ mysql -h 127.0.0.1 -P 7002 -u root -psecret123
 | `mysql` | `mysql:8.0` |
 | `mariadb` | `mariadb:11` |
 
+`CreateDBInstance` and `CreateDBCluster` need an `Engine`, as on AWS, and return `MissingParameter` without one. So does
+a stack's `AWS::RDS::DBInstance` or `AWS::RDS::DBCluster` that makes a new database rather than a copy.
+
 Override the image per-instance with the `--engine-version` flag or globally via environment variables.
 Aurora MySQL versions such as `8.0.mysql_aurora.3.08.0` use the MySQL version in front, so that example runs `mysql:8.0`.
 

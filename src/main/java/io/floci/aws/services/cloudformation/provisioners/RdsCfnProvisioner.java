@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RdsFamilyQuerySupport;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -1146,9 +1147,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             DbInstanceSettings settings = instanceSettings(props, engine, false)
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
+            String engineName = resolveOptional(props, "Engine", engine);
+            RdsFamilyQuerySupport.requireEngine(engineName);
             instance = rdsService.createDbInstance(
                     id,
-                    resolveOptional(props, "Engine", engine),
+                    engineName,
                     resolveOptional(props, "EngineVersion", engine),
                     resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false),
                     resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
@@ -1876,6 +1879,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 Integer serverlessV2SecondsUntilAutoPause =
                         parseServerlessV2SecondsUntilAutoPause(props, engine);
                 String engineName = resolveOptional(props, "Engine", engine);
+                RdsFamilyQuerySupport.requireEngine(engineName);
                 String engineVersion = resolveOptional(props, "EngineVersion", engine);
                 String masterUsername = resolveDynamicReferences(
                         resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false);

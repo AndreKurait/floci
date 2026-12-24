@@ -87,6 +87,7 @@ public class NeptuneQueryHandler {
             return AwsQueryResponse.error("InvalidParameterValue",
                     "DBClusterIdentifier is required.", AwsNamespaces.RDS, 400);
         }
+        RdsFamilyQuerySupport.requireEngine(params.getFirst("Engine"), "neptune");
         String engineVersion = params.getFirst("EngineVersion");
         boolean iamEnabled = "true".equalsIgnoreCase(params.getFirst("EnableIAMDatabaseAuthentication"));
 
@@ -321,6 +322,7 @@ public class NeptuneQueryHandler {
             return AwsQueryResponse.error("InvalidParameterValue",
                     "DBClusterIdentifier is required for Neptune instances.", AwsNamespaces.RDS, 400);
         }
+        RdsFamilyQuerySupport.requireEngine(params.getFirst("Engine"), "neptune");
         String dbInstanceClass = params.getFirst("DBInstanceClass");
         String engineVersion = params.getFirst("EngineVersion");
         boolean iamEnabled = "true".equalsIgnoreCase(params.getFirst("EnableIAMDatabaseAuthentication"));

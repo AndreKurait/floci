@@ -135,7 +135,9 @@ structure is given where the property's schema has it by its own name at its own
 `VpcConfig/SubnetIds`, and a list of structures as a whole, as `SubnetMappings`, each with its `SubnetId`. Any other key
 is not given, since no source says what the handler sends.
 An update's are those a key on what its resource is associated with reads (`associatedKeys`), as they associate it with
-another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`.
+another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`. Where no
+property gives a create's and the key has the type's own service as one of its values (`keyValues`), that is its value
+(`fixed`): the `Engine` of the DocDB and Neptune types, by `rds:DatabaseEngine`.
 
 `generated` are the properties naming what a create makes that its schema does not require: one a request leaves out is
 given a generated name.
@@ -1157,6 +1159,7 @@ class Needs:
         self.condition_keys = condition_keys["members"]
         self.inputs = condition_keys.get("inputMembers", {})
         self.associated = condition_keys.get("associatedKeys", {})
+        self.key_values = condition_keys.get("keyValues", {})
         self.tagged_creates = {call: entry for call, entry in tag_on_create["operations"].items() if entry.get("tags")}
         self.properties = properties
         self.calls: dict[str, list[str]] = {}
@@ -1536,6 +1539,12 @@ class Needs:
         read = conditions({key: paths for key, paths in self.condition_keys.get(call, {}).items()
                            if operation == CREATE or operation == UPDATE and key in self.associated.get(call, {})},
                           named, properties, self.inputs.get(call), holding(self.shapes, resource_type))
+        if operation == CREATE:
+            # A service that is itself one of the values of a key its request gives makes nothing of another: the
+            # `Engine` of the CreateDBInstance of a DocDB type, by `rds:DatabaseEngine`, is `docdb`.
+            own = service_of(resource_type).lower()
+            fixed |= {member: own for key, paths in self.condition_keys.get(call, {}).items()
+                      if own in self.key_values.get(key, ()) for member in paths if member not in read}
         tagged = self.tagged_creates.get(call, {}) if operation == CREATE else {}
         through = [each for each in tagged.get("taggedThrough", ()) if api is None or api.version in each["apis"]]
         return {"action": action, "call": call, **({"members": members} if members else {}),

@@ -199,7 +199,8 @@ in front of it (`displayName`); `memberHeaders` gives, for an action whose key a
 header lines of a raw message where its members hold no value, the member carrying the message, the lines, and
 whether the first instance of a line is read, as one mailbox, or every one, each an address list (SES's SendRawEmail,
 its `From`, `To`, `Cc`, `Bcc` and `Return-Path`). `keyValues` gives the values a key supports, where the source of its
-operation's parameters lists them (`airflow:ResourceType`'s `DAG`, `Connection` and on), and `operationActions` the
+operation's parameters lists them (`airflow:ResourceType`'s `DAG`, `Connection` and on) or its row names the member of a
+request that takes them (`rds:DatabaseEngine`, "refer to the engine parameter in CreateDBInstance API"), and `operationActions` the
 action such a source says its operation is authorized as. `keyTypes` gives each key the types
 the reference gives it, so a key holding an ARN is given no value of another form. A member that takes a name as well
 as an ARN (ECS's `cluster`, Secrets Manager's `SecretId`) gives such a key the ARN of the resource the name names
@@ -3384,7 +3385,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "addressForms": {key: form for namespace in sorted(SERVICES)
                              for key, form in sorted(SERVICES[namespace]["forms"].items())
                              if any(key in keys for keys in actions.values())},
-            "memberHeaders": headers, "keyValues": key_values(actions),
+            "memberHeaders": headers, "keyValues": key_values(actions, data),
             "operationActions": operation_actions(actions)}, provenance
 
 
@@ -3660,9 +3661,41 @@ def operation_actions(actions: dict[str, list[str]]) -> dict[str, str]:
     return found
 
 
-def key_values(actions: dict[str, list[str]]) -> dict[str, list[str]]:
+# A row of the Service Authorization Reference that leaves a key's values to a request's member: "For possible values
+# refer to the engine parameter in CreateDBInstance API", of `rds:DatabaseEngine`.
+REFERRED_VALUES_RE = re.compile(r"\b[Ff]or possible values,? refer to the (?P<member>[A-Za-z]+) parameter in (?:the )?"
+                                r"(?P<operation>[A-Z][A-Za-z0-9]+) API\b")
+# The values botocore's documentation of a member lists, each as code, after the last words that say so.
+VALID_VALUES_RE = re.compile(r"\bValid [Vv]alues?:(?P<values>(?:(?!\bValid [Vv]alues?:).)*)$", re.S)
+CODE_RE = re.compile(r"<code>\s*([^<]+?)\s*</code>")
+
+
+def referred_values(key: str, named: re.Match[str], models: dict[str, dict]) -> list[str]:
+    """The values `key` has where its row names the member of a request that takes them (`REFERRED_VALUES_RE`), as
+    botocore's `models`, every one with the operation, list them: RDS's `aurora-mysql` and on, and the `docdb` and
+    `neptune` of the two services whose requests are RDS's."""
+    found: list[str] = []
+    for client, model in sorted(models.items()):
+        operation = model["operations"].get(named["operation"])
+        if operation is None:
+            continue
+        members = model["shapes"][operation["input"]["shape"]]["members"]
+        spec = next((given for name, given in members.items() if name.lower() == named["member"].lower()), {})
+        listed = VALID_VALUES_RE.search(spec.get("documentation", ""))
+        values = CODE_RE.findall(listed["values"]) if listed else []
+        if not values:
+            raise ValueError(f"{client} lists no values of the {named['member']} of {named['operation']}, which the row "
+                             f"of {key} refers to")
+        found.extend(value for value in values if value not in found)
+    if not found:
+        raise ValueError(f"no model has {named['operation']}, which the row of {key} refers to")
+    return found
+
+
+def key_values(actions: dict[str, list[str]], data: Path) -> dict[str, list[str]]:
     """The values each key supports, where the vendored source of its operation's parameters (`PARAMETER_SOURCES`)
-    lists them, as it gives them: the MWAA user guide's `DAG`, `Connection` and on for `airflow:ResourceType`."""
+    lists them, as it gives them: the MWAA user guide's `DAG`, `Connection` and on for `airflow:ResourceType`. And
+    those of the member of a request its vendored row names (`referred_values`)."""
     taken = {key for keys in actions.values() for key in keys}
     found = {}
     for granted in PARAMETER_SOURCES.values():
@@ -3671,6 +3704,12 @@ def key_values(actions: dict[str, list[str]]) -> dict[str, list[str]]:
                 if entry["key"] not in taken:
                     raise ValueError(f"{granted['source'].name} gives {entry['key']} values, but no action takes it")
                 found[entry["key"]] = entry["values"]
+    for namespace, grants in CONDITION_SOURCES.items():
+        for granted in grants:
+            for entry in json.loads(granted["source"].read_text(encoding="utf-8")).get("keys", []):
+                named = REFERRED_VALUES_RE.search(entry.get("row") or "")
+                if named is not None and entry["key"] in taken:
+                    found[entry["key"]] = referred_values(entry["key"], named, _models(data, namespace))
     return dict(sorted(found.items()))
 
 
