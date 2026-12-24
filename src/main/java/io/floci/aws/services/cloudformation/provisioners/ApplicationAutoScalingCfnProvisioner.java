@@ -5,13 +5,17 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.applicationautoscaling.ScalingConfigurationParser;
 import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
+import io.floci.aws.services.applicationautoscaling.model.StepScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
+import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -66,8 +70,16 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
             LOG.warnv("ScalableTarget {0} declares ScheduledActions, which Floci does not run; "
                     + "the target itself is registered", r.getLogicalId());
         }
+        SuspendedState suspended = suspendedState(props, ctx);
+        // RegisterScalableTarget merges into a target that is there and the stack would then count it as its
+        // own: a target the resource does not already hold is refused while one is registered.
+        boolean holdsTarget = ctx.isUpdate() && triple.composite().equals(ctx.priorPhysicalId());
+        if (!holdsTarget && !service.describeScalableTargets(triple.serviceNamespace(),
+                List.of(triple.resourceId()), triple.scalableDimension(), ctx.region()).isEmpty()) {
+            throw CfnExceptions.alreadyExists(SCALABLE_TARGET, triple.composite());
+        }
         service.registerScalableTarget(triple.serviceNamespace(), triple.resourceId(), triple.scalableDimension(),
-                min, max, roleArn, suspendedState(props, ctx), ctx.resolveTags(props, "Tags"), ctx.region());
+                min, max, roleArn, suspended, ctx.resolveTags(props, "Tags"), ctx.region());
         r.setPhysicalId(triple.composite());
         r.getAttributes().put("Id", triple.composite());
     }
@@ -78,17 +90,26 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
         String policyName = Triple.required(ctx.resolveOptional(props, "PolicyName"), "PolicyName");
         String policyType = Triple.required(ctx.resolveOptional(props, "PolicyType"), "PolicyType");
         Triple triple = Triple.forPolicy(props, ctx);
+        // Through the engine first: these blocks are nested objects, so an intrinsic inside
+        // one is still a non-null node and would read as 0, "" or false rather than failing.
+        TargetTrackingConfiguration targetTracking = ScalingConfigurationParser.parseTargetTracking(
+                ctx.engine().resolveNode(props.path("TargetTrackingScalingPolicyConfiguration")), objectMapper);
+        StepScalingConfiguration stepScaling = ScalingConfigurationParser.parseStepScaling(
+                ctx.engine().resolveNode(props.path("StepScalingPolicyConfiguration")));
+        Map<String, Object> predictiveScaling = ScalingConfigurationParser.parsePredictiveScaling(
+                ctx.engine().resolveNode(props.path("PredictiveScalingPolicyConfiguration")), objectMapper);
+        // PutScalingPolicy rewrites a policy of that name and the stack would then count it as its own. The
+        // policy's ARN is its physical id and is minted anew for every policy, so a policy the resource does
+        // not hold by that ARN, one made again by somebody after this one went, is refused rather than written
+        // over, on a rollback's replay as on a create or a move.
+        List<ScalingPolicy> held = service.describeScalingPolicies(triple.serviceNamespace(), triple.resourceId(),
+                triple.scalableDimension(), List.of(policyName), ctx.region());
+        if (!held.isEmpty() && !(ctx.isUpdate() && held.getFirst().getPolicyArn().equals(ctx.priorPhysicalId()))) {
+            throw CfnExceptions.alreadyExists(SCALING_POLICY, held.getFirst().getPolicyArn());
+        }
         ScalingPolicy policy = service.putScalingPolicy(policyName, policyType,
                 triple.serviceNamespace(), triple.resourceId(), triple.scalableDimension(),
-                // Through the engine first: these blocks are nested objects, so an intrinsic inside
-                // one is still a non-null node and would read as 0, "" or false rather than failing.
-                ScalingConfigurationParser.parseTargetTracking(
-                        ctx.engine().resolveNode(props.path("TargetTrackingScalingPolicyConfiguration")), objectMapper),
-                ScalingConfigurationParser.parseStepScaling(
-                        ctx.engine().resolveNode(props.path("StepScalingPolicyConfiguration"))),
-                ScalingConfigurationParser.parsePredictiveScaling(
-                        ctx.engine().resolveNode(props.path("PredictiveScalingPolicyConfiguration")), objectMapper),
-                ctx.region());
+                targetTracking, stepScaling, predictiveScaling, ctx.region());
         // Ref on a scaling policy is its ARN, so the ARN is the physical id rather than the name.
         r.setPhysicalId(policy.getPolicyArn());
         r.getAttributes().put("Arn", policy.getPolicyArn());

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
+import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
 import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
 import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
@@ -25,6 +26,7 @@ import java.util.Optional;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -32,6 +34,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -114,6 +117,134 @@ class ApplicationAutoScalingCfnProvisionerTest {
         // CloudFormation's Ref for a scalable target is resourceId|scalableDimension|serviceNamespace.
         assertEquals(TARGET_ID, r.getPhysicalId());
         assertEquals(TARGET_ID, r.getAttributes().get("Id"));
+    }
+
+    private static final String OTHER_TARGET_ID = "service/other-cluster/other-service|ecs:service:DesiredCount|ecs";
+    private static final String POLICY_ARN = "arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc";
+    private static final String OTHER_POLICY_ARN = "arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:def";
+
+    private void aTargetIsRegistered(String resourceId) {
+        when(service.describeScalableTargets("ecs", List.of(resourceId), "ecs:service:DesiredCount", "us-east-1"))
+                .thenReturn(List.of(new ScalableTarget()));
+    }
+
+    // Catches: a create naming a target that is already registered merged into it and counted it as the stack's own.
+    @Test
+    void aCreateNamingARegisteredTargetIsRefusedBeforeAnythingIsWritten() {
+        aTargetIsRegistered("service/my-cluster/my-service");
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALABLE_TARGET, "Target");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, targetProps(), ctx()));
+
+        assertEquals("AlreadyExists", e.getErrorCode());
+        assertTrue(e.getMessage().contains(TARGET_ID), e.getMessage());
+        verify(service, never()).registerScalableTarget(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        assertNull(r.getPhysicalId());
+    }
+
+    // Catches: a move onto a registered target merged into that target and left the stack holding it as its own.
+    @Test
+    void aMoveOntoARegisteredTargetIsRefusedBeforeAnythingIsWritten() {
+        aTargetIsRegistered("service/my-cluster/my-service");
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALABLE_TARGET, "Target");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, targetProps(),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", OTHER_TARGET_ID,
+                        targetProps().put("ResourceId", "service/other-cluster/other-service").toString())));
+
+        assertEquals("AlreadyExists", e.getErrorCode());
+        verify(service, never()).registerScalableTarget(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        assertNull(r.getPhysicalId());
+    }
+
+    @Test
+    void anUpdateKeepingItsOwnTargetStillRegistersIt() throws Exception {
+        aTargetIsRegistered("service/my-cluster/my-service");
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALABLE_TARGET, "Target");
+
+        provisioner.provision(r, targetProps().put("MaxCapacity", 8),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", TARGET_ID, targetProps().toString()));
+
+        verify(service).registerScalableTarget("ecs", "service/my-cluster/my-service",
+                "ecs:service:DesiredCount", 1, 8, null, null, Map.of(), "us-east-1");
+        assertEquals(TARGET_ID, r.getPhysicalId());
+    }
+
+    private void aPolicyExists(String arn) {
+        ScalingPolicy held = aPolicy(arn);
+        when(service.describeScalingPolicies("ecs", "service/my-cluster/my-service", "ecs:service:DesiredCount",
+                List.of("cpu-target-tracking"), "us-east-1")).thenReturn(List.of(held));
+    }
+
+    private ObjectNode policyProps() {
+        ObjectNode props = mapper.createObjectNode()
+                .put("PolicyName", "cpu-target-tracking")
+                .put("PolicyType", "TargetTrackingScaling")
+                .put("ScalingTargetId", TARGET_ID);
+        props.putObject("TargetTrackingScalingPolicyConfiguration")
+                .put("TargetValue", 60)
+                .putObject("PredefinedMetricSpecification")
+                .put("PredefinedMetricType", "ECSServiceAverageCPUUtilization");
+        return props;
+    }
+
+    // Catches: a create naming a policy that already exists rewrote it and counted it as the stack's own.
+    @Test
+    void aCreateNamingAPolicyThatExistsIsRefusedBeforeAnythingIsWritten() {
+        aPolicyExists(POLICY_ARN);
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, policyProps(), ctx()));
+
+        assertEquals("AlreadyExists", e.getErrorCode());
+        assertTrue(e.getMessage().contains(POLICY_ARN), e.getMessage());
+        verify(service, never()).putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        assertNull(r.getPhysicalId());
+    }
+
+    // Catches: a move onto the name of another policy rewrote that policy and left the stack holding it as its own.
+    @Test
+    void aMoveOntoAPolicyThatExistsIsRefusedBeforeAnythingIsWritten() {
+        aPolicyExists(OTHER_POLICY_ARN);
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, policyProps(),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", POLICY_ARN,
+                        policyProps().put("PolicyName", "another-name").toString())));
+
+        assertEquals("AlreadyExists", e.getErrorCode());
+        verify(service, never()).putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    // Catches: an update, or a rollback's replay, wrote over a policy somebody made again under the same name
+    // after the resource's own policy was gone, and counted it as the stack's own.
+    @Test
+    void aPolicyMadeAgainUnderTheNameAfterTheResourcesOwnWentIsNotWrittenOver() {
+        aPolicyExists(OTHER_POLICY_ARN);
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, policyProps(),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", POLICY_ARN,
+                        policyProps().toString())));
+
+        assertEquals("AlreadyExists", e.getErrorCode());
+        verify(service, never()).putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anUpdateKeepingItsOwnPolicyStillRewritesIt() throws Exception {
+        aPolicyExists(POLICY_ARN);
+        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(aPolicy(POLICY_ARN));
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
+
+        provisioner.provision(r, policyProps(), ProvisionContexts.update("us-east-1", "000000000000", "my-stack",
+                POLICY_ARN, policyProps().toString()));
+
+        verify(service).putScalingPolicy(eq("cpu-target-tracking"), eq("TargetTrackingScaling"), eq("ecs"),
+                eq("service/my-cluster/my-service"), eq("ecs:service:DesiredCount"), any(), isNull(), isNull(),
+                eq("us-east-1"));
+        assertEquals(POLICY_ARN, r.getPhysicalId());
     }
 
     @Test
