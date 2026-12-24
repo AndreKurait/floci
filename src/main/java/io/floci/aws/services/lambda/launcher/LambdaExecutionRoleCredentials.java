@@ -68,8 +68,8 @@ public class LambdaExecutionRoleCredentials {
      */
     public Optional<SessionCreds> forFunction(LambdaFunction function) {
         executionRoleTrust.requireAssumable(function.getRole(), function.getFunctionArn());
-        Optional<SessionCreds> credentials = forRole(
-                function.getRole(), sessionAccountId(function), function.getFunctionName());
+        Optional<SessionCreds> credentials = session(
+                function.getRole(), sessionAccountId(function), function.getFunctionName(), null);
         if (credentials.isPresent()) {
             LambdaExecutionBinding binding = binding(function);
             if (binding != null) {
@@ -93,9 +93,19 @@ public class LambdaExecutionRoleCredentials {
      * an {@link IllegalArgumentException}, before any session is minted: a role of another account, as the IAM user
      * guide's "You can only use the PassRole permission to pass an IAM role to a service that shares the same AWS
      * account" has it, and a role IAM does not hold in the workload's account under the path {@code roleArn} names.
+     *
+     * <p>A service assumed the role for its workload, so the session verifies as every session of AssumeRole does,
+     * which a function's own does not ({@link #forFunction}).
      */
     public Optional<SessionCreds> forRole(String roleArn, String functionAccountId, String functionName,
                                           String sessionPolicy) {
+        Optional<SessionCreds> credentials = session(roleArn, functionAccountId, functionName, sessionPolicy);
+        credentials.ifPresent(issued -> iamService.markAssumedForWorkload(functionAccountId, issued.accessKeyId()));
+        return credentials;
+    }
+
+    private Optional<SessionCreds> session(String roleArn, String functionAccountId, String functionName,
+                                           String sessionPolicy) {
         if (roleArn == null || roleArn.isBlank()) {
             return Optional.empty();
         }

@@ -79,6 +79,15 @@ class LambdaExecutionRoleCredentialsTest {
     }
 
     @Test
+    void onlyARoleThatAnotherServiceAssumedForItsJobIsMarkedAsSuch() {
+        SessionCreds function = credentials.forFunction(function(ROLE_ARN)).orElseThrow();
+        SessionCreds job = credentials.forRole(ROLE_ARN, ACCOUNT_ID, "job-1").orElseThrow();
+
+        assertFalse(iamService.issuedSessionCandidates(function.accessKeyId()).getFirst().isAssumedForWorkload());
+        assertTrue(iamService.issuedSessionCandidates(job.accessKeyId()).getFirst().isAssumedForWorkload());
+    }
+
+    @Test
     void anAccountSessionResolvesToItsAccountUntilItIsRevoked() {
         SessionCreds first = credentials.forAccount("111122223333");
         SessionCreds second = credentials.forAccount("111122223333");
