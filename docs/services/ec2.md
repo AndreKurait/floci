@@ -30,8 +30,12 @@ account and the request's Region where the request leaves the peer's out. An acc
 Floci holds is in the account holding it, as the connection records it, whatever
 `PeerOwnerId` claims.
 
-With IAM enforcement enabled, `CreateTags` and `DeleteTags` check every VPC endpoint ID
-against its endpoint ARN before changing any batch member. The generated request resource
+With IAM enforcement enabled, `CreateTags` and `DeleteTags` check every resource they name on
+its own ARN, with its own tags and keys, before changing any batch member: a VPC on `vpc/<id>`,
+a subnet on `subnet/<id>`, a key pair on `key-pair/<name>`. `CreateFlowLogs` checks each VPC,
+subnet, network interface, transit gateway and attachment it names the same way. Only an ID of a
+type Floci does not know is checked on `*`. `CreateFlowLogs` and `DeleteFlowLogs` read their IDs
+from `ResourceId.N` and `FlowLogId.N` alone, as the EC2 API spells them. The generated request resource
 table learns the `vpce-` prefix from the EC2 `CreateVpcEndpoint` API reference's response
 examples, copied by `tools/aws/fetch_ec2_id_examples.py` and matched to botocore's output
 shapes. This also covers endpoints retained under legacy unprefixed storage keys.

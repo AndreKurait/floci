@@ -3157,7 +3157,7 @@ A create is checked as well on each type the reference stars in its action's own
 names nothing of, on the one it makes (`type/*`): `CreateFleet`, which requires `instance*` and names no instance, on
 `instance/*` for the instances it launches, `CreateImage` on `snapshot/*` beside its image, and a transit gateway's
 attachments on `transit-gateway-attachment/*`, so a policy leaving that type out refuses the create as AWS does.
-`CreateFlowLogs`, checked on each network interface it names with that interface's tags and keys, requires
+`CreateFlowLogs`, checked on each resource it names with that resource's own tags and keys, requires
 `vpc-flow-log*` too, and is checked on `vpc-flow-log/*` after them, with none of their tags or keys.
 A fleet's instances carry the keys they will hold, as a launch's made instances do: each of the type its launch gives,
 the override's else its launch template's, of the launches its target capacity reaches in turn, none EBS-optimized, in
@@ -4942,9 +4942,11 @@ each type, in its documentation or its request and response examples (`"GroupId"
 identifies instance, security-group, network-acl, route-table and network-interface IDs.
 The generated entries select `CreateTags` and `DeleteTags` from their input shapes and resource
 types, without an operation-name branch in Java. Each ARN is evaluated with that target's own
-stored tags; every target must be authorized before the handler changes any tags. Other EC2
-resource types retain wildcard authorization against every target context, including mixed
-batches. Resource resolution reuses the decoded form parameters rather than reparsing the body
+stored tags; every target must be authorized before the handler changes any tags. An ID of
+another type is told by EC2, which mints it (`subnet-`, `igw-`, `lt-`; a key pair's ARN ends in
+its name), and checked on that type's ARN where the Service Reference lists the type for the
+action. An ID of a type EC2 does not know retains wildcard authorization against every target
+context, including mixed batches. Resource resolution reuses the decoded form parameters rather than reparsing the body
 for each target. The readers preserve the handler's parameter ordering, first duplicate value
 and stop at the first missing list index. A list a type's ARN variable names, such as
 `InstanceIds`, is the request's targets only when the request names nothing else the action acts

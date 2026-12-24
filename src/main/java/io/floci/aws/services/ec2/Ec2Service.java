@@ -248,18 +248,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
             .withZone(ZoneOffset.UTC);
     private static final int DEFAULT_ROOT_VOLUME_SIZE_GIB = 8;
-    // An EC2 id is a known resource prefix, a hyphen and either 8 or more hex digits (8, 17, or 33
-    // for an IPAM pool allocation) or a UUID (EC2 Fleet and Spot Fleet requests). Longer prefixes
-    // come first so that eni-attach- is read as one type, not as eni-.
-    private static final String TAGGABLE_RESOURCE_TYPES = "(cvpn-endpoint|subnet-cidr-assoc|vpc-cidr-assoc"
-            + "|ipam-pool-alloc|ipam-scope|ipam-pool|ipam"
-            + "|traf-mir-fil|traf-mir-tar|iip-assoc|eni-attach|tgw-attach|tgw-rtb|vpce-svc|aclassoc|eipassoc"
-            + "|eipalloc|rtbassoc|subnet|fleet|cagw|dopt|eice|eigw|snap|vpce|acl|ami|cgw|eni|igw|key|nat|pcx|rtb|scr"
-            + "|sfr|sgr|sir|tgw|tms|vgw|vol|vpc|vpn|cr|fl|lt|pl|sg|h|i|r)-";
     private static final Pattern ZEROED_IGW_ID = Pattern.compile("igw-0+");
-    private static final Pattern TAGGABLE_RESOURCE_ID = Pattern.compile(TAGGABLE_RESOURCE_TYPES
-            + "(?:[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})");
-    private static final Pattern TAGGABLE_RESOURCE_PREFIX = Pattern.compile(TAGGABLE_RESOURCE_TYPES);
     private static final int MAX_USER_TAGS_PER_RESOURCE = 50;
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final int MAX_TAG_VALUE_LENGTH = 256;
@@ -20786,7 +20775,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("MissingParameter", "The request must contain the parameter resourceIdSet", 400);
         }
         for (String resourceId : resourceIds) {
-            if (resourceId == null || !TAGGABLE_RESOURCE_ID.matcher(resourceId).matches()
+            if (resourceId == null || !Ec2IdTypes.ID.matcher(resourceId).matches()
                     && !holdsSeededResource(region, resourceId)) {
                 throw new AwsException("InvalidID", "The ID '" + resourceId + "' is not valid", 400);
             }
@@ -20794,7 +20783,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private boolean holdsSeededResource(String region, String resourceId) {
-        if (!TAGGABLE_RESOURCE_PREFIX.matcher(resourceId).lookingAt()) {
+        if (!Ec2IdTypes.PREFIX.matcher(resourceId).lookingAt()) {
             return false;
         }
         ensureDefaultResources(region);
@@ -20842,7 +20831,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * @return whether Floci models the resource's type, and so found it
      */
     private boolean requireTaggableResource(String region, String resourceId) {
-        Matcher prefix = TAGGABLE_RESOURCE_PREFIX.matcher(resourceId);
+        Matcher prefix = Ec2IdTypes.PREFIX.matcher(resourceId);
         if (!prefix.lookingAt()) {
             throw new AwsException("InvalidID", "The ID '" + resourceId + "' is not valid", 400);
         }
@@ -21334,7 +21323,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<Map<String, String>> result = new ArrayList<>();
         for (Map.Entry<String, List<Tag>> resource : tagsByResource.entrySet()) {
             String resourceId = resource.getKey();
-            String resourceType = inferResourceType(resourceId);
+            String resourceType = Ec2IdTypes.ofHeld(resourceId).orElse("unknown");
             for (Tag tag : resource.getValue()) {
                 if (filters.stream().allMatch(filter -> matchesTagFilter(filter, resourceId, resourceType, tag))) {
                     Map<String, String> item = new LinkedHashMap<>();
@@ -21377,118 +21366,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "resource-type" -> matchesFilterValue(values, resourceType);
             default -> false;
         };
-    }
-
-    private String inferResourceType(String resourceId) {
-        if (resourceId.startsWith("i-")) {
-            return Ec2ResourceType.INSTANCE.typeName();
-        }
-        if (resourceId.startsWith("cr-")) {
-            return Ec2ResourceType.CAPACITY_RESERVATION.typeName();
-        }
-        if (resourceId.startsWith("h-")) {
-            return "dedicated-host";
-        }
-        if (resourceId.startsWith("vpc-")) {
-            return Ec2ResourceType.VPC.typeName();
-        }
-        if (resourceId.startsWith("subnet-")) {
-            return Ec2ResourceType.SUBNET.typeName();
-        }
-        if (resourceId.startsWith(Ec2SubnetCidrReservations.ID_PREFIX)) {
-            return Ec2ResourceType.SUBNET_CIDR_RESERVATION.typeName();
-        }
-        if (resourceId.startsWith("sgr-")) {
-            return Ec2ResourceType.SECURITY_GROUP_RULE.typeName();
-        }
-        if (resourceId.startsWith("eni-")) {
-            return Ec2ResourceType.NETWORK_INTERFACE.typeName();
-        }
-        if (resourceId.startsWith("sg-")) {
-            return Ec2ResourceType.SECURITY_GROUP.typeName();
-        }
-        if (resourceId.startsWith("igw-")) {
-            return Ec2ResourceType.INTERNET_GATEWAY.typeName();
-        }
-        if (resourceId.startsWith("eigw-")) {
-            return "egress-only-internet-gateway";
-        }
-        if (resourceId.startsWith("cgw-")) {
-            return "customer-gateway";
-        }
-        if (resourceId.startsWith("vgw-")) {
-            return "vpn-gateway";
-        }
-        if (resourceId.startsWith("vpn-")) {
-            return "vpn-connection";
-        }
-        if (resourceId.startsWith("rtb-")) {
-            return Ec2ResourceType.ROUTE_TABLE.typeName();
-        }
-        if (resourceId.startsWith("key-")) {
-            return Ec2ResourceType.KEY_PAIR.typeName();
-        }
-        if (resourceId.startsWith("eipalloc-")) {
-            return "elastic-ip";
-        }
-        if (resourceId.startsWith("lt-")) {
-            return Ec2ResourceType.LAUNCH_TEMPLATE.typeName();
-        }
-        // Checked before the endpoint prefix, which it starts with.
-        if (resourceId.startsWith("vpce-svc-")) {
-            return "vpc-endpoint-service";
-        }
-        if (resourceId.startsWith("vpce-")) {
-            return Ec2ResourceType.VPC_ENDPOINT.typeName();
-        }
-        if (resourceId.startsWith("nat-")) {
-            return Ec2ResourceType.NAT_GATEWAY.typeName();
-        }
-        if (resourceId.startsWith("pl-")) {
-            return Ec2ResourceType.PREFIX_LIST.typeName();
-        }
-        // Both checked before the gateway prefix, which they start with.
-        if (resourceId.startsWith("tgw-attach-")) {
-            return "transit-gateway-attachment";
-        }
-        if (resourceId.startsWith("tgw-rtb-")) {
-            return "transit-gateway-route-table";
-        }
-        if (resourceId.startsWith("tgw-")) {
-            return Ec2ResourceType.TRANSIT_GATEWAY.typeName();
-        }
-        if (resourceId.startsWith("ami-")) {
-            return Ec2ResourceType.IMAGE.typeName();
-        }
-        if (resourceId.startsWith("vol-")) {
-            return Ec2ResourceType.VOLUME.typeName();
-        }
-        if (resourceId.startsWith("snap-")) {
-            return Ec2ResourceType.SNAPSHOT.typeName();
-        }
-        if (resourceId.startsWith("acl-")) {
-            return "network-acl";
-        }
-        if (resourceId.startsWith("pcx-")) {
-            return Ec2ResourceType.VPC_PEERING_CONNECTION.typeName();
-        }
-        if (resourceId.startsWith("sir-")) {
-            return Ec2ResourceType.SPOT_INSTANCES_REQUEST.typeName();
-        }
-        // The longer prefixes come before the ones they start with.
-        if (resourceId.startsWith("ipam-pool-alloc-")) {
-            return "ipam-pool-allocation";
-        }
-        if (resourceId.startsWith("ipam-pool-")) {
-            return Ec2ResourceType.IPAM_POOL.typeName();
-        }
-        if (resourceId.startsWith("ipam-scope-")) {
-            return Ec2ResourceType.IPAM_SCOPE.typeName();
-        }
-        if (resourceId.startsWith("ipam-")) {
-            return Ec2ResourceType.IPAM.typeName();
-        }
-        return "unknown";
     }
 
     // ─── Internet Gateways ─────────────────────────────────────────────────────

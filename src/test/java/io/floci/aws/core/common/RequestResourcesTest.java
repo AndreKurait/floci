@@ -1405,6 +1405,58 @@ class RequestResourcesTest {
                 "000000000000", null));
     }
 
+    /**
+     * An id with no prefix in the table is of the type its service says, where the operation acts on that type: what
+     * the operation's own rows give is no target, and the prefixes of the table come first.
+     */
+    @Test
+    void theServiceTellsTheTypeOfAnIdTheTableHasNoPrefixFor() throws Exception {
+        Map<String, StoredResourceArns.Identified> held = Map.of(
+                "vpc-one", new StoredResourceArns.Identified("vpc", "vpc-one"),
+                "ipam-one", new StoredResourceArns.Identified("ipam", "ipam-one"),
+                "key-one", new StoredResourceArns.Identified("key-pair", "deploy"),
+                "fl-one", new StoredResourceArns.Identified("vpc-flow-log", "fl-one"),
+                "eni-one", new StoredResourceArns.Identified("vpc", "eni-one"),
+                "odd-one", new StoredResourceArns.Identified("odd", "odd-one"));
+        StoredResourceArns ec2 = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<Identified> identified(String id, String region) {
+                return Optional.ofNullable(held.get(id));
+            }
+        };
+        String own = "arn:aws:ec2:us-east-1:000000000000:";
+        for (String operation : List.of("ec2:CreateTags", "ec2:DeleteTags")) {
+            assertEquals(List.of(own + "vpc/vpc-one", "arn:aws:ec2::000000000000:ipam/ipam-one",
+                            own + "key-pair/deploy", own + "vpc-flow-log/fl-one",
+                            own + "network-interface/eni-one", "*", "*"),
+                    RequestResources.ofBody(operation, tree("{\"Resources\":[\"vpc-one\",\"ipam-one\",\"key-one\","
+                                    + "\"fl-one\",\"eni-one\",\"odd-one\",\"vpc-two\"]}"),
+                            "aws", "us-east-1", "000000000000", ec2));
+            assertTrue(RequestResources.isTarget(operation, own + "vpc-flow-log/fl-one"));
+            assertTrue(RequestResources.isTarget(operation, "arn:aws:ec2::000000000000:ipam/ipam-one"));
+        }
+        assertEquals(List.of(own + "vpc/vpc-one", "*", "*", own + "vpc-flow-log/*"),
+                RequestResources.ofBody("ec2:CreateFlowLogs",
+                        tree("{\"ResourceIds\":[\"vpc-one\",\"key-one\",\"fl-one\"]}"), "aws", "us-east-1",
+                        "000000000000", ec2));
+        assertTrue(RequestResources.isTarget("ec2:CreateFlowLogs", own + "vpc/vpc-one"));
+        assertFalse(RequestResources.isTarget("ec2:CreateFlowLogs", own + "key-pair/deploy"));
+        assertFalse(RequestResources.isTarget("ec2:CreateFlowLogs", "arn:aws:iam::000000000000:role/vpc"));
+        assertEquals(Set.of("natgateway", "network-interface", "subnet", "transit-gateway",
+                "transit-gateway-attachment", "vpc"), RequestResources.targetTypes("ec2:CreateFlowLogs"));
+        assertEquals(Set.of(), RequestResources.targetTypes("ec2:CreateVpc"));
+    }
+
     @Test
     void aCreateReadThroughItsTargetsActsOnThemThenOnWhatItMakes() throws Exception {
         String networkInterface = "arn:aws:ec2:us-east-1:000000000000:network-interface/eni-one";

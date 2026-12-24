@@ -2805,10 +2805,6 @@ public class Ec2QueryHandler {
                 "DestinationOptions.PerHourPartition");
 
         if (resourceIds.isEmpty()) {
-            // Some SDKs send ResourceIds.member.N — fall back to that prefix.
-            resourceIds = getList(p, "ResourceIds.member");
-        }
-        if (resourceIds.isEmpty()) {
             return Ec2ErrorResponses.of("MissingParameter", "The request must contain at least one ResourceId.", 400);
         }
 
@@ -2923,9 +2919,6 @@ public class Ec2QueryHandler {
 
     private Response handleDeleteFlowLogs(MultivaluedMap<String, String> p, String region) {
         List<String> ids = getList(p, "FlowLogId");
-        if (ids.isEmpty()) {
-            ids = getList(p, "FlowLogIds.member");
-        }
         flowLogService.requireMayDelete(region, ids);
         checkDryRun(p);
         flowLogService.deleteFlowLogs(region, ids);

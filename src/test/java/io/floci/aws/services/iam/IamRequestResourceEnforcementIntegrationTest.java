@@ -2789,6 +2789,77 @@ class IamRequestResourceEnforcementIntegrationTest {
         refused(ec2Tags(byType, "CreateTags", other), "ec2:CreateTags");
     }
 
+    /**
+     * CreateTags and DeleteTags check a resource of any type on its own ARN, not on {@code *}: a VPC, a subnet, and a
+     * key pair, whose ARN ends in its name. Its tags and keys are the check's, each resource's its own.
+     */
+    @Test
+    void aResourceOfAnyTypeIsTaggedOnItsArn() {
+        String vpc = vpcOf("10.76.0.0/16");
+        String subnet = subnetOf(vpc, "10.76.1.0/24");
+        String name = "res-key-" + suffix();
+        String key = adminEc2("CreateKeyPair").formParam("KeyName", name).post("/").then().statusCode(200).extract()
+                .path("CreateKeyPairResponse.keyPairId");
+        cleanup.register(() -> adminEc2("DeleteKeyPair").formParam("KeyPairId", key).post("/").then().statusCode(200));
+        Map<String, String> arns = Map.of(vpc, ec2Arn("vpc/" + vpc), subnet, ec2Arn("subnet/" + subnet),
+                key, ec2Arn("key-pair/" + name));
+
+        User user = user("res-any-tags");
+        for (String operation : List.of("CreateTags", "DeleteTags")) {
+            String action = "ec2:" + operation;
+            arns.forEach((id, arn) -> {
+                user.policy(allowOn(action, arn));
+                ec2Tags(user, operation, id).statusCode(200);
+                arns.keySet().stream().filter(other -> !other.equals(id))
+                        .forEach(other -> refused(ec2Tags(user, operation, id, other), action));
+                user.policy(allowOn(action, "*") + "," + denyOn(action, arn));
+                refused(ec2Tags(user, operation, id), action);
+            });
+        }
+
+        tag(vpc, "owner", "one");
+        tag(subnet, "owner", "two");
+        user.policy(("{\"Effect\":\"Allow\",\"Action\":\"ec2:CreateTags\",\"Resource\":\"%s\",\"Condition\":"
+                + "{\"StringEquals\":{\"ec2:ResourceTag/owner\":\"one\"}}}").formatted(ec2Arn("*")));
+        ec2Tags(user, "CreateTags", vpc).statusCode(200);
+        refused(ec2Tags(user, "CreateTags", vpc, subnet), "ec2:CreateTags");
+        tag(subnet, "owner", "one");
+        ec2Tags(user, "CreateTags", vpc, subnet).statusCode(200);
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:CreateTags\",\"Resource\":\"*\",\"Condition\":"
+                + "{\"ArnEquals\":{\"ec2:Vpc\":\"" + ec2Arn("vpc/" + vpc) + "\"}}}");
+        ec2Tags(user, "CreateTags", subnet).statusCode(200);
+        refused(ec2Tags(user, "CreateTags", key), "ec2:CreateTags");
+    }
+
+    /**
+     * CreateFlowLogs is checked on each thing it is to log, and on the flow log it makes. The bucket is none, so that
+     * the call answers without making one.
+     */
+    @Test
+    void aFlowLogIsMadeOnTheArnOfWhatItLogs() {
+        String vpc = vpcOf("10.77.0.0/16");
+        String subnet = subnetOf(vpc, "10.77.1.0/24");
+        String action = "ec2:CreateFlowLogs";
+        String log = allowOn(action, ec2Arn("vpc-flow-log/*")) + "," + allowOn("logs:CreateLogDelivery", "*");
+        User user = user("res-flow-log");
+        for (String[] of : new String[][] {{"VPC", vpc, "vpc/"}, {"Subnet", subnet, "subnet/"}}) {
+            String arn = ec2Arn(of[2] + of[1]);
+            user.policy(allowOn(action, "*") + "," + denyOn(action, arn));
+            refused(flowLog(user, of[0], of[1]), action);
+            user.policy(log);
+            refused(flowLog(user, of[0], of[1]), action);
+            user.policy(log + "," + allowOn(action, arn));
+            flowLog(user, of[0], of[1]).statusCode(200).body(containsString("does not exist"));
+        }
+    }
+
+    private static ValidatableResponse flowLog(User user, String type, String id) {
+        return user.query("ec2", "CreateFlowLogs").formParam("Version", "2016-11-15")
+                .formParam("ResourceType", type).formParam("ResourceId.1", id).formParam("TrafficType", "ALL")
+                .formParam("LogDestinationType", "s3")
+                .formParam("LogDestination", "arn:aws:s3:::res-flow-log-" + suffix()).post("/").then();
+    }
+
     private String adminVolume(String type) {
         String id = admin("ec2").formParam("Action", "CreateVolume").formParam("Version", "2016-11-15")
                 .formParam("AvailabilityZone", REGION + "a").formParam("Size", "8").formParam("VolumeType", type)

@@ -4090,8 +4090,8 @@ public class IamConditionContextResolver {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         Map<String, String> form = formParameters(ctx);
         if (targets != null) {
-            addResourceTags(conditions, form.get(targets.query() + ".1"), targets);
-            addResourceKeys(conditions, action, form.get(targets.query() + ".1"), targets,
+            addTargetTags(conditions, action, form.get(targets.query() + ".1"));
+            addResourceKeys(conditions, action, form.get(targets.query() + ".1"),
                     heldTargets(action, ctx, form, targets));
         }
         return conditions.isEmpty() ? null : conditions;
@@ -4253,8 +4253,8 @@ public class IamConditionContextResolver {
         Map<String, Object> held = heldTargets(action, ctx, form, generatedTargets);
         for (int i = 2; form.containsKey(idParameter + i); i++) {
             Map<String, List<String>> conditions = new LinkedHashMap<>();
-            addResourceTags(conditions, form.get(idParameter + i), generatedTargets);
-            addResourceKeys(conditions, action, form.get(idParameter + i), generatedTargets, held);
+            addTargetTags(conditions, action, form.get(idParameter + i));
+            addResourceKeys(conditions, action, form.get(idParameter + i), held);
             targets.add(conditions);
         }
         return targets;
@@ -4276,7 +4276,7 @@ public class IamConditionContextResolver {
             Map<String, Set<String>> idsByType = new LinkedHashMap<>();
             for (int i = 1; form.containsKey(targets.query() + "." + i); i++) {
                 String id = form.get(targets.query() + "." + i);
-                String type = targetType(id, targets);
+                String type = targetType(action, id);
                 if (type != null && !ec2ResourceKeys(type).isEmpty()) {
                     idsByType.computeIfAbsent(type, ignored -> new LinkedHashSet<>()).add(id);
                 }
@@ -4557,12 +4557,11 @@ public class IamConditionContextResolver {
         return parsed.region().equals(arnRegion) && parsed.accountId().equals(arnAccount) ? arn : null;
     }
 
-    private void addResourceTags(Map<String, List<String>> conditions, String resourceId,
-                                 RequestResourceMembers.Targets targets) {
+    private void addTargetTags(Map<String, List<String>> conditions, String action, String resourceId) {
         if (resourceId == null || resourceId.isBlank() || !ec2Service.isResolvable()) {
             return;
         }
-        String type = targetType(resourceId, targets);
+        String type = targetType(action, resourceId);
         List<String> prefixes = type == null ? List.of(RESOURCE_TAG_PREFIX)
                 : RequestResourceMembers.table().resourceTagKeys().getOrDefault("ec2", Map.of())
                 .getOrDefault(type, List.of());
@@ -4570,28 +4569,22 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The generated resource keys of the type whose id prefix {@code resourceId} carries, from what {@code held} says
-     * EC2 holds under it (see {@link #putResourceKeys}).
+     * The generated resource keys of the type the target {@code resourceId} is of, from what {@code held} says EC2
+     * holds under it (see {@link #putResourceKeys}).
      */
     private void addResourceKeys(Map<String, List<String>> conditions, String action, String resourceId,
-                                 RequestResourceMembers.Targets targets, Map<String, Object> held) {
-        String type = targetType(resourceId, targets);
+                                 Map<String, Object> held) {
+        String type = targetType(action, resourceId);
         if (type != null) {
             putResourceKeys(conditions, requestRegion(), action, type, held.get(resourceId));
         }
     }
 
-    /** The generated EC2 resource type whose id prefix {@code resourceId} carries, or null when none does. */
-    private static String targetType(String resourceId, RequestResourceMembers.Targets targets) {
-        if (resourceId == null || resourceId.isBlank()) {
-            return null;
-        }
-        for (Map.Entry<String, String> type : targets.prefixes().entrySet()) {
-            if (resourceId.startsWith(type.getValue())) {
-                return type.getKey();
-            }
-        }
-        return null;
+    /** The type of the resource whose ARN the target {@code resourceId} is checked on, or null for one checked on *. */
+    private String targetType(String action, String resourceId) {
+        StoredResourceArns.Identified target = RequestResources.target(action, resourceId, requestRegion(),
+                storedResourceFinder("ec2"));
+        return target == null ? null : target.type();
     }
 
     /**
@@ -4603,13 +4596,12 @@ public class IamConditionContextResolver {
      */
     public static List<Map<String, List<String>>> withoutTargetKeys(String action,
                                                                     List<Map<String, List<String>>> contexts) {
-        RequestResourceMembers.Targets targets = RequestResourceMembers.table().targets().get(action);
-        if (targets == null) {
+        if (!RequestResources.hasIndividualTargets(action)) {
             return contexts;
         }
         Set<String> prefixes = new LinkedHashSet<>(List.of(RESOURCE_TAG_PREFIX));
         Set<String> keys = new LinkedHashSet<>();
-        for (String type : targets.prefixes().keySet()) {
+        for (String type : RequestResources.targetTypes(action)) {
             prefixes.addAll(RequestResourceMembers.table().resourceTagKeys().getOrDefault("ec2", Map.of())
                     .getOrDefault(type, List.of()));
             keys.addAll(ec2ResourceKeys(type).keySet());

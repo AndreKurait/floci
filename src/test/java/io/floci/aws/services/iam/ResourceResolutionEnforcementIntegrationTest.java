@@ -201,9 +201,10 @@ class ResourceResolutionEnforcementIntegrationTest {
         }
     }
 
+    /** Each target is checked on its own ARN with its own tags: one that is allowed does not carry the other. */
     @ParameterizedTest
     @CsvSource({"false,false", "false,true", "true,false", "true,true"})
-    void wildcardTagTargetsKeepEveryTargetContext(boolean explicitDeny, boolean wildcardFirst) {
+    void tagTargetsKeepEveryTargetContext(boolean explicitDeny, boolean vpcFirst) {
         try (Ec2Client admin = ec2Admin()) {
             String instance = instance(admin);
             String vpc = admin.createVpc(r -> r.cidrBlock("10.97.0.0/16")).vpc().vpcId();
@@ -213,14 +214,14 @@ class ResourceResolutionEnforcementIntegrationTest {
                 }
             });
             admin.createTags(r -> r.resources(instance).tags(tag("Owner", "instance")));
-            admin.createTags(r -> r.resources(vpc).tags(tag("Owner", "vpc")));
+            admin.createTags(r -> r.resources(vpc).tags(tag("Owner", "instance")));
             admin.createTags(r -> r.resources(instance, vpc).tags(tag("Extra", "original")));
             String statements = explicitDeny ? allow("*", null) + "," + """
                     {"Effect":"Deny","Action":["ec2:CreateTags","ec2:DeleteTags"],"NotResource":"%s",
                      "Condition":{"StringEquals":{"aws:ResourceTag/Owner":"instance"}}}
                     """.formatted(instanceArn(instance))
                     : allow(instanceArn(instance), null) + "," + allow("*", "vpc");
-            List<String> targets = wildcardFirst ? List.of(vpc, instance) : List.of(instance, vpc);
+            List<String> targets = vpcFirst ? List.of(vpc, instance) : List.of(instance, vpc);
             try (Ec2Client caller = ec2Caller(user(policy(statements)))) {
                 denied(() -> caller.createTags(r -> r.resources(targets).tags(tag("Extra", "changed"))));
                 denied(() -> caller.deleteTags(r -> r.resources(targets).tags(tag("Extra", null))));
@@ -228,11 +229,11 @@ class ResourceResolutionEnforcementIntegrationTest {
                         .instances().getFirst().tags().contains(tag("Extra", "original")));
                 assertTrue(admin.describeVpcs(r -> r.vpcIds(vpc)).vpcs().getFirst().tags()
                         .contains(tag("Extra", "original")));
-                // Once every context satisfies the wildcard policy, the same batch can proceed.
-                admin.createTags(r -> r.resources(instance).tags(tag("Owner", "vpc")));
+                // Only the VPC's own tag decides about the VPC: the instance keeps the value refused there.
+                admin.createTags(r -> r.resources(vpc).tags(tag("Owner", "vpc")));
                 caller.createTags(r -> r.resources(targets).tags(tag("Extra", "changed")));
                 caller.deleteTags(r -> r.resources(targets).tags(tag("Extra", null)));
-                assertTags(admin, instance, List.of(tag("Owner", "vpc")));
+                assertTags(admin, instance, List.of(tag("Owner", "instance")));
                 assertEquals(List.of(tag("Owner", "vpc")), admin.describeVpcs(r -> r.vpcIds(vpc)).vpcs().getFirst().tags());
             }
         }

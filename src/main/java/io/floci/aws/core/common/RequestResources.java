@@ -330,8 +330,8 @@ public final class RequestResources {
         }
         // An operation read through its targets acts on each of them, then on what its own rows give (what it makes).
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        return withRows(targetArns(targets, formats(table, operation), form,
-                form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, partition, region, accountId),
+        return withRows(targetArns(table, operation, targets, form,
+                form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, partition, region, accountId, stored),
                 rows(table, operation, ctx, partition, region, accountId, stored, labels));
     }
 
@@ -389,7 +389,7 @@ public final class RequestResources {
         all.addAll(used);
         routed.stream().filter(reached -> reached.action() == null).forEach(reached -> all.add(reached.resource()));
         if (supplement != null) {
-            all.addAll(targetArns(supplement, formats(table, operation), sent, body, partition, region, accountId));
+            all.addAll(targetArns(table, operation, supplement, sent, body, partition, region, accountId, stored));
         }
         return List.copyOf(all);
     }
@@ -1094,8 +1094,8 @@ public final class RequestResources {
         if (targets == null) {
             return rows;
         }
-        List<String> targeted = targetArns(targets, formats(table, operation), form, body, partition, region,
-                accountId);
+        List<String> targeted = targetArns(table, operation, targets, form, body, partition, region, accountId,
+                stored);
         if (!namesBesideTargets(table, operation)) {
             return withRows(targeted, rows);
         }
@@ -1302,14 +1302,56 @@ public final class RequestResources {
         if (targets == null) {
             return false;
         }
-        return !AwsArnUtils.isArn(resource)
-                || targets.prefixes().containsKey(AwsArnUtils.parse(resource).resourceType());
+        if (!AwsArnUtils.isArn(resource)) {
+            return true;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+        return targets.prefixes().containsKey(arn.resourceType())
+                || operation.startsWith(arn.service() + ":") && targetTypes(operation).contains(arn.resourceType());
     }
 
-    private static List<String> targetArns(RequestResourceMembers.Targets targets,
-                                           Map<String, RequestResourceMembers.ArnFormat> formats,
-                                           Map<String, String> form, JsonNode body,
-                                           String partition, String region, String accountId) {
+    /**
+     * The types an {@code operation} read through its targets may name one of: those whose id prefix the table gives,
+     * and each other type it acts on that no row of its own gives. Empty for any other operation.
+     */
+    static Set<String> targetTypes(String operation) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        RequestResourceMembers.Targets targets = operation == null ? null : table.targets().get(operation);
+        if (targets == null) {
+            return Set.of();
+        }
+        Set<String> types = new LinkedHashSet<>(table.types().getOrDefault(operation, List.of()));
+        table.operations().getOrDefault(operation, List.of()).forEach(row -> row.types().forEach(types::remove));
+        types.addAll(targets.prefixes().keySet());
+        return types;
+    }
+
+    /**
+     * The resource an {@code operation} read through its targets names by {@code id}: of the type whose id prefix the
+     * table gives, or else of the one the service that mints the ids says ({@link StoredResourceArns#identified}),
+     * where the operation acts on that type. Null for an id of neither.
+     */
+    static StoredResourceArns.Identified target(String operation, String id, String region,
+                                                StoredResourceArns stored) {
+        RequestResourceMembers.Targets targets = operation == null ? null
+                : RequestResourceMembers.table().targets().get(operation);
+        if (targets == null || id == null || id.isBlank()) {
+            return null;
+        }
+        for (Map.Entry<String, String> prefix : targets.prefixes().entrySet()) {
+            // A longer, uncovered resource prefix must not borrow a shorter covered type's ARN.
+            if (id.startsWith(prefix.getValue()) && id.indexOf('-', prefix.getValue().length()) < 0) {
+                return new StoredResourceArns.Identified(prefix.getKey(), id);
+            }
+        }
+        return stored == null ? null : stored.identified(id, region)
+                .filter(found -> targetTypes(operation).contains(found.type())).orElse(null);
+    }
+
+    private static List<String> targetArns(RequestResourceMembers.Table table, String operation,
+                                           RequestResourceMembers.Targets targets, Map<String, String> form,
+                                           JsonNode body, String partition, String region, String accountId,
+                                           StoredResourceArns stored) {
         List<String> ids = new ArrayList<>();
         if (!form.isEmpty()) {
             for (int i = 1; form.containsKey(targets.query() + "." + i); i++) {
@@ -1318,17 +1360,12 @@ public final class RequestResources {
         } else if (body != null && body.path(targets.member().name()).isArray()) {
             body.path(targets.member().name()).forEach(id -> ids.add(JsonNodes.asText(id)));
         }
+        Map<String, RequestResourceMembers.ArnFormat> formats = formats(table, operation);
         List<String> arns = new ArrayList<>();
         for (String id : ids) {
-            String arn = "*";
-            for (Map.Entry<String, String> prefix : targets.prefixes().entrySet()) {
-                // A longer, uncovered resource prefix must not borrow a shorter covered type's ARN.
-                if (id.startsWith(prefix.getValue()) && id.indexOf('-', prefix.getValue().length()) < 0) {
-                    arn = idArn(formats.get(prefix.getKey()).format(), id, partition, region, accountId);
-                    break;
-                }
-            }
-            arns.add(arn);
+            StoredResourceArns.Identified target = target(operation, id, region, stored);
+            RequestResourceMembers.ArnFormat format = target == null ? null : formats.get(target.type());
+            arns.add(format == null ? "*" : idArn(format.format(), target.name(), partition, region, accountId));
         }
         return List.copyOf(arns);
     }

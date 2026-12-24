@@ -848,9 +848,11 @@ class IamConditionContextResolverTest {
                 Set.of("DynamoDB_20111205."));
         ServiceCatalog catalog = new ServiceCatalog(List.of(dynamo));
         when(serviceCatalog.matchTarget(any())).thenAnswer(call -> catalog.matchTarget(call.getArgument(0)));
+        Instance<StoredResourceArns> storedResources = mock(Instance.class);
+        when(storedResources.isUnsatisfied()).thenReturn(true);
         resolver = new IamConditionContextResolver(
                 dynamoDbFacadeInstance, ec2ServiceInstance, s3ServiceInstance, iamServiceInstance,
-                lambdaWebServiceInstance, spellings(new ShapeNamingSpelling()), mock(Instance.class),
+                lambdaWebServiceInstance, spellings(new ShapeNamingSpelling()), storedResources,
                 requestContext, new RegionResolver("us-east-1", "123456789012"), config,
                 null, serviceCatalog);
         try {

@@ -85,6 +85,17 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         return tags;
     }
 
+    /** By the prefix of the id; a key pair's ARN ends in its name, which the caller's key pair of that id gives. */
+    @Override
+    public Optional<Identified> identified(String id, String region) {
+        Optional<String> type = Ec2IdTypes.of(id);
+        if (type.filter(Ec2ResourceType.KEY_PAIR.typeName()::equals).isPresent()) {
+            return ec2.keyPairArn(region, id).map(arn -> new Identified(type.get(),
+                    AwsArnUtils.parse(arn).resourceAfterType()));
+        }
+        return type.map(known -> new Identified(known, id));
+    }
+
     /** EC2 knows the resources it holds untagged too ({@link Ec2Service#holdsResource}). */
     @Override
     public Optional<Boolean> holds(String resource) {

@@ -112,6 +112,20 @@ public interface StoredResourceArns {
     Optional<String> find(String type, List<String> names, String region);
 
     /**
+     * The resource a request names by {@code id} alone where it may be of any of several types, as the service that
+     * mints the ids tells them apart (the {@code subnet-} or {@code vpc-} an EC2 {@code CreateTags} names). Empty for
+     * an id of no type the service knows, or one whose ARN ends in something else that the caller holds nothing under
+     * (a key pair's name).
+     */
+    default Optional<Identified> identified(String id, String region) {
+        return Optional.empty();
+    }
+
+    /** A resource named by its id alone: its {@code type}, as the Service Reference names it, and its ARN's end. */
+    record Identified(String type, String name) {
+    }
+
+    /**
      * A named resource whose owner depends on the operation's own resolution rules, such as a built-in
      * command document. Empty when ordinary name lookup applies. This does not select the resource types
      * an operation authorizes, which remain the generated table's responsibility.
