@@ -67,6 +67,13 @@ public class EventBridgeTargetAccess {
                                  String operation, JsonNode request, String region);
     }
 
+    /** Why the role may not perform {@code action} on the target, for an action no API operation has, or nothing. */
+    @FunctionalInterface
+    interface ActionDecision {
+        Optional<String> refusal(String roleArn, String ruleArn, String ruleAccount, String targetArn, String action,
+                                 String region);
+    }
+
     /** Why the target's resource-based policy does not allow EventBridge {@code action} for the rule, or nothing. */
     @FunctionalInterface
     interface PolicyDecision {
@@ -85,6 +92,7 @@ public class EventBridgeTargetAccess {
     private final EmulatorConfig config;
     private final RoleTrust trust;
     private final RoleDecision decision;
+    private final ActionDecision actionDecision;
     private final PolicyDecision policyDecision;
     private final TargetKeyDecision targetKeyDecision;
 
@@ -95,16 +103,19 @@ public class EventBridgeTargetAccess {
                                    SnsKeyAuthorizer topicKeys, KinesisKeyAuthorizer streamKeys) {
         this(config, roleTrust(Objects.requireNonNull(serviceRoles)),
                 iamDecision(Objects.requireNonNull(roleAccess), Objects.requireNonNull(roleSessions)),
+                iamActionDecision(roleAccess, roleSessions),
                 policyDecision(Objects.requireNonNull(serviceCalls)),
                 targetKeyDecision(Objects.requireNonNull(queueKeys), Objects.requireNonNull(topicKeys),
                         Objects.requireNonNull(streamKeys)));
     }
 
     private EventBridgeTargetAccess(EmulatorConfig config, RoleTrust trust, RoleDecision decision,
-                                    PolicyDecision policyDecision, TargetKeyDecision targetKeyDecision) {
+                                    ActionDecision actionDecision, PolicyDecision policyDecision,
+                                    TargetKeyDecision targetKeyDecision) {
         this.config = Objects.requireNonNull(config);
         this.trust = trust;
         this.decision = decision;
+        this.actionDecision = actionDecision;
         this.policyDecision = policyDecision;
         this.targetKeyDecision = targetKeyDecision;
     }
@@ -119,6 +130,8 @@ public class EventBridgeTargetAccess {
                         + " here."),
                 (roleArn, ruleArn, ruleAccount, targetArn, operation, request, region) -> Optional.of(
                         "Nothing decides the role " + roleArn + " for " + operation + " here."),
+                (roleArn, ruleArn, ruleAccount, targetArn, action, region) -> Optional.of(
+                        "Nothing decides the role " + roleArn + " for " + action + " here."),
                 (ruleArn, ruleAccount, targetArn, action) -> Optional.of("Nothing decides the policy of " + targetArn
                         + " for " + action + " here."),
                 (ruleArn, ruleAccount, targetArn, roleArn) -> Optional.of("Nothing decides the key of " + targetArn
@@ -236,6 +249,28 @@ public class EventBridgeTargetAccess {
     }
 
     /**
+     * Refuses, under IAM enforcement, a call of the API destination {@code destinationArn} for the rule
+     * {@code ruleArn} of {@code ruleAccount} that {@code roleArn} may not make. The EventBridge user guide says "If the
+     * target is an API destination, the role you specify must include a policy with" {@code Allow} for
+     * {@code events:InvokeApiDestination}, an action no API operation has, on the destination.
+     *
+     * @throws AwsException {@link IamAuthorizedActions.RuleTargets#roleNotAssumed} when the role is missing or
+     *         untrusted, {@code AccessDeniedException} when it is not allowed
+     */
+    public void requireApiDestination(String ruleArn, String ruleAccount, String destinationArn, String roleArn,
+                                      String region) {
+        if (!enforced()) {
+            return;
+        }
+        requireTrusted(ruleArn, ruleAccount, destinationArn, roleArn, region);
+        if (!inPartition(destinationArn, ruleArn, region)) {
+            refuse(ruleArn, destinationArn, "The target " + destinationArn + " is not of the rule's partition.");
+        }
+        actionDecision.refusal(roleArn, ruleArn, ruleAccount, destinationArn, "events:InvokeApiDestination", region)
+                .ifPresent(reason -> refuse(ruleArn, destinationArn, reason));
+    }
+
+    /**
      * Refuses, under IAM enforcement, a delivery to {@code targetArn}, a resource of an account other than
      * {@code ruleAccount}, that no execution role can make: {@code reason} says why.
      *
@@ -276,6 +311,17 @@ public class EventBridgeTargetAccess {
                     Optional.of("No session of the role " + roleArn + " could be issued to decide " + operation
                             + " with."));
         };
+    }
+
+    /** The decision IAM makes for an action on the target itself, for a session of the role as {@link #iamDecision}. */
+    private static ActionDecision iamActionDecision(RoleResourceAccessAuthorizer roleAccess,
+                                                    ServiceRoleCallAuthorizer roleSessions) {
+        return (roleArn, ruleArn, ruleAccount, targetArn, action, region) ->
+                roleSessions.withRoleSessionForPolicyEvaluation(roleArn, ruleArn, ruleAccount,
+                        session -> roleAccess.sessionRefusal(session.caller(), session.principal(), action, targetArn,
+                                region, Map.of(), null),
+                        Optional.of("No session of the role " + roleArn + " could be issued to decide " + action
+                                + " with."));
     }
 
     /**

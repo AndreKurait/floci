@@ -1,5 +1,6 @@
 package io.floci.aws.services.eventbridge;
 
+import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.batch.BatchService;
@@ -30,9 +31,15 @@ import software.amazon.awssdk.services.batch.model.CEType;
 import software.amazon.awssdk.services.batch.model.JobDefinitionType;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.Resource;
+import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
+import software.amazon.awssdk.services.eventbridge.model.ApiDestinationHttpMethod;
+import software.amazon.awssdk.services.eventbridge.model.ConnectionAuthorizationType;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
@@ -53,9 +60,10 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /**
- * With IAM enforcement on, EventBridge delivers to an AWS Batch job queue, an Amazon ECS cluster or a Firehose stream
- * only as the target's role: one of the rule's account that trusts events.amazonaws.com for the rule and may make the
- * request EventBridge sends, to a target of the rule's account. A refused delivery goes to the dead-letter queue.
+ * With IAM enforcement on, EventBridge delivers to an AWS Batch job queue, an Amazon ECS cluster, a Firehose stream or
+ * an API destination only as the target's role: one of the rule's account that trusts events.amazonaws.com for the rule
+ * and may make the request EventBridge sends, to a target of the rule's account. A refused delivery goes to the
+ * dead-letter queue.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -319,6 +327,38 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
         verifyNoRecord();
     }
 
+    /** The user guide asks events:InvokeApiDestination on the destination of the target's role. */
+    @Test
+    void apiDestinationIsCalledOnlyByARoleAllowedToInvokeIt() throws IOException {
+        AtomicInteger calls = new AtomicInteger();
+        HttpServer endpoint = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        endpoint.createContext("/hook", exchange -> {
+            calls.incrementAndGet();
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        endpoint.start();
+        try {
+            String arn = apiDestination("http://127.0.0.1:" + endpoint.getAddress().getPort() + "/hook");
+
+            assertNotAssumed(target("api", arn, null), "has no RoleArn");
+            assertRefused(target("api", arn, role(events(null), allow("events:PutEvents", "*"))),
+                    "no identity-based policy allows the events:InvokeApiDestination action");
+            assertRefused(target("api", arn, role(events(null), allow("events:InvokeApiDestination", arn + "-other"))),
+                    "no identity-based policy allows the events:InvokeApiDestination action");
+            assertRefused(target("api", arn, role(events(null), allow("events:*", "*")
+                    + ",{\"Effect\":\"Deny\",\"Action\":\"events:InvokeApiDestination\",\"Resource\":\"" + arn + "\"}")),
+                    "explicit deny");
+            assertEquals(0, calls.get());
+
+            invoker.invokeTarget(target("api", arn, role(events(null), allow("events:InvokeApiDestination",
+                    "arn:aws:events:*:*:api-destination/*"))), EVENT, REGION, RULE_ARN);
+            assertEquals(1, calls.get());
+        } finally {
+            endpoint.stop(0);
+        }
+    }
+
     /** Step Functions decides on the state machine's ARN, and the alias is states:StateMachineQualifier. */
     @Test
     void stateMachineAlias_isStartedByARoleAllowedTheStateMachineUnlessItsQualifierIsDenied() {
@@ -509,6 +549,20 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
     private static Target firehoseTarget(String account, String stream, String roleArn) {
         return target("firehose", "arn:aws:firehose:" + REGION + ":" + account + ":deliverystream/" + stream,
                 roleArn);
+    }
+
+    private String apiDestination(String endpoint) {
+        String name = "eb-role-api-" + suffix();
+        EventBridgeClient events = AwsTestClients.create(EventBridgeClient.builder(), ACCOUNT, Region.US_EAST_1);
+        cleanup.register(events::close);
+        String connection = events.createConnection(r -> r.name(name)
+                .authorizationType(ConnectionAuthorizationType.API_KEY)
+                .authParameters(a -> a.apiKeyAuthParameters(k -> k.apiKeyName("k").apiKeyValue("v")))).connectionArn();
+        cleanup.register(() -> events.deleteConnection(r -> r.name(name)));
+        String arn = events.createApiDestination(r -> r.name(name).connectionArn(connection)
+                .httpMethod(ApiDestinationHttpMethod.POST).invocationEndpoint(endpoint)).apiDestinationArn();
+        cleanup.register(() -> events.deleteApiDestination(r -> r.name(name)));
+        return arn;
     }
 
     private static Target target(String id, String arn, String roleArn) {

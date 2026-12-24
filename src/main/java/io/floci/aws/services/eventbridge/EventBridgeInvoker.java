@@ -556,7 +556,7 @@ public class EventBridgeInvoker {
                     }
                 }
             } else if (AwsArnUtils.isArnFor(arn, "events", EventBridgeResourceType.API_DESTINATION.stem())) {
-                deliverToApiDestination(target, payload, region);
+                deliverToApiDestination(target, payload, region, ruleArn);
             } else if (AwsArnUtils.isArnFor(arn, "appsync")) {
                 if (appSyncTargetInvoker == null) {
                     throw new AwsException("ServiceNotAvailableException", "AppSync delivery is not available.", 400);
@@ -883,7 +883,7 @@ public class EventBridgeInvoker {
     }
 
     // Failures are thrown, not just logged, so TargetDispatcher can retry the retryable ones and dead-letter the rest.
-    private void deliverToApiDestination(Target target, String payload, String region) {
+    private void deliverToApiDestination(Target target, String payload, String region, String ruleArn) {
         if (eventBridgeService == null) {
             LOG.warnv("EventBridge API Destination target missing EventBridge service: {0}", target.getArn());
             return;
@@ -893,6 +893,8 @@ public class EventBridgeInvoker {
         if (destination == null) {
             throw new AwsException("ResourceNotFoundException", "API destination " + arn + " does not exist.", 400);
         }
+        targetAccess.requireApiDestination(ruleArn, ruleAccount(ruleArn), arn, target.getRoleArn(),
+                AwsArnUtils.regionOrDefault(arn, region));
         acquireRatePermit(destination);
 
         Connection connection = eventBridgeService.findConnectionByArn(destination.getConnectionArn(), region);

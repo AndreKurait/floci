@@ -444,7 +444,7 @@ delivered to only when its `RoleArn` names a role of the rule's account that tru
 trust condition on `aws:SourceArn` or `aws:SourceAccount` matched against the rule. A delivery without such a role
 goes to the dead-letter queue without retrying, with the `ERROR_CODE` AWS gives a role it cannot assume,
 `FAILED_TO_ASSUME_ROLE`. The role's permissions are
-checked too, except for an API destination and an EventBridge V2 bus, where only its existence and trust are. A rule
+checked too, except for an EventBridge V2 bus, where only its existence and trust are. A rule
 an AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source puts on the default bus)
 needs no role for a bus of its own account, since the service, not the account, sets its targets. With enforcement
 off, none of this is checked. [AppSync targets](#appsync-targets) and
@@ -453,7 +453,10 @@ off, none of this is checked. [AppSync targets](#appsync-targets) and
 For a Kinesis stream, a state machine and an event bus, the request EventBridge sends has to be one
 the role may make directly: `kinesis:PutRecord` on the stream, `states:StartExecution` on the state machine, or
 `events:PutEvents` on the bus, which the policy of another account's bus has to allow too, as the user guide says
-("EventBridge now requires all new cross account event bus targets to add IAM roles"). A delivery that is not
+("EventBridge now requires all new cross account event bus targets to add IAM roles"). An API destination is
+called only when the role allows `events:InvokeApiDestination` on it, as the user guide's
+[permissions for targets](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-events-iam-roles.html#eb-target-permissions-apid)
+ask of "the role you specify". A delivery that is not
 allowed delivers nothing and fails with `AccessDeniedException`, which is not retried and goes to the target's
 dead-letter queue as `NO_PERMISSIONS`.
 The user guide's targets in other accounts are API Gateway APIs, Kinesis streams, Lambda functions, SNS topics
