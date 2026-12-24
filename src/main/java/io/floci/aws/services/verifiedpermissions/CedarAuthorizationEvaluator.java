@@ -97,7 +97,7 @@ public class CedarAuthorizationEvaluator {
         if (entitiesDefinition == null || entitiesDefinition.isNull()) {
             return objectMapper.createArrayNode();
         }
-        if (entitiesDefinition.has("cedarJson")) {
+        if (entitiesDefinition.hasNonNull("cedarJson")) {
             try {
                 JsonNode parsed = objectMapper.readTree(JsonNodes.asText(entitiesDefinition.path("cedarJson")));
                 if (!parsed.isArray()) {

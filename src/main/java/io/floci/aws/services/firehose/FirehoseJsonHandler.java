@@ -82,7 +82,7 @@ public class FirehoseJsonHandler {
                         tags.add(mapper.treeToValue(tNode, DeliveryStreamDescription.Tag.class));
                     }
                 }
-                String deliveryStreamType = request.has("DeliveryStreamType")
+                String deliveryStreamType = request.hasNonNull("DeliveryStreamType")
                         ? JsonNodes.asText(request.get("DeliveryStreamType")) : null;
                 if (deliveryStreamType != null && !DELIVERY_STREAM_TYPES.contains(deliveryStreamType)) {
                     throw new AwsException("InvalidArgumentException",
@@ -103,8 +103,8 @@ public class FirehoseJsonHandler {
             }
             case "UpdateDestination" -> {
                 String name = getDeliveryStreamName(request);
-                String currentVersionId = request.has("CurrentDeliveryStreamVersionId") ? JsonNodes.asText(request.get("CurrentDeliveryStreamVersionId")) : "";
-                String destinationId = request.has("DestinationId") ? JsonNodes.asText(request.get("DestinationId")) : "";
+                String currentVersionId = request.hasNonNull("CurrentDeliveryStreamVersionId") ? JsonNodes.asText(request.get("CurrentDeliveryStreamVersionId")) : "";
+                String destinationId = request.hasNonNull("DestinationId") ? JsonNodes.asText(request.get("DestinationId")) : "";
                 S3Destination update = null;
                 if (request.has("ExtendedS3DestinationUpdate")) {
                     update = FirehoseDestinations.extendedS3Update(mapper, request.get("ExtendedS3DestinationUpdate"));
@@ -233,7 +233,7 @@ public class FirehoseJsonHandler {
             }
             case "ListTagsForDeliveryStream" -> {
                 String name = getDeliveryStreamName(request);
-                String exclusiveStartTagKey = request.has("ExclusiveStartTagKey") ? JsonNodes.asText(request.get("ExclusiveStartTagKey")) : null;
+                String exclusiveStartTagKey = request.hasNonNull("ExclusiveStartTagKey") ? JsonNodes.asText(request.get("ExclusiveStartTagKey")) : null;
                 Integer limit = optionalLimit(request, 50);
 
                 List<DeliveryStreamDescription.Tag> tags = firehoseService.listTagsForDeliveryStream(name, exclusiveStartTagKey, limit);

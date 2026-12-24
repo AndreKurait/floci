@@ -1118,7 +1118,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         constraint.put("ProductId", productId);
         constraint.put("Type", text(request, "Type"));
         constraint.put("Owner", accountId);
-        if (request.has("Description")) {
+        if (request.hasNonNull("Description")) {
             constraint.put("Description", text(request, "Description"));
         }
         constraint.set("Parameters", request.get("Parameters").deepCopy());
@@ -1635,7 +1635,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
             throw new AwsException("InvalidParametersException", "Id is required", 400);
         }
         ObjectNode constraint = requireOfKind(CONSTRAINT_ID, id, "constraint");
-        if (request.has("Description")) {
+        if (request.hasNonNull("Description")) {
             constraint.put("Description", JsonNodes.asText(request.get("Description")));
         }
         if (request.has("Parameters")) {

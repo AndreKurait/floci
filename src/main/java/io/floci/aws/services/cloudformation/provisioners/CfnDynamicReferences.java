@@ -140,7 +140,7 @@ public class CfnDynamicReferences {
                 throw new IllegalStateException(
                         "JSON key '" + jsonKey + "' not found in secret " + secretId);
             }
-            return JsonNodes.asText(json.get(jsonKey));
+            return JsonNodes.documentText(json.get(jsonKey));
         }
         if ("ssm".equals(service) || "ssm-secure".equals(service)) {
             if ("ssm-secure".equals(service) && !allowSsmSecure) {

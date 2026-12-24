@@ -89,7 +89,7 @@ public class CodeDeployJsonHandler {
 
     private Response createApplication(JsonNode req, String region) {
         String name = JsonNodes.asText(req.path("applicationName"), null);
-        String computePlatform = req.has("computePlatform") ? JsonNodes.asText(req.path("computePlatform")) : null;
+        String computePlatform = req.hasNonNull("computePlatform") ? JsonNodes.asText(req.path("computePlatform")) : null;
         List<Map<String, String>> tags = parseOptionalTags(req, "tags");
         Application app = service.createApplication(region, name, computePlatform, tags);
         return Response.ok(Map.of("applicationId", app.getApplicationId())).build();
@@ -103,7 +103,7 @@ public class CodeDeployJsonHandler {
 
     private Response updateApplication(JsonNode req, String region) {
         String currentName = JsonNodes.asText(req.path("applicationName"), null);
-        String newName = req.has("newApplicationName") ? JsonNodes.asText(req.path("newApplicationName")) : null;
+        String newName = req.hasNonNull("newApplicationName") ? JsonNodes.asText(req.path("newApplicationName")) : null;
         service.updateApplication(region, currentName, newName);
         return Response.ok(Map.of()).build();
     }
@@ -141,8 +141,8 @@ public class CodeDeployJsonHandler {
     private Response createDeploymentGroup(JsonNode req, String region) throws Exception {
         String appName = JsonNodes.asText(req.path("applicationName"), null);
         String groupName = JsonNodes.asText(req.path("deploymentGroupName"), null);
-        String deploymentConfigName = req.has("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
-        String serviceRoleArn = req.has("serviceRoleArn") ? JsonNodes.asText(req.path("serviceRoleArn")) : null;
+        String deploymentConfigName = req.hasNonNull("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
+        String serviceRoleArn = req.hasNonNull("serviceRoleArn") ? JsonNodes.asText(req.path("serviceRoleArn")) : null;
         Map<String, Object> fields = extractGroupFields(req);
         List<Map<String, String>> tags = parseOptionalTags(req, "tags");
         DeploymentGroup group = service.createDeploymentGroup(region, appName, groupName,
@@ -161,9 +161,9 @@ public class CodeDeployJsonHandler {
     private Response updateDeploymentGroup(JsonNode req, String region) throws Exception {
         String appName = JsonNodes.asText(req.path("applicationName"), null);
         String currentGroupName = JsonNodes.asText(req.path("currentDeploymentGroupName"), null);
-        String newGroupName = req.has("newDeploymentGroupName") ? JsonNodes.asText(req.path("newDeploymentGroupName")) : null;
-        String deploymentConfigName = req.has("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
-        String serviceRoleArn = req.has("serviceRoleArn") ? JsonNodes.asText(req.path("serviceRoleArn")) : null;
+        String newGroupName = req.hasNonNull("newDeploymentGroupName") ? JsonNodes.asText(req.path("newDeploymentGroupName")) : null;
+        String deploymentConfigName = req.hasNonNull("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
+        String serviceRoleArn = req.hasNonNull("serviceRoleArn") ? JsonNodes.asText(req.path("serviceRoleArn")) : null;
         Map<String, Object> fields = extractGroupFields(req);
         CodeDeployService.UpdatedDeploymentGroup result = service.updateDeploymentGroupWithHooks(
                 region, appName, currentGroupName, newGroupName,
@@ -210,7 +210,7 @@ public class CodeDeployJsonHandler {
         String name = JsonNodes.asText(req.path("deploymentConfigName"), null);
         Map<String, Object> minimumHealthyHosts = req.has("minimumHealthyHosts")
                 ? mapper.treeToValue(req.get("minimumHealthyHosts"), Map.class) : null;
-        String computePlatform = req.has("computePlatform") ? JsonNodes.asText(req.path("computePlatform")) : null;
+        String computePlatform = req.hasNonNull("computePlatform") ? JsonNodes.asText(req.path("computePlatform")) : null;
         Map<String, Object> trafficRoutingConfig = req.has("trafficRoutingConfig")
                 ? mapper.treeToValue(req.get("trafficRoutingConfig"), Map.class) : null;
         Map<String, Object> zonalConfig = req.has("zonalConfig")
@@ -266,8 +266,8 @@ public class CodeDeployJsonHandler {
         String fileExistsBehavior = validateDeploymentOptions(req);
         String appName = JsonNodes.asText(req.path("applicationName"), null);
         String groupName = JsonNodes.asText(req.path("deploymentGroupName"), null);
-        String configName = req.has("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
-        String description = req.has("description") ? JsonNodes.asText(req.path("description")) : null;
+        String configName = req.hasNonNull("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
+        String description = req.hasNonNull("description") ? JsonNodes.asText(req.path("description")) : null;
         Map<String, Object> revision = req.has("revision")
                 ? mapper.treeToValue(req.get("revision"), Map.class) : null;
         if (req.hasNonNull("autoRollbackConfiguration") && !req.path("autoRollbackConfiguration").isObject()) {
@@ -333,8 +333,8 @@ public class CodeDeployJsonHandler {
     }
 
     private Response listDeployments(JsonNode req, String region) {
-        String appName = req.has("applicationName") ? JsonNodes.asText(req.path("applicationName")) : null;
-        String groupName = req.has("deploymentGroupName") ? JsonNodes.asText(req.path("deploymentGroupName")) : null;
+        String appName = req.hasNonNull("applicationName") ? JsonNodes.asText(req.path("applicationName")) : null;
+        String groupName = req.hasNonNull("deploymentGroupName") ? JsonNodes.asText(req.path("deploymentGroupName")) : null;
         List<String> statuses = new ArrayList<>();
         req.path("includeOnlyStatuses").forEach(n -> statuses.add(JsonNodes.asText(n)));
         JsonNode createTimeRange = req.path("createTimeRange");
@@ -394,8 +394,8 @@ public class CodeDeployJsonHandler {
 
     private Response registerOnPremisesInstance(JsonNode req, String region) {
         String instanceName = JsonNodes.asText(req.path("instanceName"), null);
-        String iamSessionArn = req.has("iamSessionArn") ? JsonNodes.asText(req.path("iamSessionArn")) : null;
-        String iamUserArn = req.has("iamUserArn") ? JsonNodes.asText(req.path("iamUserArn")) : null;
+        String iamSessionArn = req.hasNonNull("iamSessionArn") ? JsonNodes.asText(req.path("iamSessionArn")) : null;
+        String iamUserArn = req.hasNonNull("iamUserArn") ? JsonNodes.asText(req.path("iamUserArn")) : null;
         service.registerOnPremisesInstance(region, instanceName, iamSessionArn, iamUserArn);
         return Response.ok(Map.of()).build();
     }
@@ -420,7 +420,7 @@ public class CodeDeployJsonHandler {
     }
 
     private Response listOnPremisesInstances(JsonNode req, String region) {
-        String registrationStatus = req.has("registrationStatus") ? JsonNodes.asText(req.path("registrationStatus")) : null;
+        String registrationStatus = req.hasNonNull("registrationStatus") ? JsonNodes.asText(req.path("registrationStatus")) : null;
         List<Map<String, String>> tagFilters = parseTagFilters(req);
         String token = nextToken(req);
         List<String> names = service.listOnPremisesInstances(region, registrationStatus, tagFilters);

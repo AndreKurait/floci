@@ -71,7 +71,7 @@ record SecretsManagerSelector(String secretId, String jsonKey, String versionSta
             throw new AwsException("ResourceNotFoundException",
                     "retrieved secret from Secrets Manager did not contain json key " + jsonKey, 400);
         }
-        return value.isValueNode() ? JsonNodes.asText(value) : value.toString();
+        return value.isValueNode() ? JsonNodes.documentText(value) : value.toString();
     }
 
     private static String emptyToNull(String segment) {

@@ -126,7 +126,7 @@ public class PipesTargetInvoker {
         JsonNode tp = pipe.getTargetParameters();
         // A target's dynamic parameters read the event as it arrived, never what the template renders.
         String event = payload;
-        if (tp != null && tp.has("InputTemplate")) {
+        if (tp != null && tp.hasNonNull("InputTemplate")) {
             payload = applyInputTemplate(JsonNodes.asText(tp.get("InputTemplate")), payload);
         }
 
@@ -381,10 +381,10 @@ public class PipesTargetInvoker {
         String detailType = "PipeForwarded";
         if (tp != null) {
             JsonNode ebParams = tp.path("EventBridgeEventBusParameters");
-            if (ebParams.has("Source")) {
+            if (ebParams.hasNonNull("Source")) {
                 source = resolveDynamicParameter(JsonNodes.asText(ebParams.get("Source")), event, "target parameter Source");
             }
-            if (ebParams.has("DetailType")) {
+            if (ebParams.hasNonNull("DetailType")) {
                 detailType = resolveDynamicParameter(JsonNodes.asText(ebParams.get("DetailType")), event,
                         "target parameter DetailType");
             }

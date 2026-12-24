@@ -494,19 +494,19 @@ public class ServiceCatalogJsonHandler {
         ObjectNode plan = service.describeProvisionedProductPlan(text(request, "PlanId"));
         ObjectNode details = objectMapper.createObjectNode();
         details.put("PlanId", JsonNodes.asText(plan.path("Id")));
-        if (plan.has("PlanName")) {
+        if (plan.hasNonNull("PlanName")) {
             details.put("PlanName", JsonNodes.asText(plan.get("PlanName")));
         }
-        if (plan.has("ProductId")) {
+        if (plan.hasNonNull("ProductId")) {
             details.put("ProductId", JsonNodes.asText(plan.get("ProductId")));
         }
-        if (plan.has("ProvisionProductId")) {
+        if (plan.hasNonNull("ProvisionProductId")) {
             details.put("ProvisionProductId", JsonNodes.asText(plan.get("ProvisionProductId")));
         }
-        if (plan.has("ProvisionedProductName")) {
+        if (plan.hasNonNull("ProvisionedProductName")) {
             details.put("ProvisionProductName", JsonNodes.asText(plan.get("ProvisionedProductName")));
         }
-        if (plan.has("ProvisioningArtifactId")) {
+        if (plan.hasNonNull("ProvisioningArtifactId")) {
             details.put("ProvisioningArtifactId", JsonNodes.asText(plan.get("ProvisioningArtifactId")));
         }
         if (plan.has("CreatedTime")) {
@@ -525,13 +525,13 @@ public class ServiceCatalogJsonHandler {
             ArrayNode params = response.putArray("ProvisioningArtifactParameters");
             for (JsonNode param : storedParams) {
                 ObjectNode p = objectMapper.createObjectNode();
-                if (param.has("Name")) {
+                if (param.hasNonNull("Name")) {
                     p.put("ParameterKey", JsonNodes.asText(param.get("Name")));
                 }
-                if (param.has("Description")) {
+                if (param.hasNonNull("Description")) {
                     p.put("Description", JsonNodes.asText(param.get("Description")));
                 }
-                if (param.has("Type")) {
+                if (param.hasNonNull("Type")) {
                     p.put("ParameterType", JsonNodes.asText(param.get("Type")));
                 }
                 params.add(p);
@@ -753,10 +753,10 @@ public class ServiceCatalogJsonHandler {
         service.listServiceActions().forEach(action -> {
             ObjectNode summary = objectMapper.createObjectNode();
             summary.put("Id", JsonNodes.asText(action.path("Id")));
-            if (action.has("Name")) {
+            if (action.hasNonNull("Name")) {
                 summary.put("Name", JsonNodes.asText(action.get("Name")));
             }
-            if (action.has("Description")) {
+            if (action.hasNonNull("Description")) {
                 summary.put("Description", JsonNodes.asText(action.get("Description")));
             }
             summary.put("DefinitionType", "SSM_AUTOMATION");
@@ -822,7 +822,7 @@ public class ServiceCatalogJsonHandler {
         ObjectNode constraint = service.updateConstraint(id, request);
         ObjectNode detail = objectMapper.createObjectNode();
         detail.put("ConstraintId", id);
-        if (constraint.has("Description")) {
+        if (constraint.hasNonNull("Description")) {
             detail.put("Description", JsonNodes.asText(constraint.get("Description")));
         }
         detail.put("Owner", accountId);
@@ -857,10 +857,10 @@ public class ServiceCatalogJsonHandler {
         ObjectNode action = service.updateServiceAction(text(request, "Id"), request);
         ObjectNode summary = objectMapper.createObjectNode();
         summary.put("Id", JsonNodes.asText(action.path("Id")));
-        if (action.has("Name")) {
+        if (action.hasNonNull("Name")) {
             summary.put("Name", JsonNodes.asText(action.get("Name")));
         }
-        if (action.has("Description")) {
+        if (action.hasNonNull("Description")) {
             summary.put("Description", JsonNodes.asText(action.get("Description")));
         }
         summary.put("DefinitionType", "SSM_AUTOMATION");

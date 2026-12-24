@@ -165,7 +165,7 @@ public class ResourceExplorer2Controller {
         if (arn == null) {
             throw new AwsException("ValidationException", "Arn is required", 400);
         }
-        if (!req.has("Type")) {
+        if (!req.hasNonNull("Type")) {
             throw new AwsException("ValidationException", "Type is required", 400);
         }
         IndexType type;
@@ -447,7 +447,7 @@ public class ResourceExplorer2Controller {
     }
 
     private SearchFilter parseFilters(JsonNode req) {
-        return req.has("Filters") && req.get("Filters").has("FilterString")
+        return req.has("Filters") && req.get("Filters").hasNonNull("FilterString")
                 ? new SearchFilter(JsonNodes.asText(req.get("Filters").get("FilterString"))) : null;
     }
 
@@ -455,7 +455,7 @@ public class ResourceExplorer2Controller {
         List<IncludedProperty> includedProperties = new ArrayList<>();
         if (req.has("IncludedProperties") && req.get("IncludedProperties").isArray()) {
             for (JsonNode p : req.get("IncludedProperties")) {
-                includedProperties.add(new IncludedProperty(p.has("Name") ? JsonNodes.asText(p.get("Name")) : ""));
+                includedProperties.add(new IncludedProperty(p.hasNonNull("Name") ? JsonNodes.asText(p.get("Name")) : ""));
             }
         }
         return includedProperties;

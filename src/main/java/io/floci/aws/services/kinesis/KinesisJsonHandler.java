@@ -489,16 +489,16 @@ public class KinesisJsonHandler {
 
     private Response handleDeregisterStreamConsumer(JsonNode request, String region) {
         String streamArn = consumersStreamArn(request, region);
-        String consumerName = request.has("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
-        String consumerArn = request.has("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
+        String consumerName = request.hasNonNull("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
+        String consumerArn = request.hasNonNull("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
         service.deregisterStreamConsumer(streamArn, consumerName, consumerArn, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDescribeStreamConsumer(JsonNode request, String region) {
         String streamArn = consumersStreamArn(request, region);
-        String consumerName = request.has("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
-        String consumerArn = request.has("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
+        String consumerName = request.hasNonNull("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
+        String consumerArn = request.hasNonNull("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
         KinesisConsumer consumer = service.describeStreamConsumer(streamArn, consumerName, consumerArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ConsumerDescription", consumerToNode(consumer));
@@ -868,7 +868,7 @@ public class KinesisJsonHandler {
         String streamName = resolveStreamName(request, region);
         String shardId = JsonNodes.asText(request.path("ShardId"));
         String type = JsonNodes.asText(request.path("ShardIteratorType"));
-        String seq = request.has("StartingSequenceNumber") ? JsonNodes.asText(request.path("StartingSequenceNumber")) : null;
+        String seq = request.hasNonNull("StartingSequenceNumber") ? JsonNodes.asText(request.path("StartingSequenceNumber")) : null;
         // AWS sends Timestamp as epoch seconds (double with fractional ms).
         // Convert to long millis at the boundary; the emulator stores time in ms everywhere.
         // Use Math.round to avoid 1ms drift from FP multiplication (e.g. X.999...).
