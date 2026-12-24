@@ -402,6 +402,23 @@ def test_a_structure_whose_type_says_what_its_id_names_names_it_unless_it_says_a
     assert invited("ACCOUNT", resources=[{"type": "account", "fill": {}}]) == [{"type": "account", "fill": {}}]
 
 
+def test_a_read_of_a_record_by_its_own_id_is_checked_on_the_type_whose_id_the_record_holds():
+    # Route 53 Resolver's GetResolverRuleAssociation.
+    def read(operation: str = "GetRuleAssociation", held: str = "RuleId", resources: list[dict] = []) -> list[dict]:
+        shapes = {"In": {"type": "structure", "members": {"RuleAssociationId": {"shape": "String"}}},
+                  "Out": {"type": "structure", "members": {"RuleAssociation": {"shape": "RuleAssociation"}}},
+                  "RuleAssociation": {"type": "structure", "members": {"Id": {"shape": "String"},
+                                                                       held: {"shape": "String"}}},
+                  "String": {"type": "string"}}
+        models = {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": "json"}, "shapes": shapes,
+                          "operations": {operation: {"input": {"shape": "In"}, "output": {"shape": "Out"}}}}}
+        return r.with_answered_link(resources, operation, ["rule"], models)
+    assert read() == [{"types": ["rule"], "through": "RuleAssociationId"}]
+    # A record holding no id of the type, and an operation that is no read of one, say nothing.
+    assert read(held="VPCId") == read(operation="DeleteRuleAssociation") == []
+    assert read(resources=[{"type": "rule", "fill": {"Id": "RuleId"}}]) == [{"type": "rule", "fill": {"Id": "RuleId"}}]
+
+
 def test_a_member_in_a_header_is_located_by_the_headers_name():
     # SageMaker Runtime's InvokeEndpoint names the inference component it invokes in a header; a map of the headers a
     # prefix names (S3's x-amz-meta-) is no one member's value.

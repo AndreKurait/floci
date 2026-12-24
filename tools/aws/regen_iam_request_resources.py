@@ -9518,6 +9518,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_answered_through(resources, types, formats, models, name)
     resources = with_got_by(resources, name, types, members)
     resources = with_typed_structure(resources, name, types, formats, models)
+    resources = with_answered_link(resources, name, types, models)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
 
@@ -9664,6 +9665,29 @@ def with_typed_structure(resources: list[dict], operation: str, types: list[str]
                           and (variables := [v for v in VARIABLE_RE.findall(formats.get(kind, ""))
                                              if v not in KNOWN_VARIABLES])]
     return found
+
+
+def with_answered_link(resources: list[dict], operation: str, types: list[str], models: dict[str, dict]) -> list[dict]:
+    """The resources, or, for a request no other rule reads one from, those types through the id of the record it
+    asks for, a structure its response holds that holds the id of one of them, named as the type: Route 53 Resolver's
+    `GetResolverRuleAssociation` gives a `ResolverRuleAssociationId`, whose `ResolverRuleAssociation` holds the
+    `ResolverRuleId` of the rule it associates."""
+    if resources or not operation.startswith(("Get", "Describe")):
+        return resources
+    found = set()
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or not {"input", "output"} <= set(spec) or _reading(model) != "all":
+            continue
+        shapes = model["shapes"]
+        request = shapes[spec["input"]["shape"]].get("members", {})
+        for record, ref in shapes[spec["output"]["shape"]].get("members", {}).items():
+            fields = shapes[ref["shape"]].get("members", {})
+            if f"{record}Id" in request and shapes[request[f"{record}Id"]["shape"]]["type"] == "string" \
+                    and any(field.endswith("Id") and field != f"{record}Id" and stem(field) == stem(kind)
+                            for field in fields for kind in types):
+                found.add(f"{record}Id")
+    return [{"types": list(types), "through": member} for member in sorted(found)]
 
 
 def with_patterned_identifiers(resources: list[dict], types: list[str], formats: dict[str, str],

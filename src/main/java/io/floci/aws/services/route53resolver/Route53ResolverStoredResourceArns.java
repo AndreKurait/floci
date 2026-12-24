@@ -12,7 +12,8 @@ import java.util.Optional;
 
 /**
  * What IAM asks Route 53 Resolver of the resources a request names: the ARN of the managed firewall domain list an id
- * names, which AWS owns rather than the caller, so a request naming one is checked on the ARN the service gives it.
+ * names, which AWS owns rather than the caller, so a request naming one is checked on the ARN the service gives it,
+ * and of the rule an association's id associates.
  */
 @ApplicationScoped
 public class Route53ResolverStoredResourceArns implements StoredResourceArns {
@@ -44,6 +45,12 @@ public class Route53ResolverStoredResourceArns implements StoredResourceArns {
             // Not a managed list: a custom one, or none, which the rendered ARN in the caller's account names.
             return Optional.empty();
         }
+    }
+
+    @Override
+    public List<String> through(String member, String value, String region) {
+        return "ResolverRuleAssociationId".equals(member)
+                ? resolver.findAssociatedRuleArn(value, region).stream().toList() : List.of();
     }
 
     /**

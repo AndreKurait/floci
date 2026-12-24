@@ -8609,7 +8609,7 @@
     "route53resolver:GetResolverQueryLogConfigAssociation": {"action": "route53resolver:GetResolverQueryLogConfigAssociation", "types": [], "resources": []},
     "route53resolver:GetResolverQueryLogConfigPolicy": {"action": "route53resolver:GetResolverQueryLogConfigPolicy", "types": ["resolver-query-log-config"], "resources": [{"types": ["resolver-query-log-config"], "arn": "Arn", "apis": ["json/2018-04-01"]}]},
     "route53resolver:GetResolverRule": {"action": "route53resolver:GetResolverRule", "types": ["autodefined-rule", "resolver-rule"], "resources": [{"type": "resolver-rule", "fill": {"ResourceId": "ResolverRuleId"}, "apis": ["json/2018-04-01"]}]},
-    "route53resolver:GetResolverRuleAssociation": {"action": "route53resolver:GetResolverRuleAssociation", "types": ["autodefined-rule", "resolver-rule"], "resources": []},
+    "route53resolver:GetResolverRuleAssociation": {"action": "route53resolver:GetResolverRuleAssociation", "types": ["autodefined-rule", "resolver-rule"], "resources": [{"types": ["autodefined-rule", "resolver-rule"], "through": "ResolverRuleAssociationId", "apis": ["json/2018-04-01"]}]},
     "route53resolver:GetResolverRulePolicy": {"action": "route53resolver:GetResolverRulePolicy", "types": ["resolver-rule"], "resources": [{"types": ["resolver-rule"], "arn": "Arn", "apis": ["json/2018-04-01"]}]},
     "route53resolver:ImportFirewallDomains": {"action": "route53resolver:ImportFirewallDomains", "types": ["firewall-domain-list"], "resources": [{"type": "firewall-domain-list", "fill": {"ResourceId": "FirewallDomainListId"}, "apis": ["json/2018-04-01"]}]},
     "route53resolver:ListFirewallConfigs": {"action": "route53resolver:ListFirewallConfigs", "types": [], "resources": []},

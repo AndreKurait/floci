@@ -231,18 +231,19 @@ What is not filtered:
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
 Reference lists for it, read from the request: a resolver rule by its `ResolverRuleId`, an endpoint
-by its `ResolverEndpointId`, a firewall domain list by its `FirewallDomainListId` and a query logging
-configuration by its `ResolverQueryLogConfigId`, each as
+by its `ResolverEndpointId`, a firewall domain list by its `FirewallDomainListId` and a query
+logging configuration by its `ResolverQueryLogConfigId`, each as
 `arn:aws:route53resolver:<region>:<account>:<type>/<id>`, the ARN this service mints, and a tag call
-on its `ResourceArn`. The reference's DNSSEC configuration format takes a `ResourceId`, which the
-request gives as the VPC's id, so `GetResolverDnssecConfig` and `UpdateResolverDnssecConfig` are
-checked on `resolver-dnssec-config/<vpc-id>`. A managed domain list, which AWS owns, is checked on
-the ARN this service gives it, the one `ListFirewallDomainLists` returns, not under the caller's
-account. The calls that get or change a VPC's firewall or resolver configuration are checked on
+on its `ResourceArn`. `GetResolverRuleAssociation` is checked on the rule the association
+associates. The reference's DNSSEC configuration format takes a `ResourceId`, which the request
+gives as the VPC's id, so `GetResolverDnssecConfig` and `UpdateResolverDnssecConfig` are checked on
+`resolver-dnssec-config/<vpc-id>`. A managed domain list, which AWS owns, is checked on the ARN this
+service gives it, the one `ListFirewallDomainLists` returns, not under the caller's account. The
+calls that get or change a VPC's firewall or resolver configuration are checked on
 `firewall-config/<vpc-id>` and `resolver-config/<vpc-id>` too, not on the ARN that they return.
 `CreateOutpostResolver` is checked on `outpost-resolver/*` and `AssociateFirewallRuleGroup` on
-`firewall-rule-group-association/*`. `ListFirewallDomains` and `ListFirewallRules` are checked on the
-list or group they name; the other list actions name no resource and are checked on `*`.
+`firewall-rule-group-association/*`. `ListFirewallDomains` and `ListFirewallRules` are checked on
+the list or group they name; the other list actions name no resource and are checked on `*`.
 
 ## Limitations
 

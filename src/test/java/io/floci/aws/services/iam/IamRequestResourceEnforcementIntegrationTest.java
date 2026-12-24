@@ -12,6 +12,7 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.Route53ResolverRequests;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -5858,6 +5859,35 @@ class IamRequestResourceEnforcementIntegrationTest {
         user.policy(allowOn("route53resolver:GetFirewallDomainList", arn));
         send(user, "route53resolver", "Route53Resolver.GetFirewallDomainList", "1.1",
                 "{\"FirewallDomainListId\":\"" + id + "\"}").statusCode(200);
+    }
+
+    /** A rule association, read by its own id, is checked on the rule it associates. */
+    @Test
+    void aRoute53ResolverRuleAssociationIsCheckedOnItsRule() {
+        String admin = auth(ACCOUNT, REGION, "route53resolver");
+        String[] rules = new String[2];
+        String[] associations = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String name = "res-rule-" + suffix();
+            String rule = Route53ResolverRequests.createRule(name, "SYSTEM", name + ".example.com", admin);
+            String vpc = "\"VPCId\":\"vpc-default\",\"ResolverRuleId\":\"" + rule + "\"";
+            rules[i] = rule;
+            associations[i] = Route53ResolverRequests.call("AssociateResolverRule", "{" + vpc + "}", admin)
+                    .statusCode(200).extract().path("ResolverRuleAssociation.Id");
+            cleanup.register(() -> {
+                Route53ResolverRequests.call(baseUri.getPort(), "DisassociateResolverRule", "{" + vpc + "}", admin);
+                Route53ResolverRequests.call(baseUri.getPort(), "DeleteResolverRule",
+                        "{\"ResolverRuleId\":\"" + rule + "\"}", admin);
+            });
+        }
+        User user = user("res-resolver-association");
+        user.policy(allowOn("route53resolver:GetResolverRuleAssociation",
+                "arn:aws:route53resolver:" + REGION + ":" + ACCOUNT + ":resolver-rule/" + rules[0]));
+        send(user, "route53resolver", "Route53Resolver.GetResolverRuleAssociation", "1.1",
+                "{\"ResolverRuleAssociationId\":\"" + associations[0] + "\"}").statusCode(200);
+        refusedJson(send(user, "route53resolver", "Route53Resolver.GetResolverRuleAssociation", "1.1",
+                "{\"ResolverRuleAssociationId\":\"" + associations[1] + "\"}"),
+                "route53resolver:GetResolverRuleAssociation");
     }
 
     /** A firewall domain list of the name, created as the admin and deleted after the test; its id. */

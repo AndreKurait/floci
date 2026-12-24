@@ -821,6 +821,13 @@ public class Route53ResolverService {
         return require(ruleAssociationStore, id, "resolver rule association", region).deepCopy();
     }
 
+    /** The ARN of the rule the association {@code id} in {@code region} associates; empty when there is none. */
+    Optional<String> findAssociatedRuleArn(String id, String region) {
+        return ruleAssociationStore.get(id).filter(association -> inRegion(association, region))
+                .flatMap(association -> ruleStore.get(text(association, "ResolverRuleId")))
+                .map(rule -> text(rule, "Arn"));
+    }
+
     /**
      * A page of {@code region}'s rule associations matching every filter of {@code filters}, resuming
      * after the association {@code nextToken} names. As in {@link #listResolverEndpoints}, a filter
