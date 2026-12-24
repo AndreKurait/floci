@@ -1662,6 +1662,8 @@ As on AWS, two containers in one task can no longer listen on the same port, and
 reaches its siblings only on `localhost`, not at an address of its own. In both kinds of shared
 namespace `localhost` is 127.0.0.1 alone, as in the hosts file of a Fargate task, although `::1` works too.
 
+A Fargate task has no EC2 instance metadata, and a connection to `169.254.169.254` fails at once, as on AWS.
+
 ### Host access to awsvpc task ports
 
 Native runs publish `awsvpc` task ports on dynamically allocated Docker host ports.
