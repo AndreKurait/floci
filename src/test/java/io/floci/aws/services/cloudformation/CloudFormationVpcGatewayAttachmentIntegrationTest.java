@@ -94,6 +94,59 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
         runAttachmentUpdate("Igw1", "Vpc1", "Igw1", "Vpc2");
     }
 
+    @Test
+    void aRolledBackSwapOfTheGatewayAttachesTheOldPairAgain() {
+        runRolledBackAttachmentUpdate("Igw1", "Vpc1", "Igw2", "Vpc1");
+    }
+
+    @Test
+    void aRolledBackSwapOfTheVpcAttachesTheOldPairAgain() {
+        runRolledBackAttachmentUpdate("Igw1", "Vpc1", "Igw1", "Vpc2");
+    }
+
+    /** Creates a stack attaching the old pair, runs an update to the new pair that rolls back, and reads the result. */
+    private void runRolledBackAttachmentUpdate(String oldIgw, String oldVpc, String newIgw, String newVpc) {
+        String stackName = "cfn-vpcgw-rollback-" + Long.toString(System.nanoTime(), 36);
+
+        try {
+            stackCall("CreateStack", stackName, attachmentTemplate(oldIgw, oldVpc));
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+            stackCall("UpdateStack", stackName,
+                    attachmentTemplate(newIgw, newVpc, CfnStackWaits.failingResourceAfter("Attachment")));
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
+
+            String resourcesXml = given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", CFN_AUTH)
+                .formParam("Action", "DescribeStackResources")
+                .formParam("StackName", stackName)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract().asString();
+
+            // Catches: a rollback that leaves the new pair attached, or detaches the old pair and never attaches it
+            // again.
+            assertThat(attachedVpcIds(physicalIdByLogicalId(resourcesXml, oldIgw)),
+                    hasItem(physicalIdByLogicalId(resourcesXml, oldVpc)));
+            if (!oldIgw.equals(newIgw)) {
+                assertThat(attachedVpcIds(physicalIdByLogicalId(resourcesXml, newIgw)),
+                        not(hasItem(physicalIdByLogicalId(resourcesXml, newVpc))));
+            } else {
+                assertThat(attachedVpcIds(physicalIdByLogicalId(resourcesXml, oldIgw)),
+                        not(hasItem(physicalIdByLogicalId(resourcesXml, newVpc))));
+            }
+        } finally {
+            // Best effort: a cleanup failure must not replace the assertion failure above.
+            try {
+                stackCall("DeleteStack", stackName, null);
+            } catch (AssertionError ignored) {
+                // nothing to do
+            }
+        }
+    }
+
     /** Creates a stack attaching the old pair, updates it to the new pair, and reads the result back. */
     private void runAttachmentUpdate(String oldIgw, String oldVpc, String newIgw, String newVpc) {
         String stackName = "cfn-vpcgw-upd-" + Long.toString(System.nanoTime(), 36);
@@ -136,6 +189,11 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
     }
 
     private static String attachmentTemplate(String igwLogicalId, String vpcLogicalId) {
+        return attachmentTemplate(igwLogicalId, vpcLogicalId, "");
+    }
+
+    /** {@code extra} is a resource definition with a leading comma, such as {@code failingResourceAfter}. */
+    private static String attachmentTemplate(String igwLogicalId, String vpcLogicalId, String extra) {
         return """
                 {
                   "Resources": {
@@ -149,10 +207,10 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
                         "VpcId": {"Ref": "%s"},
                         "InternetGatewayId": {"Ref": "%s"}
                       }
-                    }
+                    }%s
                   }
                 }
-                """.formatted(vpcLogicalId, igwLogicalId);
+                """.formatted(vpcLogicalId, igwLogicalId, extra);
     }
 
     private static void stackCall(String action, String stackName, String template) {

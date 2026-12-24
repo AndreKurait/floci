@@ -180,7 +180,7 @@ AWS::EC2::VPCDHCPOptionsAssociation	own
 AWS::EC2::VPCEndpoint	none:no property is updated in place
 AWS::EC2::VPCEndpointService	replay
 AWS::EC2::VPCEndpointServicePermissions	replay
-AWS::EC2::VPCGatewayAttachment	none:no property is updated in place
+AWS::EC2::VPCGatewayAttachment	own
 AWS::EC2::VPCPeeringConnection	own
 AWS::EC2::Volume	own
 AWS::EC2::VolumeAttachment	none:no property is updated in place

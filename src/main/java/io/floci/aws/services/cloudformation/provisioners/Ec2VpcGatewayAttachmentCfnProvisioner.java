@@ -8,6 +8,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -40,6 +42,7 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String vpcId = ctx.resolveOptional(props, "VpcId");
         if (vpcId == null || vpcId.isBlank()) {
             // Without this the attachment lands with a null VpcId, which both shows up in
@@ -70,6 +73,7 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
         String prior = r.getPhysicalId();
         if (physicalId.equals(prior)) {
             // Unchanged on update — re-attaching would duplicate the attachment.
+            ReplacementCleanup.record(r, ctx, attributesBefore);
             return;
         }
 
@@ -83,6 +87,30 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
             throw e;
         }
         r.setPhysicalId(physicalId);
+        ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    /**
+     * Puts the pair the update detached back: the shared rollback names it on the resource again, and
+     * the callback detaches the replacement and attaches it.
+     */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        ReplacementCleanup.rollback(resource, (resourceType, replacement, region) -> {
+            detachAttachment(replacement, region);
+            attachPair(resource.getPhysicalId(), region);
+        });
+        return true;
+    }
+
+    /**
+     * Provision already detached the displaced pair before it attached the new one, so the commit
+     * deletes nothing: detaching it again could take the pair from a resource that attached it since.
+     */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return ReplacementCleanup.complete(resource, (resourceType, physicalId, region) ->
+                LOG.debugv("VPC gateway attachment {0} was detached when its replacement was attached", physicalId));
     }
 
     @Override
@@ -92,15 +120,20 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
 
     /** Best-effort restore of the pair encoded in a physical id after a failed update. */
     private void reattachAttachment(String physicalId, String region) {
+        try {
+            attachPair(physicalId, region);
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not restore VPC gateway attachment {0} after a failed update", physicalId);
+        }
+    }
+
+    /** Attaches the pair encoded in a physical id, ignoring ids this provisioner did not write. */
+    private void attachPair(String physicalId, String region) {
         String[] parts = physicalId == null ? new String[0] : physicalId.split("\\|", 3);
         if (parts.length != 3 || !IGW_KIND.equals(parts[0])) {
             return;
         }
-        try {
-            ec2Service.attachInternetGateway(region, parts[2], parts[1]);
-        } catch (Exception e) {
-            LOG.warnv(e, "Could not restore VPC gateway attachment {0} after a failed update", physicalId);
-        }
+        ec2Service.attachInternetGateway(region, parts[2], parts[1]);
     }
 
     /** Detaches the pair encoded in a physical id, ignoring ids this provisioner did not write. */
