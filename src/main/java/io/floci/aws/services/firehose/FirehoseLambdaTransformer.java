@@ -445,7 +445,7 @@ public class FirehoseLambdaTransformer {
             }
         }
         PutObjectOptions options = new PutObjectOptions();
-        deliveryAccess.writeAs(s3 == null ? null : s3.getRoleArn(), options);
+        deliveryAccess.writeFor(s3, options);
         s3Service.putObject(bucket, errorKey, body.toByteArray(), CONTENT_TYPE, Map.of(), options);
         return errorKey;
     }

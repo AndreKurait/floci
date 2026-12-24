@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.SchemaConfiguration;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
@@ -44,6 +45,7 @@ public class FirehoseDeliveryAccess {
     private static final Logger LOG = Logger.getLogger(FirehoseDeliveryAccess.class);
 
     static final String SERVICE = "firehose";
+    private static final String KMS_ENCRYPTION = "aws:kms";
     /**
      * The Kinesis actions a poll of a source stream performs: the ones of the Firehose developer guide's source-role
      * policy for a Kinesis data stream that Floci's poll calls, which does not list the stream's shards.
@@ -75,29 +77,44 @@ public class FirehoseDeliveryAccess {
     }
 
     /**
-     * Refuses a write of {@code key} to {@code bucket} that {@code roleArn}, the role of the destination the write
-     * serves, may not make for {@code stream}.
+     * Refuses a write of {@code key} to {@code bucket} that the role of {@code destination}, which the write serves,
+     * may not make for {@code stream} with the encryption the destination asks for.
      *
      * @throws IllegalStateException naming the object and the role when it may not, so the batch stays buffered and is
      *                               retried, as Firehose retries a delivery S3 refuses
      */
-    public void requirePut(DeliveryStreamDescription stream, String roleArn, String bucket, String key) {
+    public void requirePut(DeliveryStreamDescription stream, S3Destination destination, String bucket, String key) {
         if (!enforcement.enforces()) {
             return;
         }
+        String roleArn = destination.getRoleArn();
+        String kmsKeyArn = destination.kmsKeyArn();
+        String account = stream.getAccountId();
         String objectArn = S3ResourceArns.object(AwsArnUtils.parse(stream.getDeliveryStreamARN()).partition(),
                 bucket, key);
-        if (!mayCall(stream, roleArn == null ? "" : roleArn, "s3:PutObject", objectArn)) {
+        if (roles.authorizeWithResourceKeys(SERVICE, roleArn == null ? "" : roleArn, "s3:PutObject", objectArn,
+                stream.getDeliveryStreamARN(), account, Map.of("sts:ExternalId", List.of(account)),
+                kmsKeyArn == null ? Map.of() : Map.of("s3:x-amz-server-side-encryption", List.of(KMS_ENCRYPTION),
+                        "s3:x-amz-server-side-encryption-aws-kms-key-id", List.of(kmsKeyArn))) != Decision.ALLOW) {
             throw new IllegalStateException("Firehose cannot write s3://" + bucket + "/" + key + ": the role "
                     + roleArn + " does not let " + ServicePrincipals.of(SERVICE) + " perform s3:PutObject on "
                     + objectArn);
         }
     }
 
-    /** Has S3 ask AWS KMS for the key of a write {@link #requirePut} let through as {@code roleArn} too. */
-    public void writeAs(String roleArn, PutObjectOptions options) {
+    /**
+     * Has a write for {@code destination}, null for a stream without one, encrypted with the AWS KMS key the
+     * destination names, and S3 ask AWS KMS for its key, that one or the bucket's, as the destination's role.
+     */
+    public void writeFor(S3Destination destination, PutObjectOptions options) {
+        if (destination == null) {
+            return;
+        }
         if (enforcement.enforces()) {
-            options.withCallerRole(roleArn);
+            options.withCallerRole(destination.getRoleArn());
+        }
+        if (destination.kmsKeyArn() != null) {
+            options.withServerSideEncryption(KMS_ENCRYPTION).withSseKmsKeyId(destination.kmsKeyArn());
         }
     }
 

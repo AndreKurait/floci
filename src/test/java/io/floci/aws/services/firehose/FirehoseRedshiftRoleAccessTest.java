@@ -2,7 +2,6 @@ package io.floci.aws.services.firehose;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -33,7 +32,6 @@ class FirehoseRedshiftRoleAccessTest {
     private static final String ACCOUNT_ID = "000000000000";
     private static final String STREAM_ARN = "arn:aws:firehose:us-east-1:" + ACCOUNT_ID + ":deliverystream/rs";
     private static final String LOAD_ROLE = "arn:aws:iam::" + ACCOUNT_ID + ":role/firehose-load";
-    private static final String STAGING_ROLE = "arn:aws:iam::" + ACCOUNT_ID + ":role/firehose-staging";
     private static final String TRUST = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
             "Principal":{"Service":"firehose.amazonaws.com"},"Action":"sts:AssumeRole"}]}""";
@@ -77,29 +75,34 @@ class FirehoseRedshiftRoleAccessTest {
     private static RedshiftDestination destination() {
         RedshiftDestination destination = new RedshiftDestination();
         destination.setRoleArn(LOAD_ROLE);
-        S3Destination s3 = new S3Destination();
-        s3.setRoleArn(STAGING_ROLE);
-        destination.setS3(s3);
         return destination;
     }
 
     @Test
-    void trustedRolesWithThePermissionsStageAndLoad() {
-        role("firehose-staging", STAGING_ROLE, TRUST, ALLOW_PUT);
+    void aTrustedRoleWithThePermissionLoads() {
         role("firehose-load", LOAD_ROLE, TRUST, ALLOW_GET);
 
-        assertDoesNotThrow(() -> delivery.requireStagingAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
         assertDoesNotThrow(() -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
     }
 
     @Test
-    void aStagingRoleThatDoesNotTrustFirehoseIsRefused() {
-        role("firehose-staging", STAGING_ROLE, TRUST_LAMBDA, ALLOW_PUT);
+    void aRoleThatDoesNotTrustFirehoseIsRefused() {
+        role("firehose-load", LOAD_ROLE, TRUST_LAMBDA, ALLOW_GET);
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> delivery.requireStagingAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
+                () -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
 
         assertTrue(e.getMessage().contains("does not trust firehose.amazonaws.com"), e.getMessage());
+    }
+
+    @Test
+    void aRoleWithoutGetObjectIsRefused() {
+        role("firehose-load", LOAD_ROLE, TRUST, ALLOW_PUT);
+
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
+
+        assertTrue(e.getMessage().contains("s3:GetObject"), e.getMessage());
     }
 
     @Test
@@ -108,16 +111,6 @@ class FirehoseRedshiftRoleAccessTest {
 
         assertThrows(IllegalStateException.class,
                 () -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
-    }
-
-    @Test
-    void aStagingRoleWithoutPutObjectIsRefused() {
-        role("firehose-staging", STAGING_ROLE, TRUST, ALLOW_GET);
-
-        IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> delivery.requireStagingAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
-
-        assertTrue(e.getMessage().contains("s3:PutObject"), e.getMessage());
     }
 
     @Test
@@ -131,15 +124,12 @@ class FirehoseRedshiftRoleAccessTest {
     }
 
     @Test
-    void aDenyOnTheStreamsRegionRefusesTheStagingAndTheLoad() {
+    void aDenyOnTheStreamsRegionRefusesTheLoad() {
         String policy = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"},
                 {"Effect":"Deny","Action":"s3:*","Resource":"*",
                 "Condition":{"StringEquals":{"aws:RequestedRegion":"%s"}}}]}""";
-        role("firehose-staging", STAGING_ROLE, TRUST, policy.formatted("us-east-1"));
         role("firehose-load", LOAD_ROLE, TRUST, policy.formatted("us-east-1"));
-        assertThrows(IllegalStateException.class,
-                () -> delivery.requireStagingAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
         assertThrows(IllegalStateException.class,
                 () -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
 
@@ -156,17 +146,6 @@ class FirehoseRedshiftRoleAccessTest {
                 () -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination, "stage", "k"));
 
         assertTrue(e.getMessage().contains("belongs to another account"), e.getMessage());
-    }
-
-    @Test
-    void aMissingStagingRoleIsRefused() {
-        RedshiftDestination destination = destination();
-        destination.getS3().setRoleArn(null);
-
-        IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> delivery.requireStagingAccess(ACCOUNT_ID, STREAM_ARN, destination, "stage", "k"));
-
-        assertTrue(e.getMessage().contains("not a valid ARN"), e.getMessage());
     }
 
     @Test

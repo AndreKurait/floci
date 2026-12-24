@@ -120,13 +120,28 @@ public class ServiceRoleCallAuthorizer {
     public Decision authorizeWithResourceKeys(String service, String roleArn, String action, String resourceArn,
                                               String sourceArn, String sourceAccount,
                                               Map<String, List<String>> trustKeys) {
+        return authorizeWithResourceKeys(service, roleArn, action, resourceArn, sourceArn, sourceAccount, trustKeys,
+                Map.of());
+    }
+
+    /**
+     * As {@link #authorizeWithResourceKeys(String, String, String, String, String, String, Map)}, for a call that
+     * carries {@code requestKeys}, the condition keys of its request, such as those of the encryption an S3 write
+     * names; a KMS key named by an alias is given as the key's ARN.
+     */
+    public Decision authorizeWithResourceKeys(String service, String roleArn, String action, String resourceArn,
+                                              String sourceArn, String sourceAccount,
+                                              Map<String, List<String>> trustKeys,
+                                              Map<String, List<String>> requestKeys) {
         if (!config.services().iam().enforcementEnabled()) {
             return Decision.ALLOW;
         }
-        if (!AwsArnUtils.isArn(resourceArn)) {
+        if (!AwsArnUtils.isArn(resourceArn) || !AwsArnUtils.isArn(sourceArn)) {
             return Decision.DENY;
         }
-        Map<String, List<String>> resourceContext = readableResourceContext(roleArn, action, resourceArn, Map.of());
+        Map<String, List<String>> resourceContext = readableResourceContext(roleArn, action, resourceArn,
+                requestKeys.isEmpty() ? requestKeys : conditions.withFoundResourceArns(action, requestKeys,
+                        sourceAccount, AwsArnUtils.parse(sourceArn).region()));
         if (resourceContext == null) {
             return Decision.DENY;
         }

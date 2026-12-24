@@ -1578,13 +1578,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             List<Map<String, String>> partitionKeys = null;
             if (s3 != null && stream.isProcessingEnabled()) {
                 ensureBucket(bucket, stream);
-                FirehoseLambdaTransformer.Outcome transformed = isRedshiftStream(stream) && redshiftDelivery != null
-                        ? lambdaTransformer.transform(stream, bucket, records, clock.instant(),
-                                errorKey -> redshiftDelivery.requireStagingAccess(stream.getAccountId(),
-                                        stream.getDeliveryStreamARN(),
-                                        stream.getDestinations().get(0).getRedshiftDestinationDescription(),
-                                        bucket, errorKey))
-                        : destinationGuard(stream, bucket) != null
+                FirehoseLambdaTransformer.Outcome transformed = destinationGuard(stream, bucket) != null
                         ? lambdaTransformer.transform(stream, bucket, records, clock.instant(),
                                 destinationGuard(stream, bucket))
                         : lambdaTransformer.transform(stream, bucket, records, clock.instant());
@@ -1627,12 +1621,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             String key = S3ObjectKeyResolver.resolveKey(s3, stream.getDeliveryStreamName(),
                     stream.getVersionId(), clock.instant(), compression);
 
-            if (isRedshiftStream(stream) && redshiftDelivery != null) {
-                redshiftDelivery.requireStagingAccess(stream.getAccountId(), stream.getDeliveryStreamARN(),
-                        stream.getDestinations().get(0).getRedshiftDestinationDescription(), bucket, key);
-            } else {
-                requireDestinationPut(stream, bucket, key);
-            }
+            requireDestinationPut(stream, bucket, key);
             ensureBucket(bucket, stream);
 
             putFlushedObject(stream, bucket, key, compression, records);
@@ -1691,8 +1680,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private void putFlushedObject(DeliveryStreamDescription stream, String bucket, String key,
                                   FirehoseCompression compression, List<byte[]> records) throws IOException {
         PutObjectOptions options = new PutObjectOptions().withContentEncoding(compression.contentEncoding());
-        S3Destination s3 = stream.s3Destination();
-        deliveryAccess.writeAs(s3 == null ? null : s3.getRoleArn(), options);
+        deliveryAccess.writeFor(stream.s3Destination(), options);
         s3Service.putObject(bucket, key, compression.compress(concatenateRecords(records)),
                 "application/octet-stream", Map.of(), options);
         LOG.infov("Flushed {0} records from stream {1} to s3://{2}/{3} ({4})",
@@ -1901,10 +1889,10 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         FirehoseCompression compression = FirehoseCompression.forDelivery(backup.getCompressionFormat());
         String backupKey = S3ObjectKeyResolver.resolveKey(backup, stream.getDeliveryStreamName(),
                 stream.getVersionId(), clock.instant(), compression);
-        deliveryAccess.requirePut(stream, backup.getRoleArn(), backup.bucketName(), backupKey);
+        deliveryAccess.requirePut(stream, backup, backup.bucketName(), backupKey);
         ensureBucket(backup.bucketName(), stream);
         PutObjectOptions options = new PutObjectOptions().withContentEncoding(compression.contentEncoding());
-        deliveryAccess.writeAs(backup.getRoleArn(), options);
+        deliveryAccess.writeFor(backup, options);
         s3Service.putObject(backup.bucketName(), backupKey, compression.compress(rawPayload),
                 "application/octet-stream", Map.of(), options);
     }
@@ -1992,7 +1980,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         if (!s3.bucketName().equals(bucket)) {
             return null;
         }
-        return key -> deliveryAccess.requirePut(stream, s3.getRoleArn(), bucket, key);
+        return key -> deliveryAccess.requirePut(stream, s3, bucket, key);
     }
 
     private void ensureBucket(String bucket, DeliveryStreamDescription stream) {

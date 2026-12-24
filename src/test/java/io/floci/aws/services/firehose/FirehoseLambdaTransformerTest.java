@@ -628,7 +628,7 @@ class FirehoseLambdaTransformerTest {
 
         transform(stream, record("a"));
 
-        verify(deliveryAccess).writeAs(eq("arn:aws:iam::000000000000:role/delivery"), any());
+        verify(deliveryAccess).writeFor(eq(stream.s3Destination()), any());
     }
 
     @Test

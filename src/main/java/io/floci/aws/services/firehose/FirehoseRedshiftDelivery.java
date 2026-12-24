@@ -65,38 +65,21 @@ public class FirehoseRedshiftDelivery {
     }
 
     /**
-     * Refuses a batch whose intermediate object the role of the stream's {@code S3Configuration} may not write.
-     * Firehose assumes that role to stage the batch, so it has to trust {@code firehose.amazonaws.com} for this
-     * stream and allow {@code s3:PutObject} on the object.
-     *
-     * @throws IllegalStateException when the role may not stage the object
-     */
-    public void requireStagingAccess(String accountId, String streamArn, RedshiftDestination destination,
-                                     String bucket, String key) {
-        requireAccess(accountId, streamArn, destination.getS3() == null ? null : destination.getS3().getRoleArn(),
-                "s3:PutObject", bucket, key, "stage");
-    }
-
-    /**
-     * Refuses a load whose staged object the destination's {@code RoleARN} may not read, with the same trust
-     * requirement as {@link #requireStagingAccess} and {@code s3:GetObject} on the object.
+     * Refuses a load whose staged object the destination's {@code RoleARN} may not read. Firehose assumes that role to
+     * load the batch, so it has to trust {@code firehose.amazonaws.com} for this stream and allow {@code s3:GetObject}
+     * on the object.
      *
      * @throws IllegalStateException when the role may not read the object
      */
     public void requireLoadAccess(String accountId, String streamArn, RedshiftDestination destination,
                                   String bucket, String key) {
-        requireAccess(accountId, streamArn, destination.getRoleArn(), "s3:GetObject", bucket, key, "load");
-    }
-
-    private void requireAccess(String accountId, String streamArn, String roleArn, String action, String bucket,
-                               String key, String step) {
         // A missing role is not exempt: the authorizer refuses it with enforcement on and ignores it with enforcement off.
-        String role = roleArn == null ? "" : roleArn;
+        String role = destination.getRoleArn() == null ? "" : destination.getRoleArn();
         List<Permission> permissions = role.isBlank()
-                ? List.of() : List.of(new Permission(action, RedshiftRoleAccess.objectArn(role, bucket, key)));
+                ? List.of() : List.of(new Permission("s3:GetObject", RedshiftRoleAccess.objectArn(role, bucket, key)));
         Optional<String> refusal = roleAuthorizer.refusal(role, accountId, FIREHOSE_PRINCIPAL, streamArn, permissions);
         if (refusal.isPresent()) {
-            throw new IllegalStateException("Firehose cannot " + step + " s3://" + bucket + "/" + key + ": "
+            throw new IllegalStateException("Firehose cannot load s3://" + bucket + "/" + key + ": "
                     + refusal.get());
         }
     }

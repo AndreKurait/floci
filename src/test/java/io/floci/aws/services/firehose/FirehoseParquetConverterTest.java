@@ -220,7 +220,7 @@ class FirehoseParquetConverterTest {
 
         converter.deliver(stream, BUCKET, List.of(record("{\"ticker\": \"AAA\"}"), record("not json")), DELIVERY_TIME);
 
-        verify(deliveryAccess, Mockito.times(2)).writeAs(eq("arn:aws:iam::000000000000:role/delivery"), any());
+        verify(deliveryAccess, Mockito.times(2)).writeFor(eq(stream.s3Destination()), any());
     }
 
     private static String endsWithSuffix(String suffix) {

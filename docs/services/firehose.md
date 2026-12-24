@@ -84,8 +84,13 @@ buffered, since Floci's default `floci-firehose-results` is an ordinary bucket o
 and AWS requires a destination. With enforcement off, no role is checked and such a stream writes to
 `floci-firehose-results`.
 
-A bucket whose default encryption is SSE-KMS needs `kms:GenerateDataKey` on its key for that role too, by the role's
-policies and the key's policy, as [the same
+What is delivered to a location, the destination's or the backup's, with a
+[`KMSEncryptionConfig`](https://docs.aws.amazon.com/firehose/latest/APIReference/API_KMSEncryptionConfig.html) in its
+`EncryptionConfiguration` is stored with SSE-KMS under that key, and otherwise as the bucket encrypts by default. A key
+AWS KMS does not hold in the bucket's Region, or that is disabled, fails the delivery, with enforcement off too.
+
+A location with a key, or a bucket whose default encryption is SSE-KMS, needs `kms:GenerateDataKey` on that key for the
+role too, by the role's policies and the key's policy, as [the same
 section](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html#using-iam-s3) of the guide has it for
 the role: a delivery whose role may not use the key is refused as one that may not write the object is.
 
@@ -331,7 +336,8 @@ holding the load back or re-staging the batch, so that batch then has no backup 
 With [IAM enforcement](iam.md) on, a batch is staged and loaded only if the roles involved are allowed to. The role of the
 intermediate `S3Configuration` must trust `firehose.amazonaws.com` (a trust policy condition on `aws:SourceArn` is matched
 against the delivery stream ARN) and allow `s3:PutObject` on the staged object, and the destination `RoleARN` must trust
-the same principal and allow `s3:GetObject` on it and `s3:ListBucket` on the intermediate bucket. Identity policies, permissions boundaries and SCPs all count, and a
+the same principal and allow `s3:GetObject` on it and `s3:ListBucket` on the intermediate bucket. With a `KMSEncryptionConfig` in the `S3Configuration`, or a
+bucket with a KMS key, the first needs `kms:GenerateDataKey` on the key and the second `kms:Decrypt`. Identity policies, permissions boundaries and SCPs all count, and a
 role of another account is refused. A refused staging write keeps the records buffered and tries again at the next
 flush, exactly like a failed S3 write. A refused load follows the usual retry path against the object already staged,
 so the batch is not staged twice, and once the `RetryOptions` window is over the batch is given up and its staged object

@@ -63,6 +63,7 @@ class FirehoseRedshiftServiceTest {
     private FirehoseService service;
     private S3Service s3Service;
     private FirehoseRedshiftDelivery delivery;
+    private FirehoseDeliveryAccess deliveryAccess;
     private FirehoseLambdaTransformer transformer;
     private MutableClock clock;
     private StorageFactory storageFactory;
@@ -79,6 +80,7 @@ class FirehoseRedshiftServiceTest {
                         k -> AccountAwareStorageBackend.inMemory("000000000000")));
         s3Service = Mockito.mock(S3Service.class);
         delivery = Mockito.mock(FirehoseRedshiftDelivery.class);
+        deliveryAccess = Mockito.mock(FirehoseDeliveryAccess.class);
         transformer = Mockito.mock(FirehoseLambdaTransformer.class);
         clock = new MutableClock();
 
@@ -95,8 +97,7 @@ class FirehoseRedshiftServiceTest {
 
         service = new FirehoseService(storageFactory, s3Service, new KinesisService(storageFactory, regionResolver),
                 regionResolver, clock, config, mock(FirehoseParquetConverter.class),
-                transformer, delivery, Runnable::run,
-                mock(FirehoseDeliveryAccess.class));
+                transformer, delivery, Runnable::run, deliveryAccess);
     }
 
     private static final String LAMBDA_PROCESSING = ", \"ProcessingConfiguration\": {\"Enabled\": true, "
@@ -314,14 +315,14 @@ class FirehoseRedshiftServiceTest {
     void aRefusedStagingRoleStagesAndLoadsNothingAndKeepsTheRecordsBuffered() throws Exception {
         createStream("");
         doThrow(new IllegalStateException("role does not trust firehose.amazonaws.com"))
-                .when(delivery).requireStagingAccess(anyString(), anyString(), any(), anyString(), anyString());
+                .when(deliveryAccess).requirePut(any(), any(), eq("stage"), anyString());
 
         service.flush(STREAM);
 
         verifyStagedTimes(0);
         verify(delivery, never()).copy(anyString(), anyString(), any(), anyString(), anyString());
 
-        reset(delivery);
+        reset(deliveryAccess);
         service.flush(STREAM);
 
         verifyStagedTimes(1);
@@ -332,7 +333,7 @@ class FirehoseRedshiftServiceTest {
     void whenTransformationErrorOutputIsRefusedByStagingRoleTheBatchRemainsBuffered() throws Exception {
         createStream(LAMBDA_PROCESSING);
         doThrow(new IllegalStateException("Firehose cannot stage error output"))
-                .when(delivery).requireStagingAccess(anyString(), anyString(), any(), eq("stage"), eq("error/processing-failed.json"));
+                .when(deliveryAccess).requirePut(any(), any(), eq("stage"), eq("error/processing-failed.json"));
         doAnswer(inv -> {
             Consumer<String> guard = inv.getArgument(4);
             guard.accept("error/processing-failed.json");

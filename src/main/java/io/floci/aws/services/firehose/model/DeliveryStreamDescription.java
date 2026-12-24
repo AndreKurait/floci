@@ -346,6 +346,12 @@ public class DeliveryStreamDescription {
         public void setBufferingHints(BufferingHints bufferingHints) { this.bufferingHints = bufferingHints; }
         public EncryptionConfiguration getEncryptionConfiguration() { return encryptionConfiguration; }
         public void setEncryptionConfiguration(EncryptionConfiguration encryptionConfiguration) { this.encryptionConfiguration = encryptionConfiguration; }
+
+        /** The ARN of the AWS KMS key what is delivered is encrypted with, null where the bucket's default decides. */
+        public String kmsKeyArn() {
+            return encryptionConfiguration == null || encryptionConfiguration.getKmsEncryptionConfig() == null
+                    ? null : encryptionConfiguration.getKmsEncryptionConfig().getAwsKmsKeyArn();
+        }
         public String getS3BackupMode() { return s3BackupMode; }
         public void setS3BackupMode(String s3BackupMode) { this.s3BackupMode = s3BackupMode; }
         public S3Destination getS3Backup() { return s3Backup; }

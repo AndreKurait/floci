@@ -3,9 +3,13 @@ package io.floci.aws.services.firehose;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.EncryptionConfiguration;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KmsEncryptionConfig;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -37,6 +41,7 @@ class FirehoseDeliveryAccessTest {
     private static final String ACCOUNT = "111122223333";
     private static final String STREAM = "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/orders";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/firehose-delivery";
+    private static final String KEY = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/0f1e2d3c-4b5a-6978-8091-a2b3c4d5e6f7";
     private static final String SOURCE_ROLE = "arn:aws:iam::" + ACCOUNT + ":role/firehose-source";
     private static final String SOURCE_STREAM = "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/orders-in";
 
@@ -62,23 +67,60 @@ class FirehoseDeliveryAccessTest {
     @Test
     void aWriteIsTheRolesAsFirehoseAssumesItForTheStream() {
         when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
-                anyString(), any()))
+                anyString(), any(), any()))
                 .thenReturn(Decision.ALLOW);
 
-        assertDoesNotThrow(() -> access.requirePut(stream, ROLE, "orders", "2026/12/20/part"));
+        assertDoesNotThrow(() -> access.requirePut(stream, writtenAs(ROLE), "orders", "2026/12/20/part"));
 
         verify(roles).authorizeWithResourceKeys("firehose", ROLE, "s3:PutObject",
-                "arn:aws:s3:::orders/2026/12/20/part", STREAM, ACCOUNT, Map.of("sts:ExternalId", List.of(ACCOUNT)));
+                "arn:aws:s3:::orders/2026/12/20/part", STREAM, ACCOUNT, Map.of("sts:ExternalId", List.of(ACCOUNT)),
+                Map.of());
+    }
+
+    @Test
+    void aDestinationsKeyIsInTheWriteAndInWhatTheRoleIsAskedFor() {
+        when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), any(), any()))
+                .thenReturn(Decision.ALLOW);
+        S3Destination destination = writtenAs(ROLE);
+        KmsEncryptionConfig key = new KmsEncryptionConfig();
+        key.setAwsKmsKeyArn(KEY);
+        destination.setEncryptionConfiguration(new EncryptionConfiguration());
+        destination.getEncryptionConfiguration().setKmsEncryptionConfig(key);
+
+        access.requirePut(stream, destination, "orders", "k");
+        PutObjectOptions options = new PutObjectOptions();
+        access.writeFor(destination, options);
+
+        verify(roles).authorizeWithResourceKeys("firehose", ROLE, "s3:PutObject", "arn:aws:s3:::orders/k", STREAM,
+                ACCOUNT, Map.of("sts:ExternalId", List.of(ACCOUNT)),
+                Map.of("s3:x-amz-server-side-encryption", List.of("aws:kms"),
+                        "s3:x-amz-server-side-encryption-aws-kms-key-id", List.of(KEY)));
+        assertEquals("aws:kms", options.getServerSideEncryption());
+        assertEquals(KEY, options.getSseKmsKeyId());
+        assertEquals(ROLE, options.getCallerRole());
+
+        when(enforcement.enforces()).thenReturn(false);
+        PutObjectOptions unchecked = new PutObjectOptions();
+        access.writeFor(destination, unchecked);
+        assertEquals(KEY, unchecked.getSseKmsKeyId());
+        assertNull(unchecked.getCallerRole());
+    }
+
+    private static S3Destination writtenAs(String role) {
+        S3Destination destination = new S3Destination();
+        destination.setRoleArn(role);
+        return destination;
     }
 
     @Test
     void aRoleThatMayNotPutTheObjectRefusesTheWrite() {
         when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
-                anyString(), any()))
+                anyString(), any(), any()))
                 .thenReturn(Decision.DENY);
 
         IllegalStateException refused = assertThrows(IllegalStateException.class,
-                () -> access.requirePut(stream, ROLE, "orders", "2026/12/20/part"));
+                () -> access.requirePut(stream, writtenAs(ROLE), "orders", "2026/12/20/part"));
 
         assertTrue(refused.getMessage().contains("s3://orders/2026/12/20/part"), refused.getMessage());
         assertTrue(refused.getMessage().contains("s3:PutObject"), refused.getMessage());
@@ -88,20 +130,20 @@ class FirehoseDeliveryAccessTest {
     @Test
     void aDestinationWithNoRoleIsRefusedRatherThanUnchecked() {
         when(roles.authorizeWithResourceKeys(eq("firehose"), eq(""), anyString(), anyString(), anyString(),
-                anyString(), any()))
+                anyString(), any(), any()))
                 .thenReturn(Decision.DENY);
 
-        assertThrows(IllegalStateException.class, () -> access.requirePut(stream, null, "orders", "k"));
+        assertThrows(IllegalStateException.class, () -> access.requirePut(stream, writtenAs(null), "orders", "k"));
     }
 
     @Test
     void withEnforcementOffNothingIsChecked() {
         when(enforcement.enforces()).thenReturn(false);
 
-        access.requirePut(stream, ROLE, "orders", "k");
+        access.requirePut(stream, writtenAs(ROLE), "orders", "k");
 
         verify(roles, never()).authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(),
-                anyString(), anyString(), any());
+                anyString(), anyString(), any(), any());
         assertNull(access.stagingSession(stream, "floci-firehose-staging", "s/a.ndjson", "s/a.parquet"));
     }
 

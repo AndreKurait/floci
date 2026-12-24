@@ -561,9 +561,9 @@ public class FirehoseParquetConverter {
 
     /** Writes an object as the destination's role, which has to be allowed it ({@link FirehoseDeliveryAccess}). */
     private void put(DeliveryStreamDescription stream, S3Destination s3, String bucket, String key, byte[] body) {
-        deliveryAccess.requirePut(stream, s3.getRoleArn(), bucket, key);
+        deliveryAccess.requirePut(stream, s3, bucket, key);
         PutObjectOptions options = new PutObjectOptions();
-        deliveryAccess.writeAs(s3.getRoleArn(), options);
+        deliveryAccess.writeFor(s3, options);
         s3Service.putObject(bucket, key, body, CONTENT_TYPE, Map.of(), options);
     }
 

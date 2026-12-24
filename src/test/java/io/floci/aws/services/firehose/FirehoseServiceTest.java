@@ -713,7 +713,8 @@ class FirehoseServiceTest {
         s3.setRoleArn("arn:aws:iam::000000000000:role/firehose-delivery");
         firehoseService.createDeliveryStream("guarded-stream", s3);
         doThrow(new IllegalStateException("refused")).when(access).requirePut(any(),
-                eq("arn:aws:iam::000000000000:role/firehose-delivery"), eq("custom-bucket"), anyString());
+                argThat(written -> "arn:aws:iam::000000000000:role/firehose-delivery".equals(written.getRoleArn())),
+                eq("custom-bucket"), anyString());
 
         putRecordsAndFlush("guarded-stream");
 
@@ -965,7 +966,8 @@ class FirehoseServiceTest {
         firehoseService = newService(0, access);
         backedUpStream("Enabled");
         doThrow(new IllegalStateException("refused")).when(access).requirePut(any(),
-                eq("arn:aws:iam::000000000000:role/backup"), eq("backup"), anyString());
+                argThat(written -> "arn:aws:iam::000000000000:role/backup".equals(written.getRoleArn())),
+                eq("backup"), anyString());
 
         putRecordsAndFlush("backed-up");
 

@@ -193,28 +193,6 @@ class FirehoseRedshiftDeliveryTest {
 
     private static final String STREAM_ARN = "arn:aws:firehose:us-east-1:000000000000:deliverystream/rs";
     private static final String LOAD_ROLE = "arn:aws:iam::000000000000:role/firehose";
-    private static final String STAGING_ROLE = "arn:aws:iam::000000000000:role/firehose-staging";
-
-    private RedshiftDestination destinationWithStagingRole() throws Exception {
-        RedshiftDestination destination = destination();
-        DeliveryStreamDescription.S3Destination s3 = new DeliveryStreamDescription.S3Destination();
-        s3.setRoleArn(STAGING_ROLE);
-        destination.setS3(s3);
-        return destination;
-    }
-
-    @Test
-    void stagingChecksTheS3ConfigurationRoleForPutObjectOnTheObject() throws Exception {
-        when(roleAuthorizer.refusal(STAGING_ROLE, "000000000000", "firehose.amazonaws.com", STREAM_ARN,
-                List.of(new ServiceRoleAuthorizer.Permission("s3:PutObject", "arn:aws:s3:::stage/k1"))))
-                .thenReturn(Optional.of("The role " + STAGING_ROLE + " does not trust firehose.amazonaws.com."));
-
-        IllegalStateException e = assertThrows(IllegalStateException.class, () -> delivery
-                .requireStagingAccess("000000000000", STREAM_ARN, destinationWithStagingRole(), "stage", "k1"));
-
-        assertTrue(e.getMessage().contains("s3://stage/k1") && e.getMessage().contains("does not trust"),
-                e.getMessage());
-    }
 
     @Test
     void loadChecksTheDestinationRoleForGetObjectOnTheObject() throws Exception {
@@ -223,26 +201,17 @@ class FirehoseRedshiftDeliveryTest {
                 .thenReturn(Optional.of("The role " + LOAD_ROLE + " is not authorized to perform s3:GetObject."));
 
         IllegalStateException e = assertThrows(IllegalStateException.class, () -> delivery
-                .requireLoadAccess("000000000000", STREAM_ARN, destinationWithStagingRole(), "stage", "k1"));
+                .requireLoadAccess("000000000000", STREAM_ARN, destination(), "stage", "k1"));
 
         assertTrue(e.getMessage().contains("not authorized"), e.getMessage());
     }
 
     @Test
-    void aPermittedRoleStagesAndLoads() throws Exception {
-        delivery.requireStagingAccess("000000000000", STREAM_ARN, destinationWithStagingRole(), "stage", "k1");
-        delivery.requireLoadAccess("000000000000", STREAM_ARN, destinationWithStagingRole(), "stage", "k1");
+    void aPermittedRoleLoads() throws Exception {
+        delivery.requireLoadAccess("000000000000", STREAM_ARN, destination(), "stage", "k1");
 
-        verify(roleAuthorizer, times(2)).refusal(anyString(), eq("000000000000"), eq("firehose.amazonaws.com"),
+        verify(roleAuthorizer).refusal(anyString(), eq("000000000000"), eq("firehose.amazonaws.com"),
                 eq(STREAM_ARN), any());
-    }
-
-    @Test
-    void stagingWithoutAnS3ConfigurationRoleDelegatesToAuthorizer() throws Exception {
-        delivery.requireStagingAccess("000000000000", STREAM_ARN, destination(), "stage", "k1");
-
-        verify(roleAuthorizer).refusal(eq(""), eq("000000000000"), eq("firehose.amazonaws.com"),
-                eq(STREAM_ARN), eq(List.of()));
     }
 
     @Test

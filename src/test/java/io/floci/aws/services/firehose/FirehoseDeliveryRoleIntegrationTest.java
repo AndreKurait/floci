@@ -1,5 +1,7 @@
 package io.floci.aws.services.firehose;
 
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.EncryptionConfiguration;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KmsEncryptionConfig;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.iam.IamService;
@@ -137,6 +139,51 @@ class FirehoseDeliveryRoleIntegrationTest {
         firehose.flush(stream);
         assertEquals(List.of("backup/", "data/"), s3.listObjects(bucket, "", null, 10).stream()
                 .map(object -> object.getKey().substring(0, object.getKey().indexOf('/') + 1)).toList());
+    }
+
+    /** The guide has the role need {@code kms:GenerateDataKey} on the key a location names, as on a bucket's. */
+    @Test
+    void aLocationWithAKeyIsWrittenToUnderThatKeyOnlyByARoleThatMayUseIt() {
+        S3Destination destination = createBucketAndRole();
+        String key = kms.createKey(bucket, "us-east-1").getArn();
+        destination.setPrefix("data/");
+        destination.setEncryptionConfiguration(encryptedWith(key));
+        S3Destination backup = new S3Destination();
+        backup.setBucketArn(destination.getBucketArn());
+        backup.setRoleArn(destination.getRoleArn());
+        backup.setPrefix("backup/");
+        backup.setEncryptionConfiguration(encryptedWith(key));
+        destination.setS3BackupMode("Enabled");
+        destination.setS3Backup(backup);
+        firehose.createDeliveryStream(stream, destination);
+        // The bucket takes what is encrypted with the key alone, which the write says of itself.
+        s3.putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:PutObject",
+                 "Resource":"arn:aws:s3:::%s/*","Condition":{"StringNotEquals":{
+                   "s3:x-amz-server-side-encryption-aws-kms-key-id":"%s"}}}]}""".formatted(bucket, key));
+        firehose.putRecord(stream, new Record("{\"n\":1}".getBytes(StandardCharsets.UTF_8)));
+
+        allowPut("");
+        firehose.flush(stream);
+        assertTrue(s3.listObjects(bucket, "", null, 10).isEmpty());
+
+        allowPut("""
+                },{"Effect":"Allow","Action":"kms:GenerateDataKey","Resource":"%s\"""".formatted(key));
+        firehose.flush(stream);
+        List<S3Object> written = s3.listObjects(bucket, "", null, 10);
+        assertEquals(List.of("backup/", "data/"), written.stream()
+                .map(object -> object.getKey().substring(0, object.getKey().indexOf('/') + 1)).toList());
+        for (S3Object object : written) {
+            assertEquals(key, s3.headObject(bucket, object.getKey()).getSseKmsKeyId());
+        }
+    }
+
+    private static EncryptionConfiguration encryptedWith(String keyArn) {
+        KmsEncryptionConfig key = new KmsEncryptionConfig();
+        key.setAwsKmsKeyArn(keyArn);
+        EncryptionConfiguration encryption = new EncryptionConfiguration();
+        encryption.setKmsEncryptionConfig(key);
+        return encryption;
     }
 
     /** A stream to a new bucket in us-east-1, delivering as a new role that is allowed nothing yet. */
