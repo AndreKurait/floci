@@ -962,7 +962,8 @@ class Ec2VolumeBlockDeviceManagerTest {
 
     /**
      * A killed Floci leaves its loop devices bound, and removing its storage deletes their files. Only a device whose
-     * deleted file has a volume's name is Floci's to release, wherever the storage was mounted.
+     * deleted file has a volume's name is Floci's to release, wherever the storage was mounted. Another Floci may
+     * bind a device to a volume of its own before this one has it open, as with loop7 here.
      */
     @Test
     void aNewHelperReleasesOnlyTheLoopDevicesOfDeletedVolumes(@TempDir Path directory) throws Exception {
@@ -973,26 +974,37 @@ class Ec2VolumeBlockDeviceManagerTest {
         manager.prepareHelper();
 
         List<String> command = commands.getFirst();
-        assertEquals(List.of("release", "/sys/block"), command.subList(3, command.size()));
+        assertEquals(List.of("release", "/sys/block", "/dev"), command.subList(3, command.size()));
         Path devices = Files.createDirectory(directory.resolve("block"));
+        Path nodes = Files.createDirectory(directory.resolve("dev"));
         Map<String, String> files = Map.of(
                 "loop1", "/vol-0123456789abcdef0.raw (deleted)",
                 "loop2", "/volumes/vol-0123456789abcdef1.raw",
                 "loop3", "/srv/disks/disk.img (deleted)",
                 "loop4", "/home/someone/floci/ec2/volumes/vol-0123456789abcdef2.raw (deleted)",
-                "loop5", "/vol-0123456789abcdef3.raw.part (deleted)");
+                "loop5", "/vol-0123456789abcdef3.raw.part (deleted)",
+                "loop7", "/vol-0123456789abcdef4.raw (deleted)");
         for (Map.Entry<String, String> file : files.entrySet()) {
             Path device = Files.createDirectories(devices.resolve(file.getKey()).resolve("loop"));
             Files.writeString(device.resolve("backing_file"), file.getValue() + "\n");
+            Files.writeString(device.resolveSibling("dev"), "7:" + 8 * (file.getKey().charAt(4) - '0') + "\n");
         }
         Files.createDirectory(devices.resolve("loop6")); // bound to nothing
-        String fakeCommands = "mknod() { :; }\nlosetup() { echo \"losetup $*\"; }\n";
+        String fakeCommands = """
+                mknod() {
+                    echo "mknod ${1##*/} $2 $3 $4"
+                    : >"$1"
+                    [ "${1##*/}" != loop7 ] || echo /volumes/vol-0123456789abcdef5.raw >"%s/loop7/loop/backing_file"
+                }
+                losetup() { [ -e /proc/self/fd/3 ] && echo "losetup $1 ${2##*/}"; }
+                """.formatted(devices);
 
         int exitCode = HelperShellFixture.run(new String[]{"sh", "-c", fakeCommands + command.get(2), "release",
-                devices.toString()}, directory, Map.of());
+                devices.toString(), nodes.toString()}, directory, Map.of());
 
         assertEquals(0, exitCode, HelperShellFixture.output(directory));
-        assertEquals(List.of("losetup -d /dev/loop1", "/dev/loop1", "losetup -d /dev/loop4", "/dev/loop4"),
+        assertEquals(List.of("mknod loop1 b 7 8", "losetup -d loop1", nodes + "/loop1",
+                        "mknod loop4 b 7 32", "losetup -d loop4", nodes + "/loop4", "mknod loop7 b 7 56"),
                 HelperShellFixture.output(directory).lines().toList());
     }
 

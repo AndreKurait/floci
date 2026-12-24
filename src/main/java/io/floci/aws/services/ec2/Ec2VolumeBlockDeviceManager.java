@@ -1386,15 +1386,20 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
     /**
      * Prints the loop devices it released. A device that is still open, so another Floci's instance uses it, is only
-     * marked to be released when it is last closed.
+     * marked to be released when it is last closed. The devices belong to the whole host, so another Floci may release
+     * one and bind it to a volume of its own at any time. Each is therefore looked at again once it is open here, which
+     * keeps it from being freed until it is closed.
      */
     private static final String RELEASE_DELETED_SCRIPT = """
-            for file in "$1"/loop*/loop/backing_file; do
-                grep -qsE '/vol-[0-9a-f]{17}[.]raw [(]deleted[)]$' "$file" || continue
-                loop=${file%/loop/backing_file}
-                loop=/dev/${loop##*/}
-                [ -b "$loop" ] || mknod "$loop" b 7 "${loop#/dev/loop}"
-                losetup -d "$loop" && echo "$loop"
+            deleted() { grep -qsE '/vol-[0-9a-f]{17}[.]raw [(]deleted[)]$' "$1/loop/backing_file"; }
+            for device in "$1"/loop*; do
+                deleted "$device" || continue
+                loop=$2/${device##*/}
+                numbers=$(cat "$device/dev") || continue
+                [ -b "$loop" ] || mknod "$loop" b "${numbers%:*}" "${numbers#*:}"
+                {
+                    if deleted "$device"; then losetup -d "$loop" && echo "$loop"; fi
+                } 3<"$loop"
             done
             """;
 
@@ -1407,7 +1412,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
      */
     private void releaseDevicesOfDeletedVolumes(String helperId) {
         ContainerExec.Result released = execInContainer(helperId,
-                new String[]{"sh", "-c", RELEASE_DELETED_SCRIPT, "release", "/sys/block"}, DEFAULT_TIMEOUT_SECONDS);
+                new String[]{"sh", "-c", RELEASE_DELETED_SCRIPT, "release", "/sys/block", "/dev"},
+                DEFAULT_TIMEOUT_SECONDS);
         if (released.exitCode() != 0) {
             LOG.warnv("Could not release every loop device of a deleted EC2 volume that an earlier Floci left: {0}",
                     released.summary());
