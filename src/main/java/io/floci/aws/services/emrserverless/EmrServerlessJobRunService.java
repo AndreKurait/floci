@@ -162,6 +162,19 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
     private static final String ARCHIVES_OPTION = "--archives";
     // "Option that adds environment variables to the Spark driver."
     private static final String DRIVER_ENV_PREFIX = "spark.emr-serverless.driverEnv.";
+    /**
+     * The variables in which a Spark run's driver finds its own ID and its application's. AWS's pages do not name them;
+     * OpenSearch's Flint reads both, and ends as a run that another one has replaced without the first.
+     */
+    private static final String JOB_RUN_ID_VARIABLE = "SERVERLESS_EMR_JOB_ID";
+    private static final String APPLICATION_ID_VARIABLE = "SERVERLESS_EMR_VIRTUAL_CLUSTER_ID";
+    /** The class whose credentials EMRFS, or S3A, reads and writes S3 with, in place of the run's. */
+    private static final String EMRFS_CREDENTIALS = "spark.hadoop.fs.s3.customAWSCredentialsProvider";
+    private static final String S3A_CREDENTIALS = "spark.hadoop.fs.s3a.aws.credentials.provider";
+    /** What gives the Glue Data Catalog's client its credentials, the role it may assume for them, and its catalog. */
+    private static final String CATALOG_CREDENTIALS = "spark.hadoop.aws.catalog.credentials.provider.factory.class";
+    private static final String CATALOG_ROLE = "spark.hive.metastore.glue.role.arn";
+    private static final String CATALOG_ID = "spark.hadoop.hive.metastore.glue.catalogid";
     private static final String SPARK_ARCHIVES = "spark.archives";
     // No source gives AWS's wording for these; they are Floci's.
     static final String DRIVER_NOT_THE_APPLICATIONS = "Floci runs a Spark application's sparkSubmit job runs and a"
@@ -1013,8 +1026,10 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
             Map<String, String> sparkProperties = sparkProperties(sparkDefaults, sparkSubmit);
             job = new SparkJobRunner.Job(SERVICE, run.getJobRunId(), arn.accountId(), arn.region(),
                     run.getReleaseLabel(), SparkJobRunner.Engine.SPARK, imageTemplate, customImage(app),
-                    dockerNetwork, run.getExecutionRole(), sparkDefaults, application(sparkSubmit), null, timeout,
-                    logs.s3Folder(), cloudWatchLogs(logs), driverEnvironment(sparkProperties),
+                    dockerNetwork, run.getExecutionRole(),
+                    withItsOwnCredentials(sparkDefaults, sparkProperties, run.getReleaseLabel()),
+                    application(sparkSubmit), null, timeout,
+                    logs.s3Folder(), cloudWatchLogs(logs), driverEnvironment(run, sparkProperties),
                     archives(sparkProperties), null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
                     executors(app, executorContainers));
             // Its event logs, kept for its Spark History Server once it ends, as EMR Serverless keeps them in its
@@ -1108,7 +1123,8 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
         AwsArnUtils.Arn arn = AwsArnUtils.parse(session.getArn());
         SparkJobRunner.Job job = new SparkJobRunner.Job(SERVICE, session.getSessionId(), arn.accountId(),
                 arn.region(), session.getReleaseLabel(), SparkJobRunner.Engine.SPARK, imageTemplate, customImage(app),
-                dockerNetwork, session.getExecutionRoleArn(), sparkDefaults,
+                dockerNetwork, session.getExecutionRoleArn(),
+                withItsOwnCredentials(sparkDefaults, sparkDefaults, session.getReleaseLabel()),
                 sparkConnectServer(session.getReleaseLabel()), null, limit, null, null,
                 driverEnvironment(sparkDefaults), archives(sparkDefaults), null, Map.of(), Map.of(), Map.of(),
                 Map.of(), Map.of(), executors(app, executorContainers));
@@ -1359,7 +1375,50 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
         return properties;
     }
 
-    /** The environment variables a run's driver gets: its {@code spark.emr-serverless.driverEnv.<KEY>} properties. */
+    /**
+     * {@code sparkDefaults} for a driver whose {@code sparkProperties} name credentials of their own for S3 or for the
+     * Glue Data Catalog, so that Floci's own settings follow them as EMR's do:
+     * <ul>
+     *   <li>Before release 7.10.0 {@code s3://} is EMRFS, which Floci replaces with S3A, so S3A gets the class that
+     *   EMRFS would use: "To use a custom S3 credential provider, set the S3A configuration property
+     *   fs.s3a.aws.credentials.provider with the same credential provider class that was previously used in the EMRFS
+     *   configuration fs.s3.customAWSCredentialsProvider"
+     *   (https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-s3a-migrate.html). From that release on S3A is EMR's
+     *   own, and does not read EMRFS's setting.</li>
+     *   <li>The catalog is that of whoever the credentials belong to, not the run's: the account of the role they are
+     *   of, where the properties name it, or else none, which "defaults to using the caller's account Id as Catalog
+     *   Id" in the Data Catalog's client. From release 7.10.0 the client would ask STS for that account, through a
+     *   client that no setting points at Floci, so without a role the run's account stays its catalog there.</li>
+     * </ul>
+     * What the run sets itself always wins.
+     */
+    static Map<String, String> withItsOwnCredentials(Map<String, String> sparkDefaults,
+                                                     Map<String, String> sparkProperties, String releaseLabel) {
+        boolean emrfs = !releaseAtLeast(RELEASE_LABEL, releaseLabel, 7, 10) && !sparkRuntime(releaseLabel);
+        Map<String, String> settings = new LinkedHashMap<>();
+        if (emrfs && sparkProperties.containsKey(EMRFS_CREDENTIALS) && !sparkProperties.containsKey(S3A_CREDENTIALS)) {
+            settings.put(S3A_CREDENTIALS, sparkProperties.get(EMRFS_CREDENTIALS));
+        }
+        if (sparkProperties.containsKey(CATALOG_CREDENTIALS) && !sparkProperties.containsKey(CATALOG_ID)) {
+            String catalog = AwsArnUtils.accountOrDefault(sparkProperties.get(CATALOG_ROLE), emrfs ? "" : null);
+            if (catalog != null) {
+                settings.put(CATALOG_ID, catalog);
+            }
+        }
+        settings.putAll(sparkDefaults);
+        return settings;
+    }
+
+    /** The environment variables a run's driver gets: its own ID and its application's, and what the run sets. */
+    private static Map<String, String> driverEnvironment(JobRun run, Map<String, String> sparkProperties) {
+        Map<String, String> environment = new LinkedHashMap<>();
+        environment.put(JOB_RUN_ID_VARIABLE, run.getJobRunId());
+        environment.put(APPLICATION_ID_VARIABLE, run.getApplicationId());
+        environment.putAll(driverEnvironment(sparkProperties));
+        return environment;
+    }
+
+    /** What a run sets in its driver's environment: its {@code spark.emr-serverless.driverEnv.<KEY>} properties. */
     static Map<String, String> driverEnvironment(Map<String, String> sparkProperties) {
         return environment(sparkProperties, DRIVER_ENV_PREFIX);
     }
