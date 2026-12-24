@@ -1480,6 +1480,7 @@ floci:
       emit-mode: synchronous
     oam:
       enabled: true
+      accept-external-sink-arns: false # FLOCI_SERVICES_OAM_ACCEPT_EXTERNAL_SINK_ARNS - record links to sinks Floci does not hold
     cloudtrail:
       enabled: true
     lightsail:

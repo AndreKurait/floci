@@ -1,7 +1,9 @@
 package io.floci.aws.services.oam;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
@@ -39,21 +41,28 @@ public class OamService implements StoredResourceArns {
             "AWS::CloudWatch::Metric", "AWS::Logs::LogGroup", "AWS::XRay::Trace",
             "AWS::ApplicationInsights::Application", "AWS::InternetMonitor::Monitor",
             "AWS::ApplicationSignals::Service", "AWS::ApplicationSignals::ServiceLevelObjective");
+    /** What the policy of a sink that Floci does not hold is taken for when links to one are accepted. */
+    private static final String EXTERNAL_SINK_POLICY = """
+            {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*",
+              "Action": ["oam:CreateLink", "oam:UpdateLink"], "Resource": "*"}]}""";
 
     private final StorageBackend<String, OamSink> sinks;
     private final StorageBackend<String, OamLink> links;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private final boolean acceptExternalSinks;
 
     @Inject
-    public OamService(StorageFactory storageFactory, RegionResolver regionResolver, ObjectMapper objectMapper) {
+    public OamService(StorageFactory storageFactory, RegionResolver regionResolver, ObjectMapper objectMapper,
+                      EmulatorConfig config) {
         this(storageFactory.create("oam", "oam-sinks.json", new TypeReference<Map<String, OamSink>>() {}),
                 storageFactory.create("oam", "oam-links.json", new TypeReference<Map<String, OamLink>>() {}),
-                regionResolver, objectMapper);
+                regionResolver, objectMapper, config.services().oam().acceptExternalSinkArns());
     }
 
     OamService(StorageBackend<String, OamSink> sinks, StorageBackend<String, OamLink> links,
-               RegionResolver regionResolver, ObjectMapper objectMapper) {
+               RegionResolver regionResolver, ObjectMapper objectMapper, boolean acceptExternalSinks) {
+        this.acceptExternalSinks = acceptExternalSinks;
         this.sinks = sinks;
         this.links = links;
         this.regionResolver = regionResolver;
@@ -229,15 +238,43 @@ public class OamService implements StoredResourceArns {
         if (arnAccount(arn) == null) {
             throw invalid("SinkIdentifier must be a sink ARN.");
         }
-        return sinkAcrossAccounts(arn).orElseThrow(() -> notFound("Sink", arn));
+        return sinkAcrossAccounts(arn).or(() -> isElsewhere(arn) ? Optional.of(external(arn)) : Optional.empty())
+                .orElseThrow(() -> notFound("Sink", arn));
     }
 
     /**
      * The policy of the sink stored under {@code arn} in the account it names, whichever account asks; empty for
-     * another ARN, a sink OAM does not hold, or one with no policy.
+     * another ARN, a sink OAM does not hold, or one with no policy. A sink elsewhere to which links are accepted has
+     * one that admits them.
      */
     public Optional<String> storedSinkPolicy(String arn) {
-        return arnAccount(arn) == null ? Optional.empty() : sinkAcrossAccounts(arn).map(OamSink::getPolicy);
+        if (arnAccount(arn) == null) {
+            return Optional.empty();
+        }
+        Optional<OamSink> sink = sinkAcrossAccounts(arn);
+        return sink.isEmpty() && isElsewhere(arn) ? Optional.of(EXTERNAL_SINK_POLICY) : sink.map(OamSink::getPolicy);
+    }
+
+    /** Whether links are accepted to a sink that Floci does not hold, and {@code arn} may be one of another account. */
+    private boolean isElsewhere(String arn) {
+        if (!acceptExternalSinks || arnAccount(arn) == null) {
+            return false;
+        }
+        AwsArnUtils.Arn sink = AwsArnUtils.parse(arn);
+        return "oam".equals(sink.service()) && sink.resource().startsWith("sink/")
+                && !sink.accountId().equals(regionResolver.getAccountId())
+                && sink.partition().equals(AwsRegions.partitionFor(sink.region()));
+    }
+
+    /** What is known of a sink that Floci does not hold: where it is, and that it is taken to admit links. */
+    private static OamSink external(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        OamSink sink = new OamSink();
+        sink.setArn(arn);
+        sink.setRegion(parsed.region());
+        sink.setOwnerAccountId(parsed.accountId());
+        sink.setPolicy(EXTERNAL_SINK_POLICY);
+        return sink;
     }
 
     /** The sink stored under the ARN in the account it names, which a link is made to from another account. */
