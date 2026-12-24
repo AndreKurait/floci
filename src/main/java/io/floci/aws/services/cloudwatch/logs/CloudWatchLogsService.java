@@ -448,6 +448,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         return getForAccount(groupStore, accountId, groupKey(region, name)).isPresent();
     }
 
+    boolean logStreamExistsForAccount(String accountId, String groupName, String streamName, String region) {
+        return getForAccount(streamStore, accountId, streamKey(region, groupName, streamName)).isPresent();
+    }
+
     public void putTransformer(String identifier, JsonNode configuration, String region) {
         LogTransformer definition = ParseJsonTransformer.definition(configuration);
         synchronized (metricFilterStore) {

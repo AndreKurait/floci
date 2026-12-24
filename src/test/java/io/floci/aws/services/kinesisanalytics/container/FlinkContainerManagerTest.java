@@ -14,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -68,10 +69,12 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -151,7 +154,7 @@ class FlinkContainerManagerTest {
         // every test that gets as far as create() succeeding needs a working docker client for that
         // copy to land on by default.
         when(lifecycleManager.getDockerClient()).thenReturn(mock(DockerClient.class, RETURNS_DEEP_STUBS));
-        logStreamer = mock(ContainerLogStreamer.class);
+        logStreamer = mock(ContainerLogStreamer.class, RETURNS_SELF);
         s3Access = mock(ServiceRoleS3Access.class);
         awsEnv = mock(LaunchedContainerAwsEnv.class);
         when(awsEnv.sdkBaselineEnv(eq("us-west-2"), eq(Optional.empty()), any())).thenReturn(AWS_ENV);
@@ -362,7 +365,7 @@ class FlinkContainerManagerTest {
     void removingItsOwnClusterLeavesAReplacementAlone() {
         Closeable restoredLogs = mock(Closeable.class);
         Closeable replacementLogs = mock(Closeable.class);
-        when(logStreamer.attachPolled(anyString(), anyString(), any(), anyString(), anyString()))
+        when(logStreamer.attachPolledForAccount(any(), anyString(), anyString(), any(), anyString(), anyString()))
                 .thenReturn(restoredLogs, replacementLogs);
         when(flinkRest.isRestUp("http://jm:8081")).thenReturn(true);
         when(flinkRest.jobState("http://jm:8081", "job-1")).thenReturn("RUNNING");
@@ -407,7 +410,8 @@ class FlinkContainerManagerTest {
                 .thenReturn(new ContainerInfo("jm-id", Map.of(8081, new EndpointInfo("localhost", 49152))))
                 .thenReturn(new ContainerInfo("tm-id", Map.of()));
         Closeable logs = mock(Closeable.class);
-        when(logStreamer.attachPolled(anyString(), anyString(), any(), anyString(), anyString())).thenReturn(logs);
+        when(logStreamer.attachPolledForAccount(any(), anyString(), anyString(), any(), anyString(), anyString()))
+                .thenReturn(logs);
         manager.startCluster(restored);
 
         manager.removeOwnCluster(restored);
@@ -428,11 +432,35 @@ class FlinkContainerManagerTest {
         when(lifecycleManager.startCreated(any(), any()))
                 .thenReturn(new ContainerInfo("jm-2", Map.of(8081, new EndpointInfo("localhost", 49153))))
                 .thenReturn(new ContainerInfo("tm-2", Map.of()));
-        when(logStreamer.attachPolled(anyString(), anyString(), any(), anyString(), anyString())).thenReturn(null);
+        when(logStreamer.attachPolledForAccount(any(), anyString(), anyString(), any(), anyString(), anyString()))
+                .thenReturn(null);
         manager.startCluster(restored);
         manager.stopAll();
         verify(lifecycleManager).stopAndRemove("jm-2", null);
         verify(lifecycleManager).stopAndRemove("jm-id", logs);
+    }
+
+    /**
+     * Floci has the log group and stream ready, as they are on AWS before an application writes to them; the lines are
+     * written as the application's role, in the application's account.
+     */
+    @Test
+    void anApplicationsLogsAreWrittenAsItsRole() {
+        when(flinkRest.isRestUp("http://jm:8081")).thenReturn(true);
+        when(flinkRest.jobState("http://jm:8081", "job-1")).thenReturn("RUNNING");
+        survivingContainers("floci-aws-", "running");
+        FlinkApplication app = codeApplication("logged");
+        ServiceRole role = roleOf(app);
+
+        assertTrue(manager.adoptRunningCluster(app));
+
+        InOrder order = inOrder(logStreamer);
+        order.verify(logStreamer).ensureLogGroupAndStreamForAccount(eq(role.accountId()),
+                eq("/aws/kinesis-analytics/logged"), any(), eq("us-west-2"));
+        order.verify(logStreamer).writingAs(new ContainerLogSink.Writer(role.accountId(), role.arn(),
+                "kinesisanalytics.amazonaws.com", app.getApplicationArn()));
+        order.verify(logStreamer).attachPolledForAccount(eq(role.accountId()), eq("jm-survivor"),
+                eq("/aws/kinesis-analytics/logged"), any(), eq("us-west-2"), anyString());
     }
 
     /** A cluster that no longer serves the application is not kept. */
@@ -757,7 +785,7 @@ class FlinkContainerManagerTest {
         when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
 
         FlinkContainerManager manager = new FlinkContainerManager(containerBuilder, lifecycleManager,
-                Mockito.mock(ContainerLogStreamer.class), Mockito.mock(ContainerDetector.class), config,
+                Mockito.mock(ContainerLogStreamer.class, RETURNS_SELF), Mockito.mock(ContainerDetector.class), config,
                 regionResolver, Mockito.mock(LaunchedContainerAwsEnv.class), Mockito.mock(ServiceRoleS3Access.class),
                 Mockito.mock(FlinkRestClient.class), MAPPER);
 

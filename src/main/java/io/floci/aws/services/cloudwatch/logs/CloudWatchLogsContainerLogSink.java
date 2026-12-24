@@ -130,6 +130,9 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
         @Override
         public void ensureStream(String accountId, String logGroup, String logStream, String region) {
             String owner = owner(accountId);
+            if (cloudWatchLogsService.logStreamExistsForAccount(owner, logGroup, logStream, region)) {
+                return;
+            }
             require("logs:CreateLogStream", stream(logGroup, logStream), owner, region);
             CloudWatchLogsContainerLogSink.this.ensureStream(owner, logGroup, logStream, region);
         }

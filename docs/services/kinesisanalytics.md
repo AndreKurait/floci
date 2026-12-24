@@ -284,6 +284,12 @@ application's ARN as
 Without, `StartApplication` and an `UpdateApplication` that replaces the code fail with `InvalidArgumentException`
 naming what is missing, and a running job is left alone.
 
+The application's logs are written as the same role, which
+[needs `logs:PutLogEvents`](https://docs.aws.amazon.com/managed-flink/latest/java/cloudwatch-logs.html) on
+`/aws/kinesis-analytics/<application>`. The log group and stream are Floci's own to create, as on AWS they are there
+before the application writes to them. Lines the role may not write are in Floci's own log alone, and the application
+runs on.
+
 The application's `ServiceExecutionRole` is not vended: with IAM enforcement on, its Flink containers get no AWS
 credentials from Floci (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 

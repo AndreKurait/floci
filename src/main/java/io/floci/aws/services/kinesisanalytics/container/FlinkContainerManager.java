@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -430,11 +431,15 @@ public class FlinkContainerManager implements ShutdownHook {
         }
     }
 
-    /** The application's code, read as its service execution role. */
-    private byte[] readJar(FlinkApplication app) {
-        ServiceRole role = new ServiceRole(app.getServiceExecutionRole(),
+    private ServiceRole executionRole(FlinkApplication app) {
+        return new ServiceRole(app.getServiceExecutionRole(),
                 AwsArnUtils.accountOrDefault(app.getApplicationArn(), regionResolver.getAccountId()),
                 ServicePrincipals.of(SERVICE), app.getApplicationArn());
+    }
+
+    /** The application's code, read as its service execution role. */
+    private byte[] readJar(FlinkApplication app) {
+        ServiceRole role = executionRole(app);
         try {
             S3Object obj = s3Access.read(role, regionOf(app), app.getCodeS3Bucket(), app.getCodeS3Key(),
                     app.getCodeS3ObjectVersion());
@@ -922,8 +927,13 @@ public class FlinkContainerManager implements ShutdownHook {
         String logGroup = "/aws/kinesis-analytics/" + app.getApplicationName();
         String logStream = logStreamer.generateLogStreamName(shortId);
         String region = regionOf(app);
-        Closeable logHandle = logStreamer.attachPolled(containerId, logGroup, logStream, region,
-                "kinesisanalytics:" + runtimeKey(app));
+        ServiceRole role = executionRole(app);
+        // On AWS the log group and stream are there before the application, whose role only writes to them:
+        // https://docs.aws.amazon.com/managed-flink/latest/java/cloudwatch-logs.html
+        logStreamer.ensureLogGroupAndStreamForAccount(role.accountId(), logGroup, logStream, region);
+        Closeable logHandle = logStreamer.writingAs(new ContainerLogSink.Writer(role.accountId(), role.arn(),
+                role.servicePrincipal(), role.sourceArn())).attachPolledForAccount(role.accountId(), containerId,
+                logGroup, logStream, region, "kinesisanalytics:" + runtimeKey(app));
         if (logHandle != null) {
             logStreams.put(runtimeKey(app), logHandle);
         }

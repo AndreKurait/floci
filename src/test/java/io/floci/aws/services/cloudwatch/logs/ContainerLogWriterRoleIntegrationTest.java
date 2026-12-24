@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerLogSink.Writer;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
@@ -16,8 +17,10 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -102,6 +105,20 @@ class ContainerLogWriterRoleIntegrationTest {
         writer.ensureLogGroupAndStreamForAccount(ACCOUNT, group, STREAM, REGION);
         assertTrue(logs.logGroupExists(group, REGION));
         assertEquals(List.of(), logs.describeLogStreams(group, null, REGION));
+    }
+
+    /** As CloudWatch Logs needs of whoever writes to a stream another has created. */
+    @Test
+    void aRoleThatMayOnlyWriteWritesToTheStreamItFinds() {
+        allow("logs:PutLogEvents");
+        streamer.ensureLogGroupAndStreamForAccount(ACCOUNT, group, STREAM, REGION);
+        ContainerLogStreamer writer = streamer.writingAs(writer(PRINCIPAL));
+        assertDoesNotThrow(() -> writer.openLogStreamForAccount(ACCOUNT, group, STREAM, REGION));
+        assertThrows(AwsException.class,
+                () -> writer.openLogStreamForAccount(ACCOUNT, group, STREAM + "-other", REGION));
+
+        writer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "line");
+        assertEquals(List.of("line"), messages());
     }
 
     @Test
