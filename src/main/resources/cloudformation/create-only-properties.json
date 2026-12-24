@@ -15,6 +15,22 @@
     "Principal",
     "SourceAccount"
   ],
+  "AWS::AmazonMQ::Broker": [
+    "AuthenticationStrategy",
+    "BrokerName",
+    "DeploymentMode",
+    "EncryptionOptions",
+    "EngineType",
+    "PubliclyAccessible",
+    "StorageType",
+    "SubnetIds"
+  ],
+  "AWS::AmazonMQ::Configuration": [
+    "AuthenticationStrategy",
+    "EngineType",
+    "EngineVersion",
+    "Name"
+  ],
   "AWS::ApiGateway::Account": [],
   "AWS::ApiGateway::ApiKey": [
     "GenerateDistinctId",

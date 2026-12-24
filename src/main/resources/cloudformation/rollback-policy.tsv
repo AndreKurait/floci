@@ -1,5 +1,7 @@
 AWS::ACMPCA::CertificateAuthority	own
 AWS::ACMPCA::Permission	own
+AWS::AmazonMQ::Broker	own
+AWS::AmazonMQ::Configuration	own
 AWS::ApiGateway::Account	none:the update keeps a property the template drops
 AWS::ApiGateway::ApiKey	own
 AWS::ApiGateway::Authorizer	own

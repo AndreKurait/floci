@@ -2,6 +2,7 @@
   "Resources": {
     "Images": {"Type": "AWS::ECR::Repository"},
     "Detector": {"Type": "AWS::GuardDuty::Detector", "Properties": {"Enable": true}},
+    "MqConfiguration": {"Type": "AWS::AmazonMQ::Configuration", "Properties": {"Name": "update-audit", "EngineType": "RABBITMQ"}},
     "CodeArtifactDomain": {"Type": "AWS::CodeArtifact::Domain", "Properties": {"DomainName": "update-audit-common"}},
     "Org": {"Type": "AWS::Organizations::Organization", "Properties": {"FeatureSet": "ALL"}},
     "OuOne": {"Type": "AWS::Organizations::OrganizationalUnit", "Properties": {"Name": "audit-one", "ParentId": {"Fn::GetAtt": ["Org", "RootId"]}}},
@@ -86,6 +87,7 @@
   "Outputs": {
     "Vpc": {"Value": {"Ref": "Vpc"}},
     "Detector": {"Value": {"Ref": "Detector"}},
+    "MqConfiguration": {"Value": {"Ref": "MqConfiguration"}},
     "CodeArtifactDomain": {"Value": {"Fn::GetAtt": ["CodeArtifactDomain", "Name"]}},
     "SubnetA": {"Value": {"Ref": "SubnetA"}},
     "SubnetB": {"Value": {"Ref": "SubnetB"}},

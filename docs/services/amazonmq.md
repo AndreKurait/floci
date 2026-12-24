@@ -55,7 +55,7 @@ parent, and page size. They resume after the last returned identity or revision,
 provide a snapshot across mutations.
 
 IAM checks the dispatched configuration action. Create and list use `*`; the remaining
-five actions use the exact configuration ARN and its immutable creation tags. Tagged creates
+five actions use the exact configuration ARN and its tags, which only a stack changes once it is created. Tagged creates
 also require `mq:CreateTags` on the newly allocated ARN before publishing state. Request tag
 conditions apply to the tags that will be stored. Tag mutation/list endpoints are not provided.
 
@@ -74,6 +74,15 @@ operations for RabbitMQ brokers with a `BadRequestException`. Manage RabbitMQ us
 through the RabbitMQ management console. The broker's initial administrator is supplied
 in the `CreateBroker` `Users` list (exactly one user is required) and seeded into the
 container.
+
+## CloudFormation
+
+A stack makes `AWS::AmazonMQ::Broker` and `AWS::AmazonMQ::Configuration` with the limits above. It waits until the
+broker is `RUNNING`, and fails when the configuration that a broker names does not exist. An update keeps other values
+of the version, instance type, logs, maintenance window, security groups, configuration and tags on the broker without
+restarting its container; the administrator in `Users` stays the one that the broker was created with. Other `Data` of
+a configuration becomes its next revision, and a `Description` is kept only together with `Data`.
+`AWS::AmazonMQ::ConfigurationAssociation` does nothing yet.
 
 ## Configuration
 

@@ -93,7 +93,8 @@ class CloudFormationUpdateAuditTest {
             + "availableipaddresscount|"
             + "lastcompleteddeployment|lastsettleddeployment|versionnumber|hostedzoneid|zones\\.id|rootresourceid|"
             + "loggingtime|lastfiredat|lastaccesseddate|apigateway-\\w+\\.id|cachenamespace|runningcount|pendingcount|"
-            + "proxyport|rds-instances\\.endpoint\\.port|neptune-(clusters|instances)\\.port");
+            + "proxyport|rds-instances\\.endpoint\\.port|neptune-(clusters|instances)\\.port|"
+            + "amazonmq-brokers\\.(volumeid|dockervolumename)");
     /** Generated values, replaced one after the other. */
     private static final Map<Pattern, String> GENERATED = new LinkedHashMap<>();
 

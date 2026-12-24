@@ -2,10 +2,12 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-23",
+    "retrieved": "2026-12-24",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
+    "AWS::AmazonMQ::Broker": "AWS::AmazonMQ::Broker",
+    "AWS::AmazonMQ::Configuration": "AWS::AmazonMQ::Configuration",
     "AWS::Athena::DataCatalog": "AWS::Athena::DataCatalog",
     "AWS::Athena::NamedQuery": "AWS::Athena::NamedQuery",
     "AWS::Athena::PreparedStatement": "AWS::Athena::PreparedStatement",
@@ -100,6 +102,282 @@
     "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync"
   },
   "shapes": {
+    "AWS::AmazonMQ::Broker": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Arn": "AWS::AmazonMQ::Broker.Arn",
+        "BrokerName": "AWS::AmazonMQ::Broker.BrokerName",
+        "EngineType": "String",
+        "EngineVersion": "String",
+        "EngineVersionCurrent": "String",
+        "DeploymentMode": "String",
+        "HostInstanceType": "String",
+        "PubliclyAccessible": "Boolean",
+        "AuthenticationStrategy": "String",
+        "LdapServerMetadata": "AWS::AmazonMQ::Broker/LdapServerMetadata",
+        "StorageType": "String",
+        "StorageSize": "Integer",
+        "EncryptionOptions": "AWS::AmazonMQ::Broker/EncryptionOptions",
+        "Configuration": "AWS::AmazonMQ::Broker/ConfigurationId",
+        "ConfigurationRevision": "String",
+        "ConfigurationId": "String",
+        "DataReplicationMode": "String",
+        "DataReplicationPrimaryBrokerArn": "AWS::AmazonMQ::Broker.DataReplicationPrimaryBrokerArn",
+        "MaintenanceWindowStartTime": "AWS::AmazonMQ::Broker/MaintenanceWindow",
+        "AutoMinorVersionUpgrade": "Boolean",
+        "Users": "AWS::AmazonMQ::Broker.Users",
+        "StompEndpoints": "AWS::AmazonMQ::Broker.StompEndpoints",
+        "MqttEndpoints": "AWS::AmazonMQ::Broker.MqttEndpoints",
+        "AmqpEndpoints": "AWS::AmazonMQ::Broker.AmqpEndpoints",
+        "ConsoleURLs": "AWS::AmazonMQ::Broker.ConsoleURLs",
+        "WssEndpoints": "AWS::AmazonMQ::Broker.WssEndpoints",
+        "OpenWireEndpoints": "AWS::AmazonMQ::Broker.OpenWireEndpoints",
+        "Logs": "AWS::AmazonMQ::Broker/LogList",
+        "SecurityGroups": "AWS::AmazonMQ::Broker.SecurityGroups",
+        "SubnetIds": "AWS::AmazonMQ::Broker.SubnetIds",
+        "IpAddresses": "AWS::AmazonMQ::Broker.IpAddresses",
+        "Tags": "AWS::AmazonMQ::Broker.Tags",
+        "ResourceShareArns": "AWS::AmazonMQ::Broker.ResourceShareArns"
+      },
+      "required": [
+        "BrokerName",
+        "EngineType",
+        "DeploymentMode",
+        "HostInstanceType",
+        "PubliclyAccessible"
+      ]
+    },
+    "AWS::AmazonMQ::Broker.AmqpEndpoints": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker.Arn": {
+      "type": "string",
+      "pattern": "^arn:.*"
+    },
+    "AWS::AmazonMQ::Broker.BrokerName": {
+      "type": "string",
+      "pattern": "^[0-9A-Za-z_-]{1,50}$"
+    },
+    "AWS::AmazonMQ::Broker.ConsoleURLs": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker.DataReplicationPrimaryBrokerArn": {
+      "type": "string",
+      "pattern": "^arn:.*"
+    },
+    "AWS::AmazonMQ::Broker.IpAddresses": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker.MqttEndpoints": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker.OpenWireEndpoints": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker.ResourceShareArns": {
+      "type": "list",
+      "member": "AWS::AmazonMQ::Broker.ResourceShareArns[]",
+      "uniqueItems": true
+    },
+    "AWS::AmazonMQ::Broker.ResourceShareArns[]": {
+      "type": "string",
+      "pattern": "^arn:.*"
+    },
+    "AWS::AmazonMQ::Broker.SecurityGroups": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker.StompEndpoints": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker.SubnetIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker.Tags": {
+      "type": "list",
+      "member": "AWS::AmazonMQ::Broker/TagsEntry",
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker.Users": {
+      "type": "list",
+      "member": "AWS::AmazonMQ::Broker/User",
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker.WssEndpoints": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker/ConfigurationId": {
+      "type": "structure",
+      "members": {
+        "Revision": "Integer",
+        "Id": "String"
+      },
+      "required": [
+        "Revision",
+        "Id"
+      ]
+    },
+    "AWS::AmazonMQ::Broker/EncryptionOptions": {
+      "type": "structure",
+      "members": {
+        "KmsKeyId": "String",
+        "UseAwsOwnedKey": "Boolean"
+      },
+      "required": [
+        "UseAwsOwnedKey"
+      ]
+    },
+    "AWS::AmazonMQ::Broker/LdapServerMetadata": {
+      "type": "structure",
+      "members": {
+        "Hosts": "AWS::AmazonMQ::Broker/LdapServerMetadata.Hosts",
+        "UserRoleName": "String",
+        "UserSearchMatching": "String",
+        "RoleName": "String",
+        "UserBase": "String",
+        "UserSearchSubtree": "Boolean",
+        "RoleSearchMatching": "String",
+        "ServiceAccountUsername": "String",
+        "RoleBase": "String",
+        "ServiceAccountPassword": "String",
+        "RoleSearchSubtree": "Boolean"
+      },
+      "required": [
+        "Hosts",
+        "UserSearchMatching",
+        "UserBase",
+        "RoleSearchMatching",
+        "ServiceAccountUsername",
+        "RoleBase"
+      ]
+    },
+    "AWS::AmazonMQ::Broker/LdapServerMetadata.Hosts": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker/LogList": {
+      "type": "structure",
+      "members": {
+        "Audit": "Boolean",
+        "General": "Boolean"
+      }
+    },
+    "AWS::AmazonMQ::Broker/MaintenanceWindow": {
+      "type": "structure",
+      "members": {
+        "DayOfWeek": "String",
+        "TimeOfDay": "AWS::AmazonMQ::Broker/MaintenanceWindow.TimeOfDay",
+        "TimeZone": "String"
+      },
+      "required": [
+        "DayOfWeek",
+        "TimeOfDay",
+        "TimeZone"
+      ]
+    },
+    "AWS::AmazonMQ::Broker/MaintenanceWindow.TimeOfDay": {
+      "type": "string",
+      "pattern": "^[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?$"
+    },
+    "AWS::AmazonMQ::Broker/TagsEntry": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::AmazonMQ::Broker/User": {
+      "type": "structure",
+      "members": {
+        "ReplicationUser": "Boolean",
+        "ConsoleAccess": "Boolean",
+        "Username": "AWS::AmazonMQ::Broker/User.Username",
+        "Groups": "AWS::AmazonMQ::Broker/User.Groups",
+        "Password": "AWS::AmazonMQ::Broker/User.Password"
+      },
+      "required": [
+        "Username",
+        "Password"
+      ]
+    },
+    "AWS::AmazonMQ::Broker/User.Groups": {
+      "type": "list",
+      "member": "AWS::AmazonMQ::Broker/User.Groups[]",
+      "maxItems": 20,
+      "uniqueItems": false
+    },
+    "AWS::AmazonMQ::Broker/User.Groups[]": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._~-]{2,100}$"
+    },
+    "AWS::AmazonMQ::Broker/User.Password": {
+      "type": "string",
+      "minLength": 12,
+      "pattern": "^[^,:=]+$"
+    },
+    "AWS::AmazonMQ::Broker/User.Username": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.~-]{2,100}$"
+    },
+    "AWS::AmazonMQ::Configuration": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "AuthenticationStrategy": "String",
+        "EngineType": "String",
+        "EngineVersion": "String",
+        "Data": "String",
+        "Description": "String",
+        "Id": "String",
+        "Name": "String",
+        "Revision": "String",
+        "Tags": "AWS::AmazonMQ::Configuration.Tags"
+      },
+      "required": [
+        "EngineType",
+        "Name"
+      ]
+    },
+    "AWS::AmazonMQ::Configuration.Tags": {
+      "type": "list",
+      "member": "AWS::AmazonMQ::Configuration/TagsEntry"
+    },
+    "AWS::AmazonMQ::Configuration/TagsEntry": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
     "AWS::Athena::DataCatalog": {
       "type": "structure",
       "members": {

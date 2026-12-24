@@ -1,5 +1,7 @@
 AWS::ACMPCA::CertificateAuthority	AcmPcaCfnProvisioner
 AWS::ACMPCA::Permission	AcmPcaPermissionCfnProvisioner
+AWS::AmazonMQ::Broker	AmazonMqCfnProvisioner
+AWS::AmazonMQ::Configuration	AmazonMqCfnProvisioner
 AWS::ApiGateway::Account	ApiGatewayAccountCfnProvisioner
 AWS::ApiGateway::ApiKey	ApiGatewayApiKeyCfnProvisioner
 AWS::ApiGateway::Authorizer	ApiGatewayRestApiCfnProvisioner

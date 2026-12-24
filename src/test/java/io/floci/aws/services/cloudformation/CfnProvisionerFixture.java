@@ -7,6 +7,8 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acmpca.AcmPcaService;
+import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
+import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.appconfig.AppConfigService;
@@ -28,6 +30,7 @@ import io.floci.aws.services.budgets.BudgetsService;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaPermissionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AmazonMqCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayAccountCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayApiKeyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayDomainCfnProvisioner;
@@ -673,6 +676,8 @@ final class CfnProvisionerFixture {
             discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
                     mock(AthenaJsonHandler.class)));
             discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class)));
+            discovered.add(new AmazonMqCfnProvisioner(mock(AmazonMqService.class),
+                    mock(AmazonMqConfigurationService.class)));
             discovered.add(new CodeArtifactCfnProvisioner(mock(CodeArtifactService.class),
                     mock(RegionResolver.class), mock(CfnResourceAccess.class)));
             discovered.add(new Route53ResolverCfnProvisioner(mock(Route53ResolverService.class),

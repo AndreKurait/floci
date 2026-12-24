@@ -1,5 +1,7 @@
 AWS::ACMPCA::CertificateAuthority	Arn,CertificateSigningRequest	CsrExtensions,KeyAlgorithm,KeyStorageSecurityStandard,RevocationConfiguration,ServiceAffiliation,SigningAlgorithm,Subject,Tags,Type,UsageMode
 AWS::ACMPCA::Permission		Actions,CertificateAuthorityArn,Principal,SourceAccount
+AWS::AmazonMQ::Broker	AmqpEndpoints,Arn,ConfigurationId,ConfigurationRevision,ConsoleURLs,EngineVersionCurrent,Id,IpAddresses,MqttEndpoints,OpenWireEndpoints,StompEndpoints,WssEndpoints	AuthenticationStrategy,AutoMinorVersionUpgrade,BrokerName,Configuration,DataReplicationMode,DataReplicationPrimaryBrokerArn,DeploymentMode,EncryptionOptions,EngineType,EngineVersion,HostInstanceType,LdapServerMetadata,Logs,MaintenanceWindowStartTime,PubliclyAccessible,ResourceShareArns,SecurityGroups,StorageSize,StorageType,SubnetIds,Tags,Users
+AWS::AmazonMQ::Configuration	Arn,Id,Revision	AuthenticationStrategy,Data,Description,EngineType,EngineVersion,Name,Tags
 AWS::ApiGateway::Account	Id	CloudWatchRoleArn	iam:PassRole
 AWS::ApiGateway::ApiKey	APIKeyId	CustomerId,Description,Enabled,GenerateDistinctId,Name,StageKeys,Tags,Value
 AWS::ApiGateway::Authorizer	AuthorizerId	AuthType,AuthorizerCredentials,AuthorizerResultTtlInSeconds,AuthorizerUri,IdentitySource,IdentityValidationExpression,JwtConfiguration,Name,ProviderARNs,RestApiId,Type	iam:PassRole

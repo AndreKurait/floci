@@ -170,6 +170,26 @@ public class AmazonMqConfigurationService implements Resettable {
         return updated;
     }
 
+    /** Gives the configuration exactly {@code tags}. */
+    public synchronized void putTags(String id, Map<String, String> tags) {
+        requireOpen();
+        Configuration current = existing(load(scope()), configurationId(id));
+        restore(new Configuration(current.id(), current.arn(), current.name(), current.engineType(),
+                current.engineVersion(), current.authenticationStrategy(), current.created(), Map.copyOf(tags),
+                current.revisions()));
+    }
+
+    /** Puts {@code earlier} back, a configuration as {@link #describe} gave it, without the revisions made since. */
+    public synchronized void restore(Configuration earlier) {
+        requireOpen();
+        Scope scope = scope();
+        ConfigurationState before = load(scope);
+        existing(before, configurationId(earlier.id()));
+        Map<String, Configuration> next = new LinkedHashMap<>(before.configurations());
+        next.put(earlier.id(), earlier);
+        commit(new ConfigurationState(scope, next, before.retired()));
+    }
+
     public synchronized void delete(String id) {
         requireOpen();
         configurationId(id);

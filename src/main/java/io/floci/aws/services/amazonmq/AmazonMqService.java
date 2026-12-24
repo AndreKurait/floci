@@ -21,6 +21,7 @@ import io.floci.aws.services.amazonmq.model.BrokerInstance;
 import io.floci.aws.services.amazonmq.model.BrokerState;
 import io.floci.aws.services.amazonmq.model.MqUser;
 import io.floci.core.lifecycle.Resettable;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -44,6 +45,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 @ApplicationScoped
 public class AmazonMqService implements ResourceProvider, Resettable, AccountPurgeable {
@@ -310,6 +312,60 @@ public class AmazonMqService implements ResourceProvider, Resettable, AccountPur
             storage.delete(key);
         }
         LOG.infov("Deleted Amazon MQ broker {0}", brokerId);
+    }
+
+    /** What can change of a broker once it is there; a null leaves the broker's own. */
+    @RegisterForReflection
+    public record BrokerSettings(String engineVersion, String hostInstanceType, Boolean autoMinorVersionUpgrade,
+                                 List<String> securityGroups, Map<String, Object> logs,
+                                 Map<String, Object> maintenanceWindowStartTime, Map<String, Object> configuration) {}
+
+    public BrokerSettings brokerSettings(String brokerId) {
+        Broker broker = describeBroker(brokerId);
+        return new BrokerSettings(broker.getEngineVersion(), broker.getHostInstanceType(),
+                broker.isAutoMinorVersionUpgrade(), broker.getSecurityGroups(), broker.getLogs(),
+                broker.getMaintenanceWindowStartTime(), broker.getConfiguration());
+    }
+
+    /** Keeps {@code settings} on the broker; its container runs on as it is. */
+    public Broker updateBroker(String brokerId, BrokerSettings settings) {
+        BrokerSettings held = brokerSettings(brokerId);
+        return putBrokerSettings(brokerId, new BrokerSettings(
+                Objects.requireNonNullElse(settings.engineVersion(), held.engineVersion()),
+                Objects.requireNonNullElse(settings.hostInstanceType(), held.hostInstanceType()),
+                Objects.requireNonNullElse(settings.autoMinorVersionUpgrade(), held.autoMinorVersionUpgrade()),
+                settings.securityGroups() != null ? settings.securityGroups() : held.securityGroups(),
+                settings.logs() != null ? settings.logs() : held.logs(),
+                settings.maintenanceWindowStartTime() != null ? settings.maintenanceWindowStartTime()
+                        : held.maintenanceWindowStartTime(),
+                settings.configuration() != null ? settings.configuration() : held.configuration()));
+    }
+
+    /** Gives the broker exactly {@code settings}, as {@link #brokerSettings} read them. */
+    public Broker putBrokerSettings(String brokerId, BrokerSettings settings) {
+        return changeBroker(brokerId, broker -> {
+            broker.setEngineVersion(settings.engineVersion());
+            broker.setHostInstanceType(settings.hostInstanceType());
+            broker.setAutoMinorVersionUpgrade(settings.autoMinorVersionUpgrade());
+            broker.setSecurityGroups(settings.securityGroups());
+            broker.setLogs(settings.logs());
+            broker.setMaintenanceWindowStartTime(settings.maintenanceWindowStartTime());
+            broker.setConfiguration(settings.configuration());
+        });
+    }
+
+    public Broker putBrokerTags(String brokerId, Map<String, String> tags) {
+        return changeBroker(brokerId, broker -> broker.setTags(new HashMap<>(tags)));
+    }
+
+    private Broker changeBroker(String brokerId, Consumer<Broker> change) {
+        String key = brokerKey(regionResolver.getRegion(), brokerId);
+        synchronized (storedBrokerLock(regionResolver.getAccountId(), key)) {
+            Broker broker = describeBroker(brokerId);
+            change.accept(broker);
+            storage.put(key, broker);
+            return broker;
+        }
     }
 
     public Broker rebootBroker(String brokerId) {
