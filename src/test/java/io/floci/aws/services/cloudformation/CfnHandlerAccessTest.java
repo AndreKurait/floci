@@ -113,6 +113,22 @@ class CfnHandlerAccessTest {
                 access.refusal(WEB_ACL, Work.DELETE, "portal", Map.of(), REGION));
     }
 
+    /** Tags are changed by a resource's ARN, and the stack knows some only by name. */
+    @ParameterizedTest
+    @CsvSource({"Glue::Job, glue, job/", "Athena::WorkGroup, athena, workgroup/",
+            "FIS::ExperimentTemplate, fis, experiment-template/", "SES::ConfigurationSet, ses, configuration-set/"})
+    void aNamedResourceIsTaggedOnlyByWhoMayTagThatOne(String type, String service, String prefix) {
+        String arn = "arn:aws:" + service + ":us-east-1:" + CfnResourceAccesses.ACCOUNT + ":" + prefix;
+        for (Work work : List.of(Work.TAG, Work.UNTAG)) {
+            String action = service + ":" + (work == Work.TAG ? "TagResource" : "UntagResource");
+            Function<String, Optional<String>> refusal = resource -> new CfnHandlerAccess(CfnResourceAccesses.enforcing(
+                    policy(on("Allow", action, resource)))).refusal("AWS::" + type, work, "orders", Map.of(), REGION);
+
+            assertEquals(Optional.empty(), refusal.apply(arn + "orders"));
+            assertTrue(refusal.apply(arn + "other").orElse("").contains(arn + "orders"), type + " " + work);
+        }
+    }
+
     /** A backup selection's own ID does not name the plan that AWS checks its delete on. */
     @Test
     void aDeleteIsDecidedOnWhatTheStackHoldsBesideTheIdentifier() {

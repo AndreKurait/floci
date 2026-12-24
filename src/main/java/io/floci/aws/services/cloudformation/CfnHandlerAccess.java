@@ -280,9 +280,32 @@ public final class CfnHandlerAccess {
                         .findFirst().orElse(null);
         needs.removeIf(need -> on(need, known).filter(arn -> !AwsArnUtils.isArnFor(arn, service(need.action())))
                 .isPresent());
-        return anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null,
-                on(need, known).orElse(null), need.apart() ? List.of() : arns, Map.of(), ANY_TAGS),
-                bodiesOfHeld(need, known), region));
+        return anyRefusal(needs, need -> refusal(resourceType, need, known, arns, region));
+    }
+
+    private Optional<String> refusal(String resourceType, Need need, Function<String, JsonNode> known,
+                                     List<String> arns, String region) {
+        String on = on(need, known).orElse(null);
+        List<Need> deletes = CfnHandlerRequests.needs(resourceType, Work.DELETE);
+        if (on == null && deletes.size() == 1 && takesArnOfNamed(need, resourceType, known)
+                && arns.stream().noneMatch(arn -> AwsArnUtils.isArnFor(arn, service(need.action())))) {
+            // The request deleting the resource takes the name it is known by.
+            Need delete = deletes.getFirst();
+            return refusal(new Needed(delete.action(), delete.call(), need.action(), null, List.of(), Map.of(),
+                    ANY_TAGS), bodiesOfHeld(delete, known), region);
+        }
+        return refusal(new Needed(need.action(), need.call(), null, on, need.apart() ? List.of() : arns, Map.of(),
+                ANY_TAGS), bodiesOfHeld(need, known), region);
+    }
+
+    /** Whether the request of {@code need} names the resource by its ARN, and only the name in that is known. */
+    private static boolean takesArnOfNamed(Need need, String resourceType, Function<String, JsonNode> known) {
+        List<String> identifier = CfnHandlerRequests.identifier(resourceType);
+        return !need.apart() && need.members().entrySet().stream().anyMatch(member -> {
+            JsonNode value = known.apply(member.getValue());
+            return member.getKey().toLowerCase(Locale.ROOT).endsWith("arn") && identifier.contains(member.getValue())
+                    && value != null && !AwsArnUtils.isArn(value.asString(""));
+        });
     }
 
     /**
