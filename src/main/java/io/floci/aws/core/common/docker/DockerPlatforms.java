@@ -25,4 +25,12 @@ public final class DockerPlatforms {
             default -> null;
         };
     }
+
+    /** The platform of the machine Floci runs on, whose Docker daemon runs it without an emulator. */
+    public static String host() {
+        return switch (System.getProperty("os.arch", "")) {
+            case "aarch64", "arm64" -> "linux/arm64";
+            default -> "linux/amd64";
+        };
+    }
 }

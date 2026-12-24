@@ -4949,6 +4949,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("false")
         boolean honourArchitectures();
 
+        /**
+         * Runtimes, such as {@code java21}, whose functions run on the Docker host's own architecture although
+         * {@code honour-architectures} is on. Code for a virtual machine or an interpreter runs on any processor, and
+         * an emulated one starts it many times slower. The function's configuration keeps its Architectures.
+         *
+         * Env var: FLOCI_SERVICES_LAMBDA_HOST_ARCHITECTURE_RUNTIMES
+         */
+        Optional<List<String>> hostArchitectureRuntimes();
+
         @WithDefault("300")
         int containerIdleTimeoutSeconds();
 

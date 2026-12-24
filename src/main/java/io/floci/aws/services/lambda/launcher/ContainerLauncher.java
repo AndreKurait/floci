@@ -1016,7 +1016,12 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         if (dockerFlags.platform() != null) {
             return Optional.of(dockerFlags.platform());
         }
-        return config.services().lambda().honourArchitectures() ? dockerPlatform(fn) : Optional.empty();
+        EmulatorConfig.LambdaServiceConfig lambda = config.services().lambda();
+        if (!lambda.honourArchitectures()) {
+            return Optional.empty();
+        }
+        return fn.getRuntime() != null && lambda.hostArchitectureRuntimes().orElse(List.of()).contains(fn.getRuntime())
+                ? Optional.of(DockerPlatforms.host()) : dockerPlatform(fn);
     }
 
     private String createContainer(ContainerSpec spec, LambdaFunction fn, DockerFlags dockerFlags) {
