@@ -282,6 +282,18 @@ class EventBridgeInputTransformerIntegrationTest {
             .extract().path("message");
     }
 
+    @Test
+    void anInputPathToAStringDeliversItAsJson() {
+        String queueUrl = createQueue("eb-it-input-path");
+        routeEventsTo("eb-it-input-path", "\"InputPath\":\"$.detail.who\"");
+
+        call("AWSEvents.PutEvents", """
+                {"Entries":[{"Source":"eb-it-input-path","DetailType":"t","Detail":"{\\"who\\":\\"alice\\"}"}]}
+                """);
+
+        assertEquals("\"alice\"", receive(queueUrl).getString("Messages[0].Body"));
+    }
+
     private static String attribute(JsonPath messages, String name) {
         return messages.getString("Messages[0].MessageAttributes." + name + ".StringValue");
     }

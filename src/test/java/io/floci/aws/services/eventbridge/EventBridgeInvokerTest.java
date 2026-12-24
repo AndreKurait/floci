@@ -428,7 +428,7 @@ class EventBridgeInvokerTest {
     @Test
     void indexedPathsAreSharedByInputPathAndInputTransformer() {
         String event = "{\"detail\":{\"items\":[{\"name\":\"first\"},{\"name\":\"second\"}]}}";
-        assertEquals("second", invoker.applyInputPath("$.detail.items[1].name", event));
+        assertEquals("\"second\"", invoker.applyInputPath("$.detail.items[1].name", event));
 
         InputTransformer transformer = new InputTransformer();
         transformer.setInputPathsMap(Map.of("name", "$.detail.items[0].name"));
@@ -445,7 +445,7 @@ class EventBridgeInvokerTest {
                   "name~/query":"select 2","name/query":"wrong"}}
                 """;
         String path = "$.detail.sql/query[0].name~1/query";
-        assertEquals("select 1", invoker.applyInputPath(path, event));
+        assertEquals("\"select 1\"", invoker.applyInputPath(path, event));
 
         InputTransformer transformer = new InputTransformer(
                 Map.of("sql", path), "{\"sql\":<sql>}");
@@ -473,9 +473,9 @@ class EventBridgeInvokerTest {
     }
 
     @Test
-    void applyInputPath_scalarField_returnsText() {
+    void applyInputPath_stringField_keepsItsQuotes() {
         String event = "{\"detail\":{\"name\":\"test\"}}";
-        assertEquals("test", invoker.applyInputPath("$.detail.name", event));
+        assertEquals("\"test\"", invoker.applyInputPath("$.detail.name", event));
     }
 
     @Test

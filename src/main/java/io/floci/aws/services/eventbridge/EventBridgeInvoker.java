@@ -765,8 +765,8 @@ public class EventBridgeInvoker {
         if (inputPath == null || "$".equals(inputPath)) {
             return eventJson;
         }
-        String extracted = extractJsonPath(inputPath, eventJson);
-        return extracted != null ? extracted : eventJson;
+        JsonNode selected = extractNode(inputPath, eventJson);
+        return selected.isMissingNode() || selected.isNull() ? eventJson : selected.toString();
     }
 
     String applyInputTransformer(InputTransformer transformer, String eventJson, String ruleArn, Instant receivedAt) {

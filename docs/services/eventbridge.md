@@ -210,6 +210,7 @@ identify an SQS queue with a region. Both require a published AWS partition and 
 suffix when present. These checks do not verify resource existence or permissions.
 
 A target takes one of `Input`, `InputPath` and `InputTransformer`; `PutTargets` refuses a target with more.
+`InputPath` gives the JSON at its path, so a string keeps its quotes: `"alice"`.
 
 ## Input Transformers
 
