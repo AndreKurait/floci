@@ -127,6 +127,34 @@ class CognitoMessageMfaIntegrationTest {
         assertTrue(phoneVerified, "a completed SMS MFA challenge verifies the phone number");
     }
 
+    /** An SMS_MFA challenge of a deleted user does not answer for a user of the same name. */
+    @Test
+    void anSmsChallengeOfADeletedUserDoesNotAnswerForTheUserOfTheSameName() throws Exception {
+        String poolId = createPool("ON", SMS_CONFIG);
+        String clientId = createClient(poolId);
+        User user = createUser(poolId);
+        JsonNode challenge = passwordLogin(clientId, user);
+        assertEquals("SMS_MFA", challenge.path("ChallengeName").asString());
+        String code = CognitoCodes.sixDigitCode(latestSms(user.phone()));
+
+        cognitoAction("AdminDeleteUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(poolId, user.username())).then().statusCode(200);
+        cognitoJson("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"%s","MessageAction":"SUPPRESS",
+                 "UserAttributes":[{"Name":"phone_number","Value":"%s"},{"Name":"email","Value":"%s"}]}
+                """.formatted(poolId, user.username(), user.phone(), user.email()));
+        cognitoJson("AdminSetUserPassword", """
+                {"UserPoolId":"%s","Username":"%s","Password":"%s","Permanent":true}
+                """.formatted(poolId, user.username(), PASSWORD));
+
+        cognitoAction("RespondToAuthChallenge", respond(clientId, "SMS_MFA", challenge, user,
+                "SMS_MFA_CODE", code))
+                .then().statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Invalid session for the user."));
+    }
+
     @Test
     void emailMfaUsesThePoolsEmailMfaMessage() throws Exception {
         String poolId = createPool("OPTIONAL", EMAIL_CONFIG);

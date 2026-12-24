@@ -460,6 +460,32 @@ class CognitoManagedLoginIntegrationTest {
                 sessionCookie);
     }
 
+    /**
+     * A managed-login session of a deleted user does not sign in the user of the same name: the cookie is still
+     * presented, but the name now belongs to another sub, so the session is dropped and the login page is shown.
+     */
+    @Test
+    void aSessionCookieOfADeletedUserDoesNotSignInTheUserOfTheSameName() throws Exception {
+        Pool pool = newPool();
+        String session = signIn(null, pool, authorizeRequest(pool.clientId())).getCookie("cognito");
+        assertNotNull(session);
+
+        cognitoAction("AdminDeleteUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(pool.poolId(), pool.username())).then().statusCode(200);
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"%s","UserAttributes":[{"Name":"email","Value":"%s"}]}
+                """.formatted(pool.poolId(), pool.username(), pool.username() + "@example.com"))
+                .then().statusCode(200);
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId":"%s","Username":"%s","Password":"%s","Permanent":true}
+                """.formatted(pool.poolId(), pool.username(), PASSWORD)).then().statusCode(200);
+
+        Response again = browserGet(null, "/cognito-idp/oauth2/authorize", authorizeRequest(pool.clientId()), session);
+        String location = again.getHeader("Location");
+        assertFalse(location != null && location.startsWith(CALLBACK + "?code="), location);
+    }
+
     /** The client allows only refresh: USER_PASSWORD_AUTH is refused, yet managed login signs in. */
     @Test
     void managedLoginDoesNotDependOnTheClientsExplicitAuthFlows() throws Exception {
