@@ -51,8 +51,6 @@ public class MetadataHosts {
     public static final String LABEL = FlociLabels.key("host");
 
     private static final Logger LOG = Logger.getLogger(MetadataHosts.class);
-    /** As for an instance's credentials: new ones are there "at least five minutes before the expiration". */
-    private static final long RENEW_SECONDS = 300;
     /** Docker lists a new container a moment after its first process runs, on a busy machine a second later. */
     private static final int LOOKS = 30;
     private static final long BETWEEN_LOOKS_MILLIS = 100;
@@ -204,14 +202,14 @@ public class MetadataHosts {
                 host.getOwnerId(), keys, clock.instant());
     }
 
-    /** The host's current session of the role, or a new one when it has none that lasts. */
+    /** The host's current session of the role, or a new one, as an instance gets it. */
     private synchronized SessionCredential session(MetadataHost host, MetadataHost.Role declared, IamRole role,
                                                    RoleDelivery delivery) {
         Instant now = clock.instant();
         sessions.values().removeIf(session -> !session.getExpiration().isAfter(now));
         Taken taken = new Taken(host.getDockerContainerId(), role.getRoleId(), delivery);
         SessionCredential current = sessions.get(taken);
-        if (current == null || !current.getExpiration().isAfter(now.plusSeconds(RENEW_SECONDS))) {
+        if (current == null || !Ec2InstanceCredentials.isCurrent(current, now)) {
             current = declared.ofInstance() ? credentials.issue(host, role, delivery, now)
                     : credentials.issue(role, declared.sessionName(), now);
             sessions.put(taken, current);

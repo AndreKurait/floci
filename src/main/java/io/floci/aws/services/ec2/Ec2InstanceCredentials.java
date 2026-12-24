@@ -12,6 +12,7 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.SessionCredential;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -26,6 +27,20 @@ final class Ec2InstanceCredentials {
     private static final String IDENTITY_ROLE_NAME = "aws:ec2-instance";
     private static final String BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     private static final String EC2 = ServicePrincipals.of("ec2");
+
+    /**
+     * How long credentials of the metadata service last: those of an instance's role are valid "typically 6 hours"
+     * (https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html#who-presigned-url).
+     */
+    static final Duration VALIDITY = Duration.ofHours(6);
+
+    /**
+     * How old they get before a request finds new ones. AWS promises those only "at least five minutes before the expiration of
+     * the old credentials" (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-metadata-security-credentials.html),
+     * but an EC2 instance is seen to have new ones about once an hour. So a guest that watches how long its credentials still
+     * last finds some five hours, and none that end soon.
+     */
+    private static final Duration RENEWAL = Duration.ofHours(1);
 
     private final IamService iam;
     private final SecureRandom random = new SecureRandom();
@@ -94,13 +109,13 @@ final class Ec2InstanceCredentials {
             }
             return expired;
         });
-        if (!history.isEmpty() && history.getLast().getExpiration().isAfter(now.plusSeconds(300))) {
+        if (!history.isEmpty() && isCurrent(history.getLast(), now)) {
             return Optional.of(history.getLast());
         }
         String partition = AwsRegions.partitionFor(instance.getRegion());
         String roleArn = AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.ROLE.prefix() + IDENTITY_ROLE_NAME).toString();
         SessionCredential session = new SessionCredential(newAccessKey(accountId), randomString(30), randomString(48),
-                roleArn, now.plusSeconds(3600), null, accountId);
+                roleArn, now.plus(VALIDITY), null, accountId);
         session.setRoleSessionName(instance.getInstanceId());
         session.setEc2InstanceId(instance.getInstanceId());
         session.setEc2InstanceArn(instanceArn(instance, accountId));
@@ -195,7 +210,7 @@ final class Ec2InstanceCredentials {
         for (int i = history.size() - 1; i >= 0; i--) {
             Issued issued = history.get(i);
             if (issued.delivery() == delivery) {
-                if (issued.session().getExpiration().isAfter(now.plusSeconds(300))) {
+                if (isCurrent(issued.session(), now)) {
                     return Optional.of(new MetadataHosts.Answer(issued.session(), null));
                 }
                 break;
@@ -207,6 +222,16 @@ final class Ec2InstanceCredentials {
         SessionCredential session = issue(instance, resolved.get(), delivery, now);
         history.add(new Issued(session, resolved.get().getRoleId(), instance.getIamInstanceProfileArn(), delivery));
         return Optional.of(new MetadataHosts.Answer(session, null));
+    }
+
+    /** When {@code session} was made. */
+    static Instant madeAt(SessionCredential session) {
+        return session.getExpiration().minus(VALIDITY);
+    }
+
+    /** Whether the metadata service still answers with {@code session}, rather than with a new one. */
+    static boolean isCurrent(SessionCredential session, Instant now) {
+        return now.isBefore(madeAt(session).plus(RENEWAL));
     }
 
     private boolean mayAssume(IamRole role, Instance instance) {
@@ -226,7 +251,7 @@ final class Ec2InstanceCredentials {
     SessionCredential issue(Instance instance, IamRole role, RoleDelivery delivery, Instant now) {
         String account = AwsArnUtils.parse(role.getArn()).accountId();
         SessionCredential session = new SessionCredential(newAccessKey(account), randomString(30), randomString(48),
-                role.getArn(), now.plusSeconds(3600), null, account);
+                role.getArn(), now.plus(VALIDITY), null, account);
         session.setEc2InstanceId(instance.getInstanceId());
         session.setEc2RoleId(role.getRoleId());
         session.setEc2InstanceArn(instanceArn(instance, account));
@@ -240,7 +265,7 @@ final class Ec2InstanceCredentials {
     SessionCredential issue(IamRole role, String sessionName, Instant now) {
         String account = AwsArnUtils.parse(role.getArn()).accountId();
         SessionCredential session = new SessionCredential(newAccessKey(account), randomString(30), randomString(48),
-                role.getArn(), now.plusSeconds(3600), null, account);
+                role.getArn(), now.plus(VALIDITY), null, account);
         session.setRoleSessionName(sessionName);
         session.setAssumedRoleId(role.getRoleId() + ":" + sessionName);
         iam.registerServiceAssumedRoleSession(session);

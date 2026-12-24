@@ -65,10 +65,10 @@ class Ec2CredentialRetirementStorageTest {
             instance.setIamInstanceProfileArn(profile);
             credentials.register(instance);
             issued.add(credentials.get(instance, "worker", RoleDelivery.IMDS_V2, NOW).orElseThrow().credentials());
-            issued.add(credentials.get(instance, "worker", RoleDelivery.IMDS_V2, NOW.plusSeconds(3300)).orElseThrow()
+            issued.add(credentials.get(instance, "worker", RoleDelivery.IMDS_V2, NOW.plusSeconds(3600)).orElseThrow()
                     .credentials());
             issued.add(credentials.identity(instance, ACCOUNT, NOW).orElseThrow());
-            issued.add(credentials.identity(instance, ACCOUNT, NOW.plusSeconds(3300)).orElseThrow());
+            issued.add(credentials.identity(instance, ACCOUNT, NOW.plusSeconds(3600)).orElseThrow());
             Ec2InstanceCredentials unrelated = clear
                     ? new Ec2InstanceCredentials(iam, AllowingAuthorizers.allowServiceRoles()) : credentials;
             Instance otherInstance = instance("i-unrelated");

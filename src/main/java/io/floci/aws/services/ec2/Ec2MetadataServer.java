@@ -1225,7 +1225,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private static String credentialsJson(SessionCredential session) {
         return new JsonObject()
                 .put("Code", "Success")
-                .put("LastUpdated", ISO.format(session.getExpiration().minusSeconds(3600)))
+                .put("LastUpdated", ISO.format(Ec2InstanceCredentials.madeAt(session)))
                 .put("Type", "AWS-HMAC")
                 .put("AccessKeyId", session.getAccessKeyId())
                 .put("SecretAccessKey", session.getSecretAccessKey())
