@@ -61,6 +61,7 @@ import io.floci.aws.services.fis.FisController;
 import io.floci.aws.services.glue.iceberg.GlueIcebergController;
 import io.floci.aws.services.glue.iceberg.S3TablesIcebergController;
 import io.floci.aws.services.guardduty.GuardDutyController;
+import io.floci.aws.services.guardduty.GuardDutyListController;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.inspector2.Inspector2Controller;
 import io.floci.aws.services.inspectorscan.InspectorScanController;
@@ -895,7 +896,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         config.storage().services().guardduty().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("guardduty"), Set.of(),
-                        Set.of(GuardDutyController.class, SecurityAdminController.class)).withRequiredRestAuthentication(),
+                        Set.of(GuardDutyController.class, GuardDutyListController.class, SecurityAdminController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("route53resolver", "route53resolver", config.services().route53resolver().enabled(), true,
                         "route53resolver", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
