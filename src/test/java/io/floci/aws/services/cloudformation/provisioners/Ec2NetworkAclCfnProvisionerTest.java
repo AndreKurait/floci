@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -124,7 +125,7 @@ class Ec2NetworkAclCfnProvisionerTest {
         provisioner.provision(r, props, new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack"));
 
         verify(ec2).createNetworkAclEntry("us-east-1", "acl-abc", 150, "6", "deny", true,
-                "0.0.0.0/0", null, null, null, 22, 22, true);
+                "0.0.0.0/0", null, null, null, 22, 22, false);
         assertEquals("acl-abc|150|egress", r.getPhysicalId());
     }
 
@@ -136,7 +137,7 @@ class Ec2NetworkAclCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         verify(ec2).createNetworkAclEntry("us-east-1", "acl-abc", 100, "-1", null, false,
-                null, null, null, null, null, null, true);
+                null, null, null, null, null, null, false);
         assertEquals("acl-abc|100|ingress", r.getPhysicalId());
     }
 
@@ -153,7 +154,7 @@ class Ec2NetworkAclCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         verify(ec2).createNetworkAclEntry("us-east-1", "acl-abc", 101, "-1", "allow", false,
-                null, "::/0", null, null, null, null, true);
+                null, "::/0", null, null, null, null, false);
     }
 
     @Test
@@ -170,7 +171,7 @@ class Ec2NetworkAclCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         verify(ec2).createNetworkAclEntry("us-east-1", "acl-abc", 110, "1", "allow", false,
-                "0.0.0.0/0", null, 8, -1, null, null, true);
+                "0.0.0.0/0", null, 8, -1, null, null, false);
     }
 
     @Test
@@ -190,7 +191,7 @@ class Ec2NetworkAclCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         verify(ec2).createNetworkAclEntry("us-east-1", "acl-abc", 120, "1", "allow", false,
-                "0.0.0.0/0", null, null, null, null, null, true);
+                "0.0.0.0/0", null, null, null, null, null, false);
     }
 
     @Test
@@ -210,7 +211,7 @@ class Ec2NetworkAclCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         verify(ec2).createNetworkAclEntry("us-east-1", "acl-abc", 100, "6", "allow", false,
-                "0.0.0.0/0", null, null, null, null, null, true);
+                "0.0.0.0/0", null, null, null, null, null, false);
     }
 
     /**
@@ -231,6 +232,24 @@ class Ec2NetworkAclCfnProvisionerTest {
         assertEquals("acl-abc|150|egress", r.getPhysicalId());
         assertEquals("acl-abc|150|egress", r.getAttributes().get("Id"));
         assertEquals(Set.of("Id"), r.getAttributes().keySet());
+    }
+
+    // Catches: an entry write that replaces whatever holds its key, so a create or a key-changing update
+    // overwrote an entry the stack still had and the cleanup of the old key then deleted the new one.
+    @Test
+    void aclEntryRewritesItsKeyOnlyWhenTheResourceAlreadyHoldsIt() {
+        ObjectNode props = mapper.createObjectNode().put("NetworkAclId", "acl-abc").put("RuleNumber", 150);
+        ProvisionContext sameKey = updateCtx("acl-abc|150|ingress");
+        ProvisionContext otherKey = updateCtx("acl-abc|140|ingress");
+
+        provisioner.provision(resource("AWS::EC2::NetworkAclEntry", "Same"), props, sameKey);
+        verify(ec2).createNetworkAclEntry("us-east-1", "acl-abc", 150, "-1", null, false,
+                null, null, null, null, null, null, true);
+
+        provisioner.provision(resource("AWS::EC2::NetworkAclEntry", "Moved"), props, otherKey);
+        provisioner.provision(resource("AWS::EC2::NetworkAclEntry", "Added"), props, ctx());
+        verify(ec2, times(2)).createNetworkAclEntry("us-east-1", "acl-abc", 150, "-1", null, false,
+                null, null, null, null, null, null, false);
     }
 
     @Test

@@ -31,6 +31,13 @@ import java.util.Set;
  * resource puts the touched keys back, or deletes an ACL the update recreated because the stack's own
  * was gone.
  *
+ * <p>An entry is keyed by its ACL, rule number and direction, so a changed {@code NetworkAclId},
+ * {@code RuleNumber} or {@code Egress} writes a new entry, and the engine deletes the old one once the update
+ * commits, or the new one when a later resource fails the update. A key another entry holds is refused
+ * with {@code NetworkAclEntryAlreadyExists}, as AWS does, unless it is the key this resource already holds: so
+ * renumbering rules onto each other's numbers, or a new entry on the number one of them leaves, fails the
+ * update instead of overwriting an entry.
+ *
  * <p>An update of a subnet association moves the subnet onto the new ACL and records the ACL the
  * subnet was on in {@link CfnRollback#NETWORK_ACL_ASSOCIATION_UPDATE_SNAPSHOT_ATTR}. A rollback puts
  * the subnet back on that ACL rather than on the VPC's default one, which allows all traffic.
@@ -105,8 +112,9 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Undoes what the failed update recorded: for a network ACL, deletes an ACL it recreated or puts
      * back the tag keys it touched on the reused one; for a subnet association, puts the subnet back
-     * on the ACL it was on. Without a snapshot the update changed nothing. A network ACL entry keeps
-     * the default, and the engine replays its previous properties.
+     * on the ACL it was on. Without a snapshot the update changed nothing. A network ACL entry whose key
+     * changed has the entry it wrote under the new key deleted, and the one it had stays; one whose key
+     * did not change keeps the default, and the engine replays its previous properties.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -222,6 +230,12 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
         Integer to = ctx.resolveOptionalInt(portRange, "To");
         JsonNode icmp = props != null && props.hasNonNull("Icmp") ? props.get("Icmp") : null;
         String protocol = ctx.resolveOptional(props, "Protocol");
+        String entryId = aclId + "|" + ruleNumber + "|" + (egress ? "egress" : "ingress");
+        // Only an entry that already holds this key rewrites it. Any other write, a create or an update that
+        // changes the key, makes a new entry beside the old one, which goes only once the update commits, so a key
+        // that is taken is refused as CreateNetworkAclEntry refuses it: replacing the entry there would overwrite
+        // one the stack still has, and the cleanup of the old key would then delete the new one.
+        boolean holdsKey = ctx.isUpdate() && entryId.equals(ctx.priorPhysicalId());
         ec2Service.createNetworkAclEntry(ctx.region(), aclId, ruleNumber,
                 protocol != null ? protocol : "-1",
                 ctx.resolveOptional(props, "RuleAction"),
@@ -233,8 +247,7 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
                 // RuleNumber, Egress and NetworkAclId are the createOnly key, so re-provisioning
                 // the same key is an update. replace=false would raise NetworkAclEntryAlreadyExists
                 // on every stack update.
-                from, to, true);
-        String entryId = aclId + "|" + ruleNumber + "|" + (egress ? "egress" : "ingress");
+                from, to, holdsKey);
         r.setPhysicalId(entryId);
         // Id is the type's primaryIdentifier and its only readOnlyProperty, so Fn::GetAtt Id must
         // agree with what Ref returns. Without it the reference resolves to the literal
