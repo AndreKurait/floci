@@ -419,10 +419,13 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
                 && ctx.getProperty(SqsQueueUrlRouterFilter.APPENDED_BODY_BYTES_PROPERTY) != null
                 ? String.valueOf(body.length)
                 : headerValue(ctx, name);
-        boolean matches;
+        boolean matches = false;
         try {
-            matches = signatureMatches(ctx.getMethod(), rawPath(ctx), rawQuery(ctx), signed.signedHeaders(),
-                    headers, body, secretKey.get(), amzDate, scope, signed.signature(), presigned);
+            for (String host : SigV4Canonicalization.hostCandidates(headers.apply("host"))) {
+                matches = matches || signatureMatches(ctx.getMethod(), rawPath(ctx), rawQuery(ctx),
+                        signed.signedHeaders(), name -> "host".equals(name) ? host : headers.apply(name), body,
+                        secretKey.get(), amzDate, scope, signed.signature(), presigned);
+            }
         } catch (Exception e) {
             LOG.debugv(e, "SigV4 verification failed to complete for accessKey={0}",
                     SigV4RequestValidator.sanitizeForLog(scope.accessKeyId()));
