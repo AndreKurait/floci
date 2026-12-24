@@ -14,18 +14,18 @@ import io.floci.aws.services.configservice.model.Scope;
 import io.floci.aws.services.configservice.model.SourceDetail;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @ApplicationScoped
 public class ConfigCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final Logger LOG = Logger.getLogger(ConfigCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String CONFIG_RULE = "AWS::Config::ConfigRule";
 
@@ -61,19 +61,21 @@ public class ConfigCfnProvisioner implements CfnResourceProvisioner {
                 evaluationModes(resolved.path("EvaluationModes")));
         ConfigRequestShapes.check("PutConfigRule",
                 MAPPER.createObjectNode().set("ConfigRule", MAPPER.valueToTree(desired)));
+        Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
+        boolean renamed = previousName != null && !previousName.equals(name);
+        // PutConfigRule writes over a rule that already has the name. A rollback must not delete that one.
+        boolean created = !renamed || !ruleExists(ctx.region(), name);
         ConfigRule rule = configService.putConfigRule(ctx.region(), desired);
         resource.setPhysicalId(rule.configRuleName());
         resource.getAttributes().put("Arn", rule.configRuleArn());
         resource.getAttributes().put("ConfigRuleId", rule.configRuleId());
-        if (previousName != null && !previousName.equals(name)) {
-            try {
-                deleteRule(ctx.region(), previousName);
-            } catch (RuntimeException e) {
-                // old rule may still be referenced elsewhere; new rule is already tracked
-                LOG.warnv("Config CFN replacement cleanup of rule {0} tolerated: {1}",
-                        previousName, e.getMessage());
-            }
-        }
+        // The old rule, with its evaluations, is left to the cleanup once the update commits.
+        ReplacementCleanup.record(resource, ctx, attributesBefore, renamed, created);
+    }
+
+    private boolean ruleExists(String region, String name) {
+        return configService.describeConfigRules(region, List.of()).stream()
+                .anyMatch(rule -> name.equals(rule.configRuleName()));
     }
 
     @Override

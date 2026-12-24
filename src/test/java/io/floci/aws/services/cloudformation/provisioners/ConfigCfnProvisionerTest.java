@@ -19,8 +19,10 @@ import java.util.HashMap;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -94,25 +96,62 @@ class ConfigCfnProvisionerTest {
     }
 
     @Test
-    void renameTracksNewRuleEvenWhenOldRuleDeleteFails() {
+    void renameTracksNewRuleAndKeepsOwingAnOldRuleWhoseDeleteFails() {
+        when(config.describeConfigRules("us-east-1", List.of())).thenReturn(List.of(rule("old-rule")));
+        Mockito.doThrow(new RuntimeException("rule in use"))
+                .when(config).deleteConfigRule("us-east-1", "old-rule");
+
+        StackResource resource = renamed();
+
+        assertEquals("renamed-rule", resource.getPhysicalId());
+        assertEquals("arn:renamed-rule", resource.getAttributes().get("Arn"));
+        verify(config, never()).deleteConfigRule(anyString(), anyString());
+        assertFalse(provisioner.completeUpdate(resource).complete());
+        assertEquals("old-rule", provisioner.updateCleanupPhysicalId(resource));
+    }
+
+    @Test
+    void rolledBackRenameDeletesTheNewRuleAndRestoresTheOldAttributes() {
+        when(config.describeConfigRules("us-east-1", List.of())).thenReturn(List.of(rule("old-rule")));
+        StackResource resource = renamed();
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        assertEquals("old-rule", resource.getPhysicalId());
+        assertEquals("arn:old-rule", resource.getAttributes().get("Arn"));
+        verify(config).deleteConfigRule("us-east-1", "renamed-rule");
+        verify(config, never()).deleteConfigRule("us-east-1", "old-rule");
+    }
+
+    // Catches: a rollback that deleted a rule the update had only written over, because PutConfigRule takes a name
+    // that is already in use.
+    @Test
+    void rolledBackRenameKeepsARuleThatHadTheNameBefore() {
+        when(config.describeConfigRules("us-east-1", List.of()))
+                .thenReturn(List.of(rule("old-rule"), rule("renamed-rule")));
+        StackResource resource = renamed();
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        assertEquals("old-rule", resource.getPhysicalId());
+        verify(config, never()).deleteConfigRule(anyString(), anyString());
+    }
+
+    private StackResource renamed() {
         ObjectNode props = mapper.createObjectNode().put("ConfigRuleName", "renamed-rule");
         props.set("Source", mapper.createObjectNode().put("Owner", "AWS")
                 .put("SourceIdentifier", "S3_BUCKET_VERSIONING_ENABLED"));
-        ConfigRule stored = new ConfigRule("renamed-rule", "arn:renamed", "config-rule-456",
-                null, null, null, null, null, "ACTIVE", null, List.of());
-        when(config.putConfigRule(eq("us-east-1"), any())).thenReturn(stored);
-        when(config.describeConfigRules("us-east-1", List.of()))
-                .thenReturn(List.of(new ConfigRule("old-rule", "arn:old", "config-rule-123",
-                        null, null, null, null, null, "ACTIVE", null, List.of())));
-        Mockito.doThrow(new RuntimeException("rule in use"))
-                .when(config).deleteConfigRule("us-east-1", "old-rule");
+        when(config.putConfigRule(eq("us-east-1"), any())).thenReturn(rule("renamed-rule"));
         StackResource resource = resource();
         resource.setPhysicalId("old-rule");
+        resource.getAttributes().put("Arn", "arn:old-rule");
+        provisioner.provision(resource, props, context().withPriorPhysicalId("old-rule"));
+        return resource;
+    }
 
-        provisioner.provision(resource, props, context());
-
-        assertEquals("renamed-rule", resource.getPhysicalId());
-        assertEquals("arn:renamed", resource.getAttributes().get("Arn"));
+    private static ConfigRule rule(String name) {
+        return new ConfigRule(name, "arn:" + name, "id-" + name,
+                null, null, null, null, null, "ACTIVE", null, List.of());
     }
 
     @Test

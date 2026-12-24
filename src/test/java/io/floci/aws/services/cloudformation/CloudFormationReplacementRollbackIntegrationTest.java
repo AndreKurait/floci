@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+import software.amazon.awssdk.services.config.ConfigClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 
 import java.util.List;
@@ -263,6 +264,11 @@ class CloudFormationReplacementRollbackIntegrationTest {
     /** Types whose rename deleted the original during the update. */
     private static List<Replacement> renames() {
         return List.of(
+                new Replacement("Config::ConfigRule", "ConfigRuleName", """
+                        "Source": {"Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED"}
+                        """, "", (stack, name) -> stack.client(ConfigClient.builder())
+                        .describeConfigRules(r -> r.configRuleNames(name)).configRules(),
+                        List.of("NoSuchConfigRuleException")),
                 new Replacement("ApiGateway::DomainName", "DomainName", """
                         "SecurityPolicy": "TLS_1_2", "EndpointConfiguration": {"Types": ["REGIONAL"]}
                         """, """
