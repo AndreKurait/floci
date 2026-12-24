@@ -803,6 +803,17 @@ viewer field encryption and profile-reference deletion constraints are outside t
   kind runs when a viewer request is served. List properties such as `Aliases` can be written as an
   intrinsic that returns a list (`Fn::If` choosing a list, `Fn::Split`), and an `AWS::NoValue` item
   or branch is left out.
+- A stack also creates the types a distribution or a function names:
+  [`CloudFrontOriginAccessIdentity`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-cloudfrontoriginaccessidentity.html),
+  [`ContinuousDeploymentPolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-continuousdeploymentpolicy.html),
+  [`FieldLevelEncryptionConfig`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-fieldlevelencryptionconfig.html),
+  [`FieldLevelEncryptionProfile`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-fieldlevelencryptionprofile.html),
+  [`KeyValueStore`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-keyvaluestore.html),
+  [`MonitoringSubscription`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-monitoringsubscription.html) and
+  [`RealtimeLogConfig`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-realtimelogconfig.html).
+  They are stored as the API stores them (see [Stored configurations](#stored-configurations)). Whoever runs the
+  stack operation needs `iam:PassRole` on the role of a real-time log configuration. A store, a log configuration
+  or a distribution's subscription that is already there is not taken over: the create fails.
 - Up to 20 custom response headers policies can be created, and one policy can be associated with
   up to 100 distributions.
 - The five AWS managed response headers policy IDs are available and can be selected with
@@ -848,6 +859,10 @@ and described through the CloudFront control plane, and its keys are managed thr
 - A function can name at most one store in `FunctionConfig.KeyValueStoreAssociations`, and only with the
   `cloudfront-js-2.0` runtime. The store has to exist (`EntityNotFound`), and a store that a function
   uses cannot be deleted (`CannotDeleteEntityWhileInUse`).
+- An `AWS::CloudFront::KeyValueStore` with an `ImportSource` starts with the pairs of that file in S3,
+  `{"data": [{"key": "...", "value": "..."}]}`. Whoever runs the stack operation needs `s3:GetObject` on the file and
+  `s3:GetBucketLocation` on its bucket, [as on AWS](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/kvs-with-functions-create.html).
+  The file is read once: a later change of `ImportSource` is refused, as AWS doesn't support that update.
 - KVS APIs are not available to `TestFunction`, and Floci does not execute functions on edge delivery.
   A function that reads the store with `cf.kvs()` can be stored and associated; the data plane supports
   testing the code that writes those keys.
@@ -1080,14 +1095,12 @@ signatures must still return 403. Verify those cases through the proxy after con
 - `TestFunction` execution (function is stored, not executed)
 - Serving RTMP for a streaming distribution (deprecated by AWS)
 - VPC origins, Anycast IP lists
-- Importing keys into a key value store from S3: `CreateKeyValueStore` with an `ImportSource` is rejected with
-  `InvalidArgument`
+- Importing keys into a key value store from S3 through the API: `CreateKeyValueStore` with an `ImportSource` is
+  rejected with `InvalidArgument`; a stack can do it
 - Running CloudFront Functions, so the key value store can only be read and written through its API, not
   from a function with `cf.kvs()`
 - Running Lambda@Edge functions: a `LambdaFunctionAssociations` entry is validated and stored, and a
   request is served without invoking it
-- CloudFormation provisioning of `AWS::CloudFront::KeyValueStore`, and `KeyValueStoreAssociations` on
-  `AWS::CloudFront::Function`
 - Publishing the additional metrics a monitoring subscription turns on
 - CloudFormation provisioning of custom `AWS::CloudFront::ResponseHeadersPolicy` resources
   (literal custom or managed policy IDs are supported on distributions)

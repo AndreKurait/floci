@@ -27,6 +27,13 @@
     "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
     "AWS::CE::AnomalyMonitor": "AWS::CE::AnomalyMonitor",
     "AWS::CE::AnomalySubscription": "AWS::CE::AnomalySubscription",
+    "AWS::CloudFront::CloudFrontOriginAccessIdentity": "AWS::CloudFront::CloudFrontOriginAccessIdentity",
+    "AWS::CloudFront::ContinuousDeploymentPolicy": "AWS::CloudFront::ContinuousDeploymentPolicy",
+    "AWS::CloudFront::FieldLevelEncryptionConfig": "AWS::CloudFront::FieldLevelEncryptionConfig",
+    "AWS::CloudFront::FieldLevelEncryptionProfile": "AWS::CloudFront::FieldLevelEncryptionProfile",
+    "AWS::CloudFront::KeyValueStore": "AWS::CloudFront::KeyValueStore",
+    "AWS::CloudFront::MonitoringSubscription": "AWS::CloudFront::MonitoringSubscription",
+    "AWS::CloudFront::RealtimeLogConfig": "AWS::CloudFront::RealtimeLogConfig",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
     "AWS::CodeArtifact::Domain": "AWS::CodeArtifact::Domain",
@@ -2175,6 +2182,401 @@
     "AWS::CE::AnomalySubscription/Subscriber.Address": {
       "type": "string",
       "pattern": "(^[a-zA-Z0-9.!#$%&'*+=?^_\u2018{|}~-]+@[a-zA-Z0-9_-]+(\\.[a-zA-Z0-9_-]+)+$)|(^arn:(aws[a-zA-Z-]*):sns:[a-zA-Z0-9-]+:[0-9]{12}:[a-zA-Z0-9_-]+(\\.fifo)?$)"
+    },
+    "AWS::CloudFront::CloudFrontOriginAccessIdentity": {
+      "type": "structure",
+      "members": {
+        "CloudFrontOriginAccessIdentityConfig": "AWS::CloudFront::CloudFrontOriginAccessIdentity/CloudFrontOriginAccessIdentityConfig",
+        "Id": "String",
+        "S3CanonicalUserId": "String"
+      },
+      "required": [
+        "CloudFrontOriginAccessIdentityConfig"
+      ]
+    },
+    "AWS::CloudFront::CloudFrontOriginAccessIdentity/CloudFrontOriginAccessIdentityConfig": {
+      "type": "structure",
+      "members": {
+        "Comment": "String"
+      },
+      "required": [
+        "Comment"
+      ]
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy": {
+      "type": "structure",
+      "members": {
+        "ContinuousDeploymentPolicyConfig": "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig",
+        "Id": "String",
+        "LastModifiedTime": "String"
+      },
+      "required": [
+        "ContinuousDeploymentPolicyConfig"
+      ]
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "SingleHeaderPolicyConfig": "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig.SingleHeaderPolicyConfig",
+        "SingleWeightPolicyConfig": "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig.SingleWeightPolicyConfig",
+        "StagingDistributionDnsNames": "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig.StagingDistributionDnsNames",
+        "TrafficConfig": "AWS::CloudFront::ContinuousDeploymentPolicy/TrafficConfig",
+        "Type": "String"
+      },
+      "required": [
+        "Enabled",
+        "StagingDistributionDnsNames"
+      ]
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig.SingleHeaderPolicyConfig": {
+      "type": "structure",
+      "members": {
+        "Header": "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig.SingleHeaderPolicyConfig.Header",
+        "Value": "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig.SingleHeaderPolicyConfig.Value"
+      },
+      "required": [
+        "Header",
+        "Value"
+      ]
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig.SingleHeaderPolicyConfig.Header": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig.SingleHeaderPolicyConfig.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1783
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig.SingleWeightPolicyConfig": {
+      "type": "structure",
+      "members": {
+        "SessionStickinessConfig": "AWS::CloudFront::ContinuousDeploymentPolicy/SessionStickinessConfig",
+        "Weight": "Double"
+      },
+      "required": [
+        "Weight"
+      ]
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/ContinuousDeploymentPolicyConfig.StagingDistributionDnsNames": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/SessionStickinessConfig": {
+      "type": "structure",
+      "members": {
+        "IdleTTL": "Integer",
+        "MaximumTTL": "Integer"
+      },
+      "required": [
+        "IdleTTL",
+        "MaximumTTL"
+      ]
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/SingleHeaderConfig": {
+      "type": "structure",
+      "members": {
+        "Header": "AWS::CloudFront::ContinuousDeploymentPolicy/SingleHeaderConfig.Header",
+        "Value": "AWS::CloudFront::ContinuousDeploymentPolicy/SingleHeaderConfig.Value"
+      },
+      "required": [
+        "Header",
+        "Value"
+      ]
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/SingleHeaderConfig.Header": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/SingleHeaderConfig.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1783
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/SingleWeightConfig": {
+      "type": "structure",
+      "members": {
+        "SessionStickinessConfig": "AWS::CloudFront::ContinuousDeploymentPolicy/SessionStickinessConfig",
+        "Weight": "Double"
+      },
+      "required": [
+        "Weight"
+      ]
+    },
+    "AWS::CloudFront::ContinuousDeploymentPolicy/TrafficConfig": {
+      "type": "structure",
+      "members": {
+        "SingleHeaderConfig": "AWS::CloudFront::ContinuousDeploymentPolicy/SingleHeaderConfig",
+        "SingleWeightConfig": "AWS::CloudFront::ContinuousDeploymentPolicy/SingleWeightConfig",
+        "Type": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::CloudFront::FieldLevelEncryptionConfig": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::CloudFront::FieldLevelEncryptionConfig.Arn",
+        "Id": "String",
+        "CallerReference": "String",
+        "LastModifiedTime": "String",
+        "Comment": "AWS::CloudFront::FieldLevelEncryptionConfig.Comment",
+        "QueryArgProfileConfig": "AWS::CloudFront::FieldLevelEncryptionConfig/QueryArgProfileConfig",
+        "ContentTypeProfileConfig": "AWS::CloudFront::FieldLevelEncryptionConfig/ContentTypeProfileConfig"
+      },
+      "required": [
+        "CallerReference",
+        "ContentTypeProfileConfig",
+        "QueryArgProfileConfig"
+      ]
+    },
+    "AWS::CloudFront::FieldLevelEncryptionConfig.Arn": {
+      "type": "string",
+      "pattern": "^arn:aws[a-zA-Z0-9-]*:cloudfront::[0-9]{12}:field-level-encryption-config/[^/]+$"
+    },
+    "AWS::CloudFront::FieldLevelEncryptionConfig.Comment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::CloudFront::FieldLevelEncryptionConfig/ContentTypeProfile": {
+      "type": "structure",
+      "members": {
+        "Format": "String",
+        "ProfileId": "String",
+        "ContentType": "String"
+      },
+      "required": [
+        "Format",
+        "ContentType",
+        "ProfileId"
+      ]
+    },
+    "AWS::CloudFront::FieldLevelEncryptionConfig/ContentTypeProfileConfig": {
+      "type": "structure",
+      "members": {
+        "ForwardWhenContentTypeIsUnknown": "Boolean",
+        "ContentTypeProfiles": "AWS::CloudFront::FieldLevelEncryptionConfig/ContentTypeProfileConfig.ContentTypeProfiles"
+      },
+      "required": [
+        "ForwardWhenContentTypeIsUnknown",
+        "ContentTypeProfiles"
+      ]
+    },
+    "AWS::CloudFront::FieldLevelEncryptionConfig/ContentTypeProfileConfig.ContentTypeProfiles": {
+      "type": "list",
+      "member": "AWS::CloudFront::FieldLevelEncryptionConfig/ContentTypeProfile",
+      "minItems": 1
+    },
+    "AWS::CloudFront::FieldLevelEncryptionConfig/QueryArgProfile": {
+      "type": "structure",
+      "members": {
+        "QueryArg": "String",
+        "ProfileId": "String"
+      },
+      "required": [
+        "QueryArg",
+        "ProfileId"
+      ]
+    },
+    "AWS::CloudFront::FieldLevelEncryptionConfig/QueryArgProfileConfig": {
+      "type": "structure",
+      "members": {
+        "ForwardWhenQueryArgProfileIsUnknown": "Boolean",
+        "QueryArgProfiles": "AWS::CloudFront::FieldLevelEncryptionConfig/QueryArgProfileConfig.QueryArgProfiles"
+      },
+      "required": [
+        "ForwardWhenQueryArgProfileIsUnknown",
+        "QueryArgProfiles"
+      ]
+    },
+    "AWS::CloudFront::FieldLevelEncryptionConfig/QueryArgProfileConfig.QueryArgProfiles": {
+      "type": "list",
+      "member": "AWS::CloudFront::FieldLevelEncryptionConfig/QueryArgProfile"
+    },
+    "AWS::CloudFront::FieldLevelEncryptionProfile": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "Id": "String",
+        "LastModifiedTime": "String",
+        "FieldLevelEncryptionProfileConfig": "AWS::CloudFront::FieldLevelEncryptionProfile/FieldLevelEncryptionProfileConfig"
+      },
+      "required": [
+        "FieldLevelEncryptionProfileConfig"
+      ]
+    },
+    "AWS::CloudFront::FieldLevelEncryptionProfile/EncryptionEntity": {
+      "type": "structure",
+      "members": {
+        "PublicKeyId": "String",
+        "ProviderId": "String",
+        "FieldPatterns": "AWS::CloudFront::FieldLevelEncryptionProfile/EncryptionEntity.FieldPatterns"
+      },
+      "required": [
+        "PublicKeyId",
+        "ProviderId",
+        "FieldPatterns"
+      ]
+    },
+    "AWS::CloudFront::FieldLevelEncryptionProfile/EncryptionEntity.FieldPatterns": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1
+    },
+    "AWS::CloudFront::FieldLevelEncryptionProfile/FieldLevelEncryptionProfileConfig": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "CallerReference": "String",
+        "Comment": "String",
+        "EncryptionEntities": "AWS::CloudFront::FieldLevelEncryptionProfile/FieldLevelEncryptionProfileConfig.EncryptionEntities"
+      },
+      "required": [
+        "Name",
+        "CallerReference",
+        "EncryptionEntities"
+      ]
+    },
+    "AWS::CloudFront::FieldLevelEncryptionProfile/FieldLevelEncryptionProfileConfig.EncryptionEntities": {
+      "type": "list",
+      "member": "AWS::CloudFront::FieldLevelEncryptionProfile/EncryptionEntity",
+      "minItems": 1
+    },
+    "AWS::CloudFront::KeyValueStore": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "Id": "String",
+        "Status": "String",
+        "Name": "String",
+        "Comment": "String",
+        "ImportSource": "AWS::CloudFront::KeyValueStore/ImportSource",
+        "Tags": "AWS::CloudFront::KeyValueStore.Tags"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::CloudFront::KeyValueStore.Tags": {
+      "type": "list",
+      "member": "AWS::CloudFront::KeyValueStore/Tag"
+    },
+    "AWS::CloudFront::KeyValueStore/ImportSource": {
+      "type": "structure",
+      "members": {
+        "SourceType": "String",
+        "SourceArn": "String"
+      },
+      "required": [
+        "SourceType",
+        "SourceArn"
+      ]
+    },
+    "AWS::CloudFront::KeyValueStore/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::CloudFront::KeyValueStore/Tag.Key",
+        "Value": "AWS::CloudFront::KeyValueStore/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::CloudFront::KeyValueStore/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "AWS::CloudFront::KeyValueStore/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "AWS::CloudFront::MonitoringSubscription": {
+      "type": "structure",
+      "members": {
+        "DistributionId": "String",
+        "MonitoringSubscription": "AWS::CloudFront::MonitoringSubscription/MonitoringSubscription"
+      },
+      "required": [
+        "DistributionId",
+        "MonitoringSubscription"
+      ]
+    },
+    "AWS::CloudFront::MonitoringSubscription/MonitoringSubscription": {
+      "type": "structure",
+      "members": {
+        "RealtimeMetricsSubscriptionConfig": "AWS::CloudFront::MonitoringSubscription/RealtimeMetricsSubscriptionConfig"
+      }
+    },
+    "AWS::CloudFront::MonitoringSubscription/RealtimeMetricsSubscriptionConfig": {
+      "type": "structure",
+      "members": {
+        "RealtimeMetricsSubscriptionStatus": "String"
+      },
+      "required": [
+        "RealtimeMetricsSubscriptionStatus"
+      ]
+    },
+    "AWS::CloudFront::RealtimeLogConfig": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "EndPoints": "AWS::CloudFront::RealtimeLogConfig.EndPoints",
+        "Fields": "AWS::CloudFront::RealtimeLogConfig.Fields",
+        "Name": "String",
+        "SamplingRate": "Double"
+      },
+      "required": [
+        "Name",
+        "EndPoints",
+        "Fields",
+        "SamplingRate"
+      ]
+    },
+    "AWS::CloudFront::RealtimeLogConfig.EndPoints": {
+      "type": "list",
+      "member": "AWS::CloudFront::RealtimeLogConfig/EndPoint",
+      "minItems": 1,
+      "uniqueItems": false
+    },
+    "AWS::CloudFront::RealtimeLogConfig.Fields": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "uniqueItems": false
+    },
+    "AWS::CloudFront::RealtimeLogConfig/EndPoint": {
+      "type": "structure",
+      "members": {
+        "KinesisStreamConfig": "AWS::CloudFront::RealtimeLogConfig/KinesisStreamConfig",
+        "StreamType": "String"
+      },
+      "required": [
+        "KinesisStreamConfig",
+        "StreamType"
+      ]
+    },
+    "AWS::CloudFront::RealtimeLogConfig/KinesisStreamConfig": {
+      "type": "structure",
+      "members": {
+        "RoleArn": "String",
+        "StreamArn": "String"
+      },
+      "required": [
+        "RoleArn",
+        "StreamArn"
+      ]
     },
     "AWS::CloudWatch::OTelEnrichment": {
       "type": "structure",

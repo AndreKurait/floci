@@ -754,6 +754,12 @@ public class CloudControlService {
             case "AWS::ApiGatewayV2::IntegrationResponse" -> "IntegrationResponseId";
             case "AWS::Cognito::ManagedLoginBranding" -> "ManagedLoginBrandingId";
             case "AWS::ApiGatewayV2::RouteResponse" -> "RouteResponseId";
+            case "AWS::CloudFront::FieldLevelEncryptionConfig", "AWS::CloudFront::FieldLevelEncryptionProfile",
+                    "AWS::CloudFront::RealtimeLogConfig" -> "Arn";
+            case "AWS::CloudFront::MonitoringSubscription" -> "DistributionId";
+            case "AWS::CloudFront::CloudFrontOriginAccessIdentity",
+                    "AWS::CloudFront::ContinuousDeploymentPolicy" -> "Id";
+            case "AWS::CloudFront::KeyValueStore" -> "Name";
             default -> "Id";
         };
     }

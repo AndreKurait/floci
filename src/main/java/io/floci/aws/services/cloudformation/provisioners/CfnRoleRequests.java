@@ -80,6 +80,7 @@ final class CfnRoleRequests {
             entry("AWS::Budgets::BudgetsAction", same("budgets:CreateBudgetAction", "ExecutionRoleArn")),
             entry("AWS::CloudFormation::StackSet",
                     same("cloudformation:CreateStackSet", "AdministrationRoleARN", "PermissionModel")),
+            entry("AWS::CloudFront::RealtimeLogConfig", new Roles(List.of("EndPoints"), CfnRoleRequests::realtimeLogs)),
             entry("AWS::CloudTrail::Trail", same("cloudtrail:CreateTrail", "CloudWatchLogsRoleArn")),
             entry("AWS::CloudWatch::MetricStream", same("cloudwatch:PutMetricStream", "RoleArn")),
             entry("AWS::CodeBuild::Project",
@@ -300,6 +301,17 @@ final class CfnRoleRequests {
         body.set("Configuration", props.path("WorkGroupConfiguration"));
         body.set("ConfigurationUpdates", props.path("WorkGroupConfigurationUpdates"));
         return List.of(new RoleRequest("athena:CreateWorkGroup", body), new RoleRequest("athena:UpdateWorkGroup", body));
+    }
+
+    /** The API writes the name of the role's member another way. */
+    private static List<RoleRequest> realtimeLogs(ObjectNode props) {
+        ObjectNode body = props.deepCopy();
+        body.path("EndPoints").forEach(endPoint -> {
+            if (endPoint.path("KinesisStreamConfig") instanceof ObjectNode stream && stream.has("RoleArn")) {
+                stream.set("RoleARN", stream.remove("RoleArn"));
+            }
+        });
+        return List.of(new RoleRequest("cloudfront:CreateRealtimeLogConfig", body));
     }
 
     private static List<RoleRequest> recorder(ObjectNode props) {

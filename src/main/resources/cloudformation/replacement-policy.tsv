@@ -85,14 +85,21 @@ AWS::CloudFormation::StackSet	own:The replacement is recorded before stack insta
 AWS::CloudFormation::WaitCondition	unchecked:not read yet
 AWS::CloudFormation::WaitConditionHandle	unchecked:not read yet
 AWS::CloudFront::CachePolicy	engine
+AWS::CloudFront::CloudFrontOriginAccessIdentity	engine
 AWS::CloudFront::ConnectionGroup	engine
+AWS::CloudFront::ContinuousDeploymentPolicy	engine
 AWS::CloudFront::Distribution	engine
 AWS::CloudFront::DistributionTenant	engine
+AWS::CloudFront::FieldLevelEncryptionConfig	engine
+AWS::CloudFront::FieldLevelEncryptionProfile	engine
 AWS::CloudFront::Function	engine
 AWS::CloudFront::KeyGroup	engine
+AWS::CloudFront::KeyValueStore	engine
+AWS::CloudFront::MonitoringSubscription	engine
 AWS::CloudFront::OriginAccessControl	engine
 AWS::CloudFront::OriginRequestPolicy	engine
 AWS::CloudFront::PublicKey	engine
+AWS::CloudFront::RealtimeLogConfig	engine
 AWS::CloudFront::ResponseHeadersPolicy	engine
 AWS::CloudTrail::Trail	unchecked:not read yet
 AWS::CloudWatch::Alarm	unchecked:not read yet

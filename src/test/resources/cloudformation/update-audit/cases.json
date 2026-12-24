@@ -1233,6 +1233,35 @@
     "a": {"ModelSelectionExpression": "$default", "ResponseModels": {"$default": "One"}, "ResponseParameters": {"route.response.header.One": {"Required": true}}},
     "b": {"ModelSelectionExpression": "$request.body.kind", "ResponseModels": {"$default": "Two"}, "ResponseParameters": {"route.response.header.Two": {"Required": false}}}
   },
+  "OriginAccessIdentity": {
+    "type": "AWS::CloudFront::CloudFrontOriginAccessIdentity",
+    "a": {"CloudFrontOriginAccessIdentityConfig": {"Comment": "one"}},
+    "b": {"CloudFrontOriginAccessIdentityConfig": {"Comment": "two"}}
+  },
+  "ContinuousDeploymentPolicy": {
+    "type": "AWS::CloudFront::ContinuousDeploymentPolicy",
+    "a": {"ContinuousDeploymentPolicyConfig": {"Enabled": true, "StagingDistributionDnsNames": ["one.cloudfront.net"], "TrafficConfig": {"Type": "SingleWeight", "SingleWeightConfig": {"Weight": 0.1, "SessionStickinessConfig": {"IdleTTL": 300, "MaximumTTL": 600}}}}},
+    "b": {"ContinuousDeploymentPolicyConfig": {"Enabled": false, "StagingDistributionDnsNames": ["two.cloudfront.net"], "TrafficConfig": {"Type": "SingleHeader", "SingleHeaderConfig": {"Header": "aws-cf-cd-stage", "Value": "two"}}}}
+  },
+  "FieldLevelEncryptionConfig": {
+    "type": "AWS::CloudFront::FieldLevelEncryptionConfig",
+    "extra": {"K": {"Type": "AWS::CloudFront::PublicKey", "Properties": {"PublicKeyConfig": {"Name": "{S}", "CallerReference": "{S}", "EncodedKey": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAz12Z1zKPvZLcSKIhfPoZ\nCvh4af5uYzfYkD1qCeUfq8/22xjGvFWsBHUDyifJTNozBzEOiz6hOkbOa7Vw1oSS\nXtv9pbjF76328TeU3nCA/NU+muYlnxIl3VVRDt9g/FIY/IAqcMKVf3oQxR3re/gO\ndMN6CeKc7+F9yKCSKRGH5I/X202uKw24QhCVdxNbPvWz/ilfBFcoBbepHhxa79Ma\nBAKuUReBm0LdMPLmef8zVpTJRTl4NuhGqJn+5fOaSY22L3ZX8q71kLsHdQGzvWez\nIZ5HjzrMwBgKHzFNWMlnM4mNNXo7GBm2OqR7CQPlvxbhzjoIzABgwegkXoGy7pxz\n/QIDAQAB\n-----END PUBLIC KEY-----\n"}}}, "P": {"Type": "AWS::CloudFront::FieldLevelEncryptionProfile", "Properties": {"FieldLevelEncryptionProfileConfig": {"Name": "{S}", "CallerReference": "{S}", "EncryptionEntities": [{"PublicKeyId": {"Ref": "K"}, "ProviderId": "cards", "FieldPatterns": ["card"]}]}}}},
+    "fixed": {"CallerReference": "{S}"},
+    "a": {"Comment": "one", "QueryArgProfileConfig": {"ForwardWhenQueryArgProfileIsUnknown": true, "QueryArgProfiles": [{"QueryArg": "card", "ProfileId": {"Fn::GetAtt": ["P", "Id"]}}]}, "ContentTypeProfileConfig": {"ForwardWhenContentTypeIsUnknown": false, "ContentTypeProfiles": [{"ContentType": "application/x-www-form-urlencoded", "Format": "URLEncoded", "ProfileId": {"Fn::GetAtt": ["P", "Id"]}}]}},
+    "b": {"Comment": "two", "QueryArgProfileConfig": {"ForwardWhenQueryArgProfileIsUnknown": false, "QueryArgProfiles": [{"QueryArg": "card", "ProfileId": {"Fn::GetAtt": ["P", "Id"]}}]}, "ContentTypeProfileConfig": {"ForwardWhenContentTypeIsUnknown": true, "ContentTypeProfiles": [{"ContentType": "application/x-www-form-urlencoded", "Format": "URLEncoded", "ProfileId": {"Fn::GetAtt": ["P", "Id"]}}]}}
+  },
+  "KeyValueStore": {
+    "type": "AWS::CloudFront::KeyValueStore",
+    "fixed": {"Name": "{S}"},
+    "a": {"Comment": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Comment": "two", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "RealtimeLogConfig": {
+    "type": "AWS::CloudFront::RealtimeLogConfig",
+    "fixed": {"Name": "{S}"},
+    "a": {"EndPoints": [{"StreamType": "Kinesis", "KinesisStreamConfig": {"RoleArn": "@{RoleAArn}", "StreamArn": "@{StreamAArn}"}}], "Fields": ["timestamp"], "SamplingRate": 10},
+    "b": {"EndPoints": [{"StreamType": "Kinesis", "KinesisStreamConfig": {"RoleArn": "@{RoleBArn}", "StreamArn": "@{StreamBArn}"}}], "Fields": ["timestamp", "c-ip"], "SamplingRate": 20}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

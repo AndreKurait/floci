@@ -283,6 +283,13 @@ notes:
   AWS::ApiGatewayV2::IntegrationResponse: '`Ref` returns the ID; an update leaves a setting that the template drops'
   AWS::ApiGatewayV2::RouteResponse: '`Ref` returns the ID; an update leaves a setting that the template drops'
   AWS::Cognito::ManagedLoginBranding: '`Ref` returns the ID; it fails when the app client has a branding already; an update leaves assets that the template drops; `ReturnMergedResources` is ignored'
+  AWS::CloudFront::CloudFrontOriginAccessIdentity: '`Ref` returns the ID'
+  AWS::CloudFront::ContinuousDeploymentPolicy: '`Ref` returns the ID; Floci sends no request to the staging distribution'
+  AWS::CloudFront::FieldLevelEncryptionConfig: '`Ref` returns the ARN; Floci encrypts no fields'
+  AWS::CloudFront::FieldLevelEncryptionProfile: '`Ref` returns the ARN'
+  AWS::CloudFront::KeyValueStore: '`Ref` returns the name; `ImportSource` is read once, on the create, and needs `s3:GetObject` and `s3:GetBucketLocation`; a change of it fails'
+  AWS::CloudFront::MonitoringSubscription: '`Ref` returns the distribution''s ID; it fails when the distribution has one already; Floci publishes no additional metrics'
+  AWS::CloudFront::RealtimeLogConfig: '`Ref` returns the ARN; Floci sends no real-time logs'
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region
@@ -449,7 +456,6 @@ notes:
   AWS::AppConfig::Deployment: '`Ref` and public physical IDs return the deployment number as a string; waits through rollout and bake; deletion reverts when eligible; KMS, dynamic extensions and tags are rejected; respects `floci.services.appconfig.enabled`'
   AWS::SSM::Association: 'Backing configuration, references, updates, rollback and deletion; State Manager runs it as one `CreateAssociation` makes, see [State Manager associations](ssm.md#state-manager-associations)'
   AWS::SSM::Document: 'JSON content, version selection, replacement and rollback; see SSM documents for unsupported properties'
-  AWS::CloudFront::Function: '`KeyValueStoreAssociations` is ignored'
   AWS::Glue::Classifier: 'takes one of `CsvClassifier`, `GrokClassifier`, `JsonClassifier` and `XMLClassifier`; another name or kind replaces it, and an update leaves a setting that the template drops'
   AWS::Glue::Connection: 'another name replaces it; an update redefines the connection, so what the template drops is cleared'
   AWS::Glue::Crawler: 'an update leaves a setting that the template drops, as `UpdateCrawler` does; a running crawler is stopped before it is deleted'

@@ -84,14 +84,21 @@ AWS::CloudFormation::StackSet	StackSetId	AdministrationRoleARN,AutoDeployment,Ca
 AWS::CloudFormation::WaitCondition	Data,Id	Count,Handle,Timeout
 AWS::CloudFormation::WaitConditionHandle	Id	
 AWS::CloudFront::CachePolicy	Id,LastModifiedTime	CachePolicyConfig
+AWS::CloudFront::CloudFrontOriginAccessIdentity	Id,S3CanonicalUserId	CloudFrontOriginAccessIdentityConfig
 AWS::CloudFront::ConnectionGroup	Arn,CreatedTime,ETag,Id,IsDefault,LastModifiedTime,RoutingEndpoint,Status	AnycastIpListId,Enabled,Ipv6Enabled,Name,Tags,ViewerFallback
+AWS::CloudFront::ContinuousDeploymentPolicy	Id,LastModifiedTime	ContinuousDeploymentPolicyConfig
 AWS::CloudFront::Distribution	DomainName,Id	DistributionConfig,Tags
 AWS::CloudFront::DistributionTenant	Arn,CreatedTime,DomainResults,ETag,Id,LastModifiedTime,Status	ConnectionGroupId,Customizations,DistributionId,DomainMappings,Domains,Enabled,ManagedCertificateRequest,Name,OnDomainTakeover,Parameters,Tags
+AWS::CloudFront::FieldLevelEncryptionConfig	Arn,Id,LastModifiedTime	CallerReference,Comment,ContentTypeProfileConfig,QueryArgProfileConfig
+AWS::CloudFront::FieldLevelEncryptionProfile	Arn,Id,LastModifiedTime	FieldLevelEncryptionProfileConfig
 AWS::CloudFront::Function	FunctionARN,Stage	AutoPublish,FunctionCode,FunctionConfig,FunctionMetadata,Name,Tags
 AWS::CloudFront::KeyGroup	Id,LastModifiedTime	KeyGroupConfig
+AWS::CloudFront::KeyValueStore	Arn,Id,Status	Comment,ImportSource,Name,Tags
+AWS::CloudFront::MonitoringSubscription		DistributionId,MonitoringSubscription
 AWS::CloudFront::OriginAccessControl	Id	OriginAccessControlConfig
 AWS::CloudFront::OriginRequestPolicy	Id,LastModifiedTime	OriginRequestPolicyConfig
 AWS::CloudFront::PublicKey	CreatedTime,Id	PublicKeyConfig
+AWS::CloudFront::RealtimeLogConfig	Arn	EndPoints,Fields,Name,SamplingRate	iam:PassRole
 AWS::CloudFront::ResponseHeadersPolicy	Id,LastModifiedTime	ResponseHeadersPolicyConfig
 AWS::CloudTrail::Trail	Arn,SnsTopicArn	AdvancedEventSelectors,AggregationConfigurations,CloudWatchLogsLogGroupArn,CloudWatchLogsRoleArn,EnableLogFileValidation,EventSelectors,IncludeGlobalServiceEvents,InsightSelectors,IsLogging,IsMultiRegionTrail,IsOrganizationTrail,KMSKeyId,RecursiveLogging,S3BucketName,S3KeyPrefix,SnsTopicName,Tags,TrailName	iam:PassRole
 AWS::CloudWatch::Alarm	Arn	ActionConfiguration,ActionsEnabled,AlarmActions,AlarmDescription,AlarmName,ComparisonOperator,DatapointsToAlarm,Dimensions,EvaluateLowSampleCountPercentile,EvaluationCriteria,EvaluationInterval,EvaluationPeriods,EvaluationWindow,ExtendedStatistic,InsufficientDataActions,MetricName,Metrics,Namespace,OKActions,Period,Statistic,Tags,Threshold,ThresholdMetricId,TreatMissingData,Unit,WarmUpConfiguration

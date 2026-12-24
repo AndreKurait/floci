@@ -4,6 +4,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 @RegisterForReflection
 public class ContinuousDeploymentPolicy {
@@ -13,7 +14,7 @@ public class ContinuousDeploymentPolicy {
     private String etag;
     private boolean enabled;
     private List<String> stagingDistributionDnsNames;
-    private String trafficConfig;
+    private Map<String, Object> trafficConfig;
 
     public ContinuousDeploymentPolicy() {}
 
@@ -34,6 +35,6 @@ public class ContinuousDeploymentPolicy {
         this.stagingDistributionDnsNames = stagingDistributionDnsNames;
     }
 
-    public String getTrafficConfig() { return trafficConfig; }
-    public void setTrafficConfig(String trafficConfig) { this.trafficConfig = trafficConfig; }
+    public Map<String, Object> getTrafficConfig() { return trafficConfig; }
+    public void setTrafficConfig(Map<String, Object> trafficConfig) { this.trafficConfig = trafficConfig; }
 }

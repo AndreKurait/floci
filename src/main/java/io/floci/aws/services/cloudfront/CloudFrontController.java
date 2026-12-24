@@ -1615,7 +1615,7 @@ public class CloudFrontController {
     @Path("/continuous-deployment-policy")
     public Response createContinuousDeploymentPolicy(String body) {
         try {
-            ContinuousDeploymentPolicy policy = parseContinuousDeploymentPolicy(body);
+            ContinuousDeploymentPolicy policy = ContinuousDeploymentPolicyCodec.parse(body);
             policy = service.createContinuousDeploymentPolicy(policy);
             String xml = xmlContinuousDeploymentPolicyResponse(policy);
             return Response.created(URI.create("/2020-05-31/continuous-deployment-policy/" + policy.getId()))
@@ -1650,7 +1650,7 @@ public class CloudFrontController {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
             }
-            ContinuousDeploymentPolicy policy = parseContinuousDeploymentPolicy(body);
+            ContinuousDeploymentPolicy policy = ContinuousDeploymentPolicyCodec.parse(body);
             policy = service.updateContinuousDeploymentPolicy(id, ifMatch, policy);
             return Response.ok(xmlContinuousDeploymentPolicyResponse(policy), XML)
                     .header("ETag", policy.getEtag()).build();
@@ -1958,7 +1958,7 @@ public class CloudFrontController {
             cfg = service.createRealtimeLogConfig(cfg);
             String xml = new XmlBuilder()
                     .start("CreateRealtimeLogConfigResult", NS)
-                    .raw(xmlRealtimeLogConfigBody(cfg))
+                    .raw(xmlRealtimeLogConfigBody("RealtimeLogConfig", cfg))
                     .end("CreateRealtimeLogConfigResult")
                     .build();
             return Response.created(URI.create("/2020-05-31/realtime-log-config"))
@@ -1979,7 +1979,7 @@ public class CloudFrontController {
             RealtimeLogConfig cfg = service.getRealtimeLogConfig(name != null ? name : arn);
             String xml = new XmlBuilder()
                     .start("GetRealtimeLogConfigResult", NS)
-                    .raw(xmlRealtimeLogConfigBody(cfg))
+                    .raw(xmlRealtimeLogConfigBody("RealtimeLogConfig", cfg))
                     .end("GetRealtimeLogConfigResult")
                     .build();
             return Response.ok(xml, XML).build();
@@ -1998,7 +1998,7 @@ public class CloudFrontController {
                     XmlParser.extractFirst(body, "SamplingRate", null) == null);
             String xml = new XmlBuilder()
                     .start("UpdateRealtimeLogConfigResult", NS)
-                    .raw(xmlRealtimeLogConfigBody(cfg))
+                    .raw(xmlRealtimeLogConfigBody("RealtimeLogConfig", cfg))
                     .end("UpdateRealtimeLogConfigResult")
                     .build();
             return Response.ok(xml, XML).build();
@@ -2034,7 +2034,7 @@ public class CloudFrontController {
                     .elem("MaxItems", maxItems)
                     .start("Items");
             for (RealtimeLogConfig c : page.items()) {
-                xml.raw(xmlRealtimeLogConfigBody(c));
+                xml.raw(xmlRealtimeLogConfigBody("member", c));
             }
             xml.end("Items")
                     .elem("IsTruncated", page.truncated())
@@ -4462,20 +4462,9 @@ public class CloudFrontController {
                 .elem("Id", policy.getId())
                 .elem("LastModifiedTime",
                         policy.getLastModifiedTime() != null ? policy.getLastModifiedTime().toString() : "")
-                .start("ContinuousDeploymentPolicyConfig")
-                .elem("Enabled", policy.isEnabled());
-        List<String> dns = policy.getStagingDistributionDnsNames();
-        int dnsCount = dns != null ? dns.size() : 0;
-        xml.start("StagingDistributionDnsNames").elem("Quantity", dnsCount);
-        if (dnsCount > 0) {
-            xml.start("Items");
-            for (String d : dns) {
-                xml.elem("DnsName", d);
-            }
-            xml.end("Items");
-        }
-        xml.end("StagingDistributionDnsNames")
-                .end("ContinuousDeploymentPolicyConfig")
+                .start("ContinuousDeploymentPolicyConfig");
+        ContinuousDeploymentPolicyCodec.serialize(xml, policy);
+        xml.end("ContinuousDeploymentPolicyConfig")
                 .end("ContinuousDeploymentPolicy");
         return xml.build();
     }
@@ -4523,10 +4512,10 @@ public class CloudFrontController {
         return xml.build();
     }
 
-    private String xmlRealtimeLogConfigBody(RealtimeLogConfig cfg) {
+    private String xmlRealtimeLogConfigBody(String element, RealtimeLogConfig cfg) {
         List<String> fields = cfg.getFields() != null ? cfg.getFields() : List.of();
         XmlBuilder xml = new XmlBuilder()
-                .start("RealtimeLogConfig")
+                .start(element)
                 .elem("ARN", cfg.getArn() != null ? cfg.getArn() : "")
                 .elem("Name", cfg.getName() != null ? cfg.getName() : "")
                 .elem("SamplingRate", cfg.getSamplingRate())
@@ -4550,7 +4539,7 @@ public class CloudFrontController {
             }
         }
         xml.end("EndPoints");
-        xml.end("RealtimeLogConfig");
+        xml.end(element);
         return xml.build();
     }
 
@@ -4667,13 +4656,6 @@ public class CloudFrontController {
     }
 
     // ── Phase 2 request parsers ───────────────────────────────────────────────
-
-    private ContinuousDeploymentPolicy parseContinuousDeploymentPolicy(String body) {
-        ContinuousDeploymentPolicy policy = new ContinuousDeploymentPolicy();
-        policy.setEnabled("true".equalsIgnoreCase(XmlParser.extractFirst(body, "Enabled", "false")));
-        policy.setStagingDistributionDnsNames(XmlParser.extractAll(body, "DnsName"));
-        return policy;
-    }
 
     private PublicKey parsePublicKey(String body) {
         PublicKey key = new PublicKey();

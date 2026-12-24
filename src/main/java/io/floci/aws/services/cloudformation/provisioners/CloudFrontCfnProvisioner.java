@@ -527,7 +527,6 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * create-only: a new name creates a new function, and {@link ReplacementCleanup} deletes the old
      * one after the update. Any other change updates the DEVELOPMENT stage in place, and
      * {@code AutoPublish: true} then publishes it to LIVE, which {@code Fn::GetAtt Stage} reports.
-     * Floci has no Key Value Store, so {@code FunctionConfig.KeyValueStoreAssociations} is ignored.
      * The template's {@code FunctionCode} is the raw code text, as in the CloudFormation example
      * templates, and it is stored in the base64 form the CreateFunction API carries on the wire, so
      * {@code GetFunction} serves the template text back.
@@ -557,6 +556,8 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         fn.setFunctionCode(Base64.getEncoder().encodeToString(code.getBytes(StandardCharsets.UTF_8)));
         fn.setComment(text(config, "Comment"));
         fn.setRuntime(runtime);
+        fn.setKeyValueStoreArns(config.path("KeyValueStoreAssociations").valueStream()
+                .map(association -> text(association, "KeyValueStoreARN")).toList());
 
         String arn = cloudFrontService.arn(CloudFrontResourceType.FUNCTION.prefix() + name);
         CloudFrontFunction prior = arn.equals(ctx.priorPhysicalId())

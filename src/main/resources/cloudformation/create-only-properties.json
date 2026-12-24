@@ -357,20 +357,37 @@
   "AWS::CloudFormation::WaitCondition": [],
   "AWS::CloudFormation::WaitConditionHandle": [],
   "AWS::CloudFront::CachePolicy": [],
+  "AWS::CloudFront::CloudFrontOriginAccessIdentity": [],
   "AWS::CloudFront::ConnectionGroup": [
     "Name"
   ],
+  "AWS::CloudFront::ContinuousDeploymentPolicy": [],
   "AWS::CloudFront::Distribution": [],
   "AWS::CloudFront::DistributionTenant": [
     "Name"
+  ],
+  "AWS::CloudFront::FieldLevelEncryptionConfig": [
+    "CallerReference"
+  ],
+  "AWS::CloudFront::FieldLevelEncryptionProfile": [
+    "FieldLevelEncryptionProfileConfig/CallerReference"
   ],
   "AWS::CloudFront::Function": [
     "Name"
   ],
   "AWS::CloudFront::KeyGroup": [],
+  "AWS::CloudFront::KeyValueStore": [
+    "Name"
+  ],
+  "AWS::CloudFront::MonitoringSubscription": [
+    "DistributionId"
+  ],
   "AWS::CloudFront::OriginAccessControl": [],
   "AWS::CloudFront::OriginRequestPolicy": [],
   "AWS::CloudFront::PublicKey": [],
+  "AWS::CloudFront::RealtimeLogConfig": [
+    "Name"
+  ],
   "AWS::CloudFront::ResponseHeadersPolicy": [],
   "AWS::CloudTrail::Trail": [
     "TrailName"

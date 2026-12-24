@@ -15,12 +15,12 @@ import java.util.Map;
 import java.util.Set;
 
 /** Persists the documented configuration shape; this codec does not encrypt viewer requests. */
-final class FieldLevelEncryptionConfigCodec {
+public final class FieldLevelEncryptionConfigCodec {
 
     private FieldLevelEncryptionConfigCodec() {
     }
 
-    static FieldLevelEncryptionConfig parse(String body) {
+    public static FieldLevelEncryptionConfig parse(String body) {
         XmlElement root = XmlParser.parseDocumentElementTree(body);
         if (root == null || !"FieldLevelEncryptionConfig".equals(root.name())) {
             throw invalid("A valid FieldLevelEncryptionConfig XML document is required.");
@@ -142,7 +142,7 @@ final class FieldLevelEncryptionConfigCodec {
         }
     }
 
-    static FieldLevelEncryptionProfile parseProfile(String body) {
+    public static FieldLevelEncryptionProfile parseProfile(String body) {
         XmlElement root = XmlParser.parseDocumentElementTree(body);
         if (root == null || !"FieldLevelEncryptionProfileConfig".equals(root.name())) {
             throw invalid("A valid FieldLevelEncryptionProfileConfig XML document is required.");

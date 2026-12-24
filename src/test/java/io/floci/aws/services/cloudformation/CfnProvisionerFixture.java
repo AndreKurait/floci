@@ -72,6 +72,9 @@ import io.floci.aws.services.cloudformation.provisioners.CfnResourcePolicies;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import io.floci.aws.services.cloudformation.provisioners.CloudFrontCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CloudFrontConfigurationCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CloudFrontKeyValueStoreCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CloudFrontMonitoringCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudMapCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudTrailCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchCfnProvisioner;
@@ -710,6 +713,10 @@ final class CfnProvisionerFixture {
             discovered.add(new ApiGatewayV2ResponseCfnProvisioner(mock(ApiGatewayV2Service.class)));
             discovered.add(new ApiGatewayDocumentationCfnProvisioner(mock(ApiGatewayService.class)));
             discovered.add(new CognitoManagedLoginBrandingCfnProvisioner(mock(CognitoService.class)));
+            discovered.add(new CloudFrontConfigurationCfnProvisioner(mock(CloudFrontService.class)));
+            discovered.add(new CloudFrontMonitoringCfnProvisioner(mock(CloudFrontService.class)));
+            discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),
+                    mock(CfnS3Documents.class), mock(CfnResourceAccess.class)));
             discovered.add(new CodeBuildReportGroupCfnProvisioner(mock(CodeBuildService.class),
                     mock(RegionResolver.class)));
             discovered.add(new SesContactListCfnProvisioner(mock(SesContactService.class), mock(RegionResolver.class)));

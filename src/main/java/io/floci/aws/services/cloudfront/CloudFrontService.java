@@ -3715,6 +3715,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return keyValueStores.create(name, comment);
     }
 
+    /** Creates a store that has the pairs {@code items} from the start, as one with an import source has. */
+    public KeyValueStore createKeyValueStore(String name, String comment, Map<String, String> items) {
+        return keyValueStores.create(name, comment, items);
+    }
+
     public KeyValueStore describeKeyValueStore(String name) {
         return keyValueStores.describe(name);
     }
@@ -3783,6 +3788,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized ContinuousDeploymentPolicy createContinuousDeploymentPolicy(
             ContinuousDeploymentPolicy policy) {
+        ContinuousDeploymentPolicyCodec.validate(policy);
         policy.setId(UUID.randomUUID().toString());
         policy.setLastModifiedTime(Instant.now());
         policy.setEtag(UUID.randomUUID().toString());
@@ -3803,6 +3809,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             throw new AwsException("InvalidIfMatchVersion",
                     "The If-Match version is missing or not valid for the resource.", 400);
         }
+        ContinuousDeploymentPolicyCodec.validate(updated);
         updated.setId(id);
         updated.setLastModifiedTime(Instant.now());
         updated.setEtag(UUID.randomUUID().toString());
@@ -4409,6 +4416,10 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public MonitoringSubscription getMonitoringSubscription(String distributionId) {
         return monitoringStore.get(distributionId).orElseThrow(CloudFrontErrors::noSuchMonitoringSubscription);
+    }
+
+    public boolean hasMonitoringSubscription(String distributionId) {
+        return monitoringStore.get(distributionId).isPresent();
     }
 
     public synchronized void deleteMonitoringSubscription(String distributionId) {

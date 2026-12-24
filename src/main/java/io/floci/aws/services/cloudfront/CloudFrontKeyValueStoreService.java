@@ -70,7 +70,11 @@ public class CloudFrontKeyValueStoreService implements StoredResourceArns {
 
     // ── Control plane ─────────────────────────────────────────────────────────
 
-    public synchronized KeyValueStore create(String name, String comment) {
+    public KeyValueStore create(String name, String comment) {
+        return create(name, comment, Map.of());
+    }
+
+    public synchronized KeyValueStore create(String name, String comment, Map<String, String> items) {
         validateName(name);
         String effectiveComment = comment == null ? "" : comment;
         validateComment(effectiveComment);
@@ -81,6 +85,11 @@ public class CloudFrontKeyValueStoreService implements StoredResourceArns {
             throw new AwsException("EntityLimitExceeded",
                     "The maximum number of Key Value Stores for this account has been reached.", 400);
         }
+        items.forEach((key, value) -> {
+            validateKey(key);
+            validateValue(value);
+        });
+        requireRoom(items);
         Instant now = Instant.now();
         KeyValueStore created = new KeyValueStore();
         created.setName(name);
@@ -93,6 +102,7 @@ public class CloudFrontKeyValueStoreService implements StoredResourceArns {
         created.setDataEtag(newEtag());
         created.setCreated(now);
         created.setLastModifiedTime(now);
+        created.setItems(new LinkedHashMap<>(items));
         store.put(name, created);
         return created;
     }
@@ -241,9 +251,7 @@ public class CloudFrontKeyValueStoreService implements StoredResourceArns {
                 throw new AwsException("ResourceNotFoundException", "The Key was not found.", 404);
             }
         }
-        if (totalSizeInBytes(updated) > MAX_STORE_BYTES) {
-            throw new AwsException("ServiceQuotaExceededException", "Limit exceeded.", 402);
-        }
+        requireRoom(updated);
 
         KeyValueStore result = copyOf(kvs);
         result.setItems(updated);
@@ -336,6 +344,12 @@ public class CloudFrontKeyValueStoreService implements StoredResourceArns {
         if (comment.length() > MAX_COMMENT_LENGTH) {
             throw new AwsException("InvalidArgument",
                     "The Key Value Store comment must be at most " + MAX_COMMENT_LENGTH + " characters.", 400);
+        }
+    }
+
+    private static void requireRoom(Map<String, String> items) {
+        if (totalSizeInBytes(items) > MAX_STORE_BYTES) {
+            throw new AwsException("ServiceQuotaExceededException", "Limit exceeded.", 402);
         }
     }
 

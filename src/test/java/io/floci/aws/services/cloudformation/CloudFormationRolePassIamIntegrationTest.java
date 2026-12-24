@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
 
@@ -28,7 +29,7 @@ import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** With IAM enforcement on, a stack passes a role to API Gateway or S3 only where whoever runs it may. */
+/** With IAM enforcement on, a stack passes a role to API Gateway, S3 or CloudFront only where whoever runs it may. */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class CloudFormationRolePassIamIntegrationTest {
@@ -146,6 +147,44 @@ class CloudFormationRolePassIamIntegrationTest {
                    "JournalTableConfiguration": {"RecordExpiration": {"Expiration": "DISABLED"}},
                    "AnnotationTableConfiguration": {"ConfigurationState": "ENABLED", "Role": "%s"}}}}}}
                 """.formatted(name, role);
+    }
+
+    @Test
+    void theCallerOfTheStackNeedsToPassTheRoleOfARealtimeLogConfiguration() {
+        try (CloudFrontClient cloudFront = AwsTestClients.create(CloudFrontClient.builder(), ACCOUNT,
+                Region.US_EAST_1)) {
+            allow(STACKS + "," + pass(FIRST, "s3"));
+            caller.createStack(request -> request.stackName(name).templateBody(logged(FIRST)));
+            CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
+            assertTrue(reasons().contains("iam:PassRole on resource: " + FIRST), reasons());
+            assertEquals(List.of(), logRoles(cloudFront));
+            CfnStackWaits.deleteStack(root, name);
+
+            allow(STACKS + "," + pass(FIRST, "cloudfront"));
+            caller.createStack(request -> request.stackName(name).templateBody(logged(FIRST)));
+            CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+            assertEquals(List.of(FIRST), logRoles(cloudFront));
+
+            caller.updateStack(request -> request.stackName(name).templateBody(logged(SECOND)));
+            CfnStackWaits.awaitStatus(root, name, "UPDATE_ROLLBACK_COMPLETE");
+            assertTrue(reasons().contains("iam:PassRole on resource: " + SECOND), reasons());
+            assertEquals(List.of(FIRST), logRoles(cloudFront));
+        }
+    }
+
+    private List<String> logRoles(CloudFrontClient cloudFront) {
+        return cloudFront.listRealtimeLogConfigs(request -> request.maxItems("100")).realtimeLogConfigs().items()
+                .stream().filter(config -> name.equals(config.name())).flatMap(config -> config.endPoints().stream())
+                .map(endPoint -> endPoint.kinesisStreamConfig().roleARN()).toList();
+    }
+
+    private String logged(String role) {
+        return """
+                {"Resources": {"Logs": {"Type": "AWS::CloudFront::RealtimeLogConfig", "Properties": {"Name": "%s",
+                 "SamplingRate": 1, "Fields": ["timestamp"], "EndPoints": [{"StreamType": "Kinesis",
+                 "KinesisStreamConfig": {"RoleArn": "%s",
+                                         "StreamArn": "arn:aws:kinesis:us-east-1:%s:stream/logs"}}]}}}}
+                """.formatted(name, role, ACCOUNT);
     }
 
     private String replicationRole(S3Client s3) {

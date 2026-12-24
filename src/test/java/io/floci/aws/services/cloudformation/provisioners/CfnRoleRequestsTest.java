@@ -84,6 +84,7 @@ class CfnRoleRequestsTest {
             AWS::BedrockAgentCore::Runtime | {"RoleArn":"@a"} | a>bedrock-agentcore
             AWS::Budgets::BudgetsAction | {"ExecutionRoleArn":"@a"} | a>budgets
             AWS::CloudFormation::StackSet | {"AdministrationRoleARN":"@a"} | a>cloudformation
+            AWS::CloudFront::RealtimeLogConfig | {"EndPoints":[{"StreamType":"Kinesis","KinesisStreamConfig":{"RoleArn":"@a","StreamArn":"arn:aws:kinesis:us-east-1:000000000000:stream/logs"}}]} | a>cloudfront
             AWS::CloudTrail::Trail | {"CloudWatchLogsRoleArn":"@a"} | a>cloudtrail
             AWS::CloudWatch::MetricStream | {"RoleArn":"@a"} | a>streams.metrics.cloudwatch
             AWS::CodeBuild::Project | {"ServiceRole":"@a","BuildBatchConfig":{"ServiceRole":"@b"},"ResourceAccessRole":"@c"} | \

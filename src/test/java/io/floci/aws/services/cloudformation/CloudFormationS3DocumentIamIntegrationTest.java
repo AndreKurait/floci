@@ -25,6 +25,8 @@ import software.amazon.awssdk.services.cloudformation.model.ChangeSetType;
 import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
 import software.amazon.awssdk.services.cloudformation.model.DescribeChangeSetResponse;
 import software.amazon.awssdk.services.cloudformation.model.Output;
+import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
+import software.amazon.awssdk.services.cloudfront.model.EntityNotFoundException;
 import software.amazon.awssdk.services.s3.S3Client;
 
 import java.net.URI;
@@ -125,6 +127,38 @@ class CloudFormationS3DocumentIamIntegrationTest {
         try (AppSyncClient appSync = AwsTestClients.create(AppSyncClient.builder(), ACCOUNT, REGION, endpoint)) {
             assertThat(appSync.getFunction(request -> request.apiId(outputs.get("Api"))
                     .functionId(outputs.get("Function"))).functionConfiguration().code(), equalTo("the code"));
+        }
+    }
+
+    @Test
+    void theImportSourceOfAKeyValueStoreNeedsBothPermissionsOnItsBucket() {
+        s3.putObject(request -> request.bucket(name).key("document"),
+                RequestBody.fromString("{\"data\": [{\"key\": \"one\", \"value\": \"1\"}]}"));
+        String template = """
+                {"Resources": {"R": {"Type": "AWS::CloudFront::KeyValueStore", "Properties": {"Name": "%1$s",
+                  "ImportSource": {"SourceType": "S3", "SourceArn": "arn:aws:s3:::%1$s/document"}}}}}
+                """.formatted(name);
+        String object = READ.formatted(name);
+        String location = statement("Allow", "s3:GetBucketLocation", "arn:aws:s3:::" + name);
+        Map<String, String> refusals = Map.of(
+                object, "s3:GetBucketLocation on resource: arn:aws:s3:::" + name,
+                location, "s3:GetObject on resource: arn:aws:s3:::" + name + "/document");
+        try (CloudFrontClient cloudFront = AwsTestClients.create(CloudFrontClient.builder(), ACCOUNT, REGION,
+                endpoint)) {
+            refusals.forEach((granted, refusal) -> {
+                allow(STACKS + "," + granted);
+                create(template, "ROLLBACK_COMPLETE");
+                assertThat(CfnStackWaits.failedResourceReason(name, auth(ACCOUNT, REGION.id(), "cloudformation")),
+                        containsString(refusal));
+                assertThrows(EntityNotFoundException.class,
+                        () -> cloudFront.describeKeyValueStore(request -> request.name(name)));
+                CfnStackWaits.deleteStack(root, name);
+            });
+
+            allow(STACKS + "," + object + "," + location);
+            create(template, "CREATE_COMPLETE");
+            assertThat(cloudFront.describeKeyValueStore(request -> request.name(name)).keyValueStore().name(),
+                    equalTo(name));
         }
     }
 
