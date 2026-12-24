@@ -281,7 +281,10 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
         long backoffSeconds = Math.min(MAXIMUM_BACKOFF_SECONDS, 1L << Math.min(delivery.retryAttempts(), 9));
         Instant backoff = now.plusSeconds(backoffSeconds);
         Instant expiresAt = expiresAt(delivery, target);
-        Delivery failed = delivery.failed(errorCode, message, backoff.isBefore(expiresAt) ? backoff : expiresAt);
+        String undelivered = e instanceof EventBridgeInvoker.InvalidInputException invalid
+                ? invalid.input() : delivery.eventJson();
+        Delivery failed = delivery.failed(undelivered, errorCode, message,
+                backoff.isBefore(expiresAt) ? backoff : expiresAt);
         if (!RETRYABLE_ERROR_CODES.contains(errorCode)) {
             deadLetter(failed, target, null);
         } else if (failed.retryAttempts() >= maximumRetryAttempts(target)) {
@@ -300,7 +303,7 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
         if (aws.isThrottling()) {
             return THROTTLING;
         }
-        if (code.equals(EventBridgeInvoker.UNKNOWN_ERROR)) {
+        if (code.equals(EventBridgeInvoker.UNKNOWN_ERROR) || code.equals(EventBridgeInvoker.INVALID_JSON)) {
             return code;
         }
         if (aws.getHttpStatus() >= 500) {
@@ -422,8 +425,8 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
                             Supplier<List<Target>> currentTargets, long generation, Instant firstAttemptAt,
                             int retryAttempts, String errorCode, String errorMessage, Instant nextAttemptAt) {
 
-        Delivery failed(String code, String message, Instant retryAt) {
-            return new Delivery(ruleArn, managed, targetId, eventJson, region, currentTargets, generation,
+        Delivery failed(String undelivered, String code, String message, Instant retryAt) {
+            return new Delivery(ruleArn, managed, targetId, undelivered, region, currentTargets, generation,
                     firstAttemptAt, retryAttempts, code, message, retryAt);
         }
 

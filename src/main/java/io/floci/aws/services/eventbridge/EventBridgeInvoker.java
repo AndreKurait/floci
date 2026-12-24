@@ -51,6 +51,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -102,6 +103,7 @@ public class EventBridgeInvoker {
      * errors AWS retries too, whose code AWS does not document.
      */
     static final String UNKNOWN_ERROR = "UNKNOWN";
+    static final String INVALID_JSON = "INVALID_JSON";
     private static final String EVENTS_PRINCIPAL = ServicePrincipals.of("events");
     private static final Pattern DYNAMIC_PARAMETER_PATH =
             Pattern.compile("\\$(?:\\.[\\w*/-]+|\\[\\d+\\])+");
@@ -338,7 +340,7 @@ public class EventBridgeInvoker {
         } else if (target.getInputPath() != null) {
             payload = applyInputPath(target.getInputPath(), eventJson);
         } else if (target.getInputTransformer() != null) {
-            payload = applyInputTransformer(target.getInputTransformer(), eventJson, ruleArn, receivedAt);
+            payload = requireJson(applyInputTransformer(target.getInputTransformer(), eventJson, ruleArn, receivedAt));
         } else {
             payload = eventJson;
         }
@@ -780,6 +782,8 @@ public class EventBridgeInvoker {
             resolved.putAll(reservedVariables(eventJson, ruleArn, receivedAt));
         }
         StringBuilder out = new StringBuilder(template.length() + 32);
+        // A text template is one quoted string, or several on lines of their own
+        boolean textTemplate = template.stripLeading().startsWith("\"");
         boolean inString = false;
         for (int i = 0; i < template.length(); i++) {
             char c = template.charAt(i);
@@ -789,7 +793,7 @@ public class EventBridgeInvoker {
                     String name = template.substring(i + 1, close);
                     if (resolved.containsKey(name)) {
                         JsonNode node = resolved.get(name);
-                        out.append(inString ? rawValue(node) : jsonValue(node));
+                        out.append(inString ? valueInString(name, node, textTemplate) : jsonValue(node));
                         i = close;
                         continue;
                     }
@@ -831,18 +835,48 @@ public class EventBridgeInvoker {
         return node == null || node.isMissingNode() ? "\"\"" : node.toString();
     }
 
-    // Raw value for a placeholder inside a quoted string: JSON-escaped, no surrounding quotes.
-    private String rawValue(JsonNode node) {
-        if (node == null || node.isMissingNode()) {
+    /**
+     * A variable inside a quoted string. Only a string in a JSON template is escaped, and only a text template takes the
+     * quotes out of an object or array, so either can render input that is not JSON.
+     */
+    private static String valueInString(String name, JsonNode node, boolean textTemplate) {
+        if (node.isMissingNode()) {
             return "";
         }
-        String raw = node.isValueNode() ? JsonNodes.asText(node) : node.toString();
-        try {
-            String quoted = objectMapper.writeValueAsString(raw); // "escaped"
-            return quoted.substring(1, quoted.length() - 1);       // strip surrounding quotes
-        } catch (Exception e) {
-            LOG.warnv("Failed to JSON-escape raw template value ''{0}'': {1}", raw, e.getMessage());
-            return raw;
+        if (node.isObject() || node.isArray()) {
+            String json = node.toString();
+            return textTemplate && !name.startsWith(RESERVED_VARIABLES) ? json.replace("\"", "") : json;
+        }
+        if (textTemplate || !node.isString()) {
+            return JsonNodes.asText(node);
+        }
+        String quoted = node.toString();
+        return quoted.substring(1, quoted.length() - 1);
+    }
+
+    /** {@code input}, which may be several JSON values: a text template of several lines gives one string for each. */
+    private String requireJson(String input) {
+        try (JsonParser parser = objectMapper.createParser(input)) {
+            while (parser.nextToken() != null) {
+                // a value that is not JSON fails here
+            }
+            return input;
+        } catch (JacksonException e) {
+            throw new InvalidInputException(input);
+        }
+    }
+
+    /** What an input transformer made of an event is not JSON: no target gets it, and its dead letter holds it. */
+    static final class InvalidInputException extends AwsException {
+        private final String input;
+
+        InvalidInputException(String input) {
+            super(INVALID_JSON, "Invalid input for target.", 400);
+            this.input = input;
+        }
+
+        String input() {
+            return input;
         }
     }
 

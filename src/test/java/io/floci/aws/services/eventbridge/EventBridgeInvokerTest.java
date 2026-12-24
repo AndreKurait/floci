@@ -525,6 +525,27 @@ class EventBridgeInvokerTest {
                 new InputTransformer(Map.of("v", path), "{\"v\":<v>}"), event));
     }
 
+    /** In a text template no string is escaped, and an object or array has no quotes. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            "<m> ids=<ids> objs=<objs> n=<n> none=[<none>]" | "m1 ids=[o1,o2] objs=[{id:o1,v:1},{id:o2}] n=20 none=[]"
+            "q=<quote>"                                     | "q=say "hi""
+            "Matched <m>"\\n"by <aws.events.rule-name>"     | "Matched m1"\\n"by orders"
+            "<aws.events.event>"                            | "{"source":"shop"}"
+            {"t":"<quote>","ids":"<ids>"}                   | {"t":"say \\"hi\\"","ids":"["o1","o2"]"}
+            """)
+    void applyInputTransformer_variablesInsideAString(String template, String rendered) {
+        String event = """
+                {"source":"shop","detail":{"m":"m1","n":20,"quote":"say \\"hi\\"",
+                  "objs":[{"id":"o1","v":1},{"id":"o2"}]}}
+                """;
+        InputTransformer transformer = new InputTransformer(Map.of("m", "$.detail.m", "n", "$.detail.n", "quote",
+                "$.detail.quote", "objs", "$.detail.objs", "ids", "$.detail.objs[*].id", "none", "$.detail.none"),
+                template.replace("\\n", "\n"));
+        assertEquals(rendered.replace("\\n", "\n"), invoker.applyInputTransformer(transformer, event,
+                "arn:aws:events:us-east-1:000000000000:rule/orders", Instant.EPOCH));
+    }
+
     /** The reserved variables need no path, and a path of the same name does not replace them. */
     @Test
     void applyInputTransformer_reservedVariables() {
@@ -681,10 +702,7 @@ class EventBridgeInvokerTest {
     void invokeTarget_eventBusTargetWithNonJsonInput_dropsWithoutPublishing() {
         Target target = new Target("id1",
                 "arn:aws:events:eu-west-1:000000000000:event-bus/my-target-bus",
-                null, null);
-        target.setInputTransformer(new InputTransformer(
-                Map.of("bucket", "$.detail.bucket.name"),
-                "bucket=<bucket>"));
+                "bucket=my-bucket", null);
 
         invoker.invokeTarget(target, "{\"source\":\"aws.s3\"}", "eu-west-1");
 

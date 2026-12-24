@@ -6,6 +6,8 @@ import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
@@ -16,6 +18,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 @QuarkusTest
 class EventBridgeInputTransformerIntegrationTest {
@@ -143,6 +146,55 @@ class EventBridgeInputTransformerIntegrationTest {
         Map<String, Object> envelope = new HashMap<>(input.getMap("whole"));
         envelope.remove("detail");
         assertEquals(envelope, input.getMap("event"));
+    }
+
+    /** An object put inside a string of a JSON template, and a quote in the string of a text template. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            json | {\\"text\\":\\"<order>\\"} | {"text":"{"id":"o-17"}"}
+            text | \\"said <quote>\\"         | "said "hi""
+            """)
+    void inputThatIsNotJsonGoesToTheDeadLetterQueue(String kind, String template, String input) {
+        String name = "eb-it-invalid-" + kind;
+        String queueUrl = createQueue(name);
+        String deadLetterUrl = createQueue(name + "-dlq");
+        String ruleArn = routeEventsTo(name, """
+                "DeadLetterConfig":{"Arn":"arn:aws:sqs:us-east-1:000000000000:%s-dlq"},
+                "InputTransformer":{"InputPathsMap":{"order":"$.detail.order","quote":"$.detail.quote"},
+                 "InputTemplate":"%s"}
+                """.formatted(name, template));
+
+        call("AWSEvents.PutEvents", """
+                {"Entries":[{"Source":"%s","DetailType":"t",
+                 "Detail":"{\\"order\\":{\\"id\\":\\"o-17\\"},\\"quote\\":\\"\\\\\\"hi\\\\\\"\\"}"}]}
+                """.formatted(name));
+
+        JsonPath letter = receive(deadLetterUrl);
+        assertEquals(input, letter.getString("Messages[0].Body"));
+        assertEquals("INVALID_JSON", attribute(letter, "ERROR_CODE"));
+        assertEquals("Invalid input for target.", attribute(letter, "ERROR_MESSAGE"));
+        assertEquals(ruleArn, attribute(letter, "RULE_ARN"));
+        assertNull(attribute(letter, "RETRY_ATTEMPTS"));
+        assertNull(receive(queueUrl).getList("Messages"));
+    }
+
+    @Test
+    void aTemplateOfSeveralLinesIsDeliveredWithItsQuotes() {
+        String queueUrl = createQueue("eb-it-lines");
+        routeEventsTo("eb-it-lines", """
+                "InputTransformer":{"InputPathsMap":{"order":"$.detail.order"},
+                 "InputTemplate":"\\"Order <order>\\"\\n\\"by <aws.events.rule-name>\\""}
+                """);
+
+        call("AWSEvents.PutEvents", """
+                {"Entries":[{"Source":"eb-it-lines","DetailType":"t","Detail":"{\\"order\\":\\"o-17\\"}"}]}
+                """);
+
+        assertEquals("\"Order o-17\"\n\"by eb-it-lines\"", receive(queueUrl).getString("Messages[0].Body"));
+    }
+
+    private static String attribute(JsonPath messages, String name) {
+        return messages.getString("Messages[0].MessageAttributes." + name + ".StringValue");
     }
 
     private static String createQueue(String name) {
