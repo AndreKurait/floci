@@ -86,7 +86,8 @@ class EcsBackgroundTaskStopIntegrationTest {
             assertEquals(1, running.size(), "the service's task must be running");
             return running.getFirst();
         });
-        assertEquals(1, runningTasksCount(cluster));
+        // The reconciler leaves the start to another thread, and the cluster counts the task once it runs.
+        await().atMost(Duration.ofSeconds(10)).until(() -> runningTasksCount(cluster) == 1);
 
         RequestScopes.runAs(ACCOUNT, () -> ecsService.updateService(cluster, service, null, 0, null, REGION));
         ecsService.reconcile();
