@@ -536,9 +536,7 @@ public class SecurityGroupFirewallManager
             if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
                 vpcRouting.get().prepareNamespaceRemoval(helper);
             }
-            if (shuttingDown) {
-                isolateForRemoval(helper);
-            }
+            isolateForRemoval(helper);
             lifecycleManager.removeIfExistsStrict(helper);
             synchronized (this) {
                 // Wait for policy batches and observer quarantine to release their writer leases.
@@ -560,11 +558,13 @@ public class SecurityGroupFirewallManager
     }
 
     /**
-     * Cuts a namespace off before its helper goes, in place of the quarantine and the peer refresh a retirement
-     * outside a shutdown makes. One whose interfaces could not be deleted, such as a stopped one, is quarantined.
+     * Cuts a namespace off before its helper goes, by deleting its interfaces inside it. Docker would delete them in
+     * the one queue in which it attaches those of whatever starts meanwhile, which then waits behind each of them. In
+     * a shutdown this stands in place of the quarantine and the peer refresh that a retirement makes otherwise, so one
+     * whose interfaces could not be deleted, such as a stopped one, is quarantined then.
      */
     private void isolateForRemoval(String helper) {
-        if (NamespaceLinks.delete(dockerClient, helper)) {
+        if (NamespaceLinks.delete(dockerClient, helper) || !shuttingDown) {
             return;
         }
         synchronized (this) {
@@ -1846,8 +1846,8 @@ public class SecurityGroupFirewallManager
                                     Set<String> previousPublicAddresses) {
         try {
             removeRequestedHelpers(helpers);
+            unregisterRouting(capturedEndpoints);
             synchronized (this) {
-                unregisterRouting(capturedEndpoints);
                 if (!previousPublicAddresses.equals(publicInstanceAddresses())) {
                     peerPoliciesNeedRefresh = true;
                 }
@@ -1861,22 +1861,23 @@ public class SecurityGroupFirewallManager
         }
     }
 
+    /**
+     * Without the monitor: what leaves at the same time then shares a routing pass, and what starts meanwhile is
+     * admitted instead of waiting behind the pass of each that leaves.
+     */
     private void unregisterRouting(Map<String, ProtectedEndpoint> capturedEndpoints) {
         if (vpcRouting == null || vpcRouting.isUnsatisfied()) {
             return;
         }
-        List<String> left = new ArrayList<>();
-        capturedEndpoints.forEach((eniId, captured) -> {
+        // A replacement registered while Docker removed the captured helper keeps its routes.
+        Predicate<String> left = eniId -> {
             ProtectedEndpoint current = endpoints.get(eniId);
-            // A replacement registered while Docker removed the captured helper keeps its routes.
-            if (current == null || captured != null && current.dnsOrigin() == captured.dnsOrigin()) {
-                left.add(eniId);
-            }
-        });
-        if (left.size() == 1) {
-            vpcRouting.get().unregister(left.getFirst());
-        } else if (!left.isEmpty()) {
-            vpcRouting.get().unregisterAll(left);
+            ProtectedEndpoint captured = capturedEndpoints.get(eniId);
+            return current == null || captured != null && current.dnsOrigin() == captured.dnsOrigin();
+        };
+        List<String> leaving = capturedEndpoints.keySet().stream().filter(left).toList();
+        if (!leaving.isEmpty()) {
+            vpcRouting.get().unregisterAll(leaving, left);
         }
     }
 

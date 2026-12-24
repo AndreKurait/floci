@@ -4,8 +4,12 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 
+import java.util.regex.Pattern;
+
 /** Retains both reference forms so removing a helper cannot hide a live namespace consumer. */
 public record NetworkNamespaceLease(String id, String name) {
+    private static final Pattern FULL_ID = Pattern.compile("[0-9a-f]{64}");
+
     public NetworkNamespaceLease {
         name = normalized(name);
     }
@@ -32,6 +36,10 @@ public record NetworkNamespaceLease(String id, String name) {
     private boolean referencesLease(DockerClient docker, String reference) {
         if (id.equals(reference) || reference.equals(name)) {
             return true;
+        }
+        if (FULL_ID.matcher(id).matches() && FULL_ID.matcher(reference).matches()) {
+            // It names another container. Docker would answer only once nothing has that one locked.
+            return false;
         }
         try {
             return id.equals(docker.inspectContainerCmd(reference).exec().getId());

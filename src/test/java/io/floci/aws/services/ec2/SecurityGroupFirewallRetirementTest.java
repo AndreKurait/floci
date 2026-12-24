@@ -32,8 +32,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -379,6 +381,23 @@ class SecurityGroupFirewallRetirementTest {
         });
     }
 
+    /** Docker deletes interfaces in the queue in which it attaches those of whatever starts meanwhile. */
+    @Test
+    void aNamespaceThatLeavesHasNoInterfaceLeftWhenDockerRemovesIt() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        manager.register(fixture.endpoint(0), fixture.helper(0), Map.of());
+        List<Boolean> deleted = new ArrayList<>();
+        doAnswer(call -> {
+            deleted.add(fixture.deletedInterfaces(fixture.helper(0)));
+            return null;
+        }).when(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
+
+        manager.unregister("eni-0");
+
+        assertEquals(List.of(true), deleted);
+    }
+
     @Test
     void failedRouteRetirementCanBeRetriedAfterTheHelpersWereRemoved() {
         SecurityGroupFirewallPeerFixture fixture = fixture();
@@ -392,7 +411,8 @@ class SecurityGroupFirewallRetirementTest {
         Instance<VpcRoutingManager> routingInstance = mock(Instance.class);
         when(routingInstance.get()).thenReturn(routing);
         manager.vpcRouting = routingInstance;
-        doThrow(new IllegalStateException("Route retirement failed")).when(routing).unregisterAll(List.of("eni-0", "eni-1"));
+        doThrow(new IllegalStateException("Route retirement failed")).when(routing)
+                .unregisterAll(eq(List.of("eni-0", "eni-1")), any());
 
         assertThrows(IllegalStateException.class, () -> manager.unregisterAll(List.of("eni-0", "eni-1")));
 
@@ -406,7 +426,7 @@ class SecurityGroupFirewallRetirementTest {
         assertFalse(fixture.installed.get(fixture.helper(2)).contains("172.18.0.2"));
         assertFalse(fixture.installed.get(fixture.helper(2)).contains("172.18.0.3"));
         verify(routing).prepareNamespaceRemovals(Set.of(fixture.helper(0), fixture.helper(1)));
-        verify(routing).unregister("eni-0");
-        verify(routing).unregister("eni-1");
+        verify(routing).unregisterAll(eq(List.of("eni-0")), any());
+        verify(routing).unregisterAll(eq(List.of("eni-1")), any());
     }
 }
