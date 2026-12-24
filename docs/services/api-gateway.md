@@ -684,7 +684,10 @@ is implemented separately and is not counted as management-plane operations. A d
 API is also available at `http://{apiId}.execute-api.localhost.floci.io:4566/{stage}/{path}`
 (or with the region label, `{apiId}.execute-api.{region}.localhost.floci.io`)
 and `/execute-api/{apiId}/{stage}/{path}`. All three forms use the same method authorization
-and mappings. It supports these integration types; others return an error:
+and mappings, and each dispatches the verb the caller used: a `HEAD` matches the resource's `HEAD`
+method, or its `ANY` one where `HEAD` is not declared, is signed and authorized as `HEAD`, and is
+what a proxy integration is called with. The answer carries the integration's status without a body,
+as a `HEAD` response does. It supports these integration types; others return an error:
 
 | Type | Support |
 | --- | --- |
@@ -716,7 +719,10 @@ where they differ. A resource that does not declare the request's method yields 
 An `AWS_PROXY` integration receives the request path as the caller encoded it, as on AWS: nothing
 in `path`, `requestContext.path` or `pathParameters` is decoded. `/files/a%2Fb/c` on
 `/files/{proxy+}` gives `proxy` the value `a%2Fb/c`, and `/items/caf%C3%A9` on `/items/{id}`
-gives `id` the value `caf%C3%A9`. A resource is still matched on the decoded path.
+gives `id` the value `caf%C3%A9`. A resource is still matched on the decoded path. When the path
+as received matches that resource too, the parameters keep the caller's encoding: `/files/a%2Fb/c` on
+`/files/{kind}/{rest+}` gives `kind` = `a%2Fb` and `rest` = `c`. When it does not, they keep the values
+the decoded path was matched with: `/files%2Fa/b/c`, which AWS refuses, gives `kind` = `a` and `rest` = `b/c`.
 
 REST `HTTP_PROXY` and `HTTP` integrations also accept `context.*` sources in header, query
 and path parameter mappings. Supported request fields are `accountId`, `apiId`, `deploymentId`,
@@ -825,7 +831,7 @@ in that map, return `BadRequestException` rather than silently discarding or cha
 | `contentHandling` | `CONVERT_TO_TEXT` base64-encodes a binary request for mapping templates; `CONVERT_TO_BINARY` base64-decodes a text request before sending it |
 | `connectionType` / `connectionId` | `VPC_LINK` requires `connectionId` to name an existing, available VPC link; an unknown link yields `502` |
 | `cacheNamespace` / `cacheKeyParameters` | Form the response cache key (see below) |
-| `credentials` | Persisted and returned. With IAM enforcement on, an `AWS` or `AWS_PROXY` integration calls as this role: it must exist in the API's account and trust `apigateway.amazonaws.com`, or the call answers `500`. A Lambda integration's role must also be allowed `lambda:InvokeFunction`, by its own policies together with the function policy, or the call answers `500`; a call to another service is checked as described below. `arn:aws:iam::*:user/*` names the caller rather than a role, and a request carries a caller only once one was authenticated: on an `AWS_IAM` method whose signature was verified the call is not checked, and on any other method nothing stands behind the value, so the target's resource policy decides as it does for an integration with no `credentials` |
+| `credentials` | Persisted and returned. With IAM enforcement on, an `AWS` or `AWS_PROXY` integration calls as this role: it must exist in the API's account and trust `apigateway.amazonaws.com`, or the call answers `500`. A Lambda integration's role must also be allowed `lambda:InvokeFunction`, by its own policies together with the function policy, or the call answers `500`; a call to another service is checked as described below. `arn:aws:iam::*:user/*` names the caller rather than a role, and a request carries a caller only once one was authenticated: on an `AWS_IAM` method whose signature was verified a Lambda call is not checked and a call to another service is checked as that caller, and on any other method nothing stands behind the value, so the target's resource policy decides as it does for an integration with no `credentials` |
 
 Integration responses additionally accept `contentHandling`, applied as an output conversion after response templates.
 
@@ -840,8 +846,12 @@ account. A `PutEvents` is checked once for each entry, with that entry's `events
 query-protocol form is read as a direct one is, so a `CreateTopic`'s numbered `Tags.member.N` need `sns:TagResource`
 and a role an `Attributes.entry.N` names needs `iam:PassRole`. An operation AWS checks by its parts, such as a
 DynamoDB transaction, is checked as each part's action. With
-`credentials` the role's policies decide together with the target's resource policy. Without them, or with the
-caller-passthrough value on a method nobody signed, the target's resource policy decides alone, for the request's
+`credentials` the role's policies decide together with the target's resource policy, and so do the caller's with the
+caller-passthrough value on a method whose signature was verified. The caller is asked for API Gateway's own call,
+so none of the client's connection keys (its source IP, an endpoint it came through) apply and `aws:ViaAWSService` is
+true, and a request naming another account's topic needs the caller's policies to allow the topic as named and the
+topic of that name in the API's account, in which the integration's call runs. Without them, or with that value on a
+method nobody signed, the target's resource policy decides alone, for the request's
 execute-api ARN (`arn:aws:execute-api:<region>:<account>:<api-id>/<stage>/<METHOD>/<path>`, in the API's Region). A
 role API Gateway cannot assume answers `500` "Internal server error", as for Lambda. A call the role or the resource
 policy does not allow is answered by the service as it answers a request it does not authorize, such as SQS's
@@ -1215,6 +1225,9 @@ a longer literal prefix such as `GET /pets/dogs/{proxy+}` wins over
 `GET /pets/{proxy+}`. For equally specific paths, a method-specific route
 wins over `ANY`; `$default` handles requests no other route matches. Route
 selection determines which route's authorizer and integration handle the request.
+A `HEAD` is one of the verbs a route key may name and is matched as itself, so
+`HEAD /pets/dog` answers it where that route exists and `GET /pets/dog` does not;
+a `HEAD` an `ANY` or `$default` route handles is forwarded as `HEAD` too.
 
 HTTP API Lambda REQUEST authorizers resolve header, query string, context, and
 stage variable sources once, in configured order. Format `2.0` carries the values

@@ -64,6 +64,20 @@ class DynamoDbPartiQLHandler {
         };
     }
 
+    static void requireValidNames(Stmt stmt) {
+        String index = switch (stmt) {
+            case Stmt.Select select -> select.index();
+            case Stmt.Insert ignored -> null;
+            case Stmt.Update update -> update.index();
+            case Stmt.Delete delete -> delete.index();
+            case Stmt.Exists exists -> exists.select().index();
+        };
+        if (!DynamoDbTableNames.isValidName(stmt.table())
+                || index != null && !DynamoDbTableNames.isValidName(index)) {
+            throw new AwsException("ValidationException", DynamoDbPartiQLParser.INVALID_TABLE_NAME, 400);
+        }
+    }
+
     // --- SELECT ---
 
     // DynamoDB refuses a read of an index whose key has more than one HASH or RANGE attribute before it
@@ -815,11 +829,7 @@ class DynamoDbPartiQLHandler {
     }
 
     private String assignExpr(Assign assign, ExprAttrBuilder eav, ExprAttrNameBuilder ean) {
-        String assignment = ean.alias(assign.path()) + " = " + operandExpr(assign.left(), eav, ean);
-        if (assign.op() == null) {
-            return assignment;
-        }
-        return assignment + " " + assign.op() + " " + operandExpr(assign.right(), eav, ean);
+        return ean.alias(assign.path()) + " = " + operandExpr(assign.value(), eav, ean);
     }
 
     private String operandExpr(Operand operand, ExprAttrBuilder eav, ExprAttrNameBuilder ean) {
@@ -828,6 +838,10 @@ class DynamoDbPartiQLHandler {
             case Operand.Attribute attribute -> ean.alias(attribute.path());
             case Operand.ListAppend append -> "list_append(" + operandExpr(append.first(), eav, ean)
                     + ", " + operandExpr(append.second(), eav, ean) + ")";
+            case Operand.IfNotExists missing -> "if_not_exists(" + ean.alias(missing.path())
+                    + ", " + operandExpr(missing.fallback(), eav, ean) + ")";
+            case Operand.Binary binary -> "(" + operandExpr(binary.left(), eav, ean) + " " + binary.op() + " "
+                    + operandExpr(binary.right(), eav, ean) + ")";
         };
     }
 

@@ -113,6 +113,7 @@ import io.floci.aws.services.cloudformation.provisioners.LambdaWebCfnProvisioner
 import io.floci.aws.services.cloudformation.provisioners.LogsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsLogStreamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsMetricFilterCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.MwaaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
@@ -122,6 +123,7 @@ import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscripti
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.S3TablesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3VectorsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleGroupCfnProvisioner;
@@ -191,6 +193,7 @@ import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
+import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.pipes.PipesService;
@@ -199,6 +202,7 @@ import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -259,6 +263,7 @@ final class CfnProvisionerFixture {
         private SignerService signerService;
         private S3Service s3Service;
         private S3VectorsService s3VectorsService;
+        private S3TablesService s3TablesService;
         private SnsService snsService;
         private SesService sesService;
         private SesConfigurationSetService sesConfigurationSetService;
@@ -336,6 +341,7 @@ final class CfnProvisionerFixture {
         private ElastiCacheService elastiCacheService;
         private ElastiCacheMemcachedService elastiCacheMemcachedService;
         private ElastiCacheServerlessService elastiCacheServerlessService;
+        private MwaaService mwaaService;
         private RedshiftService redshiftService;
         private RedshiftServerlessService redshiftServerlessService;
         private CloudMapService cloudMapService;
@@ -403,6 +409,9 @@ final class CfnProvisionerFixture {
             }
             if (s3VectorsService != null) {
                 discovered.add(new S3VectorsCfnProvisioner(s3VectorsService));
+            }
+            if (s3TablesService != null) {
+                discovered.add(new S3TablesCfnProvisioner(s3TablesService));
             }
             if (s3Service != null) {
                 discovered.add(new S3CfnProvisioner(s3Service));
@@ -647,6 +656,9 @@ final class CfnProvisionerFixture {
             if (elastiCacheServerlessService != null) {
                 discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
             }
+            if (mwaaService != null) {
+                discovered.add(new MwaaCfnProvisioner(mwaaService));
+            }
             if (redshiftService != null) {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService));
                 discovered.add(new RedshiftEventSubscriptionCfnProvisioner(redshiftService));
@@ -676,6 +688,11 @@ final class CfnProvisionerFixture {
 
         public Builder s3Vectors(S3VectorsService v) {
             this.s3VectorsService = v;
+            return this;
+        }
+
+        public Builder s3Tables(S3TablesService v) {
+            this.s3TablesService = v;
             return this;
         }
 
@@ -1062,6 +1079,11 @@ final class CfnProvisionerFixture {
 
         public Builder elastiCacheServerless(ElastiCacheServerlessService s) {
             this.elastiCacheServerlessService = s;
+            return this;
+        }
+
+        public Builder mwaaService(MwaaService s) {
+            this.mwaaService = s;
             return this;
         }
 

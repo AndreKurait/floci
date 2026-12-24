@@ -184,6 +184,7 @@ AWS::Lambda::WebFunctionRevision	LambdaWebCfnProvisioner
 AWS::Logs::LogGroup	LogsCfnProvisioner
 AWS::Logs::LogStream	LogsLogStreamCfnProvisioner
 AWS::Logs::MetricFilter	LogsMetricFilterCfnProvisioner
+AWS::MWAA::Environment	MwaaCfnProvisioner
 AWS::ObservabilityAdmin::TelemetryEnrichment	ObservabilityAdminTelemetryEnrichmentCfnProvisioner
 AWS::Organizations::Account	OrganizationsCfnProvisioner
 AWS::Organizations::Organization	OrganizationsCfnProvisioner
@@ -211,6 +212,8 @@ AWS::Route53::RecordSet	Route53CfnProvisioner
 AWS::Route53::RecordSetGroup	Route53CfnProvisioner
 AWS::S3::Bucket	S3CfnProvisioner
 AWS::S3::BucketPolicy	S3CfnProvisioner
+AWS::S3Tables::Namespace	S3TablesCfnProvisioner
+AWS::S3Tables::TableBucket	S3TablesCfnProvisioner
 AWS::S3Vectors::Index	S3VectorsCfnProvisioner
 AWS::S3Vectors::VectorBucket	S3VectorsCfnProvisioner
 AWS::SES::ConfigurationSet	SesCfnProvisioner
