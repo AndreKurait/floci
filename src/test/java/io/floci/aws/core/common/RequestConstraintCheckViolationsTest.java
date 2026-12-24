@@ -20,7 +20,7 @@ class RequestConstraintCheckViolationsTest {
     private static final String MODEL = """
             {"operations": {"Put": "PutInput", "Blobby": "BlobbyInput", "Listy": "ListyInput", "Mappy": "MappyInput",
                             "Loop": "LoopInput", "Raw": "RawInput", "Bounded": "BoundedInput", "Paged": "PagedInput",
-                            "Listed": "ListedInput"},
+                            "Listed": "ListedInput", "Paired": "PairedInput"},
              "shapes": {
                "PutInput": {"type": "structure", "required": ["Name", "Inner"],
                             "members": {"Name": "Name", "Inner": "Inner", "Kind": "Kind", "Count": "Count",
@@ -51,6 +51,8 @@ class RequestConstraintCheckViolationsTest {
                "PagedInput": {"type": "structure", "members": {"Data": "Stamp", "Count": "Count"}},
                "ListedInput": {"type": "structure", "members": {"Few": "Few"}},
                "Few": {"type": "list", "min": 1, "max": 2, "member": "Inner"},
+               "PairedInput": {"type": "structure", "members": {"Few": "Few", "Docs": "Docs"}},
+               "Docs": {"type": "list", "min": 1, "max": 2, "member": "Inner"},
                "Items": {"type": "list", "member": "Inner"},
                "MappyInput": {"type": "structure", "members": {"Marks": "Marks"}},
                "Marks": {"type": "map", "key": "Name", "value": "Inner"},
@@ -75,6 +77,19 @@ class RequestConstraintCheckViolationsTest {
                     SmithyValidationErrors.Violations.WITHOUT_VALUES);
     private static final RequestConstraintCheck ALWAYS_QUOTED =
             check(RequestConstraintCheck.ViolationOrder.STANDARD, null, SmithyValidationErrors.Violations.QUOTED);
+    /** Quotes {@code Few} and leaves {@code Docs}, a list of the same structures, unquoted. */
+    private static final RequestConstraintCheck QUOTES_FEW =
+            check(RequestConstraintCheck.ViolationOrder.STANDARD, new RequestConstraintCheck.StructureText() {
+                @Override
+                public String text(String shapeName, JsonNode value) {
+                    return shapeName + value;
+                }
+
+                @Override
+                public boolean quotes(String listShapeName) {
+                    return "Few".equals(listShapeName);
+                }
+            }, SmithyValidationErrors.Violations.WITHOUT_VALUES);
 
     private static final String REQUIRED_OK = "\"Name\": \"abc\", \"Inner\": {\"Leaf\": \"abc\"}";
 
@@ -540,6 +555,68 @@ class RequestConstraintCheckViolationsTest {
     }
 
     @Test
+    void structureTextQuotesOnlyTheListsItChoosesOverTheirMaximum() {
+        String inner = "{\"Leaf\":\"abc\"}";
+        String quoted = "Inner" + inner;
+        String three = "[" + inner + ", " + inner + ", " + inner + "]";
+
+        assertEquals(List.of(
+                "Value '[" + quoted + ", " + quoted + ", " + quoted + "]' at 'few' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 2",
+                "Value at 'docs' failed to satisfy constraint: Member must have length less than or equal to 2"),
+                QUOTES_FEW.violations("Paired", json("{\"Few\": " + three + ", \"Docs\": " + three + "}")));
+    }
+
+    @Test
+    void structureTextQuotesOnlyTheEmptyListsItChooses() {
+        assertEquals(List.of(
+                "Value '[]' at 'few' failed to satisfy constraint: Member must have length greater than or equal to 1",
+                "Value at 'docs' failed to satisfy constraint: Member must have length greater than or equal to 1"),
+                QUOTES_FEW.violations("Paired", json("{\"Few\": [], \"Docs\": []}")));
+    }
+
+    @Test
+    void unquotedListNamesANullElementAtItsElementPath() {
+        assertEquals(List.of(
+                "Value '[Inner{\"Leaf\":\"abc\"}, null]' at 'few' failed to satisfy constraint: "
+                        + "Member must satisfy constraint: [Member must not be null]",
+                "Value at 'docs.2.member' failed to satisfy constraint: Member must not be null"),
+                QUOTES_FEW.violations("Paired",
+                        json("{\"Few\": [{\"Leaf\": \"abc\"}, null], \"Docs\": [{\"Leaf\": \"abc\"}, null]}")));
+    }
+
+    @Test
+    void quotedAndUnquotedListsStillCheckTheirMembers() {
+        String elements = "[{\"Leaf\": \"A1\"}, {}, {\"Leaf\": \"abc\"}]";
+
+        assertEquals(List.of(
+                "Value '[Inner{\"Leaf\":\"A1\"}, Inner{}, Inner{\"Leaf\":\"abc\"}]' at 'few' failed to satisfy "
+                        + "constraint: Member must have length less than or equal to 2",
+                "Value at 'few.1.member.leaf' failed to satisfy constraint: "
+                        + "Member must satisfy regular expression pattern: [a-z]+",
+                "Value at 'few.2.member.leaf' failed to satisfy constraint: Member must not be null",
+                "Value at 'docs' failed to satisfy constraint: Member must have length less than or equal to 2",
+                "Value at 'docs.1.member.leaf' failed to satisfy constraint: "
+                        + "Member must satisfy regular expression pattern: [a-z]+",
+                "Value at 'docs.2.member.leaf' failed to satisfy constraint: Member must not be null"),
+                QUOTES_FEW.violations("Paired", json("{\"Few\": " + elements + ", \"Docs\": " + elements + "}")));
+    }
+
+    @Test
+    void structureTextThatChoosesNoListQuotesEveryList() {
+        String inner = "{\"Leaf\":\"abc\"}";
+        String text = "[Inner" + inner + ", Inner" + inner + ", Inner" + inner + "]";
+        String three = "[" + inner + ", " + inner + ", " + inner + "]";
+
+        assertEquals(List.of(
+                "Value '" + text + "' at 'few' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 2",
+                "Value '" + text + "' at 'docs' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 2"),
+                QUOTED.violations("Paired", json("{\"Few\": " + three + ", \"Docs\": " + three + "}")));
+    }
+
+    @Test
     void canWordSaysWhetherTheWholeInputCanBeWorded() {
         assertTrue(CHECK.canWord("Listy"));
         assertFalse(CHECK.canWord("Paged"));
@@ -553,6 +630,20 @@ class RequestConstraintCheckViolationsTest {
                 CHECK.violations("Paged", "Count", json("901")));
         assertEquals(List.of(), CHECK.violations("Paged", "Count", json("5")));
         assertEquals(List.of(), CHECK.violations("Paged", "Count", null));
+    }
+
+    @Test
+    void namedMembersAreCheckedInTheGivenOrderWithAMissingRequiredOne() {
+        assertEquals(List.of(
+                "Value 'C' at 'kind' failed to satisfy constraint: Member must satisfy enum value set: [B, A]",
+                "Value null at 'name' failed to satisfy constraint: Member must not be null"),
+                CHECK.violations("Put", List.of("Kind", "Name"), json("{\"Kind\": \"C\"}")));
+        assertEquals(List.of("Value 'C' at 'kind' failed to satisfy constraint: "
+                + "Member must satisfy enum value set: [B, A]"),
+                CHECK.violations("Put", List.of("Kind"), json("{\"Kind\": \"C\", \"Count\": 0}")));
+        assertEquals(List.of("Value '0' at 'count' failed to satisfy constraint: "
+                + "Member must have value greater than or equal to 1"),
+                CHECK.violations("Paged", List.of("Count"), json("{\"Count\": 0}")));
     }
 
     @Test
@@ -615,5 +706,51 @@ class RequestConstraintCheckViolationsTest {
         } catch (Exception e) {
             throw new IllegalArgumentException(e);
         }
+    }
+
+    private static final String UNION_MODEL = """
+            {"operations": {"Pick": "PickInput"},
+             "shapes": {
+               "PickInput": {"type": "structure", "members": {"Choice": "Choice", "Plain": "Plain"}},
+               "Choice": {"type": "structure", "union": true, "members": {"Text": "Word", "Number": "Count"}},
+               "Plain": {"type": "structure", "members": {"Text": "Word", "Number": "Count"}},
+               "Word": {"type": "string"},
+               "Count": {"type": "integer"}}}
+            """;
+
+    private static List<String> pick(RequestConstraintCheck.Messages messages, String request) {
+        return RequestConstraintCheck.of(json(UNION_MODEL), messages).violations("Pick", json(request));
+    }
+
+    @Test
+    void aMarkedUnionSetsExactlyOneMember() {
+        RequestConstraintCheck.Messages standard = RequestConstraintCheck.standardMessages("ValidationException");
+
+        assertEquals(List.of(), pick(standard, "{\"Choice\": {\"Text\": \"a\", \"Other\": 1}}"));
+        AwsException none = assertThrows(AwsException.class, () -> pick(standard, "{\"Choice\": {}}"));
+        assertEquals("Invalid parameter at 'Choice' failed to satisfy constraint: 'Member must be a union'",
+                none.getMessage());
+        assertThrows(AwsException.class, () -> pick(standard, "{\"Choice\": {\"Text\": \"a\", \"Number\": 1}}"));
+    }
+
+    @Test
+    void aUnionIsWordedAsTheServiceWordsIt() {
+        RequestConstraintCheck.Messages own = new RequestConstraintCheck.StandardMessages("ValidationException") {
+            @Override
+            public AwsException union(String path) {
+                return new AwsException("ValidationException", "one of " + path, 400);
+            }
+        };
+
+        assertEquals("one of Pick.Choice", assertThrows(AwsException.class,
+                () -> pick(own, "{\"Choice\": {}}")).getMessage());
+    }
+
+    @Test
+    void aStructureNotMarkedUnionKeepsAnyNumberOfMembers() {
+        RequestConstraintCheck.Messages standard = RequestConstraintCheck.standardMessages("ValidationException");
+
+        assertEquals(List.of(), pick(standard, "{\"Plain\": {}}"));
+        assertEquals(List.of(), pick(standard, "{\"Plain\": {\"Text\": \"a\", \"Number\": 1}}"));
     }
 }

@@ -2,16 +2,20 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -39,6 +43,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String FIFO_NO_VALUE_STACK = "cfn-sqs-queue-fifo-no-value";
     private static final String POLICY_STACK = "cfn-sqs-queue-policy-malformed";
     private static final String POLICY_ID_STACK = "cfn-sqs-queue-policy-id";
+    private static final String POLICY_REF_STACK = "cfn-sqs-queue-policy-unresolved-ref";
     private static final String POLICY_ROLLBACK_STACK = "cfn-sqs-queue-policy-rollback";
     private static final String POLICY_PARTIAL_STACK = "cfn-sqs-queue-policy-partial";
 
@@ -108,6 +113,27 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
 
         getQueueUrl(queueName).then().statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+    }
+
+    @Test
+    void deletingAStackAfterItsQueueWasRemovedCompletes() {
+        String stackName = "cfn-sqs-removed-" + UUID.randomUUID();
+        String template = """
+                {
+                  "Resources": {"Queue": {"Type": "AWS::SQS::Queue"}},
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            Stack stack = CfnStackWaits.createStack(cfn, stackName, template, "CREATE_COMPLETE");
+            try {
+                String queueUrl = CfnStackWaits.output(stack, "QueueUrl");
+                sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack.stackId());
+            }
+        }
     }
 
     @Test
@@ -311,6 +337,41 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
 
         assertEquals("{\"Statement\":[]}", queueAttributes(queueUrl).get("Policy"));
         cloudFormation(POLICY_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aQueuePolicyDocumentWithAnUndeclaredRefFailsTheUpdateAndKeepsThePolicy() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue"},
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {
+                        "Queues": [{"Ref": "Queue"}],
+                        "PolicyDocument": {"Id": {"Ref": "%s"}, "Statement": []}
+                      }
+                    }
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        cloudFormation(POLICY_REF_STACK, "CreateStack", template.formatted("Queue"));
+        String queueUrl = XmlParser.extractPairs(describeStacks(POLICY_REF_STACK, "CREATE_COMPLETE"), "Outputs",
+                "OutputKey", "OutputValue").get("QueueUrl");
+        String resolvedPolicy = "{\"Id\":\"" + queueUrl + "\",\"Statement\":[]}";
+        assertEquals(resolvedPolicy, queueAttributes(queueUrl).get("Policy"));
+
+        CfnRequests.cfn("UpdateStack", POLICY_REF_STACK)
+            .header("Authorization", CFN_AUTH)
+            .formParam("TemplateBody", template.formatted("MissingResource"))
+        .when().post("/").then().statusCode(400)
+            .body(containsString("Template format error: Unresolved resource dependencies [MissingResource]"
+                    + " in the Resources block of the template"));
+        describeStacks(POLICY_REF_STACK, "CREATE_COMPLETE");
+
+        assertEquals(resolvedPolicy, queueAttributes(queueUrl).get("Policy"));
+        cloudFormation(POLICY_REF_STACK, "DeleteStack", null);
     }
 
     @Test

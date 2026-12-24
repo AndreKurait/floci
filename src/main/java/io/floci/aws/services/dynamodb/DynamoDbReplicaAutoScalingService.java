@@ -72,6 +72,12 @@ public class DynamoDbReplicaAutoScalingService {
      * any is applied, so a refused request leaves the settings of every replica as they were.
      */
     public ObjectNode update(JsonNode request, String region) {
+        plan(request, region).run();
+        return response(table(request, region), region);
+    }
+
+    /** Checks an update and returns what applies it, for a caller with other changes to check first. */
+    Runnable plan(JsonNode request, String region) {
         List<String> violations = new ArrayList<>();
         sizeAtLeastOne(request, "GlobalSecondaryIndexUpdates", "globalSecondaryIndexUpdates", violations);
         sizeAtLeastOne(request, "ReplicaUpdates", "replicaUpdates", violations);
@@ -129,10 +135,7 @@ public class DynamoDbReplicaAutoScalingService {
         for (Change change : changes) {
             change.requireAcceptable();
         }
-        for (Change change : changes) {
-            apply(change);
-        }
-        return response(table, region);
+        return () -> changes.forEach(this::apply);
     }
 
     /** Every Region named must hold a replica and every index exist, all named in one refusal (AWS, measured). */
@@ -442,7 +445,7 @@ public class DynamoDbReplicaAutoScalingService {
     }
 
     /** The settings of one scalable target, left out when nothing is registered for it. */
-    private void putSettings(ObjectNode parent, String member, String resourceId, String dimension, String region) {
+    void putSettings(ObjectNode parent, String member, String resourceId, String dimension, String region) {
         Optional<ScalableTarget> found = target(resourceId, dimension, region);
         if (found.isEmpty()) {
             return;
@@ -498,7 +501,7 @@ public class DynamoDbReplicaAutoScalingService {
     }
 
     /** The constraints the model puts on an AutoScalingSettingsUpdate. */
-    private static void settingsViolations(JsonNode update, String path, List<String> violations) {
+    static void settingsViolations(JsonNode update, String path, List<String> violations) {
         if (!update.isObject()) {
             return;
         }
