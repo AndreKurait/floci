@@ -71,8 +71,13 @@ final class NativeVpcAddressSpace {
             rejectTransportOverlap(vpc, attached);
             JsonNode links = links(docker, helper);
             String device = deviceFor(links, attached.getMacAddress());
+            String renaming = "";
+            if (!FIRST_DEVICE.equals(device) && holdsInstance(before)) {
+                renaming = firstDeviceCommands(device);
+                device = FIRST_DEVICE;
+            }
             JsonNode actual = parse(run(docker, helper, "sh", "-c",
-                    commands(device, address, subnet, vpc, ipv6) + "ip -j address show dev " + device));
+                    renaming + commands(device, address, subnet, vpc, ipv6) + "ip -j address show dev " + device));
             verifyAddress(actual, address, subnet.prefix());
         } catch (RuntimeException failure) {
             if (connected) {
@@ -85,6 +90,44 @@ final class NativeVpcAddressSpace {
             }
             throw failure;
         }
+    }
+
+    private static final String FIRST_DEVICE = "eth0";
+
+    /** Whether the helper owns the namespace of an EC2 instance, whose guest may look for an interface by name. */
+    private static boolean holdsInstance(InspectContainerResponse helper) {
+        return helper.getConfig() != null && helper.getConfig().getLabels() != null
+                && "ec2".equals(helper.getConfig().getLabels().get(ContainerStorageHelper.SERVICE_LABEL));
+    }
+
+    /**
+     * Exchanges the names of {@code device} and of {@code eth0}. Docker names a namespace's interfaces in the order in
+     * which it joins its networks, and that of Floci's control network comes first, whereas the primary interface of an
+     * EC2 instance is {@code eth0}, by which a guest's own software finds its address. Nothing runs in the namespace
+     * yet. Before Linux 6.2 only an interface that is down takes another name, and one loses its routes and its IPv6
+     * addresses then, so the control network's get theirs back.
+     */
+    static String firstDeviceCommands(String device) {
+        return """
+                set -eu
+                addresses=$(ip -6 -o address show dev eth0 scope global | awk '{ print $4 }')
+                routes=$(ip -4 route show dev eth0)
+                routes6=$(ip -6 route show dev eth0)
+                ip link set dev eth0 down
+                ip link set dev %1$s down
+                ip link set dev eth0 name floci-control
+                ip link set dev %1$s name eth0
+                ip link set dev floci-control name %1$s
+                ip link set dev %1$s up
+                ip link set dev eth0 up
+                for address in $addresses; do ip -6 address replace "$address" dev %1$s nodad; done
+                printf '%%s\\n' "$routes" | while read -r route; do
+                    case "$route" in ''|*'proto kernel'*) ;; *) ip -4 route replace $route dev %1$s ;; esac
+                done
+                printf '%%s\\n' "$routes6" | while read -r route; do
+                    case "$route" in ''|*'proto kernel'*) ;; *) ip -6 route replace $route dev %1$s ;; esac
+                done
+                """.formatted(VpcRoutingCommands.device(device));
     }
 
     /**
