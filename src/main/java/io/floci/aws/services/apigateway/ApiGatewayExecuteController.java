@@ -4359,7 +4359,14 @@ public class ApiGatewayExecuteController {
                     .type(MediaType.APPLICATION_JSON).build(), null);
         }
 
-        if (claims.exp > 0 && claims.exp < System.currentTimeMillis() / 1000) {
+        // The guide's "exp: Must be after the current time in UTC": a token that carries no exp, or a zero one, is
+        // not after any time, so it is refused as an unauthorized one rather than admitted for good.
+        if (claims.exp <= 0) {
+            return new JwtAuthorizerResult(Response.status(401)
+                    .entity(jsonMessage("Unauthorized"))
+                    .type(MediaType.APPLICATION_JSON).build(), null);
+        }
+        if (claims.exp < System.currentTimeMillis() / 1000) {
             return new JwtAuthorizerResult(Response.status(401)
                     .entity(jsonMessage("The incoming token has expired"))
                     .type(MediaType.APPLICATION_JSON).build(), null);

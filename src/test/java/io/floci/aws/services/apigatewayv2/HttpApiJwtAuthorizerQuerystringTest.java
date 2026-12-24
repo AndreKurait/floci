@@ -25,6 +25,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.util.Arrays;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 
 /**
@@ -226,6 +227,30 @@ class HttpApiJwtAuthorizerQuerystringTest {
     }
 
     @Test
+    @Order(55)
+    void requestWithValidSignatureButNoExpIsUnauthorized() throws Exception {
+        // The guide requires exp to be after the current time, so a token that carries none is not one
+        // the authorizer may admit.
+        String token = signedJwt(ISSUER, AUDIENCE, privateKey, null);
+
+        given()
+                .when().get("/execute-api/" + httpApiId + "/test/hello?token=" + token)
+                .then().statusCode(401)
+                .body("message", equalTo("Unauthorized"));
+    }
+
+    @Test
+    @Order(56)
+    void requestWithValidSignatureButAZeroExpIsUnauthorized() throws Exception {
+        String token = signedJwt(ISSUER, AUDIENCE, privateKey, 0L);
+
+        given()
+                .when().get("/execute-api/" + httpApiId + "/test/hello?token=" + token)
+                .then().statusCode(401)
+                .body("message", equalTo("Unauthorized"));
+    }
+
+    @Test
     @Order(60)
     void requestWithValidSignatureButWrongAudienceIsUnauthorized() throws Exception {
         // Same: signature is genuinely valid, only the aud claim is wrong, isolating the
@@ -245,7 +270,7 @@ class HttpApiJwtAuthorizerQuerystringTest {
         return signedJwt(issuer, audience, signingKey, 9999999999L);
     }
 
-    private static String signedJwt(String issuer, String audience, RSAPrivateKey signingKey, long exp)
+    private static String signedJwt(String issuer, String audience, RSAPrivateKey signingKey, Long exp)
             throws Exception {
         ObjectNode header = OBJECT_MAPPER.createObjectNode();
         header.put("alg", "RS256");
@@ -255,7 +280,9 @@ class HttpApiJwtAuthorizerQuerystringTest {
         ObjectNode payload = OBJECT_MAPPER.createObjectNode();
         payload.put("iss", issuer);
         payload.put("aud", audience);
-        payload.put("exp", exp);
+        if (exp != null) {
+            payload.put("exp", exp);
+        }
 
         String signingInput = base64Url(header.toString()) + "." + base64Url(payload.toString());
         Signature signature = Signature.getInstance("SHA256withRSA");

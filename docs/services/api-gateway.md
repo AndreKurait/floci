@@ -1633,6 +1633,9 @@ does a `CUSTOM` route whose authorizer is not a Lambda `REQUEST` one.
 DeleteAuthorizer answers `409` `ConflictException` while a route of the API names the authorizer, and
 deletes nothing.
 
+A JWT authorizer takes only a token whose `exp` claim is after the current time, as the guide requires. A token
+that carries no `exp`, or a zero one, is refused with `401` `Unauthorized`, and an expired one with `401` as well.
+
 A route with a JWT authorizer and `authorizationScopes` takes only a token whose `scp` or `scope` claim
 has at least one of them, and answers any other valid token with `403`
 ([AWS documentation](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-jwt-authorizer.html)).
