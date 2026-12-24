@@ -16,6 +16,8 @@ import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.ecs.model.EcsTask;
+import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
@@ -173,6 +175,16 @@ class EcsContainerManagerProtectedTaskRoleTest {
 
         verify(firewallManager).runNamespaceSetup("helper-id", SecurityGroupFirewallManager.LOCALHOST_ON_IPV4,
                 "keep localhost on 127.0.0.1");
+    }
+
+    @Test
+    void aFargateTaskIsRefusedInstanceMetadataAtOnce() {
+        EcsTask task = awsvpcTask();
+        task.setLaunchType(LaunchType.FARGATE);
+        manager.startTask(task, taskDef(null, container("app", 0)), List.of(), "us-east-1");
+
+        verify(firewallManager).runNamespaceSetup("helper-id", SecurityGroupFirewallManager.LOCALHOST_ON_IPV4
+                + EcsContainerManager.NO_INSTANCE_METADATA, "keep localhost on 127.0.0.1");
     }
 
     @Test

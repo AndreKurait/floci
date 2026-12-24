@@ -2037,7 +2037,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             namespace = firewallManager.createNamespace("ecs", taskId, regionResolver.getAccountId(),
                     region, config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId),
                     hostPortBindAddress(), namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps, serviceConnectHostEntries(task));
-            prepareTaskNamespace(namespace.helperId(), taskRoleEndpoint);
+            prepareTaskNamespace(task, namespace.helperId(), taskRoleEndpoint);
             boolean attached = vpcNetworks != null && vpcNetworks.attach(regionResolver.getAccountId(), region, eni.getVpcId(),
                     eni.getSubnetId(), namespace.helperId(), eni.getPrivateIpAddress(), !eni.getIpv6Addresses().isEmpty()).isPresent();
             if (vpcNetworks != null && vpcNetworks.enabled() && !attached) {
@@ -2210,13 +2210,22 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId), hostPortBindAddress(),
                 namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps, serviceConnectHostEntries(task));
         try {
-            prepareTaskNamespace(namespace.helperId(), taskRoleEndpoint);
+            prepareTaskNamespace(task, namespace.helperId(), taskRoleEndpoint);
         } catch (RuntimeException e) {
             lifecycleManager.removeIfExists(namespace.helperId());
             throw e;
         }
         return namespace;
     }
+
+    /**
+     * EC2 instance metadata does not exist for a Fargate task. As in the namespace that the ECS agent makes, a route refuses
+     * its addresses, so a program that asks there fails at once. Without the route its packets would only be dropped, and it
+     * would wait for its timeout.
+     */
+    static final String NO_INSTANCE_METADATA = " && ip -4 route replace blackhole 169.254.169.254/32"
+            // The second fails in a namespace without IPv6, which has no way to the address anyway.
+            + " && { ip -6 route replace blackhole fd00:ec2::254/128 2>/dev/null || :; }";
 
     /**
      * Sets up the helper's namespace before the task's containers join it, in one command. The name
@@ -2226,16 +2235,17 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * leaving its subnet (an {@code --internal} network): the endpoint stays 169.254.170.2 to the task, and
      * the namespace forwards it to the proxy's in-subnet address.
      */
-    private void prepareTaskNamespace(String helperId, TaskRoleCredentialEndpoint taskRoleEndpoint) {
+    private void prepareTaskNamespace(EcsTask task, String helperId, TaskRoleCredentialEndpoint taskRoleEndpoint) {
+        String setup = SecurityGroupFirewallManager.LOCALHOST_ON_IPV4
+                + (task.getLaunchType() == LaunchType.FARGATE ? NO_INSTANCE_METADATA : "");
         if (!taskRoleEndpoint.vending()) {
-            firewallManager.runNamespaceSetup(helperId, SecurityGroupFirewallManager.LOCALHOST_ON_IPV4,
-                    "keep localhost on 127.0.0.1");
+            firewallManager.runNamespaceSetup(helperId, setup, "keep localhost on 127.0.0.1");
             return;
         }
         String proxyAddress = credentialsProxy.addressOn(taskRoleEndpoint.network()).orElseThrow(() ->
                 new IllegalStateException("The ECS credentials proxy has no address on network "
                         + taskRoleEndpoint.network()));
-        firewallManager.runNamespaceSetup(helperId, SecurityGroupFirewallManager.LOCALHOST_ON_IPV4 + " || exit 1\n"
+        firewallManager.runNamespaceSetup(helperId, setup + " || exit 1\n"
                 + EcsCredentialsEndpointRouting.commands(proxyAddress),
                 "keep localhost on 127.0.0.1 and route the ECS credentials endpoint");
     }
