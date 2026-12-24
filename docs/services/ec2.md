@@ -3079,6 +3079,26 @@ CloudFormation creates [`AWS::EC2::ClientVpnEndpoint`](https://docs.aws.amazon.c
 - Every change replaces an association, a route or a rule. As the new one is made first, an association can't move to another subnet of the same Availability Zone, and a route or rule can't change its `Description` alone.
 - `AuthorizationPolicy`, `DevicePostureOptions`, `TransitGatewayConfiguration`, `EndpointIpAddressType`, `TrafficIpAddressType` and an association's `AvailabilityZone` and `AvailabilityZoneId` are ignored.
 
+### Volume metrics
+
+Each volume that is attached to a running instance publishes these metrics to `AWS/EBS` once a minute, one sample each, with
+the units and dimensions of volumes on Nitro-based instances:
+
+| Metric | Dimensions |
+|---|---|
+| `VolumeReadOps`, `VolumeWriteOps`, `VolumeReadBytes`, `VolumeWriteBytes`, `VolumeIdleTime`, `VolumeQueueLength` | `VolumeId` |
+| `BurstBalance`, for gp2, st1 and sc1 | `VolumeId` |
+| `VolumeAvgReadLatency`, `VolumeAvgWriteLatency`, `VolumeIOPSExceededCheck`, `VolumeThroughputExceededCheck` | `InstanceId` and `VolumeId` |
+
+- The numbers are the kernel's, of the loop device behind the volume. A new device has its first sample from its second
+  minute on.
+- A volume without a loop device counts as idle: it has `VolumeIdleTime` 60 and else zeros. That is every volume of an
+  instance that gets no device nodes (see [Volumes](#volumes)), and a root volume, whose files are in the container.
+- Floci limits no volume to its IOPS and throughput. So the two checks are 0, and `BurstBalance` is 100.
+- `VolumeTotalReadTime`, `VolumeTotalWriteTime`, `VolumeAvgIOPS`, `VolumeAvgThroughput`, `VolumeStalledIOCheck`,
+  `VolumeConsumedBytes`, and the metrics of io1 and io2 are not published.
+- `FLOCI_SERVICES_EC2_CLOUDWATCH_METRICS_ENABLED=false` switches them off.
+
 ### EBS Encryption Defaults
 
 | Action | Description |

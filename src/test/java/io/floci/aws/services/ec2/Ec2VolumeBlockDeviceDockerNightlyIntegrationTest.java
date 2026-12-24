@@ -9,6 +9,8 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -50,6 +52,8 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -105,6 +109,9 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
 
     @Inject
     EmulatorConfig config;
+
+    @Inject
+    CloudWatchMetricsService cloudWatch;
 
     @InjectMock
     AmiImageResolver images;
@@ -319,6 +326,35 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         } finally {
             dockerClient.removeImageCmd(image).exec();
         }
+    }
+
+    @Test
+    void aVolumesMetricsAreWhatItsInstanceDidWithIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        Instance instance = createRunningTestInstance(suffix);
+        Volume volume = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null, null);
+        volumesToClean.add(volume.getVolumeId());
+        ec2Service.attachVolume("us-east-1", volume.getVolumeId(), instance.getInstanceId(), "/dev/sdf");
+        // Hours before the started publisher's samples, which go to the same place.
+        Instant minute = Instant.now().truncatedTo(ChronoUnit.MINUTES).minus(Duration.ofHours(3));
+        EbsVolumeMetricsPublisher publisher = new EbsVolumeMetricsPublisher(ec2Service, volumeBlockDeviceManager,
+                cloudWatch, config);
+
+        publisher.publish(minute.plusSeconds(1));
+        assertEquals(0, execIn(instance.getDockerContainerId(),
+                "dd if=/dev/zero of=/dev/sdf bs=1M count=8 conv=fsync").exitCode());
+        publisher.publish(minute.plusSeconds(61));
+
+        assertEquals(8 * 1024 * 1024, metric("VolumeWriteBytes", volume.getVolumeId(), minute));
+        assertTrue(metric("VolumeWriteOps", volume.getVolumeId(), minute) > 0);
+        // Such a write can take less than a tick of the kernel's clock.
+        assertEquals(60, metric("VolumeIdleTime", volume.getVolumeId(), minute), 5);
+        assertEquals(60, metric("VolumeIdleTime", instance.getRootVolumeId(), minute));
+    }
+
+    private double metric(String name, String volumeId, Instant minute) {
+        return cloudWatch.getMetricStatistics("AWS/EBS", name, List.of(new Dimension("VolumeId", volumeId)), minute,
+                minute.plusSeconds(60), 60, List.of("Sum"), null, "us-east-1").getFirst().sum();
     }
 
     /**

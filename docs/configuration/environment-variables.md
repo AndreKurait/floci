@@ -721,6 +721,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` | `false` | Run instance containers privileged when security groups are not enforced, and launch images that boot systemd or register a kubelet. Privileged guest code controls the Docker host |
 | `FLOCI_SERVICES_EC2_ENABLED` | `true` | Enable the EC2 service |
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | When `true`, instances are registered in state but no containers are spawned |
+| `FLOCI_SERVICES_EC2_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the [`AWS/EBS` metrics](../services/ec2.md#volume-metrics) of the volumes attached to running instances to CloudWatch once a minute |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`), `fixed` (`FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS`) or `pool` (`FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS_POOL`) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS` | `127.0.0.1` | Address given to every mock instance due one when `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` is `fixed`, and shown by an Elastic IP on its primary private address |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS_POOL` | (unset) | Network-aligned `/24` to `/32` IPv4 CIDR required in `pool` mode. Addresses are unique across accounts and regions and released on stop or termination |

@@ -47,6 +47,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -147,6 +148,66 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         }
         dockerAvailableCheckNanos = now;
         return dockerAvailableCached;
+    }
+
+    /**
+     * What the kernel has counted on {@code device}, a volume's loop device: the operations, the bytes they moved and
+     * the milliseconds they took, the milliseconds with an operation under way, and the sum of what each operation under
+     * way added to those. It counts on when the device gets another volume.
+     */
+    public record IoCounters(String device, long reads, long readBytes, long readMillis, long writes, long writtenBytes,
+                             long writeMillis, long busyMillis, long queuedMillis) {
+
+        private static final long SECTOR_BYTES = 512;
+
+        /** Of a line of the kernel's, whose fields its documentation gives (block/stat). */
+        private static IoCounters of(String device, String[] fields) {
+            return new IoCounters(device, count(fields[0]), count(fields[2]) * SECTOR_BYTES, count(fields[3]),
+                    count(fields[4]), count(fields[6]) * SECTOR_BYTES, count(fields[7]), count(fields[9]),
+                    count(fields[10]));
+        }
+
+        private static long count(String field) {
+            return Long.parseLong(field);
+        }
+
+        /** What came after {@code earlier}, a reading of the same device. */
+        public IoCounters since(IoCounters earlier) {
+            return new IoCounters(device, reads - earlier.reads, readBytes - earlier.readBytes,
+                    readMillis - earlier.readMillis, writes - earlier.writes, writtenBytes - earlier.writtenBytes,
+                    writeMillis - earlier.writeMillis, busyMillis - earlier.busyMillis,
+                    queuedMillis - earlier.queuedMillis);
+        }
+    }
+
+    // Built-in commands alone: a host can have hundreds of loop devices, and a process for each file would cost more than
+    // all the reading.
+    private static final String IO_COUNTERS_SCRIPT = """
+            for device in /sys/block/loop*; do
+              { read -r file < "$device/loop/backing_file" && read -r counters < "$device/stat"; } 2>/dev/null || continue
+              echo "${device##*/} ${file##*/} $counters"
+            done
+            """;
+    private static final Pattern COUNTED_VOLUME = Pattern.compile("(loop[0-9]+) (vol-[a-zA-Z0-9]+)\\.raw((?: +[0-9]+){11,})");
+
+    /**
+     * The counters of each volume that has a loop device, by the volume's ID. None before this process has given a volume
+     * one.
+     */
+    public Map<String, IoCounters> ioCounters() {
+        String helperId = isAvailable() ? presentHelper() : null;
+        if (helperId == null) {
+            return Map.of();
+        }
+        ContainerExec.Result result = execInContainer(helperId, new String[]{"sh", "-c", IO_COUNTERS_SCRIPT},
+                DEFAULT_TIMEOUT_SECONDS);
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("The volumes' I/O counters could not be read: " + result.summary());
+        }
+        Map<String, IoCounters> counters = new HashMap<>();
+        result.summary().lines().map(COUNTED_VOLUME::matcher).filter(Matcher::matches).forEach(line ->
+                counters.put(line.group(2), IoCounters.of(line.group(1), line.group(3).trim().split(" +"))));
+        return counters;
     }
 
     /**
@@ -1323,6 +1384,11 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 wanted);
         lifecycleManager.stopAndRemove(helperId, null, 0);
         return false;
+    }
+
+    /** The helper container if this process has had one: without it no volume has a loop device of this process. */
+    private synchronized String presentHelper() {
+        return checkedHelperId == null ? null : ensureHelperContainer();
     }
 
     private synchronized String ensureHelperContainer() {
