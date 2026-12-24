@@ -29,6 +29,7 @@ import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.net.InterfaceLaunches;
+import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elb.model.ClassicListener;
@@ -237,12 +238,14 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
             for (String subnet : loadBalancer.getSubnets()) {
                 interfaces.add(allocate(loadBalancer, state, subnet, standing));
             }
-            return new Frontends(state, InterfaceLaunches.together(account(loadBalancer), loadBalancer.getRegion(),
-                    interfaces.stream().<Supplier<Frontend>>map(eni -> () -> {
-                        Frontend started = start(loadBalancer, eni, standing.remove(eni.getNetworkInterfaceId()));
-                        standing.put(started.eni(), started);
-                        return started;
-                    }).toList()));
+            List<Supplier<Frontend>> launches = interfaces.stream().<Supplier<Frontend>>map(eni -> () -> {
+                Frontend started = start(loadBalancer, eni, standing.remove(eni.getNetworkInterfaceId()));
+                standing.put(started.eni(), started);
+                return started;
+            }).toList();
+            return new Frontends(state, StartTimes.logged("Classic load balancer " + loadBalancer.getLoadBalancerName(),
+                    launches.size(), 0, () -> InterfaceLaunches.together(account(loadBalancer), loadBalancer.getRegion(),
+                            launches)));
         } catch (RuntimeException failure) {
             try {
                 releaseOrRetain(key(loadBalancer), new Frontends(state, List.copyOf(standing.values())));
