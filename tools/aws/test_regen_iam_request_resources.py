@@ -1427,15 +1427,19 @@ def test_an_account_and_a_region_a_format_names_beside_its_own_take_the_requests
                                                        "AuthorizedAwsRegion": "String"}})})
     models = r.load_models(tmp_path, {"svc"})
     assert r.region_members(models, "PutGrant") == ["AuthorizedAwsRegion"]
-    filled = r.with_account_variables([{"type": "grant", "fill": {}}], formats,
+    filled = r.with_account_variables([{"type": "grant", "fill": {}}], ["grant"], formats,
                                       r.account_members(models, "PutGrant"), r.region_members(models, "PutGrant"))
     assert filled == [{"type": "grant", "fill": {"GranteeAccount": "AuthorizedAccountId",
                                                  "GranteeRegion": "AuthorizedAwsRegion"}}]
     # The member that fills the format's own account variable is not also the ARN's account, which stays the caller's.
     assert r.with_account(filled, formats, ["AuthorizedAccountId"]) == filled
+    # They name the type where nothing else of the request does, as a delete's, and only the two together.
+    assert r.with_account_variables([], ["grant"], formats, ["AuthorizedAccountId"], ["AuthorizedAwsRegion"]) == filled
+    assert r.with_account_variables([], ["grant"], formats, ["AuthorizedAccountId"], []) == []
+    assert r.with_account_variables([], ["thing"], FORMATS, ["registryId"], ["Region"]) == []
     # A format naming no other account or Region is left as it is.
-    assert r.with_account_variables([{"type": "thing", "fill": {}}], FORMATS, ["registryId"], ["Region"]) == [
-        {"type": "thing", "fill": {}}]
+    assert r.with_account_variables([{"type": "thing", "fill": {}}], ["thing"], FORMATS, ["registryId"],
+                                    ["Region"]) == [{"type": "thing", "fill": {}}]
 
 
 def test_lists_a_request_adds_or_removes_name_a_type_no_resource_names_yet():
@@ -2060,6 +2064,10 @@ def test_a_member_named_with_a_word_before_the_type_finds_it_only_where_its_docu
     egress = {"GroupId": "GroupId", "SourceSecurityGroupName": "SourceSecurityGroupName"}
     assert r.with_found([], ["security-group"], formats, egress, {}, set(),
                         {"SourceSecurityGroupName": "not supported"}) == []
+    # A list of its names finds each of them.
+    assert r.with_found([], ["security-group"], formats, {"GroupNames": "GroupNames[]"}, {}, set(),
+                        {"GroupNames": "the names of the security groups"}) == [
+        {"type": "security-group", "fill": {}, "find": ["GroupNames[]"]}]
     # A name spelled as the format's resource word is not qualified: RDS's DBProxyName, of `db-proxy:${DbProxyId}`.
     assert not r.qualified_name("DBProxyName", {"proxy", "dbproxy"})
     assert r.qualified_name("SourceSecurityGroupName", {"securitygroup"})
@@ -2810,13 +2818,16 @@ def test_the_vendored_file_is_well_formed():
     assert "config" in document["namespaces"] and "config" not in document["notCovered"]
     assert without_apis(operations["config:DeleteConfigRule"]["resources"]) == [
         {"type": "ConfigRule", "fill": {}, "find": ["ConfigRuleName"]}]
+    assert without_apis(operations["config:StartConfigRulesEvaluation"]["resources"]) == [
+        {"type": "ConfigRule", "fill": {}, "find": ["ConfigRuleNames[]"]}]
     assert without_apis(operations["config:DeleteConformancePack"]["resources"]) == [
         {"type": "ConformancePack", "fill": {"ConformancePackName": "ConformancePackName"}}]
     # An aggregation authorization is the caller's, its path the account and Region it authorizes; a recorder put
     # names its recorder in the ConfigurationRecorder structure, the one it makes, not one an ARN there names.
-    assert without_apis(operations["config:PutAggregationAuthorization"]["resources"]) == [
-        {"type": "AggregationAuthorization",
-         "fill": {"AggregatorAccount": "AuthorizedAccountId", "AggregatorRegion": "AuthorizedAwsRegion"}}]
+    for operation in ("PutAggregationAuthorization", "DeleteAggregationAuthorization"):
+        assert without_apis(operations["config:" + operation]["resources"]) == [
+            {"type": "AggregationAuthorization",
+             "fill": {"AggregatorAccount": "AuthorizedAccountId", "AggregatorRegion": "AuthorizedAwsRegion"}}]
     assert {"type": "ConfigurationRecorder", "fill": {"RecorderName": "ConfigurationRecorder.name"},
             "made": True} in operations[
         "config:PutConfigurationRecorder"]["resources"]

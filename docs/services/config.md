@@ -132,11 +132,13 @@ A `PutConfigRule` is checked on the rule its `ConfigRuleArn` or `ConfigRuleId` n
 rule it updates (below), and on `*` when it names neither, as a new rule does and an update by
 `ConfigRuleName` alone does. `PutConfigurationRecorder` is checked on the recorder its
 `ConfigurationRecorder` structure's `name` names, the ARN Config stores it under, or
-`configuration-recorder/<name>/*` for a new one. `PutAggregationAuthorization` is checked on
+`configuration-recorder/<name>/*` for a new one. `PutAggregationAuthorization` and
+`DeleteAggregationAuthorization` are checked on
 `arn:aws:config:<region>:<account>:aggregation-authorization/<AuthorizedAccountId>/<AuthorizedAwsRegion>`,
-in the caller's account, the ARN Config gives the authorization. `DeleteAggregationAuthorization`,
-`StartConfigRulesEvaluation`, the delivery channel and retention calls and the Describe and
-compliance summaries that name no single rule are checked on `*`.
+in the caller's account, the ARN Config gives the authorization. `StartConfigRulesEvaluation` is
+checked on each rule its `ConfigRuleNames` lists, and on `*` when it lists none. The delivery channel
+and retention calls and the Describe and compliance summaries that name no single rule are checked
+on `*`.
 
 ## Configuration
 

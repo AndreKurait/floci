@@ -5231,9 +5231,34 @@ class IamRequestResourceEnforcementIntegrationTest {
         assertTrue(!"changed".equals(describeConfigRule(second).path("Description").asString()));
     }
 
+    /** An evaluation runs the rules its request lists by name: it is checked on each of them, or with none on any. */
+    @Test
+    void configRulesAreEvaluatedOnlyByWhoMayEvaluateEachOfThem() {
+        String start = "config:StartConfigRulesEvaluation";
+        String first = configRule("res-eval-a-" + suffix());
+        String second = configRule("res-eval-b-" + suffix());
+        String arn = describeConfigRule(first).path("ConfigRuleArn").asString();
+        String both = "\"" + first + "\",\"" + second + "\"";
+        User user = user("res-config-eval");
+
+        user.policy(allowOn(start, arn));
+        evaluate(user, "\"" + first + "\"").statusCode(200);
+        refusedJson(evaluate(user, both), start);
+        refusedJson(evaluate(user, ""), start);
+        user.policy(allowOn(start, "*") + "," + denyOn(start, arn));
+        refusedJson(evaluate(user, both), start);
+        evaluate(user, "\"" + second + "\"").statusCode(200);
+    }
+
+    private static ValidatableResponse evaluate(User user, String rules) {
+        return send(user, "config", "StarlingDoveService.StartConfigRulesEvaluation", "1.1",
+                "{\"ConfigRuleNames\":[" + rules + "]}");
+    }
+
     /**
      * An AWS Config aggregation authorization is checked on the ARN Config gives it, in the caller's account with the
-     * account and Region it authorizes in its path, so a grant on that ARN lets the caller put it and not another.
+     * account and Region it authorizes in its path, so a grant on that ARN lets the caller put it and not another, and
+     * a deny on it keeps it.
      */
     @Test
     void aConfigAggregationAuthorizationIsCheckedOnTheArnConfigGivesIt() {
@@ -5251,6 +5276,12 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(send(user, "config", "StarlingDoveService.PutAggregationAuthorization", "1.1",
                 "{\"AuthorizedAccountId\":\"444455556666\",\"AuthorizedAwsRegion\":\"" + region + "\"}"),
                 "config:PutAggregationAuthorization");
+        String delete = "config:DeleteAggregationAuthorization";
+        String body = "{\"AuthorizedAccountId\":\"111122223333\",\"AuthorizedAwsRegion\":\"" + region + "\"}";
+        user.policy(allowOn(delete, "*") + "," + denyOn(delete, arn));
+        refusedJson(send(user, "config", "StarlingDoveService.DeleteAggregationAuthorization", "1.1", body), delete);
+        user.policy(allowOn(delete, arn));
+        send(user, "config", "StarlingDoveService.DeleteAggregationAuthorization", "1.1", body).statusCode(200);
     }
 
     /**

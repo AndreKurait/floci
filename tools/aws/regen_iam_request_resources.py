@@ -4200,14 +4200,23 @@ def region_members(models: dict[str, dict], operation: str) -> list[str]:
     return sorted(found)
 
 
-def with_account_variables(resources: list[dict], formats: dict[str, str], accounts: list[str],
+def with_account_variables(resources: list[dict], types: list[str], formats: dict[str, str], accounts: list[str],
                            regions: list[str]) -> list[dict]:
     """The resources, each a type named by its variables whose format names an account or a Region of its own beside
     the ARN's (Config's `aggregation-authorization/${AggregatorAccount}/${AggregatorRegion}`), taking that account
     from the request's one account id member and that Region from its one Region member; the ARN's own account then
-    stays the caller's (`with_account`)."""
+    stays the caller's (`with_account`). A type the action acts on that no resource names yet, all of whose variables
+    are such an account and Region, is named by them alone (DeleteAggregationAuthorization's)."""
+    named = {kind for resource in resources for kind in _kinds(resource)}
+    unnamed = []
+    for kind in types:
+        own = [variable for variable in VARIABLE_RE.findall(formats.get(kind, "")) if variable not in KNOWN_VARIABLES]
+        if kind not in named and own and all(
+                variable.endswith("Account") and len(accounts) == 1 or variable.endswith("Region") and len(regions) == 1
+                for variable in own):
+            unnamed.append({"type": kind, "fill": {}})
     found = []
-    for resource in resources:
+    for resource in resources + unnamed:
         if "fill" not in resource or "default" in resource:
             found.append(resource)
             continue
@@ -9064,7 +9073,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_instead_fields(resources, instead_fields(models, name))
     owner_accounts = owner_account_members(models, operation)
     accounts = sorted(set(account_members(models, name)) | owner_accounts)
-    resources = with_account_variables(resources, formats, accounts, region_members(models, name))
+    resources = with_account_variables(resources, types, formats, accounts, region_members(models, name))
     resources = with_account(resources, formats, accounts)
     resources = [dict(resource, accountOnly=True)
                  if resource.get("account") in owner_accounts and resource.get("fill") and not resource.get("find")
@@ -10051,7 +10060,8 @@ def with_found(resources: list[dict], types: list[str], formats: dict[str, str],
                    or (stem(variables[0]) == "resource" and stem(given)
                        and any(related(stem(given), known) for known in stems))) for given in requested):
                 continue
-            named = sorted(member for member, path in members.items() if path == member and kind_of(member) == "name"
+            named = sorted(path for member, path in members.items()
+                           if path in (member, f"{member}[]") and kind_of(member) == "name"
                            and any(related(stem(member), known) for known in stems)
                            and not (leads is not None and qualified_name(member, stems)
                                     and not doc_names(_unbracketed(leads.get(member, "")), kind, formats)))

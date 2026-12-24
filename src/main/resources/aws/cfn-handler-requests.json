@@ -7824,7 +7824,11 @@
         "delete": [
           {
             "action": "config:DeleteAggregationAuthorization",
-            "call": "config:DeleteAggregationAuthorization"
+            "call": "config:DeleteAggregationAuthorization",
+            "members": {
+              "AuthorizedAccountId": "AuthorizedAccountId",
+              "AuthorizedAwsRegion": "AuthorizedAwsRegion"
+            }
           }
         ],
         "tag": [
