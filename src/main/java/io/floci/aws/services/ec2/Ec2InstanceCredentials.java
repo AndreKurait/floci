@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -257,8 +258,26 @@ final class Ec2InstanceCredentials {
         session.setEc2InstanceArn(instanceArn(instance, account));
         session.setAssumedRoleId(role.getRoleId() + ":" + instance.getInstanceId());
         session.setEc2RoleDelivery(delivery.version());
+        session.setCarriedKeys(deliveredKeys(instance, session));
         iam.registerEc2InstanceSession(session);
         return session;
+    }
+
+    /**
+     * What each request signed with {@code session} says of the instance that has it from the metadata service, for a
+     * policy to compare: two keys that are there "whenever the role session is created by an Amazon EC2 instance", and
+     * two "whenever the requester is signing requests with an Amazon EC2 role credential"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html). They come from the
+     * instance itself. A session of the same role from AssumeRole has none of them, whatever its name.
+     */
+    private static Map<String, String> deliveredKeys(Instance instance, SessionCredential session) {
+        Map<String, String> keys = new LinkedHashMap<>();
+        keys.put("ec2:SourceInstanceArn", session.getEc2InstanceArn());
+        keys.put("ec2:RoleDelivery", session.getEc2RoleDelivery());
+        keys.put("aws:Ec2InstanceSourceVpc", instance.getVpcId());
+        keys.put("aws:Ec2InstanceSourcePrivateIPv4", instance.getPrivateIpAddress());
+        keys.values().removeIf(Objects::isNull);
+        return keys;
     }
 
     /** As {@link #issue(Instance, IamRole, RoleDelivery, Instant)}, for a role another service than EC2 hands out. */
