@@ -1194,7 +1194,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                             : "The bucket you tried to delete is not empty", 409);
         }
         S3AccessPointService apService = resolveAccessPointService();
-        if (apService != null && apService.hasAccessPointsForBucket(ownerId(), bucketName)) {
+        if (apService != null && apService.hasSameAccountAccessPoints(ownerId(), bucketName)) {
             throw new AwsException("BucketHasAccessPointsAttached",
                     "Bucket has access points attached and cannot be deleted.", 400);
         }
