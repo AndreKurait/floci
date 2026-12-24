@@ -3451,12 +3451,13 @@ Deviations from AWS to be aware of:
   `AWS::RDS::DBInstance` without a `DBClusterIdentifier`, which get `Snapshot` as on AWS. The snapshot stays
   after the stack is deleted; `DeletionPolicy: Delete` takes none. Under this default, unlike under a
   `DeletionPolicy: Snapshot` in the template, a database Floci can never snapshot is deleted without one, with
-  a warning in the log: a SQL Server instance, or a database that never started because no Docker daemon was
-  reachable. Any other snapshot that fails keeps the resource, as above. The policy is stored with the
-  resource when the stack creates or updates it, so a resource a stack made before this default existed is
-  deleted without a snapshot until an update of the stack reaches it, and a delete through Cloud Control takes
-  none. `UpdateReplacePolicy` has no default: a template that sets none gets `Delete`. A read replica takes no
-  final snapshot, as RDS takes none, whatever its policy.
+  a warning in the log: a SQL Server instance, or a database that never started, because no Docker daemon was
+  reachable or because its server refused its parameter group. Any other snapshot that fails keeps the
+  resource, as above. The policy is stored with the resource when the stack creates or updates it, so a
+  resource a stack made before this default existed is deleted without a snapshot until an update of the stack
+  reaches it, and a delete through Cloud Control takes none. `UpdateReplacePolicy` has no default: a template
+  that sets none gets `Delete`. A read replica takes no final snapshot, as RDS takes none, whatever its
+  policy.
 - Unrecognized values are treated as `Delete`.
 - `UpdateReplacePolicy` is honored only by the resource types that delete a displaced resource once
   the update commits, such as an SSM parameter, a log stream or an RDS DB instance; other types keep

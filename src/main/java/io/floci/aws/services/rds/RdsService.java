@@ -1521,6 +1521,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         instance.setContainerHost(starting.getContainerHost());
         instance.setContainerPort(starting.getContainerPort());
         instance.setBackendNeverStarted(starting.isBackendNeverStarted());
+        instance.setBackendRefusedFirstStart(starting.isBackendRefusedFirstStart());
         instance.setVpcEndpointAddress(starting.getVpcEndpointAddress());
         instance.setStatus(starting.getStatus());
     }
@@ -1555,7 +1556,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instance.setContainerId(handle.getContainerId());
             instance.setContainerHost(handle.getHost());
             instance.setContainerPort(handle.getPort());
-        } else if (!containerManager.refusedParameterGroup(arn)) {
+        } else if (containerManager.refusedParameterGroup(arn)) {
+            instance.setBackendRefusedFirstStart(true);
+        } else {
             instance.setBackendNeverStarted(containerManager.getActiveHandle(arn) == null);
             LOG.warnv("DB instance {0} has no reachable Docker daemon. Metadata is available.", arn);
         }
@@ -6434,21 +6437,28 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /**
      * Why Floci can take no snapshot of {@code instance}, whatever is done about it, or null when it can: it has no
-     * dump for the engine, or the instance's database never started, which leaves nothing to dump. A database that
-     * cannot be reached now may still have its data in a volume, so that is not one of the reasons.
+     * dump for the engine, or the instance's database never started, for want of Docker or because its server refused
+     * its parameter group, which leaves nothing to dump. A database that cannot be reached now may still have its data
+     * in a volume, so that is not one of the reasons.
      */
     public String snapshotImpossibleReason(DbInstance instance) {
-        return snapshotImpossibleReason(instance.getEngine(), instance.isBackendNeverStarted());
+        return snapshotImpossibleReason(instance.getEngine(), instance.isBackendNeverStarted(),
+                instance.isBackendRefusedFirstStart());
     }
 
     /** As {@link #snapshotImpossibleReason(DbInstance)}, for a cluster. */
     public String snapshotImpossibleReason(DbCluster cluster) {
-        return snapshotImpossibleReason(cluster.getEngine(), cluster.isBackendNeverStarted());
+        return snapshotImpossibleReason(cluster.getEngine(), cluster.isBackendNeverStarted(),
+                cluster.isBackendRefusedFirstStart());
     }
 
-    private static String snapshotImpossibleReason(DatabaseEngine engine, boolean neverStarted) {
+    private static String snapshotImpossibleReason(DatabaseEngine engine, boolean neverStarted,
+                                                   boolean refusedFirstStart) {
         if (engine == DatabaseEngine.SQLSERVER) {
             return "Floci takes no snapshots of engine " + engine;
+        }
+        if (refusedFirstStart) {
+            return "its database never started with its parameter group, so it holds no data";
         }
         return neverStarted ? "its database never started, so it holds no data" : null;
     }
@@ -6557,14 +6567,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return instance;
     }
 
-    /** Records a possible database initialization before startup, even if its proxy later fails. */
+    /**
+     * Records a possible database initialization before startup, even if its proxy later fails. A start that leaves the
+     * database as it was, or whose server stops at the parameter group before anyone could connect, takes that back.
+     */
     private RdsContainerHandle startInstanceContainer(DbInstance instance) {
         boolean neverStarted = instance.isBackendNeverStarted();
+        boolean refusedFirstStart = instance.isBackendRefusedFirstStart();
         String accountId = accountIdFromArn(instance.getDbInstanceArn());
         String region = regionResolver.regionOf(instance.getDbInstanceArn());
         String id = instance.getDbInstanceIdentifier();
-        if (neverStarted) {
+        if (neverStarted || refusedFirstStart) {
             instance.setBackendNeverStarted(false);
+            instance.setBackendRefusedFirstStart(false);
             putInstanceForScope(accountId, region, id, instance);
         }
         RdsContainerHandle started = containerManager.tryStart(
@@ -6573,11 +6588,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 imageForEngine(instance.getEngine(), instance.getEngineVersion()),
                 instance.getMasterUsername(), instance.getMasterPassword(), instance.getDbName(),
                 instanceEngineParameters(instance));
-        if (neverStarted && started == null
-                && !containerManager.refusedParameterGroup(instance.getDbInstanceArn())
-                && containerManager.getActiveHandle(instance.getDbInstanceArn()) == null) {
-            instance.setBackendNeverStarted(true);
-            putInstanceForScope(accountId, region, id, instance);
+        if ((neverStarted || refusedFirstStart) && started == null) {
+            boolean refused = containerManager.refusedParameterGroup(instance.getDbInstanceArn());
+            if (refused || containerManager.getActiveHandle(instance.getDbInstanceArn()) == null) {
+                instance.setBackendNeverStarted(neverStarted && !refused);
+                instance.setBackendRefusedFirstStart(refusedFirstStart || refused);
+                putInstanceForScope(accountId, region, id, instance);
+            }
         }
         return started;
     }
@@ -6586,22 +6603,27 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private RdsContainerHandle startClusterContainer(DbCluster cluster, String storageResourceId,
                                                      String dockerVolumeName, Map<String, String> engineParameters) {
         boolean neverStarted = cluster.isBackendNeverStarted();
+        boolean refusedFirstStart = cluster.isBackendRefusedFirstStart();
         String arn = cluster.getDbClusterArn();
         String accountId = accountIdFromArn(arn);
         String region = regionResolver.regionOf(arn);
         String id = cluster.getDbClusterIdentifier();
-        if (neverStarted) {
+        if (neverStarted || refusedFirstStart) {
             cluster.setBackendNeverStarted(false);
+            cluster.setBackendRefusedFirstStart(false);
             putClusterForScope(accountId, region, id, cluster);
         }
         RdsContainerHandle started = containerManager.tryStart(arn, id, storageResourceId, dockerVolumeName,
                 cluster.getEngine(), imageForEngine(cluster.getEngine(), cluster.getEngineVersion()),
                 cluster.getMasterUsername(), cluster.getMasterPassword(), cluster.getDatabaseName(),
                 engineParameters);
-        if (neverStarted && started == null && !containerManager.refusedParameterGroup(arn)
-                && containerManager.getActiveHandle(arn) == null) {
-            cluster.setBackendNeverStarted(true);
-            putClusterForScope(accountId, region, id, cluster);
+        if ((neverStarted || refusedFirstStart) && started == null) {
+            boolean refused = containerManager.refusedParameterGroup(arn);
+            if (refused || containerManager.getActiveHandle(arn) == null) {
+                cluster.setBackendNeverStarted(neverStarted && !refused);
+                cluster.setBackendRefusedFirstStart(refusedFirstStart || refused);
+                putClusterForScope(accountId, region, id, cluster);
+            }
         }
         return started;
     }
@@ -7318,7 +7340,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 cluster.setContainerId(handle.getContainerId());
                 cluster.setContainerHost(handle.getHost());
                 cluster.setContainerPort(handle.getPort());
-            } else if (!containerManager.refusedParameterGroup(clusterArn)) {
+            } else if (containerManager.refusedParameterGroup(clusterArn)) {
+                cluster.setBackendRefusedFirstStart(true);
+            } else {
                 cluster.setBackendNeverStarted(containerManager.getActiveHandle(clusterArn) == null);
                 LOG.warnv("DB cluster {0} created without a backing database container: no Docker "
                         + "daemon is reachable. Metadata operations work; connections to the "

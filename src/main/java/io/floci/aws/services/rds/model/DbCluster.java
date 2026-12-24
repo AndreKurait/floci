@@ -84,6 +84,11 @@ public class DbCluster {
     private String containerStorageResourceId;
     /** Whether no database was ever started for the cluster. A record from before this was kept says it may have been. */
     private boolean backendNeverStarted;
+    /**
+     * Whether the only starts of its database were refused by its server for the parameter group. Its volume may then
+     * have the engine's own files, which tie it to the engine version, but nobody was ever connected to write to it.
+     */
+    private boolean backendRefusedFirstStart;
     private boolean backendCleanupRequired;
     private boolean managedSecretCleanupRequired;
 
@@ -279,6 +284,11 @@ public class DbCluster {
     public boolean isBackendNeverStarted() { return backendNeverStarted; }
     public void setBackendNeverStarted(boolean backendNeverStarted) {
         this.backendNeverStarted = backendNeverStarted;
+    }
+
+    public boolean isBackendRefusedFirstStart() { return backendRefusedFirstStart; }
+    public void setBackendRefusedFirstStart(boolean backendRefusedFirstStart) {
+        this.backendRefusedFirstStart = backendRefusedFirstStart;
     }
 
     public boolean isBackendCleanupRequired() { return backendCleanupRequired; }

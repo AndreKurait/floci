@@ -9519,6 +9519,109 @@ class RdsServiceTest {
         assertTrue(exception.getMessage().contains("CreateDBSnapshot is not supported for engine SQLSERVER"));
     }
 
+    /** Its server stopped before anyone could connect, though its files may tie it to the engine version already. */
+    @Test
+    void aDatabaseWhoseServerRefusedItsParameterGroupHoldsNoDataUntilItStarts() {
+        startsWith(null, true);
+        createScalingInstance("refused", "postgres", "16.4", 20);
+        createMysqlCluster("aurora-mysql");
+        assertHoldsNoDataForItsParameterGroup();
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class, () ->
+                rdsService.modifyDbInstance("refused", null, null, null,
+                        null, null, null, null, DbInstanceSettings.unchanged(), null,
+                        new DbInstanceScalingChanges(null, null, "17.2", true))).getErrorCode());
+
+        retryStarts();
+        assertHoldsNoDataForItsParameterGroup();
+        startsWith(null, false);
+        retryStarts();
+        assertHoldsNoDataForItsParameterGroup();
+
+        startsWith(new RdsContainerHandle("container", "id", "localhost", 5432), false);
+        retryStarts();
+        loseBackends();
+        startsWith(null, true);
+        retryStarts();
+
+        assertNull(rdsService.snapshotImpossibleReason(rdsService.getDbInstance("refused")));
+        assertNull(rdsService.snapshotImpossibleReason(rdsService.getDbCluster("mysql-cluster")));
+    }
+
+    @Test
+    void aDatabaseRefusedOnlyOnceDockerIsBackHoldsNoDataEither() {
+        startsWith(null, false);
+        createScalingInstance("refused", "postgres", "16.4", 20);
+        createMysqlCluster("aurora-mysql");
+
+        startsWith(null, true);
+        retryStarts();
+
+        assertHoldsNoDataForItsParameterGroup();
+        assertFalse(rdsService.getDbInstance("refused").isBackendNeverStarted());
+        assertFalse(rdsService.getDbCluster("mysql-cluster").isBackendNeverStarted());
+    }
+
+    @Test
+    void aStartThatFailsAfterARefusedOneMayHaveLeftData() {
+        startsWith(null, true);
+        createScalingInstance("refused", "postgres", "16.4", 20);
+        createMysqlCluster("aurora-mysql");
+
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("no answer"));
+        assertThrows(IllegalStateException.class, () -> rdsService.ensureInstanceBackend("refused", "us-east-1"));
+        assertThrows(IllegalStateException.class,
+                () -> rdsService.ensureClusterBackend("mysql-cluster", "us-east-1"));
+
+        assertNull(rdsService.snapshotImpossibleReason(rdsService.getDbInstance("refused")));
+        assertNull(rdsService.snapshotImpossibleReason(rdsService.getDbCluster("mysql-cluster")));
+    }
+
+    @Test
+    void aDatabaseRefusedWhileItsCreateRunsInTheBackgroundHoldsNoDataEither() {
+        startsWith(null, true);
+        try {
+            beginStandaloneCreate("refused");
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    rdsService.getDbInstance("refused").getStatus() == DbInstanceStatus.AVAILABLE);
+        } finally {
+            rdsService.checkReset();
+        }
+
+        String reason = rdsService.snapshotImpossibleReason(rdsService.getDbInstance("refused"));
+        assertTrue(reason.contains("parameter group"), reason);
+    }
+
+    /** What the next starts come to: {@code handle}, or none, with the parameter group {@code refused} or no Docker. */
+    private void startsWith(RdsContainerHandle handle, boolean refused) {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(handle);
+        when(containerManager.refusedParameterGroup(any())).thenReturn(refused);
+    }
+
+    private void retryStarts() {
+        rdsService.ensureInstanceBackend("refused", "us-east-1");
+        rdsService.ensureClusterBackend("mysql-cluster", "us-east-1");
+    }
+
+    private void loseBackends() {
+        DbInstance instance = rdsService.getDbInstance("refused");
+        instance.setContainerId(null);
+        instance.setContainerHost(null);
+        instance.setContainerPort(0);
+        DbCluster cluster = rdsService.getDbCluster("mysql-cluster");
+        cluster.setContainerId(null);
+        cluster.setContainerHost(null);
+        cluster.setContainerPort(0);
+    }
+
+    private void assertHoldsNoDataForItsParameterGroup() {
+        String instance = rdsService.snapshotImpossibleReason(rdsService.getDbInstance("refused"));
+        assertTrue(instance != null && instance.contains("parameter group"), instance);
+        String cluster = rdsService.snapshotImpossibleReason(rdsService.getDbCluster("mysql-cluster"));
+        assertTrue(cluster != null && cluster.contains("parameter group"), cluster);
+    }
+
     @Test
     void aSnapshotIsImpossibleOfAnEngineWithNoDump() {
         createScalingInstance("mssql", "sqlserver-se", "15.00", 20);
