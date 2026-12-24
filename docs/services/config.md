@@ -152,9 +152,9 @@ its name is checked on the ARN Config stores it under. One Config holds none of 
 name with the id open (`conformance-pack/<name>/*`), or on `config-rule/*` for a rule. The tag
 calls are checked on their `ResourceArn`.
 
-A `PutConfigRule` is checked on the rule its `ConfigRuleArn` or `ConfigRuleId` names, which is the
-rule it updates (below), and on `*` when it names neither, as a new rule does and an update by
-`ConfigRuleName` alone does. `PutConfigurationRecorder` is checked on the recorder its
+A `PutConfigRule` is checked on the rule it updates (below): the one its `ConfigRuleArn` or
+`ConfigRuleId` names, or, when it gives neither, the one its `ConfigRuleName` names. A new rule is
+checked on `*`. `PutConfigurationRecorder` is checked on the recorder its
 `ConfigurationRecorder` structure's `name` names, the ARN Config stores it under, or
 `configuration-recorder/<name>/*` for a new one. `PutAggregationAuthorization` and
 `DeleteAggregationAuthorization` are checked on

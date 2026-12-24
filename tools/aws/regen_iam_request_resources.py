@@ -9089,6 +9089,39 @@ def with_enum_keys(resources: list[dict], types: list[str], formats: dict[str, s
     return found
 
 
+# How an operation's documentation gives the fields of one structure its request names what it updates by.
+SPECIFIED_BY_RE = re.compile(r"you can specify the \w+ by (?P<fields>(?:\w+, )+or \w+) in the (?P<shape>\w+) data type")
+
+
+def with_specified_names(resources: list[dict], types: list[str], formats: dict[str, str], models: dict[str, dict],
+                         operation: str) -> list[dict]:
+    """The resources, and the one of them whose ARN is all an id its service mints reached through its name too, where
+    the documentation gives the name as one of the fields of a structure that specify what the operation updates and the
+    request gives none of the others: "If you are updating a rule that you added previously, you can specify the rule by
+    ConfigRuleName, ConfigRuleId, or ConfigRuleArn in the ConfigRule data type that you use in this request"
+    (PutConfigRule). A name the service holds none of is a new one's, which has no id to name it by yet."""
+    found = list(resources)
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        said = SPECIFIED_BY_RE.search(re.sub(r"<[^>]+>", "", (spec or {}).get("documentation", "")))
+        if said is None or _reading(model) != "all":
+            continue
+        fields = re.findall(r"\b(?!or\b)\w+", said["fields"])
+        for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            if member["shape"] != said["shape"] or not set(fields) <= set(model["shapes"][said["shape"]]["members"]):
+                continue
+            paths = [f"{name}.{field}" for field in fields]
+            named = [path for path in paths if kind_of(path) == "name"]
+            others = sorted(set(paths) - set(named))
+            for row in resources:
+                own = [v for v in VARIABLE_RE.findall(formats.get(row.get("type"), "")) if v not in KNOWN_VARIABLES]
+                if len(named) == 1 and len(own) == 1 and list(row.get("fill", {}).values()) == \
+                        [path for path in others if kind_of(path) == "id"]:
+                    found.append({"types": [row["type"]], "through": named[0],
+                                  "when": {path: [None] for path in others}})
+    return found
+
+
 def item_actions(source: dict, namespace: str) -> dict[str, str]:
     """The action each kind of a transaction's item is checked as, as the vendored transactions page pairs them, each
     sentence naming the kinds and then, in the same order, their operations or actions ("Permissions for Put, Update,
@@ -9519,6 +9552,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_got_by(resources, name, types, members)
     resources = with_typed_structure(resources, name, types, formats, models)
     resources = with_answered_link(resources, name, types, models)
+    resources = with_specified_names(resources, types, formats, models, name)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
 

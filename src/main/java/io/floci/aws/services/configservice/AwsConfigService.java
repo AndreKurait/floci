@@ -236,10 +236,11 @@ public class AwsConfigService {
     private String ruleNamed(String region, ConfigRule requested) {
         String arn = requested.configRuleArn();
         String id = requested.configRuleId();
-        if (isBlank(arn) && isBlank(id)) {
+        // Only an empty one is none, as the access check of the request reads it.
+        boolean byArn = arn != null && !arn.isEmpty();
+        if (!byArn && (id == null || id.isEmpty())) {
             return requested.configRuleName();
         }
-        boolean byArn = !isBlank(arn);
         return configRules.getOrDefault(region, Map.of()).values().stream()
                 .filter(rule -> byArn ? arn.equals(rule.configRuleArn()) : id.equals(rule.configRuleId()))
                 .map(ConfigRule::configRuleName)

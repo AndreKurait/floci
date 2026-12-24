@@ -5294,6 +5294,36 @@ class IamRequestResourceEnforcementIntegrationTest {
         assertTrue(!"changed".equals(describeConfigRule(second).path("Description").asString()));
     }
 
+    /** A put that gives no ARN and no id updates the rule of its name, so it is checked on that one. */
+    @Test
+    void aConfigRulePutByNameIsCheckedOnTheRuleItUpdates() {
+        String put = "config:PutConfigRule";
+        String rule = configRule("res-rule-n-" + suffix());
+        String arn = describeConfigRule(rule).path("ConfigRuleArn").asString();
+        User user = user("res-config-name");
+
+        user.policy(allowOn(put, "*") + "," + denyOn(put, arn));
+        refusedJson(putConfigRule(user, "\"ConfigRuleName\":\"" + rule + "\""), put);
+        refusedJson(putConfigRule(user, "\"ConfigRuleId\":\"\",\"ConfigRuleName\":\"" + rule + "\""), put);
+        putConfigRule(user, "\"ConfigRuleId\":\" \",\"ConfigRuleName\":\"" + rule + "\"").statusCode(400);
+        assertTrue(!"changed".equals(describeConfigRule(rule).path("Description").asString()));
+        String made = "res-rule-m-" + suffix();
+        cleanup.register(() -> config("DeleteConfigRule", "{\"ConfigRuleName\":\"" + made + "\"}"));
+        putConfigRule(user, "\"ConfigRuleName\":\"" + made + "\"").statusCode(200);
+
+        user.policy(allowOn(put, arn));
+        putConfigRule(user, "\"ConfigRuleName\":\"" + rule + "\"").statusCode(200);
+        assertEquals("changed", describeConfigRule(rule).path("Description").asString());
+        refusedJson(putConfigRule(user, "\"ConfigRuleName\":\"" + made + "\""), put);
+        refusedJson(putConfigRule(user, "\"ConfigRuleName\":\"" + made + "-new\""), put);
+    }
+
+    private static ValidatableResponse putConfigRule(User user, String named) {
+        return send(user, "config", "StarlingDoveService.PutConfigRule", "1.1", "{\"ConfigRule\":{" + named
+                + ",\"Description\":\"changed\",\"Source\":{\"Owner\":\"AWS\","
+                + "\"SourceIdentifier\":\"S3_BUCKET_VERSIONING_ENABLED\"}}}");
+    }
+
     /** An evaluation runs the rules its request lists by name: it is checked on each of them, or with none on any. */
     @Test
     void configRulesAreEvaluatedOnlyByWhoMayEvaluateEachOfThem() {

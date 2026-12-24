@@ -12,6 +12,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.amp.AmpClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Output;
+import software.amazon.awssdk.services.config.ConfigClient;
+import software.amazon.awssdk.services.config.model.ConfigRule;
+import software.amazon.awssdk.services.config.model.Owner;
 
 import java.util.List;
 import java.util.Map;
@@ -22,6 +25,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** A stack changes and deletes a resource only as a caller may who is allowed it on the ARN of that resource. */
 @QuarkusTest
@@ -153,6 +157,42 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
         String terminate = statement("Allow", "elasticmapreduce:TerminateJobFlows", cluster);
         assertDeleteRefused(modify, cluster, other + "," + terminate);
         deleteStack(caller(STACKS_ONLY, own, terminate));
+    }
+
+    /** A stack's put of a rule writes over the one that has the name, whoever made it. */
+    @Test
+    void aConfigRuleIsWrittenOverAndChangedOnlyByWhoMayPutThatRule() {
+        String put = "config:PutConfigRule";
+        try (ConfigClient config = AwsTestClients.create(ConfigClient.builder(), account, Region.US_EAST_1, baseUri)) {
+            config.putConfigRule(request -> request.configRule(rule -> rule.configRuleName(suffix).description("mine")
+                    .source(source -> source.owner(Owner.AWS).sourceIdentifier("S3_BUCKET_VERSIONING_ENABLED"))));
+            String arn = rule(config).configRuleArn();
+            String others = allow(put) + "," + statement("Deny", put, arn);
+
+            assertCreateRefused(caller(STACKS_ONLY, others), configRule("one"), put, arn);
+            assertEquals("mine", rule(config).description());
+            deleteStack(root);
+            deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", put, arn)), configRule("one"),
+                    "CREATE_COMPLETE");
+
+            deploy("UpdateStack", caller(STACKS_ONLY, others), configRule("two"), "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("is not authorized to perform: " + put + " on resource: " + arn));
+            assertEquals("one", rule(config).description());
+            deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", put, arn)), configRule("two"),
+                    "UPDATE_COMPLETE");
+            assertEquals("two", rule(config).description());
+        }
+    }
+
+    private ConfigRule rule(ConfigClient config) {
+        return config.describeConfigRules(request -> request.configRuleNames(suffix)).configRules().getFirst();
+    }
+
+    private String configRule(String description) {
+        return resource("AWS::Config::ConfigRule", "\"ConfigRuleName\":\"" + suffix + "\",\"Description\":\""
+                + description + "\",\"Source\":{\"Owner\":\"AWS\",\"SourceIdentifier\":"
+                + "\"S3_BUCKET_VERSIONING_ENABLED\"}");
     }
 
     private String instanceGroup(int count) {

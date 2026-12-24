@@ -8339,13 +8339,19 @@
           {
             "action": "config:PutConfigRule",
             "call": "config:PutConfigRule",
+            "members": {
+              "ConfigRule.ConfigRuleName": "ConfigRuleName"
+            },
             "requestTags": true
           }
         ],
         "update": [
           {
             "action": "config:PutConfigRule",
-            "call": "config:PutConfigRule"
+            "call": "config:PutConfigRule",
+            "members": {
+              "ConfigRule.ConfigRuleName": "ConfigRuleName"
+            }
           }
         ],
         "delete": [

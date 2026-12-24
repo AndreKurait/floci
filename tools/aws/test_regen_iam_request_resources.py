@@ -2918,6 +2918,10 @@ def test_the_vendored_file_is_well_formed():
         {"type": "ConfigRule", "fill": {}, "find": ["ConfigRuleName"]}]
     assert without_apis(operations["config:StartConfigRulesEvaluation"]["resources"]) == [
         {"type": "ConfigRule", "fill": {}, "find": ["ConfigRuleNames[]"]}]
+    # A put updates the rule of its name where it gives no ARN and no id; a new rule has neither yet.
+    assert without_apis(operations["config:PutConfigRule"]["resources"])[-1] == {
+        "types": ["ConfigRule"], "through": "ConfigRule.ConfigRuleName",
+        "when": {"ConfigRule.ConfigRuleArn": [None], "ConfigRule.ConfigRuleId": [None]}}
     assert without_apis(operations["config:DeleteConformancePack"]["resources"]) == [
         {"type": "ConformancePack", "fill": {"ConformancePackName": "ConformancePackName"}}]
     # A rule's remediation configuration is found by the rule's name, each of a list of them and of a put.
@@ -7078,6 +7082,28 @@ def test_a_key_of_a_map_whose_keys_are_an_enum_names_the_type_it_is_named_after(
                   dict(identity, fill={"IdentityName": "Ask.EMAIL_IDENTITY"})):
         assert any("with elseAny" in problem for problem in
                    r._resource_problems("ses:Read", wrong, {"identity"}, formats)), wrong
+
+
+def test_a_field_documented_as_one_that_specifies_what_is_updated_reaches_it_where_the_others_are_left_out():
+    formats = {"rule": "arn:${Partition}:svc:${Region}:${Account}:rule/${RuleId}"}
+    said = ("<p>If you are updating a rule, you can specify the rule by <code>RuleName</code>, <code>RuleId</code>, or "
+            "<code>RuleArn</code> in the <code>Rule</code> data type that you use.</p>")
+    named = [{"type": "rule", "fill": {"RuleId": "Held.RuleId"}}]
+
+    def read(documentation=said, resources=(), members=("RuleName", "RuleId", "RuleArn")):
+        shapes = {"In": {"type": "structure", "members": {"Held": {"shape": "Rule"}, "Other": {"shape": "Field"}}},
+                  "Rule": {"type": "structure", "members": {member: {"shape": "Field"} for member in members}},
+                  "Field": {"type": "string"}}
+        model = {"metadata": {"protocol": "json"}, "shapes": shapes,
+                 "operations": {"PutRule": {"input": {"shape": "In"}, "documentation": documentation}}}
+        return r.with_specified_names(list(resources) or named, ["rule"], formats, {"svc": model}, "PutRule")
+
+    assert read() == named + [{"types": ["rule"], "through": "Held.RuleName",
+                               "when": {"Held.RuleId": [None], "Held.RuleArn": [None]}}]
+    # Not said, not of a structure that has them all, or of a resource that the id there does not name.
+    assert read("<p>Puts a rule.</p>") == read(members=("RuleName", "RuleId")) == named
+    other = [{"type": "rule", "fill": {"RuleId": "Other"}}]
+    assert read(resources=other) == other
 
 
 def test_a_statement_resource_names_its_member_verb_and_every_variable_of_its_types():

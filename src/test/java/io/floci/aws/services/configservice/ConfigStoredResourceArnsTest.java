@@ -35,6 +35,16 @@ class ConfigStoredResourceArnsTest {
     }
 
     @Test
+    void aPutReachesTheRuleOfItsNameAndNoneForANewOne() {
+        ConfigFixtures.Stored arns = ConfigFixtures.stored(config, REGION);
+
+        assertEquals(List.of(arns.rule()), stored.through("ConfigRule.ConfigRuleName", "versioning", REGION));
+        assertEquals(List.of(), stored.through("ConfigRule.ConfigRuleName", "new", REGION));
+        assertEquals(List.of(), stored.through("ConfigRule.ConfigRuleName", "versioning", "eu-west-1"));
+        assertEquals(List.of(), stored.through("ConformancePackName", "versioning", REGION));
+    }
+
+    @Test
     void aNameItHoldsNoneOfFindsNothing() {
         config.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "default", "role", null, null),
                 List.of());

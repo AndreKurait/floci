@@ -38,6 +38,16 @@ public class ConfigStoredResourceArns implements StoredResourceArns {
     }
 
     /**
+     * The rule a {@code PutConfigRule} updates by its name alone; none for a name of no rule, which the put gives a new
+     * one.
+     */
+    @Override
+    public List<String> through(String member, String value, String region) {
+        return "ConfigRule.ConfigRuleName".equals(member) ? find("ConfigRule", List.of(value), region).stream().toList()
+                : List.of();
+    }
+
+    /**
      * {@inheritDoc}
      *
      * <p>The tags of the rule, conformance pack, aggregation authorization or configuration recorder the ARN names, as

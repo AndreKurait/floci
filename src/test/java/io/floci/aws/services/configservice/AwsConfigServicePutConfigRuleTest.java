@@ -45,6 +45,11 @@ class AwsConfigServicePutConfigRuleTest {
         assertEquals("InvalidParameterValueException", assertThrows(AwsException.class,
                 () -> put("first", null, "arn:aws:config:us-east-1:000000000000:config-rule/config-rule-missing", "x"))
                 .getErrorCode());
+        // One of blanks is given, and names no rule: the put is not one of the rule its name names.
+        for (String blank : List.of(" ", "\t")) {
+            assertThrows(AwsException.class, () -> put("first", blank, null, "x"));
+            assertThrows(AwsException.class, () -> put("first", null, blank, "x"));
+        }
         assertEquals(List.of("one"), descriptions());
     }
 
