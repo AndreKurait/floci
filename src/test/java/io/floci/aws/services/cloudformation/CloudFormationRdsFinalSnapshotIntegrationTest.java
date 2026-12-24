@@ -5,11 +5,14 @@ import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.DBCluster;
+import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.DBSnapshot;
 import software.amazon.awssdk.services.rds.model.RdsException;
 
@@ -40,6 +43,20 @@ class CloudFormationRdsFinalSnapshotIntegrationTest {
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-rds-final-snapshot");
+
+    /** A database a test retains keeps its port on the server, which the classes after this one share. */
+    @AfterEach
+    void deleteTheDatabasesTheStackLeft() {
+        RdsClient rds = rds();
+        rds.describeDBInstances().dbInstances().stream().map(DBInstance::dbInstanceIdentifier)
+                .filter(id -> id.startsWith(stack.name()))
+                .forEach(id -> rds.deleteDBInstance(request -> request.dbInstanceIdentifier(id)
+                        .skipFinalSnapshot(true)));
+        rds.describeDBClusters().dbClusters().stream().map(DBCluster::dbClusterIdentifier)
+                .filter(id -> id.startsWith(stack.name()))
+                .forEach(id -> rds.deleteDBCluster(request -> request.dbClusterIdentifier(id)
+                        .skipFinalSnapshot(true)));
+    }
 
     @Test
     void aStackDeleteSnapshotsAClusterUnderSnapshotBeforeItIsDeleted() {
