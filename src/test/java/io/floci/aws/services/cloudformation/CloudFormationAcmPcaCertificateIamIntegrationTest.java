@@ -60,6 +60,7 @@ class CloudFormationAcmPcaCertificateIamIntegrationTest extends CloudFormationEn
                 authority);
         deleteStack(root);
         deploy("CreateStack", caller(STACKS_ONLY, read, issuing(ROOT_TEMPLATE)), template, "CREATE_COMPLETE");
+        assertUpdateRefused(caller(STACKS_ONLY, read), template.replace("\"Value\": 5", "\"Value\": 6"), issue);
         deleteStack(caller(STACKS_ONLY));
     }
 
@@ -67,11 +68,7 @@ class CloudFormationAcmPcaCertificateIamIntegrationTest extends CloudFormationEn
     void anActivationIsAskedForOnItsAuthority() {
         String importing = "acm-pca:ImportCertificateAuthorityCertificate";
         String updating = "acm-pca:UpdateCertificateAuthority";
-        String issued = pca.issueCertificate(request -> request.certificateAuthorityArn(authority)
-                .csr(SdkBytes.fromUtf8String(csr)).signingAlgorithm("SHA256WITHRSA").templateArn(ROOT_TEMPLATE)
-                .validity(validity -> validity.type("YEARS").value(5L))).certificateArn();
-        String certificate = pca.getCertificate(request -> request.certificateAuthorityArn(authority)
-                .certificateArn(issued)).certificate();
+        String certificate = selfSigned(5);
 
         assertCreateRefused(caller(STACKS_ONLY, allow(updating)), activation(certificate, "ACTIVE"), importing,
                 authority);
@@ -81,15 +78,29 @@ class CloudFormationAcmPcaCertificateIamIntegrationTest extends CloudFormationEn
         deploy("CreateStack", importer, activation(certificate, "ACTIVE"), "CREATE_COMPLETE");
         assertEquals("ACTIVE", status());
 
-        deploy("UpdateStack", importer, activation(certificate, "DISABLED"), "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                containsString("is not authorized to perform: " + updating + " on resource: " + authority));
+        assertUpdateRefused(caller(STACKS_ONLY, allow(updating)), activation(selfSigned(6), "ACTIVE"), importing);
+        assertUpdateRefused(importer, activation(certificate, "DISABLED"), updating);
         cfn("DeleteStack", importer).when().post("/").then().statusCode(200);
         assertEquals("DELETE_FAILED", terminal());
         assertEquals("ACTIVE", status());
 
         deleteStack(caller(STACKS_ONLY, statement("Allow", updating, authority)));
         assertEquals("DISABLED", status());
+    }
+
+    private void assertUpdateRefused(Map<String, String> caller, String template, String action) {
+        deploy("UpdateStack", caller, template, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + action + " on resource: " + authority));
+    }
+
+    /** A certificate for the authority's own CSR, which nothing has installed yet. */
+    private String selfSigned(long years) {
+        String issued = pca.issueCertificate(request -> request.certificateAuthorityArn(authority)
+                .csr(SdkBytes.fromUtf8String(csr)).signingAlgorithm("SHA256WITHRSA").templateArn(ROOT_TEMPLATE)
+                .validity(validity -> validity.type("YEARS").value(years))).certificateArn();
+        return pca.getCertificate(request -> request.certificateAuthorityArn(authority).certificateArn(issued))
+                .certificate();
     }
 
     private String issuing(String template) {

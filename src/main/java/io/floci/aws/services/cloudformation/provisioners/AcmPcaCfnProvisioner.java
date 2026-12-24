@@ -1,8 +1,11 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.services.acmpca.AcmPcaResourceType;
 import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -99,9 +102,10 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
                 && !ctx.changes(TYPE, props).requiresReplacement()
                 && sameCreateOnlyProperties(existing, create)) {
             arn = existing.path("Arn").asString();
+            Map<String, String> kept = withoutOwnId(tags, arn);
             acmPcaService.validateRevocationConfiguration(create);
             snapshotTags(r, arn, ctx.region());
-            reconcileTags(arn, tags, ctx.region());
+            reconcileTags(arn, kept, ctx.region());
             if (revocation != null && Set.of("ACTIVE", "DISABLED").contains(existing.path("Status").asString())) {
                 ObjectNode update = request(arn);
                 update.set("RevocationConfiguration", revocation);
@@ -158,6 +162,18 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
                 && desired.path("KeyStorageSecurityStandard").asString("FIPS_140_2_LEVEL_3_OR_HIGHER")
                         .equals(existing.path("KeyStorageSecurityStandard").asString("FIPS_140_2_LEVEL_3_OR_HIGHER"))
                 && desired.path("UsageMode").asString("GENERAL_PURPOSE").equals(existing.path("UsageMode").asString());
+    }
+
+    /** The tags to set on an authority that stays, without the reserved one that gave it the id it has. */
+    private static Map<String, String> withoutOwnId(Map<String, String> tags, String arn) {
+        Map<String, String> kept = new LinkedHashMap<>(tags);
+        String id = kept.remove(ReservedTags.OVERRIDE_ID_KEY);
+        if (id != null && !AwsArnUtils.parse(arn).resource()
+                .equals(AcmPcaResourceType.CERTIFICATE_AUTHORITY.prefix() + id)) {
+            throw new AwsException("ValidationError", "The id override of a certificate authority cannot be changed.",
+                    400);
+        }
+        return kept;
     }
 
     private void snapshotTags(StackResource resource, String arn, String region) {

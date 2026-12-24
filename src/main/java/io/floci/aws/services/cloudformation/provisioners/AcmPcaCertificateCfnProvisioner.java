@@ -49,6 +49,12 @@ public class AcmPcaCertificateCfnProvisioner extends InPlaceCfnLifecycle {
         return Set.of(CERTIFICATE, ACTIVATION);
     }
 
+    /** An activation is known by the ARN of its authority. */
+    @Override
+    public boolean takesParentPhysicalId(String resourceType) {
+        return ACTIVATION.equals(resourceType);
+    }
+
     @Override
     public boolean serviceDisabled() {
         return config != null && !config.services().acmPca().enabled();

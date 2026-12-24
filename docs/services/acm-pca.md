@@ -140,7 +140,9 @@ or a production certificate authority.
 `CreateCertificateAuthority` does, so it starts in `PENDING_CERTIFICATE`. `Ref` and
 `Fn::GetAtt` `Arn` return its ARN, and `Fn::GetAtt` `CertificateSigningRequest` its
 CSR. `Tags` and `RevocationConfiguration` update in place; a change to any other
-property replaces the authority. Deleting the resource disables an `ACTIVE`
+property replaces the authority. The reserved `floci:override-id` tag sets the authority's
+id here too. The template may keep it: an update that keeps the authority cannot change it,
+and one that replaces the authority has to, as the old one still holds its id. Deleting the resource disables an `ACTIVE`
 authority, then deletes it. `AWS::ACMPCA::Permission` grants the ACM service principal
 actions on an authority through `CreatePermission`; every property is create-only, so a
 change replaces the permission, and a change that keeps its authority, principal and source

@@ -192,11 +192,13 @@ class CfnResourceDispatcherTest {
                 List.of(real(S3CfnProvisioner.class), real(SecretTargetAttachmentCfnProvisioner.class),
                         real(LambdaAddressingCfnProvisioner.class), real(EcsCapacityCfnProvisioner.class),
                         real(WafV2CfnProvisioner.class), real(CodePipelineCfnProvisioner.class),
+                        real(AcmPcaCertificateCfnProvisioner.class),
                         serving("AWS::CloudFormation::CustomResource"))),
                 dynamicReferences, null, CfnResourceAccesses.unchecked());
 
         for (String type : List.of("AWS::S3::BucketPolicy", "AWS::SecretsManager::SecretTargetAttachment",
-                "AWS::Lambda::Url", "AWS::ECS::ClusterCapacityProviderAssociations")) {
+                "AWS::Lambda::Url", "AWS::ECS::ClusterCapacityProviderAssociations",
+                "AWS::ACMPCA::CertificateAuthorityActivation")) {
             assertTrue(routed.takesParentPhysicalId(type), type);
             assertTrue(routed.idPrefixCanNameParent(type), type);
         }
@@ -205,7 +207,8 @@ class CfnResourceDispatcherTest {
             assertFalse(routed.idPrefixCanNameParent(type), type);
         }
         for (String type : Arrays.asList("AWS::S3::Bucket", "AWS::Lambda::Permission", "AWS::ECS::CapacityProvider",
-                "AWS::WAFv2::WebACLAssociation", "AWS::CodePipeline::Pipeline", "Custom::Namer", TYPE, null)) {
+                "AWS::WAFv2::WebACLAssociation", "AWS::CodePipeline::Pipeline", "AWS::ACMPCA::Certificate",
+                "Custom::Namer", TYPE, null)) {
             assertFalse(routed.takesParentPhysicalId(type), String.valueOf(type));
             assertTrue(routed.idPrefixCanNameParent(type), String.valueOf(type));
         }
