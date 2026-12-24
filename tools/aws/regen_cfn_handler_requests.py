@@ -749,6 +749,12 @@ PAGES = {
     ("AWS::ServiceDiscovery::Service", CREATE): ATTRIBUTES,
     ("AWS::ServiceDiscovery::Service", UPDATE): ATTRIBUTES,
     ("AWS::SES::EmailIdentity", CREATE): IDENTITY,
+    # "Associate a resource with a tenant", "Delete an association between a tenant and a resource", "Update the
+    # reputation management policy for a reputation entity".
+    ("AWS::SES::Tenant", UPDATE): {
+        "page": "https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_CreateTenantResourceAssociation.html",
+        "writes": by("ses:UpdateReputationEntityPolicy", "ReputationEntity") | {
+            "ResourceAssociations": ("ses:CreateTenantResourceAssociation", "ses:DeleteTenantResourceAssociation")}},
     # "To restore a DB instance from a snapshot, specify the DBSnapshotIdentifier property",
     # "DBClusterSnapshotIdentifier": "The identifier for the Multi-AZ DB cluster snapshot to restore from", "If you
     # specify the UseLatestRestorableTime or RestoreTime properties in conjunction with the SourceDBInstanceIdentifier

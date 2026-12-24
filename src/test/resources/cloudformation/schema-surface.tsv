@@ -456,10 +456,15 @@ AWS::S3Vectors::VectorBucketPolicy		Policy,VectorBucketArn,VectorBucketName
 AWS::SES::ConfigurationSet		ArchivingOptions,DeliveryOptions,Name,ReputationOptions,SendingOptions,SuppressionOptions,Tags,TrackingOptions,VdmOptions
 AWS::SES::ConfigurationSetEventDestination	Id	ConfigurationSetName,EventDestination	iam:PassRole
 AWS::SES::ContactList		ContactListName,Description,Tags,Topics
+AWS::SES::CustomVerificationEmailTemplate		FailureRedirectionURL,FromEmailAddress,SuccessRedirectionURL,Tags,TemplateContent,TemplateName,TemplateSubject
+AWS::SES::DedicatedIpPool		PoolName,ScalingMode,Tags
 AWS::SES::EmailIdentity	DkimDNSTokenName1,DkimDNSTokenName2,DkimDNSTokenName3,DkimDNSTokenValue1,DkimDNSTokenValue2,DkimDNSTokenValue3	ConfigurationSetAttributes,DkimAttributes,DkimSigningAttributes,EmailIdentity,FeedbackAttributes,MailFromAttributes,Tags
+AWS::SES::ReceiptFilter	Id	Filter
 AWS::SES::ReceiptRule	RuleName	After,Rule,RuleSetName	iam:PassRole
 AWS::SES::ReceiptRuleSet		RuleSetName
 AWS::SES::Template	Id	Tags,Template
+AWS::SES::Tenant	Arn	ReputationEntity,ResourceAssociations,SuppressionAttributes,Tags,TenantName
+AWS::SES::VdmAttributes	VdmAttributesResourceId	DashboardAttributes,GuardianAttributes
 AWS::SNS::Subscription	Arn	DeliveryPolicy,Endpoint,FilterPolicy,FilterPolicyScope,Protocol,RawMessageDelivery,RedrivePolicy,Region,ReplayPolicy,SubscriptionRoleArn,TopicArn	iam:PassRole
 AWS::SNS::Topic	TopicArn	ArchivePolicy,ContentBasedDeduplication,DataProtectionPolicy,DeliveryStatusLogging,DisplayName,FifoThroughputScope,FifoTopic,KmsMasterKeyId,MaximumMessageSize,SignatureVersion,Subscription,Tags,TopicName,TracingConfig	iam:PassRole
 AWS::SNS::TopicInlinePolicy		PolicyDocument,TopicArn

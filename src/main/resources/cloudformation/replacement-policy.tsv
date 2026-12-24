@@ -457,10 +457,15 @@ AWS::S3Vectors::VectorBucketPolicy	engine
 AWS::SES::ConfigurationSet	own:Recovery restores the prior tag keys before taking the replacement snapshot.
 AWS::SES::ConfigurationSetEventDestination	own:Cleanup addresses the destination by configuration set and name.
 AWS::SES::ContactList	engine
+AWS::SES::CustomVerificationEmailTemplate	engine
+AWS::SES::DedicatedIpPool	engine
 AWS::SES::EmailIdentity	own:Recovery can restore the prior physical id and attributes before recording the new attempt.
+AWS::SES::ReceiptFilter	engine
 AWS::SES::ReceiptRule	own:Cleanup addresses the rule by rule set and name.
 AWS::SES::ReceiptRuleSet	engine
 AWS::SES::Template	engine
+AWS::SES::Tenant	engine
+AWS::SES::VdmAttributes	engine
 AWS::SNS::Subscription	own:Subscribe can return an existing subscription ARN. Rollback uses the creation result.
 AWS::SNS::Topic	own:Rollback preserves a topic the update adopted.
 AWS::SNS::TopicInlinePolicy	engine

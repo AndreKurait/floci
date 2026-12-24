@@ -268,7 +268,9 @@ import io.floci.aws.services.cloudformation.provisioners.SesContactListCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.SesEventDestinationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesReceiptRuleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesReceiptRuleSetCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SesSettingsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesTemplateCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SesTenantCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SignerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SignerProfilePermissionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SnsCfnProvisioner;
@@ -422,12 +424,17 @@ import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.securityhub.SecurityHubService;
+import io.floci.aws.services.ses.SesAccountService;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesContactService;
+import io.floci.aws.services.ses.SesCvetService;
+import io.floci.aws.services.ses.SesDedicatedIpService;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesReceiptRuleService;
+import io.floci.aws.services.ses.SesReputationEntityService;
 import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.SesTemplateService;
+import io.floci.aws.services.ses.SesTenantService;
 import io.floci.aws.services.signer.SignerService;
 import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
@@ -803,6 +810,10 @@ final class CfnProvisionerFixture {
             discovered.add(new CodeBuildReportGroupCfnProvisioner(mock(CodeBuildService.class),
                     mock(RegionResolver.class)));
             discovered.add(new SesContactListCfnProvisioner(mock(SesContactService.class), mock(RegionResolver.class)));
+            discovered.add(new SesTenantCfnProvisioner(mock(SesService.class), mock(SesTenantService.class),
+                    mock(SesReputationEntityService.class)));
+            discovered.add(new SesSettingsCfnProvisioner(mock(SesService.class), mock(SesDedicatedIpService.class),
+                    mock(SesCvetService.class), mock(SesReceiptRuleService.class), mock(SesAccountService.class)));
             discovered.add(new RamCfnProvisioner(mock(RamService.class),
                     new RegionResolver("us-east-1", "000000000000"), mock(CfnResourceAccess.class)));
             discovered.add(new CostAnomalyCfnProvisioner(mock(CostAnomalyService.class)));

@@ -457,10 +457,15 @@ AWS::S3Vectors::VectorBucketPolicy	ResourcePolicyCfnProvisioner
 AWS::SES::ConfigurationSet	SesCfnProvisioner
 AWS::SES::ConfigurationSetEventDestination	SesEventDestinationCfnProvisioner
 AWS::SES::ContactList	SesContactListCfnProvisioner
+AWS::SES::CustomVerificationEmailTemplate	SesSettingsCfnProvisioner
+AWS::SES::DedicatedIpPool	SesSettingsCfnProvisioner
 AWS::SES::EmailIdentity	SesCfnProvisioner
+AWS::SES::ReceiptFilter	SesSettingsCfnProvisioner
 AWS::SES::ReceiptRule	SesReceiptRuleCfnProvisioner
 AWS::SES::ReceiptRuleSet	SesReceiptRuleSetCfnProvisioner
 AWS::SES::Template	SesTemplateCfnProvisioner
+AWS::SES::Tenant	SesTenantCfnProvisioner
+AWS::SES::VdmAttributes	SesSettingsCfnProvisioner
 AWS::SNS::Subscription	SnsCfnProvisioner
 AWS::SNS::Topic	SnsCfnProvisioner
 AWS::SNS::TopicInlinePolicy	ResourcePolicyCfnProvisioner

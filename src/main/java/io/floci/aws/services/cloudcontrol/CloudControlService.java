@@ -840,6 +840,10 @@ public class CloudControlService {
             case "AWS::EC2::IPAMPoolCidr" -> "IpamPoolCidrId";
             case "AWS::EC2::IPAMPool" -> "IpamPoolId";
             case "AWS::SageMaker::Domain" -> "DomainId";
+            case "AWS::SES::DedicatedIpPool" -> "PoolName";
+            case "AWS::SES::CustomVerificationEmailTemplate" -> "TemplateName";
+            case "AWS::SES::Tenant" -> "TenantName";
+            case "AWS::SES::VdmAttributes" -> "VdmAttributesResourceId";
             default -> "Id";
         };
     }

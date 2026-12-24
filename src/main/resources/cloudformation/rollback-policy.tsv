@@ -457,10 +457,15 @@ AWS::S3Vectors::VectorBucketPolicy	own
 AWS::SES::ConfigurationSet	own
 AWS::SES::ConfigurationSetEventDestination	own
 AWS::SES::ContactList	own
+AWS::SES::CustomVerificationEmailTemplate	own
+AWS::SES::DedicatedIpPool	own
 AWS::SES::EmailIdentity	own
+AWS::SES::ReceiptFilter	own
 AWS::SES::ReceiptRule	own
 AWS::SES::ReceiptRuleSet	none:no property is updated in place
 AWS::SES::Template	own
+AWS::SES::Tenant	own
+AWS::SES::VdmAttributes	own
 AWS::SNS::Subscription	replay
 AWS::SNS::Topic	replay
 AWS::SNS::TopicInlinePolicy	own

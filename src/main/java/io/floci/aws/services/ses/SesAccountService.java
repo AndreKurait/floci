@@ -126,6 +126,15 @@ public class SesAccountService {
         LOG.infov("Updated account VDM attributes for region {0}: enabled={1}", region, vdm.vdmEnabled());
     }
 
+    /** Puts back what {@link #findAccountVdmAttributes} gave: null for a Region that was never configured. */
+    public void restoreAccountVdmAttributes(String region, AccountVdmAttributes vdm) {
+        if (vdm == null) {
+            accountVdmStore.delete(accountVdmKey(region));
+        } else {
+            accountVdmStore.put(accountVdmKey(region), vdm);
+        }
+    }
+
     public boolean isVdmEnabled(String region) {
         return findAccountVdmAttributes(region).map(AccountVdmAttributes::vdmEnabled).orElse(false);
     }

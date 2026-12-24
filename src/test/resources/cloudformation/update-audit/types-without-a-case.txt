@@ -202,6 +202,7 @@ AWS::SES::ContactList
 AWS::SES::EmailIdentity
 AWS::SES::ReceiptRule
 AWS::SES::ReceiptRuleSet
+AWS::SES::VdmAttributes
 AWS::SSM::Association
 AWS::SSM::Document
 AWS::SSM::PatchBaseline

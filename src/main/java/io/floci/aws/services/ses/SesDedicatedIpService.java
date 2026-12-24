@@ -234,6 +234,15 @@ public class SesDedicatedIpService implements SesTaggable {
                 poolName, region, scalingMode);
     }
 
+    /** Puts back a scaling mode the pool had, which SES's own update refuses for one that is {@code MANAGED}. */
+    public void restoreScalingMode(String poolName, String scalingMode, String region) {
+        synchronized (poolMutationLock) {
+            DedicatedIpPool pool = getDedicatedIpPool(poolName, region);
+            pool.setScalingMode(scalingMode);
+            dedicatedIpPoolStore.put(dedicatedIpPoolKey(region, poolName), pool);
+        }
+    }
+
     private static String dedicatedIpPoolKey(String region, String name) {
         return "dedicatedIpPool::" + region + "::" + name;
     }

@@ -2122,8 +2122,17 @@
   "AWS::SES::ContactList": [
     "ContactListName"
   ],
+  "AWS::SES::CustomVerificationEmailTemplate": [
+    "TemplateName"
+  ],
+  "AWS::SES::DedicatedIpPool": [
+    "PoolName"
+  ],
   "AWS::SES::EmailIdentity": [
     "EmailIdentity"
+  ],
+  "AWS::SES::ReceiptFilter": [
+    "Filter"
   ],
   "AWS::SES::ReceiptRule": [
     "Rule/Name",
@@ -2135,6 +2144,10 @@
   "AWS::SES::Template": [
     "Template/TemplateName"
   ],
+  "AWS::SES::Tenant": [
+    "TenantName"
+  ],
+  "AWS::SES::VdmAttributes": [],
   "AWS::SNS::Subscription": [
     "Endpoint",
     "Protocol",

@@ -203,6 +203,11 @@
     "AWS::S3Tables::TablePolicy": "AWS::S3Tables::TablePolicy",
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
     "AWS::SES::ContactList": "AWS::SES::ContactList",
+    "AWS::SES::CustomVerificationEmailTemplate": "AWS::SES::CustomVerificationEmailTemplate",
+    "AWS::SES::DedicatedIpPool": "AWS::SES::DedicatedIpPool",
+    "AWS::SES::ReceiptFilter": "AWS::SES::ReceiptFilter",
+    "AWS::SES::Tenant": "AWS::SES::Tenant",
+    "AWS::SES::VdmAttributes": "AWS::SES::VdmAttributes",
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
     "AWS::SSM::PatchBaseline": "AWS::SSM::PatchBaseline",
     "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync",
@@ -21560,6 +21565,267 @@
     "AWS::SES::ContactList/Topic.TopicName": {
       "type": "string",
       "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+    },
+    "AWS::SES::CustomVerificationEmailTemplate": {
+      "type": "structure",
+      "members": {
+        "TemplateName": "AWS::SES::CustomVerificationEmailTemplate.TemplateName",
+        "FromEmailAddress": "String",
+        "TemplateSubject": "String",
+        "TemplateContent": "String",
+        "SuccessRedirectionURL": "String",
+        "FailureRedirectionURL": "String",
+        "Tags": "AWS::SES::CustomVerificationEmailTemplate.Tags"
+      },
+      "required": [
+        "TemplateName",
+        "FromEmailAddress",
+        "TemplateSubject",
+        "TemplateContent",
+        "SuccessRedirectionURL",
+        "FailureRedirectionURL"
+      ]
+    },
+    "AWS::SES::CustomVerificationEmailTemplate.Tags": {
+      "type": "list",
+      "member": "AWS::SES::CustomVerificationEmailTemplate/Tag",
+      "minItems": 0,
+      "maxItems": 50
+    },
+    "AWS::SES::CustomVerificationEmailTemplate.TemplateName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::SES::CustomVerificationEmailTemplate/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::SES::CustomVerificationEmailTemplate/Tag.Key",
+        "Value": "AWS::SES::CustomVerificationEmailTemplate/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SES::CustomVerificationEmailTemplate/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SES::CustomVerificationEmailTemplate/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::SES::DedicatedIpPool": {
+      "type": "structure",
+      "members": {
+        "PoolName": "AWS::SES::DedicatedIpPool.PoolName",
+        "ScalingMode": "AWS::SES::DedicatedIpPool.ScalingMode",
+        "Tags": "AWS::SES::DedicatedIpPool.Tags"
+      }
+    },
+    "AWS::SES::DedicatedIpPool.PoolName": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{0,64}$"
+    },
+    "AWS::SES::DedicatedIpPool.ScalingMode": {
+      "type": "string",
+      "pattern": "^(STANDARD|MANAGED)$"
+    },
+    "AWS::SES::DedicatedIpPool.Tags": {
+      "type": "list",
+      "member": "AWS::SES::DedicatedIpPool/Tag",
+      "minItems": 0,
+      "maxItems": 50
+    },
+    "AWS::SES::DedicatedIpPool/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::SES::DedicatedIpPool/Tag.Key",
+        "Value": "AWS::SES::DedicatedIpPool/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SES::DedicatedIpPool/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SES::DedicatedIpPool/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::SES::ReceiptFilter": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Filter": "AWS::SES::ReceiptFilter/Filter"
+      },
+      "required": [
+        "Filter"
+      ]
+    },
+    "AWS::SES::ReceiptFilter/Filter": {
+      "type": "structure",
+      "members": {
+        "IpFilter": "AWS::SES::ReceiptFilter/IpFilter",
+        "Name": "String"
+      },
+      "required": [
+        "IpFilter"
+      ]
+    },
+    "AWS::SES::ReceiptFilter/IpFilter": {
+      "type": "structure",
+      "members": {
+        "Policy": "String",
+        "Cidr": "String"
+      },
+      "required": [
+        "Policy",
+        "Cidr"
+      ]
+    },
+    "AWS::SES::Tenant": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::SES::Tenant.Arn",
+        "TenantName": "AWS::SES::Tenant.TenantName",
+        "ResourceAssociations": "AWS::SES::Tenant.ResourceAssociations",
+        "Tags": "AWS::SES::Tenant.Tags",
+        "SuppressionAttributes": "AWS::SES::Tenant/TenantSuppressionAttributes",
+        "ReputationEntity": "AWS::SES::Tenant/ReputationEntity"
+      },
+      "required": [
+        "TenantName"
+      ]
+    },
+    "AWS::SES::Tenant.Arn": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::SES::Tenant.ResourceAssociations": {
+      "type": "list",
+      "member": "AWS::SES::Tenant/ResourceAssociation",
+      "minItems": 0
+    },
+    "AWS::SES::Tenant.Tags": {
+      "type": "list",
+      "member": "AWS::SES::Tenant/Tag",
+      "minItems": 0,
+      "maxItems": 50
+    },
+    "AWS::SES::Tenant.TenantName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[\\w\\-_]+$"
+    },
+    "AWS::SES::Tenant/ReputationEntity": {
+      "type": "structure",
+      "members": {
+        "Policy": "AWS::SES::Tenant/ReputationPolicy"
+      },
+      "required": [
+        "Policy"
+      ]
+    },
+    "AWS::SES::Tenant/ReputationPolicy": {
+      "type": "structure",
+      "members": {
+        "ReputationEntityPolicy": "AWS::SES::Tenant/ReputationPolicy.ReputationEntityPolicy"
+      },
+      "required": [
+        "ReputationEntityPolicy"
+      ]
+    },
+    "AWS::SES::Tenant/ReputationPolicy.ReputationEntityPolicy": {
+      "type": "string",
+      "pattern": "^arn:[a-z0-9-]+:ses:[a-z0-9-]+:aws:reputation-policy/(none|standard|strict)$"
+    },
+    "AWS::SES::Tenant/ResourceAssociation": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "AWS::SES::Tenant/ResourceAssociation.ResourceArn"
+      },
+      "required": [
+        "ResourceArn"
+      ]
+    },
+    "AWS::SES::Tenant/ResourceAssociation.ResourceArn": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::SES::Tenant/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::SES::Tenant/Tag.Key",
+        "Value": "AWS::SES::Tenant/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SES::Tenant/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SES::Tenant/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::SES::Tenant/TenantSuppressionAttributes": {
+      "type": "structure",
+      "members": {
+        "SuppressionScope": "String",
+        "SuppressedReasons": "AWS::SES::Tenant/TenantSuppressionAttributes.SuppressedReasons"
+      },
+      "required": [
+        "SuppressionScope",
+        "SuppressedReasons"
+      ]
+    },
+    "AWS::SES::Tenant/TenantSuppressionAttributes.SuppressedReasons": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::SES::VdmAttributes": {
+      "type": "structure",
+      "members": {
+        "VdmAttributesResourceId": "String",
+        "DashboardAttributes": "AWS::SES::VdmAttributes/DashboardAttributes",
+        "GuardianAttributes": "AWS::SES::VdmAttributes/GuardianAttributes"
+      }
+    },
+    "AWS::SES::VdmAttributes/DashboardAttributes": {
+      "type": "structure",
+      "members": {
+        "EngagementMetrics": "AWS::SES::VdmAttributes/DashboardAttributes.EngagementMetrics"
+      }
+    },
+    "AWS::SES::VdmAttributes/DashboardAttributes.EngagementMetrics": {
+      "type": "string",
+      "pattern": "ENABLED|DISABLED"
+    },
+    "AWS::SES::VdmAttributes/GuardianAttributes": {
+      "type": "structure",
+      "members": {
+        "OptimizedSharedDelivery": "AWS::SES::VdmAttributes/GuardianAttributes.OptimizedSharedDelivery"
+      }
+    },
+    "AWS::SES::VdmAttributes/GuardianAttributes.OptimizedSharedDelivery": {
+      "type": "string",
+      "pattern": "ENABLED|DISABLED"
     },
     "AWS::SQS::QueuePolicy": {
       "type": "structure",

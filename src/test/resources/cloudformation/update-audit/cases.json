@@ -1699,6 +1699,33 @@
     "a": {"UserSettings": {"ExecutionRole": "@{RoleAArn}", "SecurityGroups": ["@{SgA}"], "StudioWebPortal": "ENABLED"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"UserSettings": {"ExecutionRole": "@{RoleBArn}", "SecurityGroups": ["@{SgB}"], "StudioWebPortal": "DISABLED"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "SesCustomVerificationEmailTemplate": {
+    "type": "AWS::SES::CustomVerificationEmailTemplate",
+    "extra": {"I": {"Type": "AWS::SES::EmailIdentity", "Properties": {"EmailIdentity": "{S}@example.com"}}},
+    "fixed": {"TemplateName": "{S}", "FromEmailAddress": {"Ref": "I"}},
+    "a": {"TemplateSubject": "one", "TemplateContent": "<p>one</p>", "SuccessRedirectionURL": "https://example.com/a", "FailureRedirectionURL": "https://example.com/b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"TemplateSubject": "two", "TemplateContent": "<p>two</p>", "SuccessRedirectionURL": "https://example.com/c", "FailureRedirectionURL": "https://example.com/d", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "SesDedicatedIpPool": {
+    "type": "AWS::SES::DedicatedIpPool",
+    "fixed": {},
+    "a": {"ScalingMode": "STANDARD", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ScalingMode": "MANAGED", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]},
+    "oneWay": true
+  },
+  "SesReceiptFilter": {
+    "type": "AWS::SES::ReceiptFilter",
+    "fixed": {},
+    "a": {"Filter": {"Name": "{S}-a", "IpFilter": {"Policy": "Block", "Cidr": "10.0.0.0/24"}}},
+    "b": {"Filter": {"Name": "{S}-b", "IpFilter": {"Policy": "Allow", "Cidr": "10.0.0.1/24"}}}
+  },
+  "SesTenant": {
+    "type": "AWS::SES::Tenant",
+    "extra": {"C1": {"Type": "AWS::SES::ConfigurationSet", "Properties": {"Name": "{S}-1"}}, "C2": {"Type": "AWS::SES::ConfigurationSet", "Properties": {"Name": "{S}-2"}}, "C3": {"Type": "AWS::SES::ConfigurationSet", "Properties": {"Name": "{S}-3"}}},
+    "fixed": {"TenantName": "{S}"},
+    "a": {"ResourceAssociations": [{"ResourceArn": {"Fn::Sub": ["arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Name}", {"Name": {"Ref": "C1"}}]}}, {"ResourceArn": {"Fn::Sub": ["arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Name}", {"Name": {"Ref": "C2"}}]}}], "SuppressionAttributes": {"SuppressedReasons": ["BOUNCE"], "SuppressionScope": "TENANT"}, "ReputationEntity": {"Policy": {"ReputationEntityPolicy": {"Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:aws:reputation-policy/strict"}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ResourceAssociations": [{"ResourceArn": {"Fn::Sub": ["arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Name}", {"Name": {"Ref": "C2"}}]}}, {"ResourceArn": {"Fn::Sub": ["arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Name}", {"Name": {"Ref": "C3"}}]}}], "SuppressionAttributes": {"SuppressedReasons": ["COMPLAINT"], "SuppressionScope": "ACCOUNT"}, "ReputationEntity": {"Policy": {"ReputationEntityPolicy": {"Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:aws:reputation-policy/none"}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

@@ -27416,6 +27416,112 @@
         ]
       }
     },
+    "AWS::SES::CustomVerificationEmailTemplate": {
+      "identifier": [
+        "TemplateName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ses:CreateCustomVerificationEmailTemplate",
+            "call": "ses:CreateCustomVerificationEmailTemplate",
+            "members": {
+              "TemplateName": "TemplateName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ses:UpdateCustomVerificationEmailTemplate",
+            "call": "ses:UpdateCustomVerificationEmailTemplate",
+            "members": {
+              "TemplateName": "TemplateName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ses:DeleteCustomVerificationEmailTemplate",
+            "call": "ses:DeleteCustomVerificationEmailTemplate",
+            "members": {
+              "TemplateName": "TemplateName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ses:TagResource",
+            "call": "ses:TagResource",
+            "members": {
+              "ResourceArn": "TemplateName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ses:UntagResource",
+            "call": "ses:UntagResource",
+            "members": {
+              "ResourceArn": "TemplateName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::SES::DedicatedIpPool": {
+      "identifier": [
+        "PoolName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ses:CreateDedicatedIpPool",
+            "call": "ses:CreateDedicatedIpPool",
+            "members": {
+              "PoolName": "PoolName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ses:PutDedicatedIpPoolScalingAttributes",
+            "call": "ses:PutDedicatedIpPoolScalingAttributes",
+            "members": {
+              "PoolName": "PoolName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ses:DeleteDedicatedIpPool",
+            "call": "ses:DeleteDedicatedIpPool",
+            "members": {
+              "PoolName": "PoolName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ses:TagResource",
+            "call": "ses:TagResource",
+            "members": {
+              "ResourceArn": "PoolName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ses:UntagResource",
+            "call": "ses:UntagResource",
+            "members": {
+              "ResourceArn": "PoolName"
+            }
+          }
+        ]
+      }
+    },
     "AWS::SES::EmailIdentity": {
       "identifier": [
         "EmailIdentity"
@@ -27549,6 +27655,25 @@
         }
       }
     },
+    "AWS::SES::ReceiptFilter": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ses:CreateReceiptFilter",
+            "call": "ses:CreateReceiptFilter"
+          }
+        ],
+        "delete": [
+          {
+            "action": "ses:DeleteReceiptFilter",
+            "call": "ses:DeleteReceiptFilter"
+          }
+        ]
+      }
+    },
     "AWS::SES::ReceiptRule": {
       "identifier": [
         "RuleName",
@@ -27662,6 +27787,129 @@
       "writes": {
         "ses:UpdateTemplate": [
           "Template"
+        ]
+      }
+    },
+    "AWS::SES::Tenant": {
+      "identifier": [
+        "TenantName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ses:CreateTenant",
+            "call": "ses:CreateTenant",
+            "members": {
+              "TenantName": "TenantName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ses:PutTenantSuppressionAttributes",
+            "call": "ses:PutTenantSuppressionAttributes",
+            "members": {
+              "TenantName": "TenantName"
+            }
+          },
+          {
+            "action": "ses:UpdateReputationEntityPolicy",
+            "call": "ses:UpdateReputationEntityPolicy"
+          },
+          {
+            "action": "ses:CreateTenantResourceAssociation",
+            "call": "ses:CreateTenantResourceAssociation",
+            "members": {
+              "TenantName": "TenantName"
+            }
+          },
+          {
+            "action": "ses:DeleteTenantResourceAssociation",
+            "call": "ses:DeleteTenantResourceAssociation",
+            "members": {
+              "TenantName": "TenantName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ses:DeleteTenant",
+            "call": "ses:DeleteTenant",
+            "members": {
+              "TenantName": "TenantName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ses:TagResource",
+            "call": "ses:TagResource",
+            "members": {
+              "ResourceArn": "TenantName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ses:UntagResource",
+            "call": "ses:UntagResource",
+            "members": {
+              "ResourceArn": "TenantName"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "ses:PutTenantSuppressionAttributes": [
+          "SuppressionAttributes"
+        ],
+        "ses:UpdateReputationEntityPolicy": [
+          "ReputationEntity"
+        ],
+        "ses:CreateTenantResourceAssociation": [
+          "ResourceAssociations"
+        ]
+      },
+      "drops": {
+        "ses:DeleteTenantResourceAssociation": [
+          "ResourceAssociations"
+        ]
+      },
+      "creating": {
+        "ResourceAssociations": [
+          {
+            "action": "ses:CreateTenantResourceAssociation",
+            "call": "ses:CreateTenantResourceAssociation",
+            "members": {
+              "TenantName": "TenantName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::SES::VdmAttributes": {
+      "identifier": [
+        "VdmAttributesResourceId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ses:PutAccountVdmAttributes",
+            "call": "ses:PutAccountVdmAttributes"
+          }
+        ],
+        "update": [
+          {
+            "action": "ses:PutAccountVdmAttributes",
+            "call": "ses:PutAccountVdmAttributes"
+          }
+        ],
+        "delete": [
+          {
+            "action": "ses:PutAccountVdmAttributes",
+            "call": "ses:PutAccountVdmAttributes"
+          }
         ]
       }
     },

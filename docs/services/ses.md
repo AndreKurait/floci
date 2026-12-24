@@ -579,6 +579,20 @@ A stack makes the account's contact list with
 It fails when the account has one in the Region, as `CreateContactList` does. An update leaves a `Description` or
 `Topics` that the template drops, and a deleted stack takes the contacts with the list.
 
+### CloudFormation tenants, pools, verification templates, filters and VDM
+
+- [`AWS::SES::Tenant`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-tenant.html) makes a tenant with its suppression attributes, its reputation policy and the
+  resources of `ResourceAssociations`. An update takes away only associations that the template named before, and a
+  tenant without `SuppressionAttributes` uses the account's suppression list. A `ReputationEntity` that the template
+  drops stays.
+- [`AWS::SES::DedicatedIpPool`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-dedicatedippool.html) goes from `STANDARD` to `MANAGED` where it is. The way back
+  fails, as in the API; only a failed update puts `STANDARD` back.
+- [`AWS::SES::CustomVerificationEmailTemplate`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-customverificationemailtemplate.html) needs a verified
+  `FromEmailAddress`, as the API does.
+- [`AWS::SES::ReceiptFilter`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-receiptfilter.html) is replaced by every change; another filter of the same name fails.
+- [`AWS::SES::VdmAttributes`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-vdmattributes.html) turns on the Virtual Deliverability Manager of the account in the
+  Region, over the settings it has. A create that fails puts those back, and a deleted stack turns it off.
+
 ### CloudFormation receipt rules
 
 `AWS::SES::ReceiptRule` provisions a rule in an existing SES receipt rule set. Create the rule set

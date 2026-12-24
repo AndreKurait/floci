@@ -624,6 +624,17 @@ public class SesTenantService implements SesTaggable {
                 tenantName, region, attrs);
     }
 
+    /** Gives the tenant the suppression attributes and reputation policy of {@code before}; answers the tenant. */
+    public Tenant restoreSettings(Tenant before, String region) {
+        synchronized (tenantMutationLock) {
+            Tenant restored = getTenant(before.tenantName(), region)
+                    .withSuppressionAttributes(before.suppressionAttributes())
+                    .withReputationPolicy(before.reputationPolicy());
+            tenantStore.put(tenantKey(region, before.tenantName()), restored);
+            return restored;
+        }
+    }
+
     /**
      * Resolves the tenant and runs {@code action} under the shared lock — the tenant-scoped
      * suppression-list operations go through this so a concurrent {@code DeleteTenant} cascade
