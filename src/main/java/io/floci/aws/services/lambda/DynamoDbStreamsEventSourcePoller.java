@@ -68,6 +68,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
     private final ConcurrentHashMap<String, Long> retryNotBefore = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Integer> bisectLimits = new ConcurrentHashMap<>();
     final Set<String> stopped = ConcurrentHashMap.newKeySet();
+    private final UnreadableSourceWarnings unreadable = new UnreadableSourceWarnings();
     /** {@code uuid:shardId} of shards a mapping read to their end; re-derived from committed progress. */
     private final Set<String> finishedShards = ConcurrentHashMap.newKeySet();
     /** Set during a reset and after shutdown: no invocation starts and no checkpoint is saved. */
@@ -251,6 +252,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
         timerIds.clear();
         activePolls.clear();
         stopped.clear();
+        unreadable.clear();
         retryCounts.clear();
         retryNotBefore.clear();
         bisectLimits.clear();
@@ -292,6 +294,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
 
     public synchronized void stopPolling(String uuid) {
         stopped.add(uuid);
+        unreadable.forget(uuid);
         Long timerId = timerIds.remove(uuid);
         if (timerId != null) {
             vertx.cancelTimer(timerId);
@@ -319,10 +322,10 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
                 }
                 Optional<String> refusal = readAccess.readRefusal(fn, esm.getEventSourceArn());
                 if (refusal.isPresent()) {
-                    LOG.warnv("DynamoDB Streams ESM {0}: the role of function {1} may not read stream {2}: {3}",
-                            esm.getUuid(), fn.getFunctionName(), esm.getEventSourceArn(), refusal.get());
+                    unreadable.warn(esm, refusal.get());
                     return;
                 }
+                unreadable.forget(esm.getUuid());
                 DynamoDbStreamReader.Stream stream = DynamoDbStreamReader.Stream.of(esm.getEventSourceArn());
                 List<DynamoDbStreamReader.Shard> shards = streamReader.shards(stream);
                 Set<String> finished = shards.stream()

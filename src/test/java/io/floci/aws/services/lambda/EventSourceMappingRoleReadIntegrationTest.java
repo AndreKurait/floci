@@ -9,6 +9,7 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testutil.LogCapture;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -53,7 +54,9 @@ import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -192,6 +195,28 @@ class EventSourceMappingRoleReadIntegrationTest {
         assertTrue(delivered().getFirst().contains(carried(source, "own")), delivered().getFirst());
     }
 
+    @ParameterizedTest
+    @EnumSource
+    void whyASourceMayNotBeReadIsLoggedOnceUntilThatChanges(Source source) {
+        String arn = sourceIn(ACCOUNT, source, "own");
+        allow(arn, source.actions.stream());
+        EventSourceMapping mapping = map(arn);
+
+        allow(arn, Stream.of("logs:PutLogEvents"));
+        String nothingAllowed = loggedOnceIn(3, source, mapping);
+        String lacked = source.actions.stream().filter(nothingAllowed::contains).findFirst().orElseThrow();
+        allow(arn, Stream.of(lacked));
+        String nextLacked = loggedOnceIn(3, source, mapping);
+        assertNotEquals(nothingAllowed, nextLacked);
+
+        allow(arn, source.actions.stream());
+        assertEquals(List.of(), logged(1, source, mapping));
+        allow(arn, Stream.of(lacked));
+        assertEquals(nextLacked, loggedOnceIn(2, source, mapping));
+        stop(source, mapping);
+        assertEquals(nextLacked, loggedOnceIn(2, source, mapping));
+    }
+
     /** A check that cannot be made for a moment skips that poll alone. */
     @ParameterizedTest
     @EnumSource
@@ -270,6 +295,30 @@ class EventSourceMappingRoleReadIntegrationTest {
                 await().until(() -> !ClientProxy.unwrap(tableStreams).activePolls.containsKey(mapping.getUuid()));
             }
         }
+    }
+
+    private void stop(Source source, EventSourceMapping mapping) {
+        switch (source) {
+            case QUEUE -> queues.stopPolling(mapping.getUuid());
+            case STREAM, STREAM_CONSUMER -> streams.stopPolling(mapping.getUuid());
+            case TABLE_STREAM -> tableStreams.stopPolling(mapping.getUuid());
+        }
+    }
+
+    private String loggedOnceIn(int polls, Source source, EventSourceMapping mapping) {
+        List<String> warnings = logged(polls, source, mapping);
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains("may not read " + mapping.getEventSourceArn()), warnings.getFirst());
+        return warnings.getFirst();
+    }
+
+    /** What {@code polls} polls of the mapping log about its role. */
+    private List<String> logged(int polls, Source source, EventSourceMapping mapping) {
+        return LogCapture.formatted(UnreadableSourceWarnings.class, () -> {
+            for (int i = 0; i < polls; i++) {
+                assertDoesNotThrow(() -> poll(source, mapping));
+            }
+        }).stream().filter(warning -> warning.contains(mapping.getUuid())).toList();
     }
 
     /** The events the function has been invoked with. */

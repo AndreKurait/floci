@@ -81,6 +81,7 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
     // Underfilled batches held open by MaximumBatchingWindowInSeconds, keyed by ESM uuid. Only ever
     // mutated inside the activePolls-guarded section, so one thread touches a given entry at a time.
     private final ConcurrentHashMap<String, PendingBatch> pendingBatches = new ConcurrentHashMap<>();
+    private final UnreadableSourceWarnings unreadable = new UnreadableSourceWarnings();
     // Wall clock for the batching-window deadline; overridable so tests can advance it without sleeping.
     private volatile LongSupplier clockMs = System::currentTimeMillis;
     private final ExecutorService pollExecutor;
@@ -175,6 +176,7 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
         activePolls.clear();
         activeInvocations.clear();
         pendingBatches.clear();
+        unreadable.clear();
     }
 
     /** Test seam: replace the wall clock used for the batching-window deadline. */
@@ -223,6 +225,7 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
     public void stopPolling(String uuid) {
         Long timerId = timerIds.remove(uuid);
         pendingBatches.remove(uuid);
+        unreadable.forget(uuid);
         if (timerId != null) {
             vertx.cancelTimer(timerId);
             LOG.debugv("Stopped polling ESM {0}", uuid);
@@ -306,11 +309,6 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
                 esm.getUuid(), e.getMessage(), e.getClass().getSimpleName());
     }
 
-    private static void logUnreadable(EventSourceMapping esm, String reason) {
-        LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
-                esm.getFunctionName(), esm.getEventSourceArn(), reason);
-    }
-
     /** A batch ready to deliver, with the receipt each of its messages was received under. */
     private record ReceivedBatch(LambdaFunction function, List<Message> messages,
                                  Map<String, ReceivedMessage> receivedById) {
@@ -348,7 +346,7 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
         Optional<String> refusal = readAccess.readRefusal(fn, SqsService.queueArn(esm.getQueueUrl(),
                 AwsArnUtils.parse(esm.getEventSourceArn()).partition(), esm.getRegion(), esm.getAccountId()));
         if (refusal.isPresent()) {
-            logUnreadable(esm, refusal.get());
+            unreadable.warn(esm, refusal.get());
             return null;
         }
         // The execution role decrypts what the queue's key encrypted, as the Lambda developer guide asks of
@@ -356,7 +354,7 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
         try {
             keyAuthorizer.requireConsumer(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion());
         } catch (AwsException e) {
-            logUnreadable(esm, e.getMessage());
+            unreadable.warn(esm, e.getMessage());
             return null;
         }
         List<Message> received = sqsService.receiveMessage(
@@ -367,9 +365,10 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
             keyAuthorizer.requireReceived(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion(),
                     received);
         } catch (AwsException e) {
-            logUnreadable(esm, e.getMessage());
+            unreadable.warn(esm, e.getMessage());
             return null;
         }
+        unreadable.forget(esm.getUuid());
 
         activity.polled(esm.getUuid(), received.size());
 

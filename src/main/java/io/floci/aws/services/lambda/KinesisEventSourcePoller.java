@@ -80,6 +80,7 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
     private volatile boolean quiesced;
     /** Mappings stopped since their last start; a delete stops the mapping before the store forgets it. */
     final Set<String> stopped = ConcurrentHashMap.newKeySet();
+    private final UnreadableSourceWarnings unreadable = new UnreadableSourceWarnings();
     private final ExecutorService pollExecutor;
     private final ParallelShardDelivery<KinesisRecord> parallelDelivery;
     private final EventSourceMappingActivity activity;
@@ -207,6 +208,7 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
         bisectLimits.clear();
         parallelDelivery.clear();
         stopped.clear();
+        unreadable.clear();
     }
 
     public synchronized void startPolling(EventSourceMapping esm) {
@@ -232,6 +234,7 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
 
     public synchronized void stopPolling(String uuid) {
         stopped.add(uuid);
+        unreadable.forget(uuid);
         Long timerId = timerIds.remove(uuid);
         if (timerId != null) {
             vertx.cancelTimer(timerId);
@@ -257,7 +260,7 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
 
                 Optional<String> refusal = readAccess.readRefusal(fn, esm.getEventSourceArn());
                 if (refusal.isPresent()) {
-                    logUnreadable(esm, fn, refusal.get());
+                    unreadable.warn(esm, refusal.get());
                     return;
                 }
 
@@ -271,9 +274,10 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
                 try {
                     keyAuthorizer.require(Caller.role(fn.getRole()), "GetRecords", stream.getStreamArn());
                 } catch (AwsException e) {
-                    logUnreadable(esm, fn, e.getMessage());
+                    unreadable.warn(esm, e.getMessage());
                     return;
                 }
+                unreadable.forget(esm.getUuid());
 
                 for (KinesisShard shard : stream.getShards()) {
                     pollShard(esm, fn, streamName, shard.getShardId(), shard.isClosed());
@@ -284,11 +288,6 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
                 activePolls.remove(esm.getUuid());
             }
         });
-    }
-
-    private static void logUnreadable(EventSourceMapping esm, LambdaFunction fn, String reason) {
-        LOG.warnv("Kinesis ESM {0}: the role of function {1} may not read stream {2}: {3}",
-                esm.getUuid(), fn.getFunctionName(), esm.getEventSourceArn(), reason);
     }
 
     private void pollShard(EventSourceMapping esm, LambdaFunction fn, String streamName, String shardId,
