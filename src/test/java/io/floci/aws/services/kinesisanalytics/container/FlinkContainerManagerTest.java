@@ -535,12 +535,15 @@ class FlinkContainerManagerTest {
         ArgumentCaptor<Predicate<Map<String, String>>> labels = ArgumentCaptor.forClass(Predicate.class);
         when(lifecycleManager.flociCreatedContainerId(eq(name + "-tm"), labels.capture()))
                 .thenReturn(Optional.of("left-tm"));
+        when(lifecycleManager.flociCreatedContainerId(eq(name.replace("floci-aws-", "floci-") + "-tm"), any()))
+                .thenReturn(Optional.of("legacy-tm"));
         when(lifecycleManager.flociCreatedContainerId(eq(name), any())).thenReturn(Optional.of("left-jm"));
 
         manager.removeApplication(application("ready"));
 
         InOrder order = Mockito.inOrder(lifecycleManager);
         order.verify(lifecycleManager).stopAndRemoveStrict("left-tm", null);
+        order.verify(lifecycleManager).stopAndRemoveStrict("legacy-tm", null);
         order.verify(lifecycleManager).stopAndRemoveStrict("left-jm", null);
         Map<String, String> fromBefore = ContainerStorageHelper.resourceIdentityLabels("kinesisanalytics", "ready",
                 "000000000000", "us-west-2");

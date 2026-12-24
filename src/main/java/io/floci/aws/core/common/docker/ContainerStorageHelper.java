@@ -19,6 +19,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Central helper for child-container volume management across RDS, OpenSearch, MSK, and ECR.
@@ -477,6 +478,17 @@ public final class ContainerStorageHelper {
         return lifecycleManager.flociCreatedContainerId(name, labels -> service.equals(labels.get(SERVICE_LABEL))
                 && (labelValue(labels, OWNER_LABEL) == null || CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, owner))
                 && (namespace.isBlank() || namespace.equals(labels.get(FlociLabels.RESOURCE_NAMESPACE))));
+    }
+
+    /** The containers {@link #adoptableContainerId} finds under {@code name} and its legacy {@code floci-} form. */
+    public static List<String> adoptableContainerIds(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name,
+            String service) {
+        return Stream.of(name, legacyDockerName(config, name)).distinct()
+                .flatMap(form -> adoptableContainerId(config, lifecycleManager, form, service).stream())
+                .toList();
     }
 
     /** With a namespace, that namespace; without one, Floci's service label and this owner. */

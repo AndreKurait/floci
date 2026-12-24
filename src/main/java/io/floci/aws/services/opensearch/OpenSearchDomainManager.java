@@ -26,9 +26,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * Manages the Docker lifecycle of OpenSearch containers for real-mode domains.
@@ -377,12 +380,16 @@ public class OpenSearchDomainManager {
         if (hasText(containerId)) {
             lifecycleManager.stopAndRemoveStrict(containerId, null);
         } else if (!isDockerReachable()) {
+            if (!keepsOperatorStorage(domain)) {
+                ContainerStorageHelper.warnVolumeNotLookedFor(config, resolveVolumeName(domain),
+                        config.storage().mode());
+            }
             return;
         }
         // A record without a readable ARN gives no name to look under.
         if (AwsArnUtils.isArn(domain.getArn())) {
-            ContainerStorageHelper.adoptableContainerId(config, lifecycleManager, containerName(domain), "opensearch")
-                    .ifPresent(unrecorded -> lifecycleManager.stopAndRemoveStrict(unrecorded, null));
+            ContainerStorageHelper.adoptableContainerIds(config, lifecycleManager, containerName(domain), "opensearch")
+                    .forEach(unrecorded -> lifecycleManager.stopAndRemoveStrict(unrecorded, null));
         }
         if (!keepsOperatorStorage(domain)) {
             ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager, resolveVolumeName(domain));
@@ -406,6 +413,14 @@ public class OpenSearchDomainManager {
     /** Removes the containers this process still runs, for a reset, once those of the stored domains are gone. */
     public void removeContainersForReset() {
         ContainerTeardowns.stopForReset(List.copyOf(running.values()), this::removeDomain);
+    }
+
+    /** The domains this process still runs a container for that {@code recorded} does not name, as a deleted one's. */
+    public List<Domain> unrecordedDomains(List<Domain> recorded) {
+        Set<String> named = recorded.stream().map(Domain::getContainerId).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        return running.entrySet().stream().filter(entry -> !named.contains(entry.getKey())).map(Map.Entry::getValue)
+                .toList();
     }
 
     /** Stops every domain's SigV4 front: Floci is shutting down, whether its containers keep running or not. */
@@ -491,12 +506,17 @@ public class OpenSearchDomainManager {
                 docker, containerId, OpenSearchSecurityPlugin.CONFIG_DIRECTORY, name, content, 0644));
     }
 
+    /**
+     * Stops a domain's front and container and gives its host port back. While Docker keeps the container, which is
+     * logged, the port stays taken and the domain among those of {@link #unrecordedDomains}, for the next try of a
+     * reset or a shutdown.
+     */
     public void stopDomain(Domain domain) {
         securityFronts.stop(domain);
-        if (domain.getContainerId() == null) {
+        if (domain.getContainerId() == null
+                || !lifecycleManager.stopAndConfirmRemoved(domain.getContainerId(), null, 5, true)) {
             return;
         }
-        lifecycleManager.stopAndRemove(domain.getContainerId(), null);
         running.remove(domain.getContainerId());
         // The container no longer holds the binding, so the reservation must go with
         // it. Repeated create/delete would otherwise exhaust the configured range.

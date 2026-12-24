@@ -15,6 +15,7 @@ import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -115,6 +116,7 @@ class OpenSearchDomainManagerTest {
         when(lifecycleManager.createAndStart(any())).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(
                         9200, new ContainerLifecycleManager.EndpointInfo("172.17.0.5", 9200))));
+        when(lifecycleManager.stopAndConfirmRemoved(anyString(), any(), eq(5), eq(true))).thenReturn(true);
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
@@ -223,7 +225,7 @@ class OpenSearchDomainManagerTest {
 
         assertThrows(IllegalStateException.class, () -> manager.startDomain(domain));
 
-        verify(lifecycleManager).stopAndRemove("container-id", null);
+        verify(lifecycleManager).stopAndConfirmRemoved("container-id", null, 5, true);
         verify(portAllocator).release(9400);
     }
 
@@ -239,7 +241,7 @@ class OpenSearchDomainManagerTest {
         assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> manager.startDomain(domain));
 
         verify(securityFronts, Mockito.atLeastOnce()).stop(domain);
-        verify(lifecycleManager).stopAndRemove("container-id", null);
+        verify(lifecycleManager).stopAndConfirmRemoved("container-id", null, 5, true);
     }
 
     @Test
@@ -413,7 +415,7 @@ class OpenSearchDomainManagerTest {
 
         manager.stopDomain(domain);
 
-        verify(lifecycleManager).stopAndRemove("container-id", null);
+        verify(lifecycleManager).stopAndConfirmRemoved("container-id", null, 5, true);
         verify(portAllocator).release(9401);
         assertNull(domain.getHostPort());
     }
@@ -434,7 +436,7 @@ class OpenSearchDomainManagerTest {
 
         manager.stopDomain(domain);
 
-        verify(lifecycleManager).stopAndRemove("container-id", null);
+        verify(lifecycleManager).stopAndConfirmRemoved("container-id", null, 5, true);
         verify(portAllocator).release(9401);
     }
 
@@ -1118,6 +1120,8 @@ class OpenSearchDomainManagerTest {
         when(lifecycleManager.flociCreatedContainerId(
                 eq("floci-aws-opensearch-000000000000-us-east-1-my-domain"), labels.capture()))
                 .thenReturn(Optional.of("unrecorded"));
+        when(lifecycleManager.flociCreatedContainerId(
+                eq("floci-opensearch-000000000000-us-east-1-my-domain"), any())).thenReturn(Optional.of("legacy"));
         Domain domain = domain("000000000000", "us-east-1");
         domain.setContainerId("recorded");
 
@@ -1126,6 +1130,7 @@ class OpenSearchDomainManagerTest {
         InOrder order = inOrder(lifecycleManager);
         order.verify(lifecycleManager).stopAndRemoveStrict("recorded", null);
         order.verify(lifecycleManager).stopAndRemoveStrict("unrecorded", null);
+        order.verify(lifecycleManager).stopAndRemoveStrict("legacy", null);
         Map<String, String> fromBefore = ContainerStorageHelper.resourceIdentityLabels("opensearch", "my-domain",
                 "000000000000", "us-east-1");
         Map<String, String> another = new HashMap<>(fromBefore);
@@ -1136,7 +1141,7 @@ class OpenSearchDomainManagerTest {
 
         domain.setArn("unreadable");
         manager.removeDomainForReset(domain);
-        verify(lifecycleManager, times(1)).flociCreatedContainerId(anyString(), any());
+        verify(lifecycleManager, times(2)).flociCreatedContainerId(anyString(), any());
         verify(lifecycleManager, times(2)).stopAndRemoveStrict("recorded", null);
     }
 
@@ -1183,6 +1188,24 @@ class OpenSearchDomainManagerTest {
         verify(portAllocator, times(1)).release(9400);
     }
 
+    // Catches: a deleted domain's container that Docker kept, which nothing looks for again, or its port handed on.
+    @Test
+    void aStoppedDomainsContainerThatStaysIsKeptForTheNextTry() {
+        Domain domain = domain("000000000000", "us-east-1");
+        manager.startDomain(domain);
+        when(lifecycleManager.stopAndConfirmRemoved("container-id", null, 5, true)).thenReturn(false);
+
+        manager.stopDomain(domain);
+
+        verify(portAllocator, never()).release(9400);
+        assertEquals(List.of(domain), manager.unrecordedDomains(List.of()));
+        assertEquals(List.of(), manager.unrecordedDomains(List.of(domain)));
+        manager.removeContainersForReset();
+        verify(lifecycleManager).stopAndRemoveStrict("container-id", null);
+        verify(portAllocator).release(9400);
+        assertEquals(List.of(), manager.unrecordedDomains(List.of()));
+    }
+
     // Catches: a container kept from before a restart that a reset gives up, or a deleted one it still looks for.
     @Test
     void aKeptContainerIsThisProcesssUntilItsDomainIsDeleted() {
@@ -1206,11 +1229,13 @@ class OpenSearchDomainManagerTest {
     }
 
     @Test
-    void aDomainMadeWithoutDockerAsksNothingOfItWhenRemoved() {
+    void aDomainMadeWithoutDockerGoesWithAWarningNamingItsVolume() {
         Domain domain = domain("000000000000", "us-east-1");
         domain.setDockerVolumeName("floci-aws-opensearch-abc123");
 
-        manager.removeDomain(domain);
+        assertEquals(List.of("No Docker daemon answers, so the volume floci-aws-opensearch-abc123 was not looked for."
+                        + " If it exists, remove it yourself: docker volume rm floci-aws-opensearch-abc123"),
+                LogCapture.formattedFromThisThread(ContainerStorageHelper.class, () -> manager.removeDomain(domain)));
         verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
 
         when(lifecycleManager.isDockerReachable()).thenReturn(true);

@@ -129,7 +129,9 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         domainManager.markShuttingDown();
         domainManager.stopSecurityFronts();
         if (!config.services().opensearch().keepRunningOnShutdown()) {
-            ContainerTeardowns.stopContainers(allDomains(), domainManager::stopDomain,
+            List<Domain> domains = new ArrayList<>(allDomains());
+            domains.addAll(domainManager.unrecordedDomains(domains));
+            ContainerTeardowns.stopContainers(domains, domainManager::stopDomain,
                     "Could not stop every OpenSearch domain");
         }
     }

@@ -790,8 +790,8 @@ public class FlinkContainerManager implements ShutdownHook {
         if (recorded != null && !recorded.equals(tracked)) {
             lifecycleManager.stopAndRemoveStrict(recorded, null);
         }
-        ContainerStorageHelper.adoptableContainerId(config, lifecycleManager, name, "kinesisanalytics")
-                .ifPresent(unrecorded -> lifecycleManager.stopAndRemoveStrict(unrecorded, null));
+        ContainerStorageHelper.adoptableContainerIds(config, lifecycleManager, name, "kinesisanalytics")
+                .forEach(unrecorded -> lifecycleManager.stopAndRemoveStrict(unrecorded, null));
     }
 
     private static void forgetCluster(FlinkApplication app) {

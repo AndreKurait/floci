@@ -1055,7 +1055,11 @@ class OpenSearchServiceTest {
     void shutdownStopsStartsBeforeItStopsTheContainers() {
         storedDomain("running", ACCOUNT, US_EAST_1);
         storedDomain("other", ACCOUNT, US_EAST_1);
-        SideBySideStops stops = new SideBySideStops(2);
+        // One deleted before, whose container Docker kept.
+        Domain deleted = new Domain();
+        when(domainManager.unrecordedDomains(Mockito.argThat(recorded -> recorded.size() == 2)))
+                .thenReturn(List.of(deleted));
+        SideBySideStops stops = new SideBySideStops(3);
         Mockito.doAnswer(stops).when(domainManager).stopDomain(any());
 
         service.shutdown();
@@ -1063,7 +1067,8 @@ class OpenSearchServiceTest {
         stops.assertBegunTogether();
         InOrder order = Mockito.inOrder(domainManager);
         order.verify(domainManager).markShuttingDown();
-        order.verify(domainManager, Mockito.times(2)).stopDomain(any());
+        order.verify(domainManager, Mockito.times(3)).stopDomain(any());
+        verify(domainManager).stopDomain(deleted);
     }
 
     // Catches: a reset that forgets the domains and leaves their containers, fronts and ports behind.
