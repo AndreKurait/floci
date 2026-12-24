@@ -5997,6 +5997,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean addressesInVpc();
 
         /**
+         * Labels that name the private addresses of an Application or Network Load Balancer when they stand in front of
+         * its DNS name: with {@code private}, {@code private.<DNSName>} answers every client, in its VPC or not, with
+         * the private address of the load balancer's interface in each of its subnets, from its creation on. A label
+         * may hold dots. AWS has no such names, so unset (the default) gives none.
+         * Env var: FLOCI_SERVICES_ELBV2_PRIVATE_NAME_LABELS (comma-separated)
+         */
+        Optional<List<String>> privateNameLabels();
+
+        /**
          * The one address the listener ports load balancers share listen on. Unset, they follow Floci's API: every
          * address when {@code quarkus.http.host} is a wildcard, as in the Docker images, and otherwise loopback,
          * the API's host and the {@code docker0} bridge address the containers Floci starts reach them at. An

@@ -98,6 +98,10 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
                 return endpoint;
             }
         }
+        Optional<DnsAnswer> privateName = privateNameAnswer(name, type);
+        if (privateName.isPresent()) {
+            return privateName;
+        }
 
         if (networks == null || !networks.frontendsEnabled()) {
             return resolveNode(name, type, origin, this::serverAddress);
@@ -111,6 +115,27 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
         }
         Optional<DnsAnswer> frontend = frontendNameAnswer(matches.getFirst(), type, origin, this::serverAddress);
         return frontend.isPresent() ? frontend : resolveNode(name, type, origin, this::serverAddress);
+    }
+
+    /**
+     * What a load balancer's name answers with one of the {@code private-name-labels} in front: its private addresses, to
+     * every client, before its nodes serve too. Without addresses in its VPC it has none.
+     */
+    private Optional<DnsAnswer> privateNameAnswer(String name, int type) {
+        if (name == null || config == null) {
+            return Optional.empty();
+        }
+        for (String label : config.services().elbv2().privateNameLabels().orElse(List.of())) {
+            String prefix = label + ".";
+            List<LoadBalancer> matches = name.regionMatches(true, 0, prefix, 0, prefix.length())
+                    ? service.findByDnsName(name.substring(prefix.length())) : List.of();
+            if (matches.size() == 1) {
+                LoadBalancer target = matches.getFirst();
+                return Optional.of(nodeAnswer(inVpc(target) ? addresses.addresses(target, null)
+                        : networks == null ? List.of() : networks.privateAddresses(target), type));
+            }
+        }
+        return Optional.empty();
     }
 
     /**
@@ -164,6 +189,10 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
             if (endpoint.isPresent()) {
                 return endpoint;
             }
+        }
+        Optional<DnsAnswer> privateName = privateNameAnswer(name, type);
+        if (privateName.isPresent()) {
+            return privateName;
         }
         Supplier<Optional<String>> address = () -> Optional.ofNullable(listenerAddress).filter(value -> !value.isBlank());
         if (networks != null && networks.frontendsEnabled()) {
