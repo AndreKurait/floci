@@ -612,6 +612,27 @@ class VpcPublicPeerRoutingTest {
         assertTrue(latest("first").contains("egress ip daddr 172.18.0.3 counter drop"));
     }
 
+    // Catches: an instance behind an internet gateway reached its peers but no load balancer's public address.
+    @Test
+    void publicInstanceReachesAPublicFrontendThroughItsInternetGateway() {
+        admit("instance", 2, true);
+        String address = frontend("balancer", 3);
+
+        String instance = latest("instance");
+        assertTrue(instance.contains("\n" + address + " via 240.0.0.3 dev eth2 src 10.0.2.10\n"));
+        assertTrue(instance.contains("egress ip daddr " + address + " oifname \"eth2\" counter accept"));
+        assertTrue(instance.contains("ip saddr 10.0.2.10 ip daddr " + address + " snat to 172.18.0.2"));
+        assertTrue(latest("balancer").contains("\n172.18.0.2 via 240.0.0.2 dev eth2 "));
+        assertTrue(latest("balancer").contains("ingress iifname \"eth2\" ip saddr 172.18.0.2 counter accept"));
+
+        gateway.setAttachments(List.of());
+        manager.reconcile();
+
+        assertTrue(latest("instance").contains("egress ip daddr " + address + " counter drop"));
+        assertFalse(latest("instance").contains(address + " via "));
+        assertFalse(latest("balancer").contains("ip saddr 172.18.0.2 counter accept"));
+    }
+
     @Test
     void publicAddressPublicationEndsWhenTheInstanceLosesItsAddress() {
         admit("first", 2, true);
