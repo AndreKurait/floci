@@ -4319,8 +4319,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         String serviceName = named.getServiceName();
         String key = serviceKey(region, cluster.getClusterName(), serviceName);
+        List<EcsTask> starting = new ArrayList<>();
+        EcsServiceModel svc;
         synchronized (serviceLock(key)) {
-            EcsServiceModel svc = services.get(key);
+            svc = services.get(key);
             if (svc == null) {
                 throw noServiceToDelete();
             }
@@ -4354,22 +4356,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             persistCluster(region, cluster);
             // Stop tasks before removing the service from the map, so the per-task
             // ELBv2 deregistration hook can still resolve the service's loadBalancers.
-            List<EcsTask> starting = new ArrayList<>();
-            tasks.values().stream()
-                    .filter(t -> ownedBy(t, svc, cluster))
-                    .filter(t -> !TaskStatus.STOPPED.name().equals(t.getLastStatus()))
-                    .forEach(t -> {
-                        try {
-                            if (isUnstarted(stopTask(t, "Service deleted", STOP_CODE_SERVICE_SCHEDULER_INITIATED,
-                                    region))) {
-                                starting.add(t);
-                            }
-                        } catch (Exception e) {
-                            LOG.warnv("Failed to stop task {0} on service delete: {1}",
-                                    t.getTaskArn(), e.getMessage());
-                        }
-                    });
-            awaitStopped(starting);
+            for (EcsTask t : tasks.values()) {
+                if (!ownedBy(t, svc, cluster) || TaskStatus.STOPPED.name().equals(t.getLastStatus())) {
+                    continue;
+                }
+                try {
+                    if (isUnstarted(stopTask(t, "Service deleted", STOP_CODE_SERVICE_SCHEDULER_INITIATED, region))) {
+                        starting.add(t);
+                    }
+                } catch (Exception e) {
+                    LOG.warnv("Failed to stop task {0} on service delete: {1}", t.getTaskArn(), e.getMessage());
+                }
+            }
             // AWS deletes the service's deployments and revisions with the service. A service model
             // restored from the store may have no ARN, and then owns none.
             String serviceArn = svc.getServiceArn();
@@ -4380,8 +4378,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 launchFailures.remove(serviceArn);
                 unplaced.remove(serviceArn);
             }
-            return svc;
         }
+        // Outside the lock, which other services share: a pull can take minutes.
+        awaitStopped(starting);
+        return svc;
     }
 
     /** Waits for tasks that were starting when they were asked to stop. The launch of each stops it as it ends. */

@@ -24,7 +24,9 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.services.ecs.EcsTestExecutors.inlineExecutor;
 import static io.floci.aws.services.ecs.EcsTestExecutors.queuedExecutor;
@@ -53,6 +55,7 @@ class EcsServiceContainerPoliciesTest {
     private final EcsContainerManager manager = mock(EcsContainerManager.class);
     private final EcsLoadBalancerRegistrar lbRegistrar = mock(EcsLoadBalancerRegistrar.class);
     private final Queue<Runnable> launches = new ConcurrentLinkedQueue<>();
+    private Runnable duringWait = () -> { };
     private EcsService service;
 
     @BeforeEach
@@ -131,6 +134,9 @@ class EcsServiceContainerPoliciesTest {
         createService("deleted", 1, null);
         service.reconcileServices();
         EcsTask starting = tasks("deleted", "RUNNING").getFirst();
+        // The deletion waits without the service's lock, which this call needs, too.
+        duringWait = () -> assertEquals("INACTIVE", CompletableFuture.supplyAsync(() ->
+                service.deleteService(CLUSTER, "deleted", true, REGION).getStatus()).orTimeout(5, TimeUnit.SECONDS).join());
 
         service.deleteService(CLUSTER, "deleted", true, REGION);
 
@@ -217,6 +223,7 @@ class EcsServiceContainerPoliciesTest {
 
         @Override
         public void sleepMillis(long millis) {
+            duringWait.run();
             launches.remove().run();
         }
     }
