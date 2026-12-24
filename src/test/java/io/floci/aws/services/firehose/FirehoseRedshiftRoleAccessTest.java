@@ -135,6 +135,23 @@ class FirehoseRedshiftRoleAccessTest {
     }
 
     @Test
+    void aDenyOnTheStreamsRegionRefusesTheStagingAndTheLoad() {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"},
+                {"Effect":"Deny","Action":"s3:*","Resource":"*",
+                "Condition":{"StringEquals":{"aws:RequestedRegion":"%s"}}}]}""";
+        role("firehose-staging", STAGING_ROLE, TRUST, policy.formatted("us-east-1"));
+        role("firehose-load", LOAD_ROLE, TRUST, policy.formatted("us-east-1"));
+        assertThrows(IllegalStateException.class,
+                () -> delivery.requireStagingAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
+        assertThrows(IllegalStateException.class,
+                () -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
+
+        role("firehose-load", LOAD_ROLE, TRUST, policy.formatted("eu-west-1"));
+        assertDoesNotThrow(() -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
+    }
+
+    @Test
     void aRoleOfAnotherAccountIsRefused() {
         RedshiftDestination destination = destination();
         destination.setRoleArn("arn:aws:iam::999999999999:role/firehose-load");

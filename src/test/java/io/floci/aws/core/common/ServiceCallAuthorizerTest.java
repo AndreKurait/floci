@@ -128,6 +128,7 @@ class ServiceCallAuthorizerTest {
     @Test
     void theKeysTheTargetAddsReachThePolicy() {
         String object = "arn:aws:s3:::code/app.zip";
+        String function = "arn:aws:lambda:us-east-1:" + OWNER + ":function:handler:1";
         String policy = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                   "Principal":{"Service":"lambda.amazonaws.com"},"Action":"s3:GetObjectVersion","Resource":"%s",
@@ -135,11 +136,11 @@ class ServiceCallAuthorizerTest {
         providers.add((scope, arn) -> object.equals(arn)
                 ? List.of(new ResourcePolicyProvider.ResourcePolicy(policy, OWNER)) : List.of());
 
-        assertEquals(Decision.ALLOW, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER,
+        assertEquals(Decision.ALLOW, authorizer.authorize("lambda", "s3:GetObjectVersion", object, function, OWNER,
                 S3ObjectActions.versionConditions("s3:GetObjectVersion", "v2")));
-        assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER,
+        assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, function, OWNER,
                 S3ObjectActions.versionConditions("s3:GetObjectVersion", "v1")));
-        assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER));
+        assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, function, OWNER));
     }
 
     private static final String ALLOW_ONLY_OVER_TLS = """
@@ -274,6 +275,74 @@ class ServiceCallAuthorizerTest {
 
         assertEquals(Decision.ALLOW,
                 authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
+    }
+
+    /** The logs bucket in {@code region}, or in one not known when null, its policy the {@code statements}. */
+    private void logsBucket(String region, String... statements) {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
+        providers.clear();
+        providers.add(new ResourcePolicyProvider() {
+            @Override
+            public List<ResourcePolicy> getResourcePolicies(String scope, String arn) {
+                return arn.startsWith("arn:aws:s3:::logs/") ? List.of(new ResourcePolicy(policy, OWNER)) : List.of();
+            }
+
+            @Override
+            public String resourceRegion(String scope, String arn) {
+                return region;
+            }
+        });
+    }
+
+    private static String logStatement(String effect, String principal, String region) {
+        return """
+                {"Effect":"%s","Principal":%s,"Action":"s3:PutObject","Resource":"arn:aws:s3:::logs/*"%s}"""
+                .formatted(effect, principal, region == null ? ""
+                        : ",\"Condition\":{\"StringEquals\":{\"aws:RequestedRegion\":\"" + region + "\"}}");
+    }
+
+    /** What Elastic Load Balancing may write to the logs bucket: as its log delivery service, or as its account. */
+    private List<Decision> logWrites(String sourceArn) {
+        return List.of(authorizer.authorize("logdelivery.elasticloadbalancing", "s3:PutObject", LOG_KEY, sourceArn,
+                        OWNER),
+                authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, sourceArn, OWNER));
+    }
+
+    private static final String LOG_WRITERS =
+            "{\"Service\":\"logdelivery.elasticloadbalancing.amazonaws.com\",\"AWS\":\"" + ELB_ACCOUNT + "\"}";
+    private static final List<Decision> ALLOWED = List.of(Decision.ALLOW, Decision.ALLOW);
+    private static final List<Decision> DENIED = List.of(Decision.DENY, Decision.DENY);
+
+    @Test
+    void aBucketPolicyDeniesTheRegionAServiceWritesIn() {
+        String allow = logStatement("Allow", LOG_WRITERS, null);
+
+        logsBucket(null, allow, logStatement("Deny", "\"*\"", "us-east-1"));
+        assertEquals(DENIED, logWrites(LOAD_BALANCER));
+        logsBucket("eu-west-1", allow, logStatement("Deny", "\"*\"", "eu-west-1"));
+        assertEquals(DENIED, logWrites(LOAD_BALANCER));
+        logsBucket("eu-west-1", allow, logStatement("Deny", "\"*\"", "us-east-1"));
+        assertEquals(ALLOWED, logWrites(LOAD_BALANCER), "the Region of the bucket is the one called");
+    }
+
+    @Test
+    void aBucketPolicyAllowsTheRegionAServiceWritesIn() {
+        logsBucket(null, logStatement("Allow", LOG_WRITERS, "us-east-1"));
+        assertEquals(ALLOWED, logWrites(LOAD_BALANCER));
+        logsBucket("eu-west-1", logStatement("Allow", LOG_WRITERS, "eu-west-1"));
+        assertEquals(ALLOWED, logWrites(LOAD_BALANCER));
+        logsBucket("eu-west-1", logStatement("Allow", LOG_WRITERS, "us-east-1"));
+        assertEquals(DENIED, logWrites(LOAD_BALANCER));
+    }
+
+    @Test
+    void aWriteInARegionThatIsNotKnownIsDenied() {
+        logsBucket(null, logStatement("Allow", LOG_WRITERS, null));
+
+        assertEquals(DENIED, logWrites(null));
+        assertEquals(DENIED, logWrites("arn:aws:s3:::source"));
+        assertEquals(Decision.ALLOW, authorizer.authorize("logdelivery.elasticloadbalancing", "s3:PutObject", LOG_KEY,
+                null, OWNER, IamConditionContextResolver.regionCalledContext("us-east-1")));
     }
 
     @Test

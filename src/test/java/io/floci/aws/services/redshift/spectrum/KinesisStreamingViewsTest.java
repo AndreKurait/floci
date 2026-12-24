@@ -254,6 +254,9 @@ class KinesisStreamingViewsTest {
         assertThat(asked, hasSize(6));
         assertThat(asked.contains("kinesis:GetRecords " + stream), is(true));
         assertThat(asked.contains("kinesis:ListStreams *"), is(true));
+        // The call names no resource and the schema no source, so the stream's Region is given with it.
+        assertThat(permissions.getValue().getLast(),
+                is(new ServiceRoleAuthorizer.Permission("kinesis:ListStreams", "*", "us-west-2")));
     }
 
     @Test

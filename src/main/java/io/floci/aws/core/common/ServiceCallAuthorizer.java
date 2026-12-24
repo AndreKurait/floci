@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProviders;
 import io.quarkus.runtime.Startup;
@@ -26,6 +27,9 @@ import java.util.Map;
  * <p>The policy comes from the same {@link ResourcePolicyProvider}s the filter reads, picked by the
  * target ARN's service. A target no provider knows has no policy, and a policy that says nothing
  * denies, as on AWS.
+ *
+ * <p>{@code aws:RequestedRegion} is the target's own Region, else the one the request keys name, else that of
+ * {@code aws:SourceArn}: the ARN of an S3 bucket holds none. A call whose Region is not known is denied.
  *
  * <p>Only active with IAM enforcement on. With it off, every call is allowed, as every API call is.
  * The decision is returned rather than thrown, because what a refusal means is the caller's to
@@ -79,8 +83,9 @@ public class ServiceCallAuthorizer {
                 servicePrincipal, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
         IamConditionContextResolver.putServiceCallTransport(context);
         context.putAll(requestKeys);
-        Decision decision = evaluator.evaluateServicePrincipal(
-                target.documents(), servicePrincipal, action, resourceArn, context);
+        Decision decision = putRegionCalled(context, resourceArn, sourceArn)
+                ? evaluator.evaluateServicePrincipal(target.documents(), servicePrincipal, action, resourceArn, context)
+                : Decision.DENY;
         if (decision == Decision.DENY) {
             LOG.infov("IAM enforcement DENY: service={0} action={1} resource={2} source={3}",
                     servicePrincipal, action, resourceArn, sourceArn);
@@ -104,8 +109,10 @@ public class ServiceCallAuthorizer {
         Map<String, List<String>> context = IamConditionContextResolver.accountCallContext(
                 principalArn, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
         IamConditionContextResolver.putServiceCallTransport(context);
-        Decision decision = switch (evaluator.evaluateResourcePolicy(
-                target.documents(), principalArn, action, resourceArn, context)) {
+        ResourcePolicyDecision resourcePolicy = putRegionCalled(context, resourceArn, sourceArn)
+                ? evaluator.evaluateResourcePolicy(target.documents(), principalArn, action, resourceArn, context)
+                : ResourcePolicyDecision.NEUTRAL;
+        Decision decision = switch (resourcePolicy) {
             case ALLOW, ALLOW_ACCOUNT, ALLOW_DIRECT, GRANT -> Decision.ALLOW;
             case EXPLICIT_DENY, NEUTRAL, MISSING_REQUIRED_ALLOW -> Decision.DENY;
         };
@@ -114,6 +121,14 @@ public class ServiceCallAuthorizer {
                     principalArn, action, resourceArn, sourceArn);
         }
         return decision;
+    }
+
+    /** Sets the Region the call is made in ({@link ResourcePolicyProviders#regionCalled}); false when it is not known. */
+    private boolean putRegionCalled(Map<String, List<String>> context, String resourceArn, String sourceArn) {
+        String region = ResourcePolicyProviders.regionCalled(resourcePolicyProviders, resourceArn, context,
+                AwsArnUtils.regionOrDefault(sourceArn, null));
+        IamConditionContextResolver.putRegionCalled(context, region);
+        return region != null;
     }
 
     // The resource policies on the target and the account that owns it; documents is null when it has none.

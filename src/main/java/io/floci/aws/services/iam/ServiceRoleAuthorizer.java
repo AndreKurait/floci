@@ -35,8 +35,14 @@ public class ServiceRoleAuthorizer {
 
     private static final Logger LOG = Logger.getLogger(ServiceRoleAuthorizer.class);
 
-    /** One IAM action the role needs, on the resource it acts on. */
-    public record Permission(String action, String resourceArn) {
+    /**
+     * One IAM action the role needs, on the resource it acts on. {@code region} is the Region the call is made in, for
+     * a call whose resource and source name none; null when one of them does.
+     */
+    public record Permission(String action, String resourceArn, String region) {
+        public Permission(String action, String resourceArn) {
+            this(action, resourceArn, null);
+        }
     }
 
     private final EmulatorConfig config;
@@ -140,7 +146,7 @@ public class ServiceRoleAuthorizer {
             caller = caller.withScpLevels(scpLevels);
         }
         for (Permission permission : permissions) {
-            if (evaluate(caller, role.get(), accountId, permission) != Decision.ALLOW) {
+            if (evaluate(caller, role.get(), accountId, sourceArn, permission) != Decision.ALLOW) {
                 return Optional.of("The role " + roleArn + " is not authorized to perform "
                         + permission.action() + " on " + permission.resourceArn() + ".");
             }
@@ -166,14 +172,22 @@ public class ServiceRoleAuthorizer {
 
     /**
      * The decision on {@code permission}, with the global keys of the call and the keys the stored resource gives the
-     * same call made directly, its tags and record. A resource whose keys cannot be read is denied: a check that
-     * cannot be decided does not allow the call.
+     * same call made directly, its tags and record. The Region of the call is the resource's own, else the one the
+     * permission names, else that of {@code sourceArn}. A resource whose keys cannot be read, and a call whose Region
+     * is not known, is denied: a check that cannot be decided does not allow the call.
      */
-    private Decision evaluate(CallerContext caller, IamRole role, String accountId, Permission permission) {
+    private Decision evaluate(CallerContext caller, IamRole role, String accountId, String sourceArn,
+                              Permission permission) {
         String roleArn = role.getArn();
         AwsArnUtils.Arn resource = AwsArnUtils.isArn(permission.resourceArn())
                 ? AwsArnUtils.parse(permission.resourceArn()) : null;
-        String region = resource != null ? resource.region() : null;
+        String region = ResourcePolicyProviders.regionCalled(resourcePolicies, permission.resourceArn(), Map.of(),
+                permission.region() != null ? permission.region() : AwsArnUtils.regionOrDefault(sourceArn, null));
+        if (region == null) {
+            LOG.warnv("The Region {0} calls {1} in is not known, so it may not {2} it", roleArn,
+                    permission.resourceArn(), permission.action());
+            return Decision.DENY;
+        }
         String resourceAccount = resource != null ? resource.accountId() : accountId;
         // The role's principal keys as a session of it carries them, so a Deny on any of them in a policy sees them.
         Map<String, List<String>> principalKeys = new HashMap<>();

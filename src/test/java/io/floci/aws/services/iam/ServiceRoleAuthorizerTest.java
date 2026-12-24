@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -111,6 +112,88 @@ class ServiceRoleAuthorizerTest {
                 List.of(PERMISSION)).isPresent());
         assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
                 List.of(PERMISSION)).isEmpty());
+    }
+
+    /** The authorizer with a bucket in {@code region} whose policy is {@code policy}, or that has none when null. */
+    @SuppressWarnings("unchecked")
+    private ServiceRoleAuthorizer withBucket(String region, String policy) {
+        ResourcePolicyProvider s3 = new ResourcePolicyProvider() {
+            @Override
+            public List<ResourcePolicy> getResourcePolicies(String scope, String resourceArn) {
+                return List.of(new ResourcePolicy(policy, ACCOUNT_ID));
+            }
+
+            @Override
+            public String resourceRegion(String scope, String resourceArn) {
+                return region;
+            }
+        };
+        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(ignored -> List.of(s3).iterator());
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        return new ServiceRoleAuthorizer(config, iamService, evaluator,
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), providers,
+                NoResourceKeys.resolver());
+    }
+
+    private static String inRegion(String effect, String principal, String region) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect + "\"," + principal
+                + "\"Action\":[\"s3:PutObject\",\"kinesis:ListStreams\"],\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestedRegion\":\"" + region + "\"}}}]}";
+    }
+
+    private static boolean allows(ServiceRoleAuthorizer authorizer, String sourceArn, Permission permission) {
+        return authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, sourceArn, List.of(permission)).isEmpty();
+    }
+
+    @Test
+    void aDenyOnTheRegionOfTheCallRefusesTheRoleOnABucket() {
+        role(TRUST, ALLOW, inRegion("Deny", "", "us-east-1"));
+
+        assertFalse(allows(authorizer, SOURCE_ARN, PERMISSION));
+        assertTrue(allows(authorizer, SOURCE_ARN.replace("us-east-1", "eu-west-1"), PERMISSION));
+        assertFalse(allows(withBucket("us-east-1", null), SOURCE_ARN.replace("us-east-1", "eu-west-1"), PERMISSION));
+        assertTrue(allows(withBucket("eu-west-1", null), SOURCE_ARN, PERMISSION),
+                "the Region of the bucket is the one called");
+    }
+
+    @Test
+    void anAllowOnTheRegionOfTheCallAdmitsTheRoleOnABucketThere() {
+        role(TRUST, inRegion("Allow", "", "us-east-1"));
+
+        assertTrue(allows(authorizer, SOURCE_ARN, PERMISSION));
+        assertFalse(allows(authorizer, SOURCE_ARN.replace("us-east-1", "eu-west-1"), PERMISSION));
+        assertFalse(allows(withBucket("eu-west-1", null), SOURCE_ARN, PERMISSION));
+    }
+
+    @Test
+    void aBucketPolicyDeniesTheRegionOfTheRolesCall() {
+        role(TRUST, ALLOW);
+        String denied = inRegion("Deny", "\"Principal\":\"*\",", "us-east-1");
+
+        assertFalse(allows(withBucket(null, denied), SOURCE_ARN, PERMISSION));
+        assertFalse(allows(withBucket("us-east-1", denied), SOURCE_ARN, PERMISSION));
+        assertTrue(allows(withBucket("eu-west-1", denied), SOURCE_ARN, PERMISSION));
+    }
+
+    @Test
+    void aCallWhoseRegionIsNotKnownIsRefused() {
+        role(TRUST, ALLOW);
+
+        assertFalse(allows(authorizer, null, PERMISSION));
+        assertFalse(allows(authorizer, "arn:aws:s3:::source", PERMISSION));
+        assertTrue(allows(withBucket("us-east-1", null), null, PERMISSION));
+        assertTrue(allows(authorizer, null, new Permission("s3:PutObject", RESOURCE, "us-east-1")));
+    }
+
+    @Test
+    void aCallOnNoResourceIsDecidedInTheRegionThePermissionNames() {
+        role(TRUST, inRegion("Allow", "", "us-west-2"));
+
+        assertTrue(allows(authorizer, null, new Permission("kinesis:ListStreams", "*", "us-west-2")));
+        assertTrue(allows(authorizer, SOURCE_ARN, new Permission("kinesis:ListStreams", "*", "us-west-2")));
+        assertFalse(allows(authorizer, SOURCE_ARN, new Permission("kinesis:ListStreams", "*")));
+        assertFalse(allows(authorizer, null, new Permission("kinesis:ListStreams", "*")));
     }
 
     @Test

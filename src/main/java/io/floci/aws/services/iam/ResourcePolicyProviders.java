@@ -75,12 +75,14 @@ public final class ResourcePolicyProviders {
     /**
      * The Region a call a service makes on {@code resourceArn} is made in: the resource's own
      * ({@link #resourceRegion}), else the one {@code context}, the condition keys of the call, names, else
-     * {@code region}. The ARN of an S3 bucket or an IAM role holds none. Null when none of them gives one: a policy's
-     * Deny on {@code aws:RequestedRegion} would go unseen then, so the call is to be refused.
+     * {@code region}. The ARN of an S3 bucket or an IAM role holds none, and {@code *} is no resource. Null when none
+     * of them gives one: a policy's Deny on {@code aws:RequestedRegion} would go unseen then, so the call is to be
+     * refused.
      */
     public static String regionCalled(Instance<ResourcePolicyProvider> providers, String resourceArn,
                                       Map<String, List<String>> context, String region) {
-        String called = resourceRegion(providers, AwsArnUtils.parse(resourceArn).service(), resourceArn);
+        String called = !AwsArnUtils.isArn(resourceArn) ? null
+                : resourceRegion(providers, AwsArnUtils.parse(resourceArn).service(), resourceArn);
         if (called == null) {
             called = IamConditionContextResolver.regionCalled(context);
         }

@@ -202,7 +202,7 @@ public class KinesisStreamingViews {
         for (String action : READ_ACTIONS) {
             permissions.add(new Permission(action, streamArn));
         }
-        permissions.add(new Permission("kinesis:ListStreams", "*"));
+        permissions.add(new Permission("kinesis:ListStreams", "*", region));
         Optional<String> refusal = authorizer.refusal(schema.iamRoleArn(), view.accountId(), REDSHIFT_PRINCIPAL,
                 null, permissions);
         if (refusal.isPresent()) {
