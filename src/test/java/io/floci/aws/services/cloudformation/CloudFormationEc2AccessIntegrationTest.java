@@ -32,7 +32,6 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** A stack does to EC2's resources only what whoever runs it may do to them directly. */
 @QuarkusTest
@@ -185,45 +184,54 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
     @Test
     void anInstancesProfileIsChangedOnlyByWhoMayChangeItThere() {
         Stream.of("first", "second").forEach(this::instanceProfile);
-        String none = "\"ImageId\":\"ami-12345678\",\"InstanceType\":\"t3.micro\"";
-        String with = none + ",\"IamInstanceProfile\":\"%s-" + suffix + "\"";
-        String type = "AWS::EC2::Instance";
-        deploy("CreateStack", root, resource(type, with.formatted("first")), "CREATE_COMPLETE");
+        deploy("CreateStack", root, instanceWith("first"), "CREATE_COMPLETE");
         String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
 
-        assertProfileChanged(id, "ec2:ReplaceIamInstanceProfileAssociation",
-                resource(type, with.formatted("second")), "first", "second");
-        assertProfileChanged(id, "ec2:DisassociateIamInstanceProfile", resource(type, none), "second", null);
-        assertProfileChanged(id, "ec2:AssociateIamInstanceProfile", resource(type, with.formatted("first")), null,
-                "first");
+        assertProfileChanged(id, "ec2:ReplaceIamInstanceProfileAssociation", "first", "second");
+        assertProfileChanged(id, "ec2:DisassociateIamInstanceProfile", "second", null);
+        assertProfileChanged(id, "ec2:AssociateIamInstanceProfile", null, "first");
     }
 
     /** Putting a dropped profile back is a request of its own, on the instance that has none by then. */
     @Test
     void aDroppedProfileIsPutBackOnlyByWhoMayAssociateItThere() {
+        assertProfileUndone("ec2:DisassociateIamInstanceProfile", "ec2:AssociateIamInstanceProfile", "first", null);
+    }
+
+    /** Taking a first profile away again is a request of its own too. */
+    @Test
+    void aFirstProfileIsTakenAwayOnlyByWhoMayDisassociateItThere() {
+        assertProfileUndone("ec2:AssociateIamInstanceProfile", "ec2:DisassociateIamInstanceProfile", null, "first");
+    }
+
+    /** The rollback of the update that {@code change} makes needs {@code undo} on the instance. */
+    private void assertProfileUndone(String change, String undo, String from, String to) {
         instanceProfile("first");
-        String associate = "ec2:AssociateIamInstanceProfile";
-        String none = "\"ImageId\":\"ami-12345678\",\"InstanceType\":\"t3.micro\"";
-        deploy("CreateStack", root, resource("AWS::EC2::Instance", none + ",\"IamInstanceProfile\":\"first-" + suffix
-                + "\""), "CREATE_COMPLETE");
+        deploy("CreateStack", root, instanceWith(from), "CREATE_COMPLETE");
         String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
         String on = arn("instance/" + id);
 
-        String failing = resource("AWS::EC2::Instance", none).replace("\"Resources\":{", "\"Resources\":{\"Later\":{"
+        String failing = instanceWith(to).replace("\"Resources\":{", "\"Resources\":{\"Later\":{"
                 + "\"Type\":\"AWS::SNS::Topic\",\"DependsOn\":\"Resource\"},");
-        deploy("UpdateStack", deployer(statement("Allow", "ec2:DisassociateIamInstanceProfile", on), allow(associate),
-                statement("Deny", associate, on)), failing, "UPDATE_ROLLBACK_FAILED");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + associate + " on resource: " + on));
-        assertNull(profile(id));
+        deploy("UpdateStack", deployer(statement("Allow", change, on), allow(undo, "iam:PassRole"),
+                statement("Deny", undo, on)), failing, "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + undo + " on resource: " + on));
+        assertEquals(to == null ? null : to + "-" + suffix, profile(id));
 
-        cfn("ContinueUpdateRollback", deployer(statement("Allow", associate, on), allow("iam:PassRole"))).when()
+        cfn("ContinueUpdateRollback", deployer(statement("Allow", undo, on), allow("iam:PassRole"))).when()
                 .post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
-        assertEquals("first-" + suffix, profile(id));
+        assertEquals(from == null ? null : from + "-" + suffix, profile(id));
+    }
+
+    private String instanceWith(String profile) {
+        return resource("AWS::EC2::Instance", "\"ImageId\":\"ami-12345678\",\"InstanceType\":\"t3.micro\""
+                + (profile == null ? "" : ",\"IamInstanceProfile\":\"" + profile + "-" + suffix + "\""));
     }
 
     /** The update takes the instance from one profile to the other with the action on that instance alone. */
-    private void assertProfileChanged(String id, String action, String template, String from, String to) {
+    private void assertProfileChanged(String id, String action, String from, String to) {
+        String template = instanceWith(to);
         String all = allow("ec2:AssociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation",
                 "ec2:DisassociateIamInstanceProfile", "iam:PassRole");
         String on = arn("instance/" + id);

@@ -565,8 +565,9 @@ network interface it is on, besides `ec2:ReleaseAddress`.
 
 An update that changes the profile of an `AWS::EC2::Instance` needs the request it makes on that instance:
 `ec2:AssociateIamInstanceProfile` for its first, `ec2:ReplaceIamInstanceProfileAssociation` for another and
-`ec2:DisassociateIamInstanceProfile` for a dropped one. A rollback that puts a dropped profile back needs
-`ec2:AssociateIamInstanceProfile` on it.
+`ec2:DisassociateIamInstanceProfile` for a dropped one. A rollback needs the request it makes there: one
+that puts a dropped profile back `ec2:AssociateIamInstanceProfile`, one that takes a first profile away
+`ec2:DisassociateIamInstanceProfile`.
 
 An `AWS::EC2::VPCPeeringConnection` with a VPC of another account needs
 [`PeerRoleArn`](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/peer-with-vpc-in-another-account.html),

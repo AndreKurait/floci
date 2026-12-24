@@ -268,6 +268,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             String profileBefore = prior.getIamInstanceProfileArn();
             boolean profileChange = reconcileIamInstanceProfile(region, prior, iamInstanceProfileArn,
                     attributesBefore.get(DECLARED_IAM_PROFILE_ATTR));
+            if (profileChange && profileBefore == null) {
+                // Asked for only once there is an association, which is what names the instance.
+                ctx.undoneBy(r, "ec2:DisassociateIamInstanceProfile", associationRequest(prior));
+            }
             Boolean wantedTermination = disableApiTermination != null ? disableApiTermination
                     : dropped.contains("DisableApiTermination") ? Boolean.FALSE : null;
             Boolean terminationBefore = wantedTermination != null
@@ -666,15 +670,13 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      */
     private static void requireProfileChange(StackResource r, Instance prior, String desiredArn,
                                              String priorDeclaredArn, ProvisionContext ctx) {
-        String associationId = Ec2Service.iamInstanceProfileAssociationId(prior.getInstanceId());
         switch (profileChange(prior, desiredArn, priorDeclaredArn)) {
-            case ASSOCIATE -> ctx.requireCall(r, "ec2:AssociateIamInstanceProfile",
+            case ASSOCIATE -> ctx.requireUpdateCall(r, "ec2:AssociateIamInstanceProfile",
                     profileRequest(desiredArn).put("InstanceId", prior.getInstanceId()));
             case REPLACE -> ctx.requireCall(r, "ec2:ReplaceIamInstanceProfileAssociation",
-                    profileRequest(desiredArn).put("AssociationId", associationId));
+                    profileRequest(desiredArn).setAll(associationRequest(prior)));
             case DISASSOCIATE -> {
-                ctx.requireUpdateCall(r, "ec2:DisassociateIamInstanceProfile",
-                        MAPPER.createObjectNode().put("AssociationId", associationId));
+                ctx.requireUpdateCall(r, "ec2:DisassociateIamInstanceProfile", associationRequest(prior));
                 ctx.undoneBy(r, "ec2:AssociateIamInstanceProfile",
                         profileRequest(prior.getIamInstanceProfileArn()).put("InstanceId", prior.getInstanceId()));
             }
@@ -694,6 +696,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             case NONE -> { }
         }
         return change != ProfileChange.NONE;
+    }
+
+    private static ObjectNode associationRequest(Instance instance) {
+        return MAPPER.createObjectNode().put("AssociationId",
+                Ec2Service.iamInstanceProfileAssociationId(instance.getInstanceId()));
     }
 
     private static ObjectNode profileRequest(String profileArn) {
