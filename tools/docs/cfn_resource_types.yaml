@@ -475,6 +475,7 @@ notes:
   AWS::AppConfig::DeploymentStrategy: '`ReplicateTo: SSM_DOCUMENT` writes no SSM document'
   AWS::AppConfig::HostedConfigurationVersion: '`Ref` returns the version number as a string; `LatestVersionNumber` and `VersionLabel` are replacement properties'
   AWS::AppConfig::Deployment: '`Ref` and public physical IDs return the deployment number as a string; waits through rollout and bake; deletion reverts when eligible; KMS, dynamic extensions and tags are rejected; respects `floci.services.appconfig.enabled`'
+  AWS::ServiceDiscovery::Instance: '`Ref` returns the instance''s ID; an instance that the service has already is updated'
   AWS::SSM::Association: 'Backing configuration, references, updates, rollback and deletion; State Manager runs it as one `CreateAssociation` makes, see [State Manager associations](ssm.md#state-manager-associations)'
   AWS::SSM::Document: 'JSON content, version selection, replacement and rollback; see SSM documents for unsupported properties'
   AWS::Glue::Classifier: 'takes one of `CsvClassifier`, `GrokClassifier`, `JsonClassifier` and `XMLClassifier`; another name or kind replaces it, and an update leaves a setting that the template drops'

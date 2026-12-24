@@ -196,6 +196,7 @@ RESOURCE_TYPES = [
     'AWS::SecurityHub::OrganizationConfiguration',
     'AWS::SecurityHub::PolicyAssociation',
     'AWS::SecurityHub::Standard',
+    'AWS::ServiceDiscovery::Instance',
     'AWS::XRay::SamplingRule',
 ]
 

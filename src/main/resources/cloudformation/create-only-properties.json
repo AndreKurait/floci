@@ -1939,6 +1939,10 @@
   "AWS::ServiceDiscovery::HttpNamespace": [
     "Name"
   ],
+  "AWS::ServiceDiscovery::Instance": [
+    "InstanceId",
+    "ServiceId"
+  ],
   "AWS::ServiceDiscovery::PrivateDnsNamespace": [
     "Vpc",
     "Name"

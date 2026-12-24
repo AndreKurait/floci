@@ -424,6 +424,7 @@ AWS::SecurityHub::OrganizationConfiguration	own
 AWS::SecurityHub::PolicyAssociation	own
 AWS::SecurityHub::Standard	own
 AWS::ServiceDiscovery::HttpNamespace	own
+AWS::ServiceDiscovery::Instance	own
 AWS::ServiceDiscovery::PrivateDnsNamespace	own
 AWS::ServiceDiscovery::PublicDnsNamespace	own
 AWS::ServiceDiscovery::Service	own

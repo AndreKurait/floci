@@ -424,6 +424,7 @@ AWS::SecurityHub::OrganizationConfiguration	engine
 AWS::SecurityHub::PolicyAssociation	engine
 AWS::SecurityHub::Standard	engine
 AWS::ServiceDiscovery::HttpNamespace	engine
+AWS::ServiceDiscovery::Instance	engine
 AWS::ServiceDiscovery::PrivateDnsNamespace	engine
 AWS::ServiceDiscovery::PublicDnsNamespace	engine
 AWS::ServiceDiscovery::Service	engine

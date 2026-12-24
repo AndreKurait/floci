@@ -76,6 +76,7 @@ import io.floci.aws.services.cloudformation.provisioners.CloudFrontConfiguration
 import io.floci.aws.services.cloudformation.provisioners.CloudFrontKeyValueStoreCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudFrontMonitoringCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudMapCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CloudMapInstanceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudTrailCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchCompositeAlarmCfnProvisioner;
@@ -1052,6 +1053,7 @@ final class CfnProvisionerFixture {
             }
             if (cloudMapService != null) {
                 discovered.add(new CloudMapCfnProvisioner(cloudMapService));
+                discovered.add(new CloudMapInstanceCfnProvisioner(cloudMapService));
             }
             if (eventBridgeV2Service != null) {
                 discovered.add(new EventsV2CfnProvisioner(eventBridgeV2Service,

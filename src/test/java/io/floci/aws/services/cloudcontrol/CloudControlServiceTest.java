@@ -217,6 +217,7 @@ class CloudControlServiceTest {
         "AWS::AutoScaling::ScheduledAction;ScheduledActionName;SA1;{\"AutoScalingGroupName\":\"G1\"};SA1|G1;SA1",
         "AWS::VerifiedPermissions::Policy;PolicyId;SP1;{\"PolicyStoreId\":\"PS1\"};SP1|PS1;SP1",
         "AWS::VerifiedPermissions::IdentitySource;IdentitySourceId;IS1;{\"PolicyStoreId\":\"PS1\"};IS1|PS1;IS1",
+        "AWS::ServiceDiscovery::Instance;InstanceId;srv-1|web-1;{\"ServiceId\":\"srv-1\"};srv-1|web-1;web-1",
         "AWS::VerifiedPermissions::PolicyTemplate;PolicyTemplateId;PS1|PT1;{\"PolicyStoreId\":\"PS1\"};PS1|PT1;PT1",
         "AWS::VerifiedPermissions::PolicyStore;PolicyStoreId;PS1;{\"ValidationSettings\":{\"Mode\":\"OFF\"}};PS1;PS1"
     })

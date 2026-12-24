@@ -152,11 +152,12 @@ key/value pair supplied in `QueryParameters`.
 Floci provisions these resource types:
 
 - `AWS::ServiceDiscovery::HttpNamespace`
+- `AWS::ServiceDiscovery::Instance`
 - `AWS::ServiceDiscovery::PrivateDnsNamespace`
 - `AWS::ServiceDiscovery::PublicDnsNamespace`
 - `AWS::ServiceDiscovery::Service`
 
-`Ref` returns the namespace or service id. `Fn::GetAtt` exposes `Id` and `Arn` on all of them,
+`Ref` returns the namespace or service id. `Fn::GetAtt` exposes `Id` and `Arn` on both,
 `HostedZoneId` on a DNS namespace, and `Name` on a service.
 
 `Description`, `DnsConfig`, `HealthCheckConfig`, `ServiceAttributes`, and `Tags` update in place and keep the id. Only
@@ -169,6 +170,13 @@ fails, since the name is still taken.
 
 `ServiceAttributes`, when a template declares it, is the whole set of attributes: one that the template no longer lists
 is deleted on update. A template that does not declare it leaves the service's attributes as they are.
+
+`Ref` of an `AWS::ServiceDiscovery::Instance` returns the instance's ID, which Floci generates when the template has no
+`InstanceId`. `ServiceId` takes the ID or the ARN of a service in the stack's account and Region. A change of
+`InstanceAttributes` registers the instance again with only the attributes that the template lists; another `InstanceId`
+or `ServiceId` replaces it. An instance that the service has already is
+[updated, as on AWS](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-servicediscovery-instance.html),
+and gets its attributes back when the stack operation fails.
 
 ## Configuration
 

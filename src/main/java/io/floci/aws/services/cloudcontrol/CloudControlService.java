@@ -616,7 +616,7 @@ public class CloudControlService {
             // <ActionId>|<BudgetName>, a group's <GroupId>|<IdentityStoreId> and so on; the model names the
             // resource alone.
             model.put(primaryIdentifierField(typeName), switch (typeName) {
-                case "AWS::VerifiedPermissions::PolicyTemplate" ->
+                case "AWS::ServiceDiscovery::Instance", "AWS::VerifiedPermissions::PolicyTemplate" ->
                         physicalId.substring(physicalId.indexOf('|') + 1);
                 case "AWS::Budgets::BudgetsAction", "AWS::IdentityStore::Group",
                         "AWS::IdentityStore::GroupMembership" -> physicalId.split("\\|", 2)[0];
@@ -774,6 +774,7 @@ public class CloudControlService {
             case "AWS::SageMaker::Endpoint" -> "EndpointArn";
             case "AWS::SageMaker::EndpointConfig" -> "EndpointConfigArn";
             case "AWS::SageMaker::Model" -> "ModelArn";
+            case "AWS::ServiceDiscovery::Instance" -> "InstanceId";
             default -> "Id";
         };
     }

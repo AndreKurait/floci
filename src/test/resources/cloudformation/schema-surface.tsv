@@ -423,6 +423,7 @@ AWS::SecurityHub::OrganizationConfiguration	MemberAccountLimitReached,Organizati
 AWS::SecurityHub::PolicyAssociation	AssociationIdentifier,AssociationStatus,AssociationStatusMessage,AssociationType,UpdatedAt	ConfigurationPolicyId,TargetId,TargetType
 AWS::SecurityHub::Standard	StandardsSubscriptionArn	DisabledStandardsControls,StandardsArn
 AWS::ServiceDiscovery::HttpNamespace	Arn,Id	Description,Name,Tags
+AWS::ServiceDiscovery::Instance		InstanceAttributes,InstanceId,ServiceId
 AWS::ServiceDiscovery::PrivateDnsNamespace	Arn,HostedZoneId,Id	Description,Name,Properties,Tags,Vpc
 AWS::ServiceDiscovery::PublicDnsNamespace	Arn,HostedZoneId,Id	Description,Name,Properties,Tags
 AWS::ServiceDiscovery::Service	Arn,Id	Description,DnsConfig,HealthCheckConfig,HealthCheckCustomConfig,Name,NamespaceId,ServiceAttributes,Tags,Type

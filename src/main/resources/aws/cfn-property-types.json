@@ -147,6 +147,7 @@
     "AWS::SecurityHub::OrganizationConfiguration": "AWS::SecurityHub::OrganizationConfiguration",
     "AWS::SecurityHub::PolicyAssociation": "AWS::SecurityHub::PolicyAssociation",
     "AWS::SecurityHub::Standard": "AWS::SecurityHub::Standard",
+    "AWS::ServiceDiscovery::Instance": "AWS::ServiceDiscovery::Instance",
     "AWS::XRay::SamplingRule": "AWS::XRay::SamplingRule"
   },
   "shapes": {
@@ -16406,6 +16407,28 @@
     "AWS::SecurityHub::Standard/StandardsControl.StandardsControlArn": {
       "type": "string",
       "pattern": "arn:aws\\S*:securityhub:\\S*"
+    },
+    "AWS::ServiceDiscovery::Instance": {
+      "type": "structure",
+      "members": {
+        "InstanceAttributes": "Json",
+        "InstanceId": "AWS::ServiceDiscovery::Instance.InstanceId",
+        "ServiceId": "AWS::ServiceDiscovery::Instance.ServiceId"
+      },
+      "required": [
+        "InstanceAttributes",
+        "ServiceId"
+      ]
+    },
+    "AWS::ServiceDiscovery::Instance.InstanceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::ServiceDiscovery::Instance.ServiceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "AWS::XRay::SamplingRule": {
       "type": "structure",

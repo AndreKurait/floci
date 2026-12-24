@@ -424,6 +424,7 @@ AWS::SecurityHub::OrganizationConfiguration	SecurityHubCfnProvisioner
 AWS::SecurityHub::PolicyAssociation	SecurityHubCfnProvisioner
 AWS::SecurityHub::Standard	SecurityHubCfnProvisioner
 AWS::ServiceDiscovery::HttpNamespace	CloudMapCfnProvisioner
+AWS::ServiceDiscovery::Instance	CloudMapInstanceCfnProvisioner
 AWS::ServiceDiscovery::PrivateDnsNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::PublicDnsNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::Service	CloudMapCfnProvisioner
