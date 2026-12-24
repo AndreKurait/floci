@@ -375,8 +375,8 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
                     Proxy proxy = vpcNetworks == null ? Proxy.NO_PROXY : (nativeNlb
                             ? vpcNetworks.healthProbeProxy(work.group(), origin) : vpcNetworks.proxy(work.group())).javaProxy();
                     Ec2InstancePorts.Endpoint endpoint = nativeNlb
-                            ? new Ec2InstancePorts.Endpoint(ElbV2TargetResolver.isIpLiteral(work.targetId())
-                                    ? work.targetId() : ElbV2TargetResolver.UNREACHABLE, probePort)
+                            ? ElbV2TargetResolver.fromNode(ec2Service, instancePorts, work.group(), work.targetId(),
+                                    probePort)
                             : ElbV2TargetResolver.resolve(ec2Service, instancePorts, securityGroupFirewall,
                                     work.group(), work.targetId(), probePort, origin, groups);
                     return probeOnce(endpoint.host(), endpoint.port(),

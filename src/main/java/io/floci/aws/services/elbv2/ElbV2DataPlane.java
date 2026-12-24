@@ -1829,9 +1829,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         boolean nativeNode = binding != null && vpcNetworks != null && vpcNetworks.frontendsEnabled()
                 && ElbV2VpcNetworkManager.nodesConnect(binding.loadBalancerArn(), tg);
         int targetPort = ElbV2HealthChecker.effectivePort(target, tg);
-        Ec2InstancePorts.Endpoint endpoint = nativeNode ? new Ec2InstancePorts.Endpoint(
-                ElbV2TargetResolver.isIpLiteral(target.getId()) ? target.getId() : ElbV2TargetResolver.UNREACHABLE,
-                targetPort) : ElbV2TargetResolver.resolve(ec2Service, instancePorts, securityGroupFirewall,
+        Ec2InstancePorts.Endpoint endpoint = nativeNode
+                ? ElbV2TargetResolver.fromNode(ec2Service, instancePorts, tg, target.getId(), targetPort)
+                : ElbV2TargetResolver.resolve(ec2Service, instancePorts, securityGroupFirewall,
                         tg, target.getId(), targetPort, listener.arn(), elbV2Service.originSecurityGroups(listener.arn()));
         BackendProxy proxy;
         try {
@@ -2875,9 +2875,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         String origin = binding != null ? binding.loadBalancerArn() : listenerArn;
         boolean node = binding != null && vpcNetworks != null && vpcNetworks.frontendsEnabled()
                 && ElbV2VpcNetworkManager.nodesConnect(origin, tg);
-        Ec2InstancePorts.Endpoint endpoint = node ? new Ec2InstancePorts.Endpoint(
-                ElbV2TargetResolver.isIpLiteral(target.getId()) ? target.getId() : ElbV2TargetResolver.UNREACHABLE,
-                ElbV2HealthChecker.effectivePort(target, tg)) : ElbV2TargetResolver.resolve(ec2Service, instancePorts,
+        Ec2InstancePorts.Endpoint endpoint = node ? ElbV2TargetResolver.fromNode(ec2Service, instancePorts, tg,
+                target.getId(), ElbV2HealthChecker.effectivePort(target, tg))
+                : ElbV2TargetResolver.resolve(ec2Service, instancePorts,
                 securityGroupFirewall, tg, target.getId(), ElbV2HealthChecker.effectivePort(target, tg),
                 origin, elbV2Service.originSecurityGroups(origin));
         int targetPort = endpoint.port();

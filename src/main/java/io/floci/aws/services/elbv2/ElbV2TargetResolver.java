@@ -47,6 +47,13 @@ final class ElbV2TargetResolver {
         return new Ec2InstancePorts.Endpoint(resolveHost(ec2Service, targetId, accountId), port);
     }
 
+    /** Where a load balancer's node connects to: an ip target itself, or an instance at its address in the VPC. */
+    static Ec2InstancePorts.Endpoint fromNode(Ec2Service ec2Service, Ec2InstancePorts instancePorts,
+                                              TargetGroup targetGroup, String targetId, int port) {
+        Ec2InstancePorts.Endpoint endpoint = resolve(ec2Service, instancePorts, targetGroup, targetId, port);
+        return isIpLiteral(endpoint.host()) ? endpoint : new Ec2InstancePorts.Endpoint(UNREACHABLE, endpoint.port());
+    }
+
     /**
      * As {@link #resolveHost(Ec2Service, TargetGroup, String)}, then, unless {@code origin} (the
      * listener or load balancer the traffic is for) is an application load balancer's, the address

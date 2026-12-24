@@ -435,13 +435,13 @@ The ALB backend path above is the exception for application load balancers.
 
 With `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true` and Docker-backed VPC networks, a
 Network Load Balancer has a node in each of its subnets, with or without security groups. The health
-checks of its `ip` targets come from the nodes' private addresses, and with VPC routing and TLS on
-the clients' connections do too, so a target's rule that admits the load balancer's subnets or one of its
+checks of its `ip` and `instance` targets come from the nodes' private addresses, and with VPC routing and
+TLS on the clients' connections do too, so a target's rule that admits the load balancer's subnets or one of its
 security groups admits them, as on AWS. A load balancer without security groups has nodes without
-any and filters nothing.
+any and filters nothing. A target sees the node's address, also where AWS preserves the client's.
 
-For every other target of a network load balancer, Floci dials the target and sends its health
-checks from its own container address. A target ingress rule that
+Without VPC routing or TLS, and for a target of another type, Floci dials the target from its own container
+address. A target ingress rule that
 references a security group of a network load balancer in the target's VPC then also accepts
 Floci's address on the Docker network it shares with the target (the target's VPC network
 where Floci joined it, otherwise Floci's main network), on that rule's protocol and ports.
