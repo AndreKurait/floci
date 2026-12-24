@@ -3036,6 +3036,40 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
+     * A pool attribute declared {@code Mutable: false} keeps the value it was given: an update or a delete of it is
+     * refused with AWS's recorded text for a standard attribute (recorded for both update paths; a delete has none).
+     */
+    private static void requireMutableInPool(UserPool pool, Iterable<String> attributeNames) {
+        for (String name : attributeNames) {
+            if (isImmutableInPool(pool, name)) {
+                throw immutableAttributeRefused(name);
+            }
+        }
+    }
+
+    /**
+     * The new-password answer may give an immutable attribute the user does not have yet: AWS takes the required
+     * attributes there, and an immutable one is set once. That is AWS's documentation, not a recorded case.
+     */
+    private void requireUnsetImmutableAttributes(UserPool pool, CognitoUser user, Iterable<String> attributeNames) {
+        for (String name : attributeNames) {
+            if (isImmutableInPool(pool, name) && blankToNull(user.getAttributes().get(name)) != null) {
+                throw immutableAttributeRefused(name);
+            }
+        }
+    }
+
+    private static boolean isImmutableInPool(UserPool pool, String name) {
+        return CognitoStandardAttributes.merge(pool.getSchemaAttributes()).stream()
+                .anyMatch(attribute -> Objects.equals(name, attribute.get("Name"))
+                        && Boolean.FALSE.equals(attribute.get("Mutable")));
+    }
+
+    private static AwsException immutableAttributeRefused(String name) {
+        return new AwsException("InvalidParameterException", "user." + name + ": Attribute cannot be updated.\n", 400);
+    }
+
+    /**
      * Refuses the sub an administrator or a migration trigger gives a new user when a user of the pool has it, whose
      * tokens the new user's would pass for. A sub no user has is kept, so a pool can be filled with known users.
      */
@@ -3141,6 +3175,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public void adminUpdateUserAttributes(String userPoolId, String username, Map<String, String> attributes,
                                           Map<String, String> clientMetadata) {
         requireMutableAttributes(attributes.keySet());
+        requireMutableInPool(describeUserPool(userPoolId), attributes.keySet());
         CognitoUser resolvedUser = adminGetUser(userPoolId, username);
         List<AttributeCodeMessage> messages = new ArrayList<>();
         AttributeCodeSending sending;
@@ -3230,6 +3265,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     public void adminDeleteUserAttributes(String userPoolId, String username, List<String> attributeNames) {
         requireMutableAttributes(attributeNames);
+        requireMutableInPool(describeUserPool(userPoolId), attributeNames);
         CognitoUser resolvedUser = adminGetUser(userPoolId, username);
         synchronized (userLock(userPoolId, resolvedUser.getUsername())) {
             adminDeleteUserAttributesUnderUserLock(
@@ -5668,6 +5704,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         VerifiedAccessToken token = verifyAccessToken(accessToken);
         requireScope(accessToken, USER_ADMIN_SCOPE);
         requireMutableAttributes(attributes.keySet());
+        requireMutableInPool(describeUserPool(token.poolId()), attributes.keySet());
         requireNoVerificationFlag(attributes);
         return changeUserAttributes(token.poolId(), token.username(), token.clientId(), attributes, clientMetadata);
     }
@@ -5675,7 +5712,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /** Checks what a NEW_PASSWORD_REQUIRED answer would change, before the answer sets the password. */
     void validateNewPasswordAttributes(String userPoolId, String username, Map<String, String> attributes) {
         requireMutableAttributes(attributes.keySet());
-        validateAttributeChange(describeUserPool(userPoolId), adminGetUser(userPoolId, username), attributes);
+        UserPool pool = describeUserPool(userPoolId);
+        CognitoUser user = adminGetUser(userPoolId, username);
+        requireUnsetImmutableAttributes(pool, user, attributes.keySet());
+        validateAttributeChange(pool, user, attributes);
     }
 
     /** Applies what a NEW_PASSWORD_REQUIRED answer changes, with the rules UpdateUserAttributes applies. */
@@ -5817,13 +5857,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     /**
      * Refuses a user's own {@code email_verified} or {@code phone_number_verified}: only an administrator, or a
-     * trigger's own response, may mark a contact as verified.
+     * trigger's own response, may mark a contact as verified. The text is AWS's recorded answer to
+     * UpdateUserAttributes; SignUp and the new-password answer have no recorded answer and take the same one.
      */
     static void requireNoVerificationFlag(Map<String, String> attributes) {
         for (String name : List.of("email_verified", "phone_number_verified")) {
             if (attributes.containsKey(name)) {
                 throw new AwsException("InvalidParameterException",
-                        "Invalid user attributes: " + name + ": Attribute cannot be updated.", 400);
+                        "Cannot modify the non-mutable attribute " + name, 400);
             }
         }
     }

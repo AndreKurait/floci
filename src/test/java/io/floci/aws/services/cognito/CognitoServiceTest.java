@@ -6390,7 +6390,7 @@ class CognitoServiceTest {
                 client.getClientId(), "NEW_PASSWORD_REQUIRED", session, responses));
 
         assertEquals("InvalidParameterException", error.getErrorCode());
-        assertEquals("Invalid user attributes: " + name + ": Attribute cannot be updated.", error.getMessage());
+        assertEquals("Cannot modify the non-mutable attribute " + name, error.getMessage());
         CognitoUser user = service.adminGetUser(pool.getId(), "dave");
         assertEquals("FORCE_CHANGE_PASSWORD", user.getUserStatus());
         assertNull(user.getAttributes().get(name));
@@ -6411,7 +6411,7 @@ class CognitoServiceTest {
                 "newcomer", "Pass1234!", Map.of("email", "newcomer@example.com", name, "true"), Map.of(), Map.of()));
 
         assertEquals("InvalidParameterException", error.getErrorCode());
-        assertEquals("Invalid user attributes: " + name + ": Attribute cannot be updated.", error.getMessage());
+        assertEquals("Cannot modify the non-mutable attribute " + name, error.getMessage());
         assertThrows(AwsException.class, () -> service.adminGetUser(pool.getId(), "newcomer"));
     }
 
@@ -6482,6 +6482,104 @@ class CognitoServiceTest {
         Map<String, Object> tokens = service.respondToAuthChallenge(
                 client.getClientId(), "NEW_PASSWORD_REQUIRED", session, responses);
         assertNotNull(((Map<String, Object>) tokens.get("AuthenticationResult")).get("AccessToken"));
+    }
+
+    private static UserPool poolWithImmutableGivenName(CognitoService svc) {
+        return svc.createUserPool(Map.of("PoolName", "ImmutablePool", "Schema", List.of(
+                Map.of("Name", "given_name", "AttributeDataType", "String", "Mutable", false),
+                Map.of("Name", "family_name", "AttributeDataType", "String", "Mutable", true))), "us-east-1");
+    }
+
+    @Test
+    void anAdministratorCannotUpdateAnImmutableAttributeAndTheMutableNeighbourStillUpdates() {
+        UserPool pool = poolWithImmutableGivenName(service);
+        service.adminCreateUser(pool.getId(), "jane", Map.of("given_name", "Jane", "family_name", "Doe"), "TempPass1!");
+
+        AwsException error = assertThrows(AwsException.class, () -> service.adminUpdateUserAttributes(
+                pool.getId(), "jane", Map.of("given_name", "Mary")));
+
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals("user.given_name: Attribute cannot be updated.\n", error.getMessage());
+        service.adminUpdateUserAttributes(pool.getId(), "jane", Map.of("family_name", "Major"));
+        CognitoUser user = service.adminGetUser(pool.getId(), "jane");
+        assertEquals("Jane", user.getAttributes().get("given_name"));
+        assertEquals("Major", user.getAttributes().get("family_name"));
+    }
+
+    @Test
+    void anImmutableAttributeCannotBeUpdatedOrDeletedBySelfServiceOrByAnAdministrator() {
+        UserPool pool = poolWithImmutableGivenName(service);
+        service.adminCreateUser(pool.getId(), "jane", Map.of("given_name", "Jane"), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "jane", "Perm1234!", true);
+        UserPoolClient client = openClient(service, pool.getId(), "immutable-client", false);
+        Map<String, Object> auth = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "jane", "PASSWORD", "Perm1234!"));
+        String token = (String) ((Map<String, Object>) auth.get("AuthenticationResult")).get("AccessToken");
+        String refusal = "user.given_name: Attribute cannot be updated.\n";
+
+        assertEquals(refusal, assertThrows(AwsException.class, () -> service.updateUserAttributes(
+                token, Map.of("given_name", "Mary"))).getMessage());
+        assertEquals(refusal, assertThrows(AwsException.class, () -> service.deleteUserAttributes(
+                token, List.of("given_name"))).getMessage());
+        assertEquals(refusal, assertThrows(AwsException.class, () -> service.adminDeleteUserAttributes(
+                pool.getId(), "jane", List.of("given_name"))).getMessage());
+        assertEquals("Jane", service.adminGetUser(pool.getId(), "jane").getAttributes().get("given_name"));
+    }
+
+    @Test
+    void anImmutableCustomAttributeIsRefusedWithAWSsTextNamingTheCustomAttribute() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ImmutableCustomPool", "Schema", List.of(
+                Map.of("Name", "Tier", "AttributeDataType", "String", "Mutable", false))), "us-east-1");
+        service.adminCreateUser(pool.getId(), "kim", Map.of("custom:Tier", "gold"), "TempPass1!");
+
+        AwsException error = assertThrows(AwsException.class, () -> service.adminUpdateUserAttributes(
+                pool.getId(), "kim", Map.of("custom:Tier", "silver")));
+
+        assertEquals("user.custom:Tier: Attribute cannot be updated.\n", error.getMessage());
+        assertEquals("gold", service.adminGetUser(pool.getId(), "kim").getAttributes().get("custom:Tier"));
+    }
+
+    @Test
+    void newPasswordAnswerSetsAnImmutableAttributeTheUserDoesNotHaveYet() {
+        UserPool pool = poolWithImmutableGivenName(service);
+        service.adminCreateUser(pool.getId(), "jane", Map.of("family_name", "Doe"), "TempPass1!");
+        UserPoolClient client = openClient(service, pool.getId(), "immutable-first-client", false);
+        Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "jane", "PASSWORD", "TempPass1!"));
+        Map<String, String> responses = Map.of("USERNAME", "jane", "NEW_PASSWORD", "Permanent99!",
+                "userAttributes.given_name", "Jane");
+
+        Map<String, Object> tokens = service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", (String) challenge.get("Session"), responses);
+
+        assertNotNull(((Map<String, Object>) tokens.get("AuthenticationResult")).get("AccessToken"));
+        assertEquals("Jane", service.adminGetUser(pool.getId(), "jane").getAttributes().get("given_name"));
+    }
+
+    @Test
+    void newPasswordAnswerRefusesAnImmutableAttributeTheUserAlreadyHasBeforeThePasswordIsSet() {
+        UserPool pool = poolWithImmutableGivenName(service);
+        service.adminCreateUser(pool.getId(), "jane", Map.of("given_name", "Jane"), "TempPass1!");
+        UserPoolClient client = openClient(service, pool.getId(), "immutable-refused-client", false);
+        Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "jane", "PASSWORD", "TempPass1!"));
+        String session = (String) challenge.get("Session");
+        String before = service.adminGetUser(pool.getId(), "jane").getPasswordHash();
+        Map<String, String> responses = new HashMap<>();
+        responses.put("USERNAME", "jane");
+        responses.put("NEW_PASSWORD", "Permanent99!");
+        responses.put("userAttributes.given_name", "Mary");
+
+        AwsException error = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", session, responses));
+
+        assertEquals("user.given_name: Attribute cannot be updated.\n", error.getMessage());
+        assertEquals(before, service.adminGetUser(pool.getId(), "jane").getPasswordHash());
+        responses.remove("userAttributes.given_name");
+        Map<String, Object> tokens = service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", session, responses);
+        assertNotNull(((Map<String, Object>) tokens.get("AuthenticationResult")).get("AccessToken"));
+        assertEquals("Jane", service.adminGetUser(pool.getId(), "jane").getAttributes().get("given_name"));
     }
 
     // =========================================================================
