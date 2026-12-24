@@ -63,7 +63,7 @@ class DerivedSigningKeyCallerAuthenticatorTest {
     private static IssuedSessionVerifier.Snapshot session(String roleArn, boolean policyPresent) {
         return new IssuedSessionVerifier.Snapshot("ECS_TASK_ROLE", SESSION_KEY, SESSION_SECRET, TOKEN, "111111111111",
                 "111111111111", roleArn, "AROAEXAMPLE", "s", "arn:aws:sts::111111111111:assumed-role/verifier/s",
-                "AROAEXAMPLE:s", NOW.plusSeconds(600), policyPresent, null, null, List.of());
+                "AROAEXAMPLE:s", NOW.plusSeconds(600), policyPresent, null, null, List.of(), Map.of());
     }
 
     private Map<String, String> signedBySession(String secret, String token) {
