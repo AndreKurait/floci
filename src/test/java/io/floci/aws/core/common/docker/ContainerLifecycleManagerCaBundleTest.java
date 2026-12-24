@@ -26,6 +26,7 @@ import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.archivers.tar.TarConstants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -50,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -213,6 +215,55 @@ class ContainerLifecycleManagerCaBundleTest {
 
         verify(copyCmd, never()).withRemotePath("/etc/ssl/certs");
         verify(copyCmd, never()).withRemotePath("/etc/pki/ca-trust/extracted/pem");
+    }
+
+    @Test
+    void aCaFileGainsCertificatesAfterItsOwn() throws Exception {
+        CopyArchiveToContainerCmd copyCmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.copyArchiveToContainerCmd("container-id")).thenReturn(copyCmd);
+        AtomicReference<byte[]> written = new AtomicReference<>();
+        when(copyCmd.withTarInputStream(any(InputStream.class))).thenAnswer(invocation -> {
+            written.set(((InputStream) invocation.getArgument(0)).readAllBytes());
+            return copyCmd;
+        });
+        CopyArchiveFromContainerCmd read = mock(CopyArchiveFromContainerCmd.class);
+        when(dockerClient.copyArchiveFromContainerCmd("container-id", "/etc/ssl/certs/ca-certificates.crt")).thenReturn(read);
+        when(read.exec()).thenAnswer(invocation -> tarOf("ca-certificates.crt", "ORIGINAL"));
+
+        assertTrue(manager().appendToCaFile("container-id", "/etc/ssl/certs", "ca-certificates.crt",
+                BUNDLE_PEM.getBytes(StandardCharsets.UTF_8)));
+
+        verify(copyCmd).withRemotePath("/etc/ssl/certs");
+        try (TarArchiveInputStream in = new TarArchiveInputStream(new ByteArrayInputStream(written.get()))) {
+            assertEquals("ca-certificates.crt", in.getNextEntry().getName());
+            assertEquals("ORIGINAL\n" + BUNDLE_PEM, new String(in.readAllBytes(), StandardCharsets.UTF_8));
+        }
+    }
+
+    /** The certificates alone in the place of a link would take the image's own from it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aContainerWithALinkOrNothingForACaFileIsLeftAlone(boolean link) {
+        CopyArchiveFromContainerCmd read = mock(CopyArchiveFromContainerCmd.class);
+        when(dockerClient.copyArchiveFromContainerCmd(anyString(), anyString())).thenReturn(read);
+        when(read.exec()).thenAnswer(invocation -> {
+            if (!link) {
+                throw new NotFoundException("no such file");
+            }
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (TarArchiveOutputStream tar = new TarArchiveOutputStream(bytes)) {
+                TarArchiveEntry entry = new TarArchiveEntry("ca-certificates.crt", TarConstants.LF_SYMLINK);
+                entry.setLinkName("/etc/ssl/other.crt");
+                tar.putArchiveEntry(entry);
+                tar.closeArchiveEntry();
+            }
+            return new ByteArrayInputStream(bytes.toByteArray());
+        });
+
+        assertFalse(manager().appendToCaFile("container-id", "/etc/ssl/certs", "ca-certificates.crt",
+                BUNDLE_PEM.getBytes(StandardCharsets.UTF_8)));
+
+        verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
     }
 
     private static InputStream tarOf(String name, String content) throws IOException {
