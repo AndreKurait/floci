@@ -40,8 +40,9 @@ import java.util.stream.Stream;
  * CloudFormation resource tagging</a>). So a tag of the stack alone may be in the request or not, and one neither the
  * template nor the stack has is not in it.
  *
- * <p>A property that says who may use the resource, as a key's policy does, takes an action of its own beside what the
- * rest needs ({@link CfnHandlerRequests#granting}), where any one of an update's actions would do for another.
+ * <p>An update needs an action that writes each property it changes, and one that it does not change needs none. A
+ * property that says who may use the resource, as a key's policy does, takes an action of its own beside what the rest
+ * needs ({@link CfnHandlerRequests#granting}), another one to give it than to take it away.
  */
 public final class CfnHandlerAccess {
 
@@ -134,6 +135,20 @@ public final class CfnHandlerAccess {
             refuse(refusal(resourceType, needs(resourceType, work), physicalId, attributes,
                     given(properties, resolve), region));
         }
+    }
+
+    /**
+     * Requires what changing each of {@code written}, properties of the resource, needs: one of the actions that write
+     * it, as far as AWS says which do ({@link CfnHandlerRequests#writing}).
+     *
+     * @throws AwsException {@code AccessDenied} when one of them is not allowed
+     */
+    public void requireWritten(String resourceType, Collection<String> written, JsonNode properties,
+                               UnaryOperator<JsonNode> resolve, String physicalId, Map<String, String> attributes,
+                               String region) {
+        written.stream().map(property -> CfnHandlerRequests.writing(resourceType, property)).distinct()
+                .forEach(needs -> refuse(refusal(resourceType, new ArrayList<>(needs), physicalId, attributes,
+                        given(properties, resolve), region)));
     }
 
     /**

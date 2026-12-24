@@ -16,7 +16,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,13 +34,15 @@ import java.util.stream.Collectors;
  */
 public final class CfnHandlerWork {
 
-    /** The {@link Work} the update in flight needed, comma separated, or {@link #NONE}. */
+    /** The {@link Work} the update in flight needed beside what it wrote, comma separated, or {@link #NONE}. */
     static final String WORK_ATTR = "__FlociHandlerWork";
+    /** The properties it wrote that take no other action than those that write them, comma separated. */
+    static final String WRITTEN_ATTR = "__FlociHandlerWritten";
     /** The properties saying who may use the resource that it gave or took away, comma separated. */
     static final String GRANTS_ATTR = "__FlociHandlerGrants";
     /** The requests the provisioner asked for in it, a JSON list. */
     static final String CALLS_ATTR = "__FlociHandlerCalls";
-    private static final List<String> NEEDED_ATTRS = List.of(WORK_ATTR, GRANTS_ATTR, CALLS_ATTR);
+    private static final List<String> NEEDED_ATTRS = List.of(WORK_ATTR, WRITTEN_ATTR, GRANTS_ATTR, CALLS_ATTR);
     /** The update left the resource as it was. */
     static final String NONE = "NONE";
     /** The create failed after it made the resource, which a stack kept with {@code DisableRollback} still holds. */
@@ -63,7 +67,8 @@ public final class CfnHandlerWork {
 
     /**
      * Requires what this provision needs: a create, a replacement and a create that did not finish among them, what
-     * creating the resource takes, and an update what the properties it changes take, its tags their own.
+     * creating the resource takes, and an update what each of the properties it changes takes, so that the right to
+     * change one, as a policy or the tags, is none to change another.
      *
      * @param unfinished whether the create of the resource did not finish ({@link #begin})
      * @param recovers   whether the resource is provisioned again whatever changed, as an undo of it failed
@@ -86,12 +91,14 @@ public final class CfnHandlerWork {
             }
             return true;
         }
-        List<Work> works = updateWorks(type, changes, ctx);
+        Set<String> written = recovers ? new LinkedHashSet<>(changes.byName().keySet()) : changes.written();
+        List<Work> works = tagWorks(type, changes, written, ctx);
         Map<String, List<Grant>> grants = updateGrants(type, changes, recovers, ctx);
-        if (recovers && !works.contains(Work.UPDATE)) {
+        written.removeAll(grants.keySet());
+        if (recovers && written.isEmpty()) {
             works.add(Work.UPDATE);
         }
-        if (works.isEmpty()) {
+        if (works.isEmpty() && grants.isEmpty() && written.isEmpty()) {
             // A value that cannot be read counts as unchanged, and fails the resource as provisioning it would.
             ctx.engine().resolveNodeOmittingNoValue(properties);
             resource.getAttributes().put(WORK_ATTR, NONE);
@@ -99,15 +106,22 @@ public final class CfnHandlerWork {
         }
         handlers.requireGrants(type, grants, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
+        handlers.requireWritten(type, written, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
+                resource.getAttributes(), ctx.region());
         handlers.requireChange(type, works, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
-        if (!grants.isEmpty()) {
-            resource.getAttributes().put(GRANTS_ATTR, String.join(",", grants.keySet()));
-        }
+        remember(resource, GRANTS_ATTR, grants.keySet());
+        remember(resource, WRITTEN_ATTR, written);
         // Undoing a change of tags takes away what it added or puts back what it took.
-        resource.getAttributes().put(WORK_ATTR, works.stream().map(work -> work == Work.TAG ? Work.UNTAG : work)
-                .map(Work::name).collect(Collectors.joining(",")));
+        remember(resource, WORK_ATTR, works.stream().map(work -> work == Work.TAG ? Work.UNTAG : work)
+                .map(Work::name).toList());
         return true;
+    }
+
+    private static void remember(StackResource resource, String attribute, Collection<String> needed) {
+        if (!needed.isEmpty()) {
+            resource.getAttributes().put(attribute, String.join(",", needed));
+        }
     }
 
     /**
@@ -127,17 +141,17 @@ public final class CfnHandlerWork {
         return false;
     }
 
-    private static List<Work> updateWorks(String resourceType, PropertyChanges changes, ProvisionContext ctx) {
-        List<String> written = new ArrayList<>(changes.written());
+    /** What the change of the tags is, which are taken out of {@code written} where they have actions of their own. */
+    private static List<Work> tagWorks(String resourceType, PropertyChanges changes, Set<String> written,
+                                       ProvisionContext ctx) {
         List<Work> works = new ArrayList<>();
         String tags = CfnHandlerRequests.tagPointer(resourceType);
         String holder = tags == null ? null : tags.split("/")[1];
-        if (holder != null && !CfnHandlerRequests.needs(resourceType, Work.TAG).isEmpty()
-                && written.remove(holder)) {
-            works.add(givesTags(resourceType, changes.byName().get(holder), ctx) ? Work.TAG : Work.UNTAG);
-        }
-        if (!written.isEmpty()) {
-            works.add(Work.UPDATE);
+        if (holder != null && !CfnHandlerRequests.needs(resourceType, Work.TAG).isEmpty()) {
+            written.remove(holder);
+            if (changes.written().contains(holder)) {
+                works.add(givesTags(resourceType, changes.byName().get(holder), ctx) ? Work.TAG : Work.UNTAG);
+            }
         }
         return works;
     }
@@ -275,6 +289,11 @@ public final class CfnHandlerWork {
             handlers.requireChange(resource.getResourceType(), Arrays.stream(works.split(",")).map(Work::valueOf)
                     .toList(), null, UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(),
                     region);
+        }
+        String written = resource.getAttributes().get(WRITTEN_ATTR);
+        if (written != null) {
+            handlers.requireWritten(resource.getResourceType(), List.of(written.split(",")), null,
+                    UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(), region);
         }
         String grants = resource.getAttributes().get(GRANTS_ATTR);
         if (grants != null) {

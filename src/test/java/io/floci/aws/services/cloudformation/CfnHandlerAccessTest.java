@@ -286,6 +286,34 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> change(statement("Allow", "s3tables:TagResource"), Work.TAG));
     }
 
+    /** The right to change one property is none to change another; where AWS does not say whose it is, any will do. */
+    @ParameterizedTest
+    @CsvSource({
+            "AWS::Lambda::Function, Code, lambda:UpdateFunctionCode, lambda:PutFunctionConcurrency",
+            "AWS::Lambda::Function, Role, lambda:UpdateFunctionConfiguration, lambda:UpdateFunctionCode",
+            "AWS::CloudFormation::StackSet, TemplateBody, cloudformation:UpdateStackSet,"
+                    + " cloudformation:DeleteStackInstances",
+            "AWS::Transfer::User, Role, transfer:UpdateUser, transfer:ImportSshPublicKey",
+            "AWS::CloudTrail::Trail, S3BucketName, cloudtrail:UpdateTrail, cloudtrail:StopLogging",
+            "AWS::KMS::Key, Enabled, kms:DisableKey, kms:PutKeyPolicy",
+            "AWS::ElasticLoadBalancingV2::LoadBalancer, SecurityGroups, elasticloadbalancing:SetSecurityGroups,"
+                    + " elasticloadbalancing:SetIpAddressType",
+            "AWS::RDS::DBInstance, VPCSecurityGroups, rds:ModifyDBInstance, rds:RebootDBInstance",
+            "AWS::KinesisFirehose::DeliveryStream, S3DestinationConfiguration, firehose:UpdateDestination,"
+                    + " firehose:StopDeliveryStreamEncryption"})
+    void aChangedPropertyNeedsAnActionThatWritesIt(String type, String property, String needed, String other) {
+        assertDoesNotThrow(() -> write(needed, type, property));
+        AwsException refused = assertRefused(() -> write(other, type, property));
+        assertTrue(refused.getMessage().contains(needed), refused.getMessage());
+        assertDoesNotThrow(() -> write(other, type, "NamedInNoTable"));
+        assertRefused(() -> write(other, type, "NamedInNoTable", property));
+    }
+
+    private static void write(String action, String type, String... properties) {
+        new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statement("Allow", action)))).requireWritten(type,
+                List.of(properties), null, UnaryOperator.identity(), "a", Map.of(), REGION);
+    }
+
     /** What says who may use the resource takes its own action when it is made too, unless the create gives it. */
     @Test
     void aCreateNeedsTheActionThatSaysWhoMayUseWhatItMakes() {

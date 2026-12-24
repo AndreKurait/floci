@@ -175,8 +175,8 @@
 # src/main/resources/aws/cfn-handler-requests.json, the requests CloudFormation's resource handlers make and the actions
 # they cannot do without, is generated from the calls AWS's emulator publishes, which
 # tools/aws/fetch_cloudcontrol_handler_calls.py vendors, the vendored handler permissions, the action levels
-# tools/aws/fetch_iam_action_levels.py vendors, and the request tables, by tools/aws/regen_cfn_handler_requests.py
-# (make cfn-handler-requests-sync).
+# tools/aws/fetch_iam_action_levels.py vendors, the request tables, and botocore, whose requests say what an update
+# writes, by tools/aws/regen_cfn_handler_requests.py (make cfn-handler-requests-sync).
 # src/main/resources/aws/iot-policy-variables.json, the policy variables AWS IoT Core gives a connection
 # and where the connection carries each, is generated from the IoT developer guide's pages, which
 # tools/aws/fetch_iot_policy_variables.py vendors, and botocore's IoT model by
@@ -601,6 +601,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_iam_cloudtrail_shapes.py
 	$(PYTHON) tools/aws/regen_network_firewall_shapes.py
 	$(PYTHON) tools/aws/regen_sts_cloudtrail_shapes.py
+	$(PYTHON) tools/aws/regen_cfn_handler_requests.py
 
 aws-data-check: aws-data-check-botocore ## CI gate: the vendored AWS data must match a fresh generation
 	@$(PYTHON) tools/aws/regen_partitions.py --check || { \
@@ -1867,10 +1868,10 @@ cfn-handler-permissions-verify: ## CI gate (online): the vendored CloudFormation
 cfn-handler-permissions-test: ## Run the CloudFormation handler permission generator's unit tests
 	$(PYTHON) -m pytest tools/aws/test_regen_cfn_handler_permissions.py -q
 
-cfn-handler-requests-sync: ## Regenerate src/main/resources/aws/cfn-handler-requests.json from the vendored handler calls, handler permissions, action levels and request tables (commit the result)
+cfn-handler-requests-sync: ## Regenerate src/main/resources/aws/cfn-handler-requests.json from the vendored handler calls, handler permissions, action levels and request tables and botocore (commit the result)
 	$(PYTHON) tools/aws/regen_cfn_handler_requests.py
 
-cfn-handler-requests-check: ## CI gate (offline): the CloudFormation handler requests must be what their vendored sources give
+cfn-handler-requests-check: ## CI gate (offline): the CloudFormation handler requests must be what their vendored sources and the pinned botocore give
 	@$(PYTHON) tools/aws/regen_cfn_handler_requests.py --check
 
 cfn-handler-requests-verify: ## CI gate (online): the vendored handler calls and action levels must still be what AWS's emulator and Service Reference publish

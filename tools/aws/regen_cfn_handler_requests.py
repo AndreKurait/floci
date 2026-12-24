@@ -12,6 +12,7 @@ the services behind their resources, from vendored sources. Cloud Control API ru
 - src/main/resources/aws/iam-tag-on-create.json, what a request for the call needs for the tags it gives;
 - src/main/resources/aws/iam-authorized-actions.json, the calls whose action is the HTTP method of their request;
 - src/main/resources/aws/rest-routes.json, that method, by the API the call is of;
+- the request of each call in the pinned botocore (tools/aws/requirements.txt), whose members say what the call writes;
 - src/test/resources/cloudformation/schema-surface.tsv, the properties of each provisioned type;
 - src/test/resources/cloudformation/supported-resource-types.tsv, the types Floci provisions.
 
@@ -30,6 +31,7 @@ The table answers two questions, each from what its sources can say:
                                                             "conditions": {"<request member>": "<property>"},
                                                             "requestTags": true, "tagsIncluded": true,
                                                             "on": "<property>"}, ...]},
+      "writes": {"<service>:<Action>": ["<property>", ...]},
       "granting": {"<property>": {"<create, give or take>": [<a need>, ...]}}
     }
 
@@ -64,6 +66,22 @@ beside its own, on another resource where it is `apart`, and an update that adds
 that take one away; an update that only does that needs any one of both, as some services put the tags as a whole. The
 request of a create with `requestTags` has the condition keys `aws:RequestTag/<key>`, and one with `tagsIncluded` takes
 the tags with no action of their own that the Service Reference names, so none is asked for them.
+
+`writes` are the properties each of an update's actions writes, where the handler lists several and AWS says which: an
+update of the property then needs one of those, and any other of the handler's is no good for it. An action writes a
+property where the request of the call it authorizes has a member of the property's name, at its top or in the structure
+that holds the type's or its options (`pipeline`, of UpdatePipeline), also for what to add to it or to take from it
+(`AddSubnetIds`), or where the call is named after the property (PutRuntimeManagementConfig, of RuntimeManagementConfig,
+and DisableHttpEndpoint, of EnableHttpEndpoint). Names are compared without the type's, the form they have and how they
+name a thing. A member of a call that starts or ends something of its own is of that, as StartPipelineExecution has the
+`variables` of a run, and one of a call that does anything else but an update counts only beside an update's
+(ResizeCluster has the `NodeType`). A call says nothing that makes the type, as CreateTable has the members of
+UpdateTable and changes no table there is, or that is named after another type of the service, as ModifyDBInstance is
+for a DBCluster. Beside a known one, an update also counts whose name goes on after the property's
+(UpdateBucketMetadataJournalTableConfiguration, of MetadataConfiguration) and that tells of no other.
+
+A property no action is known to write is in none, and any one of the update's actions will do for it, as nothing that
+AWS allows may be refused.
 
 `granting` are the properties that say who may use the resource, where any one of an update's actions is not as good as
 another. Such a property needs the action the Service Reference says manages permissions and that is named after it, or
@@ -104,12 +122,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 from regen_cfn_schema_surface import INVENTORY, OUTPUT as SURFACE, inventory_types
+from regen_partitions import resolve_botocore_data, service_model
+from regen_query_services import latest_version, load_model
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AWS = REPO_ROOT / "src/main/resources/aws"
@@ -145,9 +166,14 @@ FROM_ANOTHER = ("Restore", "Import", "Copy"), ("From", "ReadReplica")
 # What the name of a tagging action starts with that takes tags away.
 UNTAGGING = ("Untag", "Remove", "Delete")
 # What the name of an action starts with that manages permissions, before what it says them with: giving and taking.
-GIVING, TAKING = ("Put", "Set", "Update", "Modify"), ("Delete", "Remove")
+GIVING, TAKING = ("Put", "Set", "Update", "Modify", "Configure", "Apply"), ("Delete", "Remove", "Stop")
 # What a property may be named after that, for the form it has: `RepositoryPolicyText`, for SetRepositoryPolicy.
 FORMS = ("document", "text", "configuration")
+# What the names of a property and of the member that writes it may end with for their form, as S3DestinationUpdate does
+# for an S3DestinationConfiguration, or for how they name a thing, as VpcSecurityGroupIds does for VPCSecurityGroups.
+KINDS, NAMING = (*FORMS, "config", "info", "input", "update"), ("arn", "id")
+# What the name of a call starts with that starts or ends something of its own, whose request says how.
+OF_ITS_OWN = ("Create", "Start", "Enable", "Delete", "Remove", "Disable", "Stop")
 # What everything has, whatever it is.
 BARE = ("arn", "id", "name")
 # What joins two things, which a type names by the noun and an action by the verb.
@@ -161,7 +187,8 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",)}
 # `members`: the property giving a request member where the two are named apart. `needs`: the one action the page says
 # is needed, which takes a property away too. `names`: the action a listed name that is none stands for. `covers`: the
 # properties it gives with no action of their own. `own`: the actions of a property that says who may use the resource,
-# where the two are named apart, and `unless` the value of one that a create gives without it.
+# where the two are named apart, and `unless` the value of one that a create gives without it. `writes`: the actions of
+# an update of which any one writes a property where no request says so, none where a part of it decides.
 CACHE_CLUSTER = {
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
             "aws-resource-elasticache-cachecluster.html",
@@ -246,6 +273,187 @@ REPOSITORY_POLICY = {
     "page": "https://docs.aws.amazon.com/codeartifact/latest/APIReference/API_PutRepositoryPermissionsPolicy.html",
     "own": {"PermissionsPolicyDocument": ("codeartifact:PutRepositoryPermissionsPolicy",
                                           "codeartifact:DeleteRepositoryPermissionsPolicy")}}
+REFERENCE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_{}.html"
+
+
+def reference(service: str, writes: dict[str, tuple[str, ...]] | None = None, **own: tuple[str, ...]) -> dict:
+    """What the Service Authorization Reference says each action of the properties does: "Grants permission to ..."."""
+    return {"page": REFERENCE.format(service), "own": own, "writes": writes or {}}
+
+
+def by(action: str, *properties: str) -> dict[str, tuple[str, ...]]:
+    """The properties, each written by the action."""
+    return {name: (action,) for name in properties}
+
+
+# "add an SSH public key to a user", "delete an SSH public key from a user". Who has the key logs in as the user.
+KEYS = reference("transfer", SshPublicKeys=("transfer:ImportSshPublicKey", "transfer:DeleteSshPublicKey"))
+# "create an ActiveMQ user", "update the information for an ActiveMQ user", "delete an ActiveMQ user".
+MQ_USERS = reference("mq", Users=("mq:CreateUser", "mq:UpdateUser", "mq:DeleteUser"))
+# "change the public visibility of a project and its builds". A create without it is private.
+VISIBILITY = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility",))
+# "create webhook", "update the webhook", "delete webhook". Triggers that turn Webhook off count as giving one.
+PROJECT = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility",), Triggers=(
+    "codebuild:CreateWebhook", "codebuild:UpdateWebhook", "codebuild:DeleteWebhook"))
+# "associate an additional Amazon VPC with a private hosted zone", "disassociate an Amazon Virtual Private Cloud from
+# a Route 53 private hosted zone", "create a configuration for DNS query logging", "delete [one]", "update the comment
+# for a specified hosted zone". CreateHostedZone takes the first VPC.
+ZONE_LOGGING = {"QueryLoggingConfig": ("route53:CreateQueryLoggingConfig", "route53:DeleteQueryLoggingConfig")}
+ZONE = reference("route53", by("route53:UpdateHostedZoneComment", "HostedZoneConfig"), VPCs=(
+    "route53:AssociateVPCWithHostedZone", "route53:DisassociateVPCFromHostedZone"), **ZONE_LOGGING)
+# "modify the attributes of the specified load balancer": CreateLoadBalancer takes none.
+BALANCER = reference("elb-v2", LoadBalancerAttributes=("elasticloadbalancing:ModifyLoadBalancerAttributes",))
+# "register the specified targets with the specified target group", "deregister [them]", "modify the specified
+# attributes".
+TARGETS = reference("elb-v2", Targets=("elasticloadbalancing:RegisterTargets",
+                                       "elasticloadbalancing:DeregisterTargets"),
+                    TargetGroupAttributes=("elasticloadbalancing:ModifyTargetGroupAttributes",))
+# "modify the attributes of the specified listener", "set the priorities of the specified rules".
+LISTENER = reference("elb-v2", ListenerAttributes=("elasticloadbalancing:ModifyListenerAttributes",))
+RULE = reference("elb-v2", Priority=("elasticloadbalancing:SetRulePriorities",))
+# "associate one or more security groups with your load balancer", "create one or more listeners", "delete the
+# specified listeners", "add the specified instances to the specified load balancer", "deregister [them]", "add one or
+# more subnets", "remove the specified subnets", "specify the health check settings", "modify the attributes of the
+# specified load balancer".
+CLASSIC_PARTS = {"Instances": ("elasticloadbalancing:RegisterInstancesWithLoadBalancer",
+                               "elasticloadbalancing:DeregisterInstancesFromLoadBalancer"),
+                 "HealthCheck": ("elasticloadbalancing:ConfigureHealthCheck",)}
+CLASSIC = reference(
+    "elb", by("elasticloadbalancing:ModifyLoadBalancerAttributes", "AccessLoggingPolicy", "ConnectionDrainingPolicy",
+              "ConnectionSettings", "CrossZone"),
+    SecurityGroups=("elasticloadbalancing:ApplySecurityGroupsToLoadBalancer",),
+    Listeners=("elasticloadbalancing:CreateLoadBalancerListeners", "elasticloadbalancing:DeleteLoadBalancerListeners"),
+    Subnets=("elasticloadbalancing:AttachLoadBalancerToSubnets", "elasticloadbalancing:DetachLoadBalancerFromSubnets"),
+    AvailabilityZones=("elasticloadbalancing:EnableAvailabilityZonesForLoadBalancer",
+                       "elasticloadbalancing:DisableAvailabilityZonesForLoadBalancer"),
+    **CLASSIC_PARTS)
+# "enable server-side encryption (SSE) for the delivery stream"; StopDeliveryStreamEncryption is its opposite.
+STREAM_KEY = reference("firehose", DeliveryStreamEncryptionConfigurationInput=(
+    "firehose:StartDeliveryStreamEncryption", "firehose:StopDeliveryStreamEncryption"))
+# "create or update the policy schema in the specified policy store".
+SCHEMA = reference("verifiedpermissions", Schema=("verifiedpermissions:PutSchema",))
+# "create and update event selectors for a trail", "create and update CloudTrail Insights selectors".
+SELECTORS = reference("cloudtrail", **by("cloudtrail:PutEventSelectors", "EventSelectors", "AdvancedEventSelectors"),
+                      InsightSelectors=("cloudtrail:PutInsightSelectors",))
+# "attach one or more target groups", "one or more load balancers", "one or more traffic sources", which may be
+# either. "configure an Auto Scaling group to send notifications", "enable monitoring of the specified metrics",
+# "create or update a lifecycle hook".
+GROUP_PARTS = {"MetricsCollection": ("autoscaling:EnableMetricsCollection", "autoscaling:DisableMetricsCollection"),
+               "NotificationConfigurations": ("autoscaling:PutNotificationConfiguration",
+                                              "autoscaling:DeleteNotificationConfiguration")}
+GROUP = reference("autoscaling", **{
+    "TargetGroupARNs": ("autoscaling:AttachLoadBalancerTargetGroups", "autoscaling:AttachTrafficSources",
+                        "autoscaling:DetachLoadBalancerTargetGroups", "autoscaling:DetachTrafficSources"),
+    "LoadBalancerNames": ("autoscaling:AttachLoadBalancers", "autoscaling:AttachTrafficSources",
+                          "autoscaling:DetachLoadBalancers", "autoscaling:DetachTrafficSources"),
+    "TrafficSources": ("autoscaling:AttachTrafficSources", "autoscaling:DetachTrafficSources"),
+    "LifecycleHookSpecificationList": ("autoscaling:PutLifecycleHook", "autoscaling:DeleteLifecycleHook"),
+    **GROUP_PARTS})
+# "create or update the managed scaling policy associated with a cluster", "[...] auto-termination policy", "remove
+# [it]".
+CLUSTER_POLICIES = reference(
+    "emr", ManagedScalingPolicy=("elasticmapreduce:PutManagedScalingPolicy",
+                                 "elasticmapreduce:RemoveManagedScalingPolicy"),
+    AutoTerminationPolicy=("elasticmapreduce:PutAutoTerminationPolicy",
+                           "elasticmapreduce:RemoveAutoTerminationPolicy"))
+# "create or update an automatic scaling policy for a core instance group or task instance group", "remove [it]".
+GROUP_POLICY = reference("emr", AutoScalingPolicy=("elasticmapreduce:PutAutoScalingPolicy",
+                                                   "elasticmapreduce:RemoveAutoScalingPolicy"))
+# "add an external connection to a repository", "disassociate an external connection from a repository".
+REPOSITORY = REPOSITORY_POLICY | {"own": REPOSITORY_POLICY["own"] | {"ExternalConnections": (
+    "codeartifact:AssociateExternalConnection", "codeartifact:DisassociateExternalConnection")}}
+# "modify the package origin configuration of a package group".
+ORIGINS = reference("codeartifact", OriginConfiguration=("codeartifact:UpdatePackageGroupOriginConfiguration",))
+# "create an archive rule for the specified analyzer", "modify an archive rule", "delete archive rules". It hides
+# findings.
+ARCHIVE = reference("accessanalyzer", ArchiveRules=(
+    "access-analyzer:CreateArchiveRule", "access-analyzer:UpdateArchiveRule", "access-analyzer:DeleteArchiveRule"))
+# "associate a specified IP address with a Resolver endpoint", "remove a specified IP address from [one]".
+ADDRESSES = reference("route53resolver", IpAddresses=("route53resolver:AssociateResolverEndpointIpAddress",
+                                                      "route53resolver:DisassociateResolverEndpointIpAddress"))
+# "update the attributes in a specified service", "delete specified attributes from a service".
+ATTRIBUTES = reference("servicediscovery", ServiceAttributes=("servicediscovery:UpdateServiceAttributes",
+                                                              "servicediscovery:DeleteServiceAttributes"))
+# CreateEmailIdentity takes DkimSigningAttributes and ConfigurationSetName.
+IDENTITY = reference("sesv2", **{kind: (f"ses:PutEmailIdentity{kind}",) for kind in (
+    "MailFromAttributes", "FeedbackAttributes", "DkimAttributes")})
+# "associate an AWS Identity and Access Management (IAM) role with a DB instance", "disassociate an [...] role from a DB
+# instance", the same of a DB cluster, "modify settings for a DB instance", "modify a setting for an Amazon Aurora DB
+# cluster or Amazon DocumentDB cluster". CreateDBCluster takes AssociatedRoles, CreateDBInstance does not.
+INSTANCE_ROLES = {"AssociatedRoles": ("rds:AddRoleToDBInstance", "rds:RemoveRoleFromDBInstance")}
+CLUSTER_ROLES = {"AssociatedRoles": ("rds:AddRoleToDBCluster", "rds:RemoveRoleFromDBCluster")}
+
+# "start replication of automated backups to a different AWS Region", "stop automated backup replication for a DB
+# instance". "detach an Aurora secondary cluster from an Aurora global database cluster or DocumentDB global cluster".
+BACKUP_COPIES = {f"AutomaticBackupReplication{part}": (
+    "rds:StartDBInstanceAutomatedBackupsReplication", "rds:StopDBInstanceAutomatedBackupsReplication")
+    for part in ("KmsKeyId", "Region", "RetentionPeriod")}
+GLOBAL_CLUSTER = by("rds:RemoveFromGlobalCluster", "GlobalClusterIdentifier")
+# "attach an EBS volume to a running or stopped instance", "detach an EBS volume from an instance", "enable detailed
+# monitoring for a running instance", "disable [it]".
+INSTANCE_PARTS = {"Volumes": ("ec2:AttachVolume", "ec2:DetachVolume"),
+                  "Monitoring": ("ec2:MonitorInstances", "ec2:UnmonitorInstances")}
+# "assign one or more IPv6 addresses to a network interface", "assign one or more secondary private IP addresses to a
+# network interface", "unassign [them]", "modify public hostname options for a network interface".
+INTERFACE_ADDRESSES = {
+    **{name: ("ec2:AssignIpv6Addresses", "ec2:UnassignIpv6Addresses")
+       for name in ("Ipv6AddressCount", "Ipv6PrefixCount", "Ipv6Prefixes")},
+    **{name: ("ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses")
+       for name in ("Ipv4PrefixCount", "Ipv4Prefixes", "SecondaryPrivateIpAddressCount")},
+    **by("ec2:ModifyPublicIpDnsNameOptions", "PublicIpDnsHostnameTypeSpecification")}
+# "associate a CIDR block with a subnet", "disassociate a CIDR block from a subnet", "modify an attribute of a subnet".
+SUBNET_PARTS = {"Ipv6CidrBlock": ("ec2:AssociateSubnetCidrBlock", "ec2:DisassociateSubnetCidrBlock"),
+                **by("ec2:ModifySubnetAttribute", "PrivateDnsNameOptionsOnLaunch")}
+# "associate VPC subnets to a firewall", "associate availability zones to a firewall", "disassociate [them]", "create an
+# association between a firewall policy and a firewall", "add or remove firewall policy change protection".
+FIREWALL = reference("network-firewall", {
+    "SubnetMappings": ("network-firewall:AssociateSubnets", "network-firewall:DisassociateSubnets"),
+    "AvailabilityZoneMappings": ("network-firewall:AssociateAvailabilityZones",
+                                 "network-firewall:DisassociateAvailabilityZones")}
+    | by("network-firewall:AssociateFirewallPolicy", "FirewallPolicyArn")
+    | by("network-firewall:UpdateFirewallPolicyChangeProtection", "FirewallPolicyChangeProtection"))
+# "change the state of an AWS KMS key to enabled", "disable an AWS KMS key", "enable automatic rotation of the
+# cryptographic material in an AWS KMS key", "disable automatic rotation of a customer managed AWS KMS key". A period
+# goes with the rotation it is of.
+KEY_STATE = {"Enabled": ("kms:EnableKey", "kms:DisableKey")}
+KEY = reference("kms", {**KEY_STATE, "RotationPeriodInDays": ("kms:EnableKeyRotation", "kms:DisableKeyRotation")})
+# "allow a topic owner to set an attribute of the topic to a new value", "prepare to subscribe an endpoint", "delete a
+# subscription".
+TOPIC = reference("sns", by(
+    "sns:SetTopicAttributes", "ArchivePolicy", "ContentBasedDeduplication", "DeliveryStatusLogging", "DisplayName",
+    "FifoThroughputScope", "KmsMasterKeyId", "MaximumMessageSize", "SignatureVersion", "TracingConfig")
+    | {"Subscription": ("sns:Subscribe", "sns:Unsubscribe")})
+# "set user pool MFA configuration", "updates the configuration of user pools", "add user attributes to the user pool
+# schema".
+USER_POOL = reference("cognito-idp", by(
+    "cognito-idp:SetUserPoolMfaConfig", "EnabledMfas", "EmailAuthenticationMessage", "EmailAuthenticationSubject",
+    "WebAuthnFactorConfiguration", "WebAuthnRelyingPartyID", "WebAuthnUserVerification")
+    | by("cognito-idp:UpdateUserPool", "UserPoolName") | by("cognito-idp:AddCustomAttributes", "Schema"))
+# "update a secret with new metadata or with a new version of the encrypted data", "begin replicating the secret to a
+# list of new regions", "remove regions from replication".
+SECRET = reference("secretsmanager", by("secretsmanager:UpdateSecret", "GenerateSecretString") | {
+    "ReplicaRegions": ("secretsmanager:ReplicateSecretToRegions", "secretsmanager:RemoveRegionsFromReplication")})
+# "register AWS or custom resources as scalable targets with Application Auto Scaling and to update configuration
+# parameters used to manage a scalable target".
+SCALABLE_TARGET = reference("application-autoscaling", by(
+    "application-autoscaling:RegisterScalableTarget", "MaxCapacity", "MinCapacity", "RoleARN", "SuspendedState"))
+# "enable logging information, such as queries and connection attempts, for a cluster", "disable [it]", "rotate an
+# encryption key for a cluster", "enable the automatic copy of snapshots for a cluster", "disable [it]".
+COPIES = ("redshift:EnableSnapshotCopy", "redshift:DisableSnapshotCopy")
+WAREHOUSE = {"LoggingProperties": ("redshift:EnableLogging", "redshift:DisableLogging"),
+             "RotateEncryptionKey": ("redshift:RotateEncryptionKey",),
+             "DestinationRegion": COPIES, "SnapshotCopyGrantName": COPIES}
+# "modify settings for a cluster", "modify the settings for a replication group".
+CACHE_SETTINGS = by("elasticache:ModifyCacheCluster", "VpcSecurityGroupIds", "TransitEncryptionEnabled",
+                    "PreferredAvailabilityZone", "PreferredAvailabilityZones")
+CACHE_USERS = by("elasticache:ModifyReplicationGroup", "UserGroupIds")
+# "allow revisions to transition to the next stage in a pipeline", "prevent revisions from transitioning [there]".
+TRANSITIONS = {"DisableInboundStageTransitions": ("codepipeline:EnableStageTransition",
+                                                  "codepipeline:DisableStageTransition")}
+# "add targets to a database proxy target group", "remove targets from a database proxy target group".
+PROXY_TARGETS = ("rds:RegisterDBProxyTargets", "rds:DeregisterDBProxyTargets")
+# "add a source identifier to an existing RDS event notification subscription", "remove a source identifier from [it]".
+EVENT_SOURCES = ("rds:AddSourceIdentifierToSubscription", "rds:RemoveSourceIdentifierFromSubscription")
 PAGES = {
     # "Required permissions: kms:CreateKey (IAM policy)", of a request whose Policy is the key policy.
     ("AWS::KMS::Key", CREATE): {
@@ -258,9 +466,10 @@ PAGES = {
         "own": {"AccessControl": ("s3:PutBucketAcl",)}, "unless": {"AccessControl": "Private"}},
     ("AWS::S3::Bucket", UPDATE): {
         "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAcl.html",
-        "own": {"AccessControl": ("s3:PutBucketAcl",)}},
+        "own": {"AccessControl": ("s3:PutBucketAcl",)},
+        "writes": by("s3:PutBucketObjectLockConfiguration", "ObjectLockEnabled")},
     ("AWS::Redshift::Cluster", CREATE): NAMESPACE_POLICY,
-    ("AWS::Redshift::Cluster", UPDATE): NAMESPACE_POLICY,
+    ("AWS::Redshift::Cluster", UPDATE): NAMESPACE_POLICY | {"writes": WAREHOUSE},
     ("AWS::RedshiftServerless::Namespace", CREATE): NAMESPACE_POLICY,
     ("AWS::RedshiftServerless::Namespace", UPDATE): NAMESPACE_POLICY,
     # "ecr:UpdateRepositoryCreationTemplate - Grants permission to update a repository creation template", and of
@@ -274,14 +483,17 @@ PAGES = {
     # "AccessPolicies" ("access policy as a JSON-formatted string") among it; the schema lists es:UpdateDomain.
     ("AWS::OpenSearchService::Domain", UPDATE): {
         "page": "https://docs.aws.amazon.com/opensearch-service/latest/APIReference/API_UpdateDomainConfig.html",
-        "names": {"es:UpdateDomain": "es:UpdateDomainConfig"},
+        "names": {"es:UpdateDomain": "es:UpdateDomainConfig"}, "writes": {"EngineVersion": ("es:UpgradeDomain",)},
         "own": {"AccessPolicies": ("es:UpdateDomainConfig",)}},
-    ("AWS::EC2::Instance", UPDATE): INSTANCE_ATTRIBUTES,
-    ("AWS::EC2::NetworkInterface", UPDATE): INTERFACE_ATTRIBUTES,
+    ("AWS::EC2::Instance", UPDATE): INSTANCE_ATTRIBUTES | {"writes": INSTANCE_PARTS},
+    ("AWS::EC2::NetworkInterface", UPDATE): INTERFACE_ATTRIBUTES | {"writes": INTERFACE_ADDRESSES},
     ("AWS::EC2::Subnet", CREATE): SUBNET_ATTRIBUTES,
-    ("AWS::EC2::Subnet", UPDATE): SUBNET_ATTRIBUTES,
+    ("AWS::EC2::Subnet", UPDATE): SUBNET_ATTRIBUTES | {"writes": SUBNET_PARTS},
     ("AWS::EC2::SecurityGroup", CREATE): {"page": GROUP_RULES, "own": INBOUND},
     ("AWS::EC2::SecurityGroup", UPDATE): {"page": GROUP_RULES, "own": INBOUND | OUTBOUND},
+    # "modify a VPC attachment on a transit gateway".
+    ("AWS::EC2::TransitGatewayAttachment", UPDATE): reference(
+        "ec2", by("ec2:ModifyTransitGatewayVpcAttachment", "Options", "SubnetIds")),
     ("AWS::EC2::TransitGatewayVpcAttachment", UPDATE): TRANSIT_GATEWAY_ATTACHMENT,
     ("AWS::EC2::TransitGatewayVpcAttachment", DELETE): TRANSIT_GATEWAY_ATTACHMENT,
     ("AWS::EC2::VPCEndpointServicePermissions", CREATE): ENDPOINT_PERMISSIONS,
@@ -325,8 +537,8 @@ PAGES = {
         "page": RUNTIME.format("Delete"), "needs": "bedrock-agentcore:DeleteAgentRuntime"},
     ("AWS::CodeArtifact::Domain", CREATE): DOMAIN_POLICY,
     ("AWS::CodeArtifact::Domain", UPDATE): DOMAIN_POLICY,
-    ("AWS::CodeArtifact::Repository", CREATE): REPOSITORY_POLICY,
-    ("AWS::CodeArtifact::Repository", UPDATE): REPOSITORY_POLICY,
+    ("AWS::CodeArtifact::Repository", CREATE): REPOSITORY,
+    ("AWS::CodeArtifact::Repository", UPDATE): REPOSITORY,
     # "Enables Security Hub CSPM for your account in the current Region".
     ("AWS::SecurityHub::Hub", CREATE): {
         "page": "https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_EnableSecurityHub.html",
@@ -344,6 +556,98 @@ PAGES = {
     ("AWS::WAFv2::WebACLAssociation", DELETE): {
         "page": WAF_ACCESS, "on": "ResourceArn",
         "instead": ("apigateway:SetWebACL", "elasticloadbalancing:SetWebAcl", "appsync:SetWebACL")},
+    ("AWS::Transfer::User", CREATE): KEYS,
+    ("AWS::Transfer::User", UPDATE): KEYS,
+    ("AWS::AmazonMQ::Broker", UPDATE): MQ_USERS,
+    ("AWS::CodeBuild::Project", CREATE): VISIBILITY | {"unless": {"Visibility": "PRIVATE"}},
+    ("AWS::CodeBuild::Project", UPDATE): PROJECT,
+    ("AWS::Route53::HostedZone", CREATE): reference("route53", **ZONE_LOGGING),
+    ("AWS::Route53::HostedZone", UPDATE): ZONE,
+    ("AWS::ElasticLoadBalancingV2::LoadBalancer", CREATE): BALANCER,
+    ("AWS::ElasticLoadBalancingV2::TargetGroup", CREATE): TARGETS,
+    ("AWS::ElasticLoadBalancingV2::TargetGroup", UPDATE): TARGETS,
+    ("AWS::ElasticLoadBalancingV2::Listener", CREATE): LISTENER,
+    ("AWS::ElasticLoadBalancingV2::ListenerRule", UPDATE): RULE,
+    ("AWS::ElasticLoadBalancing::LoadBalancer", CREATE): reference("elb", **CLASSIC_PARTS),
+    ("AWS::ElasticLoadBalancing::LoadBalancer", UPDATE): CLASSIC,
+    ("AWS::KinesisFirehose::DeliveryStream", UPDATE): STREAM_KEY,
+    ("AWS::VerifiedPermissions::PolicyStore", CREATE): SCHEMA,
+    ("AWS::CloudTrail::Trail", CREATE): SELECTORS,
+    # "start the recording of AWS API calls and log file delivery for a trail", "stop [it]".
+    ("AWS::CloudTrail::Trail", UPDATE): reference("cloudtrail", {
+        "IsLogging": ("cloudtrail:StartLogging", "cloudtrail:StopLogging")}),
+    ("AWS::AutoScaling::AutoScalingGroup", CREATE): reference("autoscaling", **GROUP_PARTS),
+    ("AWS::AutoScaling::AutoScalingGroup", UPDATE): GROUP,
+    ("AWS::EMR::Cluster", UPDATE): CLUSTER_POLICIES,
+    # "change the number and configuration of EC2 instances for an instance group".
+    ("AWS::EMR::InstanceGroupConfig", UPDATE): GROUP_POLICY | {
+        "writes": by("elasticmapreduce:ModifyInstanceGroups", "InstanceCount")},
+    ("AWS::CodeArtifact::PackageGroup", CREATE): ORIGINS,
+    ("AWS::AccessAnalyzer::Analyzer", UPDATE): ARCHIVE,
+    ("AWS::Route53Resolver::ResolverEndpoint", UPDATE): ADDRESSES,
+    ("AWS::ServiceDiscovery::Service", CREATE): ATTRIBUTES,
+    ("AWS::ServiceDiscovery::Service", UPDATE): ATTRIBUTES,
+    ("AWS::SES::EmailIdentity", CREATE): IDENTITY,
+    ("AWS::RDS::DBInstance", CREATE): reference("rds", **INSTANCE_ROLES),
+    ("AWS::RDS::DBInstance", UPDATE): reference("rds", by(
+        "rds:ModifyDBInstance", "EnableCloudwatchLogsExports", "MasterUserSecret", "Port") | BACKUP_COPIES,
+        **INSTANCE_ROLES),
+    ("AWS::RDS::DBCluster", UPDATE): reference("rds", by(
+        "rds:ModifyDBCluster", "EnableCloudwatchLogsExports", "MasterUserSecret", "PerformanceInsightsEnabled")
+        | GLOBAL_CLUSTER, **CLUSTER_ROLES),
+    ("AWS::Neptune::DBCluster", UPDATE): reference("rds", by(
+        "rds:ModifyDBCluster", "DBPort", "EnableCloudwatchLogsExports", "IamAuthEnabled",
+        "ServerlessScalingConfiguration"), **CLUSTER_ROLES),
+    ("AWS::DocDB::DBCluster", UPDATE): reference(
+        "rds", by("rds:ModifyDBCluster", "EnableCloudwatchLogsExports") | GLOBAL_CLUSTER),
+    ("AWS::RDS::DBProxyTargetGroup", UPDATE): reference("rds", {
+        "DBClusterIdentifiers": PROXY_TARGETS, "DBInstanceIdentifiers": PROXY_TARGETS}),
+    ("AWS::RDS::EventSubscription", UPDATE): reference("rds", {"SourceIds": EVENT_SOURCES}),
+    ("AWS::KMS::Key", UPDATE): KEY,
+    ("AWS::KMS::ReplicaKey", UPDATE): reference("kms", KEY_STATE),
+    ("AWS::SNS::Topic", UPDATE): TOPIC,
+    ("AWS::Cognito::UserPool", UPDATE): USER_POOL,
+    ("AWS::SecretsManager::Secret", UPDATE): SECRET,
+    ("AWS::ApplicationAutoScaling::ScalableTarget", UPDATE): SCALABLE_TARGET,
+    ("AWS::ElastiCache::CacheCluster", UPDATE): reference("elasticache", CACHE_SETTINGS),
+    ("AWS::ElastiCache::ReplicationGroup", UPDATE): reference("elasticache", CACHE_USERS),
+    ("AWS::CodePipeline::Pipeline", UPDATE): reference("codepipeline", TRANSITIONS),
+    # "start table data replication to the specified Kinesis data stream", "stop replication", "update data replication
+    # configurations", "update the status for contributor insights for a specific table".
+    ("AWS::DynamoDB::Table", UPDATE): reference("dynamodb", by(
+        "dynamodb:UpdateContributorInsights", "ContributorInsightsSpecification") | {
+            "KinesisStreamSpecification": tuple(
+                f"dynamodb:{verb}KinesisStreamingDestination" for verb in ("Enable", "Disable", "Update"))}),
+    # "increase the stream's retention period", "decrease [it]", "enable enhanced Kinesis data stream monitoring for
+    # shard-level metrics", "disables enhanced monitoring".
+    ("AWS::Kinesis::Stream", UPDATE): reference("kinesis", {
+        "RetentionPeriodHours": ("kinesis:IncreaseStreamRetentionPeriod", "kinesis:DecreaseStreamRetentionPeriod"),
+        "DesiredShardLevelMetrics": ("kinesis:EnableEnhancedMonitoring", "kinesis:DisableEnhancedMonitoring")}),
+    # "attach an index policy at log group level to optimize search and query", "delete an index policy".
+    ("AWS::Logs::LogGroup", UPDATE): reference("logs", {
+        "FieldIndexPolicies": ("logs:PutIndexPolicy", "logs:DeleteIndexPolicy")}),
+    ("AWS::NetworkFirewall::Firewall", UPDATE): FIREWALL,
+    # "put a maintenance configuration on a table bucket".
+    ("AWS::S3Tables::TableBucket", UPDATE): reference(
+        "s3tables", by("s3tables:PutTableBucketMaintenanceConfiguration", "UnreferencedFileRemoval")),
+    # "specify the default patch baseline for an operating system type".
+    ("AWS::SSM::PatchBaseline", UPDATE): reference(
+        "ssm", by("ssm:RegisterDefaultPatchBaseline", "DefaultBaseline")),
+    # "activate a certificate authority for an Amazon EKS cluster".
+    ("AWS::EKS::Cluster", UPDATE): reference(
+        "eks", by("eks:ActivateCertificateAuthority", "ActiveCertificateAuthorityId")),
+    # A replica's own settings take the action of each: a change of one is not always UpdateTable's.
+    ("AWS::DynamoDB::GlobalTable", UPDATE): {
+        "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
+                "aws-properties-dynamodb-globaltable-replicaspecification.html", "writes": {"Replicas": ()}},
+    # "register an AWS Batch job definition in your account": every change makes a revision, the other action ends one.
+    ("AWS::Batch::JobDefinition", UPDATE): {
+        "page": REFERENCE.format("batch"), "needs": "batch:RegisterJobDefinition"},
+    # "To create a data protection policy, you must have the logs:PutDataProtectionPolicy and logs:PutAccountPolicy
+    # permissions", and so of each other kind.
+    ("AWS::Logs::AccountPolicy", UPDATE): {
+        "page": "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutAccountPolicy.html",
+        "needs": "logs:PutAccountPolicy"},
 }
 
 
@@ -439,11 +743,35 @@ class Api:
         return sorted(call for call, method in self.actions.items() if method == action)
 
 
+class Models:
+    """The requests of the SDK's calls, by the namespace that authorizes them: the client's, or its signature's."""
+
+    def __init__(self, data: Path):
+        self.requests: dict[str, dict[str, dict[str, list[str]]]] = {}
+        for client in sorted(path for path in data.iterdir() if path.is_dir()):
+            version = latest_version(client)
+            model = load_model(version) if version and service_model(version) else {"metadata": {}, "operations": {}}
+            shapes = model.get("shapes", {})
+            for name, operation in model["operations"].items():
+                given = shapes.get(operation.get("input", {}).get("shape"), {}).get("members", {})
+                members = {member: list(shapes[held["shape"]].get("members", {})) for member, held in given.items()}
+                for namespace in {client.name, model["metadata"]["endpointPrefix"],
+                                  model["metadata"].get("signingName", client.name)}:
+                    self.requests.setdefault(namespace, {}).setdefault(name, {}).update(members)
+
+    def members(self, call: str) -> dict[str, list[str]]:
+        """The members of the call's request, each with those of the structure it is; none for a call the SDK lacks."""
+        namespace, name = call.split(":")
+        return self.requests.get(namespace, {}).get(name, {})
+
+
 class Needs:
     """The action each handler cannot do without, or the ones it needs at least one of."""
 
     def __init__(self, permissions: dict, levels: dict, requests: dict, condition_keys: dict, tag_on_create: dict,
-                 authorized: dict, routes: dict, properties: dict[str, list[str]]):
+                 authorized: dict, routes: dict, properties: dict[str, list[str]],
+                 members: Callable[[str], dict[str, list[str]]]):
+        self.members = members
         self.apis = {name: Api(model) for name, model in routes["models"].items()
                      if model["credentialScope"] in authorized["authorizedByMethod"]}
         self.permissions = permissions["types"]
@@ -551,6 +879,93 @@ class Needs:
         calls = self.api(resource_type) and [call for call in self.calls_of(resource_type, action)
                                              if self.does(resource_type, call, operation) & nouns(resource_type)]
         return any(name.split(":")[1].startswith(MAKERS[operation]) for name in calls or [action])
+
+    def written(self, resource_type: str, granting: dict[str, dict]) -> dict[str, list[str]]:
+        """The properties each of an update's actions writes, those with an action of their own (`granting`) aside."""
+        actions = self.needed(resource_type, UPDATE) if UPDATE in self.permissions[resource_type]["handlers"] else []
+        if len(actions) < 2:
+            return {}
+        said = PAGES.get((resource_type, UPDATE), {}).get("writes", {})
+        told = {action: {each for each in self.properties[resource_type] if self.tells(resource_type, action, each)}
+                for action in actions}
+        known = {each: said[each] if each in said else self.writers(resource_type, each, told)
+                 for each in self.properties[resource_type] if not {"give", "take"} & granting.get(each, {}).keys()
+                 and each not in self.permissions[resource_type]["identifier"]}
+        return {action: found for action in actions if (found := [each for each in known if action in known[each]])}
+
+    def writers(self, resource_type: str, property_name: str, told: dict[str, set[str]]) -> list[str]:
+        """Those of an update's actions that write the property, or none where nothing says so."""
+        if not any(property_name in properties and self.sure(resource_type, action, property_name)
+                   for action, properties in told.items()):
+            return []
+        return [action for action, properties in told.items() if property_name in properties or not properties and any(
+            self.updates(name)
+            and without_type(resource_type, without_verb(name)).startswith(self.said(resource_type, property_name))
+            for name in self.names(resource_type, action))]
+
+    def sure(self, resource_type: str, action: str, property_name: str) -> bool:
+        """Whether an action that tells of the property writes it, and does not only take one: PromoteReadReplica has
+        the `BackupRetentionPeriod` that the replica gets."""
+        return any(self.updates(name) or self.named_after(resource_type, name, property_name)
+                   for name in self.names(resource_type, action))
+
+    def tells(self, resource_type: str, action: str, property_name: str) -> bool:
+        """Whether a call of the action has a member of the property's name or is named after it. A member of one that
+        starts or ends something of its own is of that: StartPipelineExecution has the `variables` of a run."""
+        return any(self.named_after(resource_type, name, property_name) or not name.startswith(OF_ITS_OWN)
+                   and self.has_member(resource_type, f"{action.split(':')[0]}:{name}", property_name)
+                   for name in self.names(resource_type, action))
+
+    def named_after(self, resource_type: str, name: str, property_name: str) -> bool:
+        """Whether the call is named after the property, or after what it turns on: EnableHttpEndpoint is written by the
+        call of its name and by DisableHttpEndpoint."""
+        return any(self.same(resource_type, without_verb(name), each)
+                   or one(without_type(resource_type, without_verb(name))) == one(each)
+                   for each in {property_name, property_name.removeprefix("Enable")} - {""})
+
+    def has_member(self, resource_type: str, call: str, property_name: str) -> bool:
+        """Whether the call's request has a member of the property's name, at its top or where it holds the type's."""
+        members = self.members(call)
+        inside = [each for member, held in members.items() if singular(member) in {*nouns(resource_type), "option"}
+                  for each in held]
+        return any(self.same(resource_type, member, property_name)
+                   or one(entries(member) or member) == one(property_name) for member in (*members, *inside))
+
+    def same(self, resource_type: str, name: str, other: str) -> bool:
+        """Whether both names say the same but for their form, or for how they name it."""
+        return any(self.said(resource_type, name, ends) == self.said(resource_type, other, ends)
+                   for ends in (KINDS, NAMING))
+
+    @staticmethod
+    def said(resource_type: str, name: str, ends: Collection[str] = KINDS) -> str:
+        """What a name says beside the type: `code`, of FunctionCode, and `functionconfig`, of FunctionConfig."""
+        return without_type(resource_type, thing(name, ends)) or without_type(resource_type, singular(name)) \
+            or singular(name)
+
+    def names(self, resource_type: str, action: str) -> list[str]:
+        """The names of the calls the action authorizes that may change a resource of the type there is."""
+        calls = [call.split(":")[1] for call in self.calls_of(resource_type, action)] or [action.split(":")[1]]
+        if self.api(resource_type):
+            return [name for name in calls if without_verb(name) in nouns(resource_type)]
+        made = self.makes(resource_type, action, CREATE) \
+            and self.does(resource_type, action, CREATE) & nouns(resource_type)
+        return [] if made else [name for name in calls if not self.of_another(name, resource_type)]
+
+    @staticmethod
+    def updates(name: str) -> bool:
+        return name.startswith(VERBS[UPDATE])
+
+    @staticmethod
+    def of_type(name: str, resource_type: str) -> bool:
+        return without_verb(name).startswith(tuple(nouns(resource_type)))
+
+    def of_another(self, name: str, resource_type: str) -> bool:
+        """Whether the call is named after another type of the service, and not after this one or what this one is, as a
+        ReplicaKey is a Key."""
+        said = without_verb(name)
+        named = max((noun for other in self.properties if service_of(other) == service_of(resource_type)
+                     for noun in nouns(other) if said.startswith(noun)), key=len, default="")
+        return not any(noun.endswith(named) for noun in nouns(resource_type))
 
     def granting(self, resource_type: str) -> dict[str, dict[str, list[dict]]]:
         """The needs of each property that says who may use the resource: of a create with that property (`create`), of
@@ -698,6 +1113,37 @@ class Needs:
         return found | {kind: needs for kind, needs in self.tagging(resource_type).items() if needs}, unasked
 
 
+def without_type(resource_type: str, name: str) -> str:
+    """The name without the type's own that it starts with."""
+    return name.removeprefix(max((noun for noun in nouns(resource_type) if name.startswith(noun)), key=len, default=""))
+
+
+def without_verb(name: str) -> str:
+    """What the name of a call says it does something to."""
+    return singular(name[next((at for at, letter in enumerate(name) if at and letter.isupper()), 0):])
+
+
+def thing(name: str, ends: Collection[str]) -> str:
+    """What a property, a member of a request or a call is named after, without the `ends` it has."""
+    name = singular(name)
+    while end := next((end for end in ends if name.endswith(end) and name != end), None):
+        name = singular(name.removesuffix(end))
+    return name
+
+
+def entries(member: str) -> str:
+    """The list that a member of a request says what to add to or to take from, if it says so of one: `SubnetIds`, of
+    AddSubnetIds."""
+    change = re.fullmatch("(?:[Aa]dd|[Rr]emove)([A-Z].+)|(.+)(?:To(?:Add|Remove)|Updates)", member)
+    return change and (change[1] or change[2]) or ""
+
+
+def one(name: str) -> str:
+    """The name of one of what the name says there are several of."""
+    name = re.sub("(?<=x|s)es$", "", name.lower().removesuffix("ies") + "y" * name.lower().endswith("ies"))
+    return name if name.endswith("ss") else name.removesuffix("s")
+
+
 def passes(action: str) -> bool:
     """Whether the action is there for what a request hands on, as iam:PassRole is, and changes nothing itself."""
     return action.split(":")[1].startswith("Pass")
@@ -751,7 +1197,8 @@ def joins(action: str, type_name: str, operation: str) -> bool:
 
 
 def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, levels: dict, tag_on_create: dict,
-          authorized: dict, routes: dict, properties: dict[str, list[str]]) -> dict:
+          authorized: dict, routes: dict, properties: dict[str, list[str]],
+          members: Callable[[str], dict[str, list[str]]] = lambda call: {}) -> dict:
     types, left_out = {}, {f"provider {name}": "names its resource type by no constant" for name in calls["unread"]}
     for resource_type, entry in calls["types"].items():
         handlers = permissions["types"][resource_type]["handlers"]
@@ -771,7 +1218,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
         if found:
             types[resource_type] = {**({"client": entry["client"]} if "client" in entry else {}),
                                     "identifier": entry["identifier"], "operations": found}
-    needs = Needs(permissions, levels, requests, condition_keys, tag_on_create, authorized, routes, properties)
+    needs = Needs(permissions, levels, requests, condition_keys, tag_on_create, authorized, routes, properties, members)
     unasked: dict[str, str] = {}
     for resource_type in properties:
         found, none = needs.of(resource_type)
@@ -780,12 +1227,16 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             entry = types.setdefault(resource_type, {"identifier": permissions["types"][resource_type]["identifier"]})
             entry["needs"] = found
             granting = needs.granting(resource_type)
+            written = needs.written(resource_type, granting)
+            if written:
+                entry["writes"] = written
             if granting:
                 entry["granting"] = granting
     return {
         "_source": {
             "generator": "tools/aws/regen_cfn_handler_requests.py",
-            "sources": [str(path.relative_to(REPO_ROOT)) for path in (*SOURCES, SURFACE, INVENTORY)],
+            "sources": [str(path.relative_to(REPO_ROOT)) for path in (*SOURCES, SURFACE, INVENTORY)]
+            + ["botocore's service models, at the version of tools/aws/requirements.txt"],
             "note": "make cfn-handler-requests-check checks the file against its sources, and "
                     "cfn-handler-requests-verify the calls and action levels against AWS.",
         },
@@ -809,8 +1260,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="offline: the table is what the vendored sources give")
     parser.add_argument("--output", type=Path, default=OUTPUT, help=argparse.SUPPRESS)
+    parser.add_argument("--botocore-data", type=Path, default=None, help="botocore data directory")
     args = parser.parse_args(argv)
-    built = build(*(json.loads(path.read_text(encoding="utf-8")) for path in SOURCES), provisioned_properties())
+    models = Models(resolve_botocore_data(args.botocore_data)[0])
+    built = build(*(json.loads(path.read_text(encoding="utf-8")) for path in SOURCES), provisioned_properties(),
+                  models.members)
     text = json.dumps(built, indent=2) + "\n"
     if args.check:
         if not args.output.exists() or args.output.read_text(encoding="utf-8") != text:

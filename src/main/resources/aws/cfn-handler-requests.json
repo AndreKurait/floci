@@ -11,7 +11,8 @@
       "src/main/resources/aws/iam-authorized-actions.json",
       "src/main/resources/aws/rest-routes.json",
       "src/test/resources/cloudformation/schema-surface.tsv",
-      "src/test/resources/cloudformation/supported-resource-types.tsv"
+      "src/test/resources/cloudformation/supported-resource-types.tsv",
+      "botocore's service models, at the version of tools/aws/requirements.txt"
     ],
     "note": "make cfn-handler-requests-check checks the file against its sources, and cfn-handler-requests-verify the calls and action levels against AWS."
   },
@@ -164,6 +165,44 @@
             }
           }
         ]
+      },
+      "writes": {
+        "access-analyzer:UpdateAnalyzer": [
+          "AnalyzerConfiguration",
+          "AnalyzerName"
+        ],
+        "access-analyzer:UpdateArchiveRule": [
+          "AnalyzerName"
+        ]
+      },
+      "granting": {
+        "ArchiveRules": {
+          "give": [
+            {
+              "action": "access-analyzer:CreateArchiveRule",
+              "call": "access-analyzer:CreateArchiveRule",
+              "members": {
+                "analyzerName": "AnalyzerName"
+              }
+            },
+            {
+              "action": "access-analyzer:UpdateArchiveRule",
+              "call": "access-analyzer:UpdateArchiveRule",
+              "members": {
+                "analyzerName": "AnalyzerName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "access-analyzer:DeleteArchiveRule",
+              "call": "access-analyzer:DeleteArchiveRule",
+              "members": {
+                "analyzerName": "AnalyzerName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::AmazonMQ::Broker": {
@@ -243,6 +282,51 @@
             }
           }
         ]
+      },
+      "writes": {
+        "mq:UpdateBroker": [
+          "AuthenticationStrategy",
+          "AutoMinorVersionUpgrade",
+          "Configuration",
+          "DataReplicationMode",
+          "EngineVersion",
+          "HostInstanceType",
+          "LdapServerMetadata",
+          "Logs",
+          "MaintenanceWindowStartTime",
+          "ResourceShareArns",
+          "SecurityGroups",
+          "StorageSize"
+        ]
+      },
+      "granting": {
+        "Users": {
+          "give": [
+            {
+              "action": "mq:CreateUser",
+              "call": "mq:CreateUser",
+              "members": {
+                "BrokerId": "Id"
+              }
+            },
+            {
+              "action": "mq:UpdateUser",
+              "call": "mq:UpdateUser",
+              "members": {
+                "BrokerId": "Id"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "mq:DeleteUser",
+              "call": "mq:DeleteUser",
+              "members": {
+                "BrokerId": "Id"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::AmazonMQ::Configuration": {
@@ -864,6 +948,14 @@
           }
         ]
       },
+      "writes": {
+        "apigateway:PUT": [
+          "Body",
+          "FailOnWarnings",
+          "Mode",
+          "Parameters"
+        ]
+      },
       "granting": {
         "Policy": {
           "create": [
@@ -1106,6 +1198,27 @@
             "call": "apigateway:UntagResource",
             "apart": true
           }
+        ]
+      },
+      "writes": {
+        "apigateway:PATCH": [
+          "ApiKeySelectionExpression",
+          "CorsConfiguration",
+          "CredentialsArn",
+          "Description",
+          "DisableExecuteApiEndpoint",
+          "DisableSchemaValidation",
+          "IpAddressType",
+          "Name",
+          "RouteKey",
+          "RouteSelectionExpression",
+          "Target",
+          "Version"
+        ],
+        "apigateway:PUT": [
+          "BasePath",
+          "Body",
+          "FailOnWarnings"
         ]
       }
     },
@@ -2166,6 +2279,27 @@
             }
           }
         ]
+      },
+      "writes": {
+        "appsync:UpdateGraphqlApi": [
+          "AdditionalAuthenticationProviders",
+          "AuthenticationType",
+          "EnhancedMetricsConfig",
+          "IntrospectionConfig",
+          "LambdaAuthorizerConfig",
+          "LogConfig",
+          "MergedApiExecutionRoleArn",
+          "Name",
+          "OpenIDConnectConfig",
+          "OwnerContact",
+          "QueryDepthLimit",
+          "ResolverCountLimit",
+          "UserPoolConfig",
+          "XrayEnabled"
+        ],
+        "appsync:PutGraphqlApiEnvironmentVariables": [
+          "EnvironmentVariables"
+        ]
       }
     },
     "AWS::AppSync::GraphQLSchema": {
@@ -2297,6 +2431,20 @@
             "action": "application-autoscaling:UntagResource",
             "call": "application-autoscaling:UntagResource"
           }
+        ]
+      },
+      "writes": {
+        "application-autoscaling:RegisterScalableTarget": [
+          "MaxCapacity",
+          "MinCapacity",
+          "RoleARN",
+          "SuspendedState"
+        ],
+        "application-autoscaling:DeleteScheduledAction": [
+          "ScheduledActions"
+        ],
+        "application-autoscaling:PutScheduledAction": [
+          "ScheduledActions"
         ]
       }
     },
@@ -2582,6 +2730,136 @@
             "action": "autoscaling:DeleteTags"
           }
         ]
+      },
+      "writes": {
+        "autoscaling:UpdateAutoScalingGroup": [
+          "AvailabilityZoneDistribution",
+          "AvailabilityZoneIds",
+          "AvailabilityZoneImpairmentPolicy",
+          "AvailabilityZones",
+          "CapacityRebalance",
+          "CapacityReservationSpecification",
+          "Context",
+          "DefaultInstanceWarmup",
+          "DeletionProtection",
+          "DesiredCapacity",
+          "DesiredCapacityType",
+          "HealthCheckGracePeriod",
+          "HealthCheckType",
+          "InstanceLifecyclePolicy",
+          "InstanceMaintenancePolicy",
+          "LaunchConfigurationName",
+          "LaunchTemplate",
+          "MaxInstanceLifetime",
+          "MaxSize",
+          "MinSize",
+          "MixedInstancesPolicy",
+          "NewInstancesProtectedFromScaleIn",
+          "PlacementGroup",
+          "ServiceLinkedRoleARN",
+          "SkipZonalShiftValidation",
+          "TerminationPolicies",
+          "VPCZoneIdentifier"
+        ],
+        "autoscaling:AttachTrafficSources": [
+          "SkipZonalShiftValidation"
+        ]
+      },
+      "granting": {
+        "MetricsCollection": {
+          "create": [
+            {
+              "action": "autoscaling:EnableMetricsCollection"
+            }
+          ],
+          "give": [
+            {
+              "action": "autoscaling:EnableMetricsCollection"
+            }
+          ],
+          "take": [
+            {
+              "action": "autoscaling:DisableMetricsCollection"
+            }
+          ]
+        },
+        "NotificationConfigurations": {
+          "create": [
+            {
+              "action": "autoscaling:PutNotificationConfiguration"
+            }
+          ],
+          "give": [
+            {
+              "action": "autoscaling:PutNotificationConfiguration"
+            }
+          ],
+          "take": [
+            {
+              "action": "autoscaling:DeleteNotificationConfiguration"
+            }
+          ]
+        },
+        "TargetGroupARNs": {
+          "take": [
+            {
+              "action": "autoscaling:DetachLoadBalancerTargetGroups"
+            },
+            {
+              "action": "autoscaling:DetachTrafficSources"
+            }
+          ],
+          "give": [
+            {
+              "action": "autoscaling:AttachLoadBalancerTargetGroups"
+            },
+            {
+              "action": "autoscaling:AttachTrafficSources"
+            }
+          ]
+        },
+        "LoadBalancerNames": {
+          "give": [
+            {
+              "action": "autoscaling:AttachLoadBalancers"
+            },
+            {
+              "action": "autoscaling:AttachTrafficSources"
+            }
+          ],
+          "take": [
+            {
+              "action": "autoscaling:DetachLoadBalancers"
+            },
+            {
+              "action": "autoscaling:DetachTrafficSources"
+            }
+          ]
+        },
+        "TrafficSources": {
+          "give": [
+            {
+              "action": "autoscaling:AttachTrafficSources"
+            }
+          ],
+          "take": [
+            {
+              "action": "autoscaling:DetachTrafficSources"
+            }
+          ]
+        },
+        "LifecycleHookSpecificationList": {
+          "take": [
+            {
+              "action": "autoscaling:DeleteLifecycleHook"
+            }
+          ],
+          "give": [
+            {
+              "action": "autoscaling:PutLifecycleHook"
+            }
+          ]
+        }
       }
     },
     "AWS::AutoScaling::LaunchConfiguration": {
@@ -2854,6 +3132,20 @@
           }
         ]
       },
+      "writes": {
+        "backup:DeleteBackupVaultNotifications": [
+          "Notifications"
+        ],
+        "backup:DeleteBackupVaultLockConfiguration": [
+          "LockConfiguration"
+        ],
+        "backup:PutBackupVaultNotifications": [
+          "Notifications"
+        ],
+        "backup:PutBackupVaultLockConfiguration": [
+          "LockConfiguration"
+        ]
+      },
       "granting": {
         "AccessPolicy": {
           "create": [
@@ -3066,13 +3358,6 @@
             "call": "batch:RegisterJobDefinition",
             "members": {
               "jobDefinitionName": "JobDefinitionName"
-            }
-          },
-          {
-            "action": "batch:DeregisterJobDefinition",
-            "call": "batch:DeregisterJobDefinition",
-            "members": {
-              "jobDefinition": "JobDefinitionName"
             }
           }
         ],
@@ -3346,6 +3631,17 @@
               "resourceArn": "MemoryArn"
             }
           }
+        ]
+      },
+      "writes": {
+        "bedrock-agentcore:UpdateMemory": [
+          "Description",
+          "EventExpiryDuration",
+          "IndexedKeys",
+          "MemoryExecutionRoleArn",
+          "MemoryStrategies",
+          "NamespaceKeys",
+          "StreamDeliveryResources"
         ]
       }
     },
@@ -3770,6 +4066,29 @@
             "action": "cloudformation:UntagResource"
           }
         ]
+      },
+      "writes": {
+        "cloudformation:UpdateStackSet": [
+          "AdministrationRoleARN",
+          "AutoDeployment",
+          "CallAs",
+          "Capabilities",
+          "Description",
+          "ExecutionRoleName",
+          "ManagedExecution",
+          "OperationPreferences",
+          "Parameters",
+          "PermissionModel",
+          "StackSetName",
+          "Tags",
+          "TemplateBody",
+          "TemplateURL"
+        ],
+        "cloudformation:UpdateStackInstances": [
+          "CallAs",
+          "OperationPreferences",
+          "StackSetName"
+        ]
       }
     },
     "AWS::CloudFront::CachePolicy": {
@@ -3973,6 +4292,11 @@
             }
           }
         ]
+      },
+      "writes": {
+        "cloudfront:UpdateDistribution": [
+          "DistributionConfig"
+        ]
       }
     },
     "AWS::CloudFront::DistributionTenant": {
@@ -4138,6 +4462,16 @@
               "Resource": "FunctionARN"
             }
           }
+        ]
+      },
+      "writes": {
+        "cloudfront:UpdateFunction": [
+          "FunctionCode",
+          "FunctionConfig",
+          "Name"
+        ],
+        "cloudfront:PublishFunction": [
+          "Name"
         ]
       }
     },
@@ -4466,6 +4800,72 @@
             }
           }
         ]
+      },
+      "writes": {
+        "cloudtrail:UpdateTrail": [
+          "CloudWatchLogsLogGroupArn",
+          "CloudWatchLogsRoleArn",
+          "EnableLogFileValidation",
+          "IncludeGlobalServiceEvents",
+          "IsMultiRegionTrail",
+          "IsOrganizationTrail",
+          "KMSKeyId",
+          "RecursiveLogging",
+          "S3BucketName",
+          "S3KeyPrefix",
+          "SnsTopicName"
+        ],
+        "cloudtrail:StartLogging": [
+          "IsLogging"
+        ],
+        "cloudtrail:StopLogging": [
+          "IsLogging"
+        ],
+        "cloudtrail:PutEventSelectors": [
+          "AdvancedEventSelectors",
+          "EventSelectors"
+        ],
+        "cloudtrail:PutInsightSelectors": [
+          "InsightSelectors"
+        ],
+        "cloudtrail:PutEventConfiguration": [
+          "AggregationConfigurations"
+        ]
+      },
+      "granting": {
+        "AdvancedEventSelectors": {
+          "create": [
+            {
+              "action": "cloudtrail:PutEventSelectors",
+              "call": "cloudtrail:PutEventSelectors",
+              "members": {
+                "TrailName": "TrailName"
+              }
+            }
+          ]
+        },
+        "EventSelectors": {
+          "create": [
+            {
+              "action": "cloudtrail:PutEventSelectors",
+              "call": "cloudtrail:PutEventSelectors",
+              "members": {
+                "TrailName": "TrailName"
+              }
+            }
+          ]
+        },
+        "InsightSelectors": {
+          "create": [
+            {
+              "action": "cloudtrail:PutInsightSelectors",
+              "call": "cloudtrail:PutInsightSelectors",
+              "members": {
+                "TrailName": "TrailName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::CloudWatch::Alarm": {
@@ -4962,6 +5362,30 @@
             }
           }
         ]
+      },
+      "writes": {
+        "codeartifact:UpdatePackageGroup": [
+          "ContactInfo",
+          "Description",
+          "DomainOwner"
+        ],
+        "codeartifact:UpdatePackageGroupOriginConfiguration": [
+          "DomainOwner",
+          "OriginConfiguration"
+        ]
+      },
+      "granting": {
+        "OriginConfiguration": {
+          "create": [
+            {
+              "action": "codeartifact:UpdatePackageGroupOriginConfiguration",
+              "call": "codeartifact:UpdatePackageGroupOriginConfiguration",
+              "members": {
+                "domain": "DomainName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::CodeArtifact::Repository": {
@@ -5047,6 +5471,12 @@
           }
         ]
       },
+      "writes": {
+        "codeartifact:UpdateRepository": [
+          "Description",
+          "Upstreams"
+        ]
+      },
       "granting": {
         "PermissionsPolicyDocument": {
           "create": [
@@ -5073,6 +5503,38 @@
             {
               "action": "codeartifact:DeleteRepositoryPermissionsPolicy",
               "call": "codeartifact:DeleteRepositoryPermissionsPolicy",
+              "members": {
+                "domain": "DomainName",
+                "repository": "RepositoryName"
+              }
+            }
+          ]
+        },
+        "ExternalConnections": {
+          "create": [
+            {
+              "action": "codeartifact:AssociateExternalConnection",
+              "call": "codeartifact:AssociateExternalConnection",
+              "members": {
+                "domain": "DomainName",
+                "repository": "RepositoryName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "codeartifact:AssociateExternalConnection",
+              "call": "codeartifact:AssociateExternalConnection",
+              "members": {
+                "domain": "DomainName",
+                "repository": "RepositoryName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "codeartifact:DisassociateExternalConnection",
+              "call": "codeartifact:DisassociateExternalConnection",
               "members": {
                 "domain": "DomainName",
                 "repository": "RepositoryName"
@@ -5149,6 +5611,90 @@
             }
           }
         ]
+      },
+      "writes": {
+        "codebuild:UpdateProject": [
+          "Artifacts",
+          "AutoRetryLimit",
+          "BadgeEnabled",
+          "BuildBatchConfig",
+          "Cache",
+          "ConcurrentBuildLimit",
+          "Description",
+          "EncryptionKey",
+          "Environment",
+          "FileSystemLocations",
+          "LogsConfig",
+          "QueuedTimeoutInMinutes",
+          "SecondaryArtifacts",
+          "SecondarySourceVersions",
+          "SecondarySources",
+          "ServiceRole",
+          "Source",
+          "SourceVersion",
+          "Tags",
+          "TimeoutInMinutes",
+          "VpcConfig"
+        ],
+        "codebuild:UpdateProjectVisibility": [
+          "ResourceAccessRole"
+        ]
+      },
+      "granting": {
+        "Visibility": {
+          "create": [
+            {
+              "action": "codebuild:UpdateProjectVisibility",
+              "call": "codebuild:UpdateProjectVisibility",
+              "unless": "PRIVATE"
+            }
+          ],
+          "give": [
+            {
+              "action": "codebuild:UpdateProjectVisibility",
+              "call": "codebuild:UpdateProjectVisibility",
+              "members": {
+                "projectArn": "Name"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "codebuild:UpdateProjectVisibility",
+              "call": "codebuild:UpdateProjectVisibility",
+              "members": {
+                "projectArn": "Name"
+              }
+            }
+          ]
+        },
+        "Triggers": {
+          "give": [
+            {
+              "action": "codebuild:CreateWebhook",
+              "call": "codebuild:CreateWebhook",
+              "members": {
+                "projectName": "Name"
+              }
+            },
+            {
+              "action": "codebuild:UpdateWebhook",
+              "call": "codebuild:UpdateWebhook",
+              "members": {
+                "projectName": "Name"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "codebuild:DeleteWebhook",
+              "call": "codebuild:DeleteWebhook",
+              "members": {
+                "projectName": "Name"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::CodeBuild::ReportGroup": {
@@ -5305,6 +5851,34 @@
             "action": "codedeploy:UntagResource"
           }
         ]
+      },
+      "writes": {
+        "codedeploy:UpdateDeploymentGroup": [
+          "AlarmConfiguration",
+          "AutoRollbackConfiguration",
+          "AutoScalingGroups",
+          "BlueGreenDeploymentConfiguration",
+          "DeploymentConfigName",
+          "DeploymentQueue",
+          "DeploymentStyle",
+          "ECSServices",
+          "Ec2DeploymentOptions",
+          "Ec2TagFilters",
+          "Ec2TagSet",
+          "LoadBalancerInfo",
+          "OnPremisesInstanceTagFilters",
+          "OnPremisesTagSet",
+          "OutdatedInstancesStrategy",
+          "ServiceRoleArn",
+          "TerminationHookEnabled",
+          "TriggerConfigurations"
+        ],
+        "codedeploy:CreateDeployment": [
+          "Deployment"
+        ],
+        "codedeploy:StopDeployment": [
+          "Deployment"
+        ]
       }
     },
     "AWS::CodePipeline::CustomActionType": {
@@ -5425,6 +5999,24 @@
             }
           }
         ]
+      },
+      "writes": {
+        "codepipeline:EnableStageTransition": [
+          "DisableInboundStageTransitions"
+        ],
+        "codepipeline:UpdatePipeline": [
+          "ArtifactStore",
+          "ArtifactStores",
+          "ExecutionMode",
+          "PipelineType",
+          "RoleArn",
+          "Stages",
+          "Triggers",
+          "Variables"
+        ],
+        "codepipeline:DisableStageTransition": [
+          "DisableInboundStageTransitions"
+        ]
       }
     },
     "AWS::CodePipeline::Webhook": {
@@ -5488,6 +6080,23 @@
               "resourceArn": "Id"
             }
           }
+        ]
+      },
+      "writes": {
+        "codepipeline:RegisterWebhookWithThirdParty": [
+          "Name"
+        ],
+        "codepipeline:PutWebhook": [
+          "Authentication",
+          "AuthenticationConfiguration",
+          "Filters",
+          "Name",
+          "Tags",
+          "TargetAction",
+          "TargetPipeline"
+        ],
+        "codepipeline:DeregisterWebhookWithThirdParty": [
+          "Name"
         ]
       }
     },
@@ -5690,6 +6299,46 @@
               "ResourceArn": "UserPoolId"
             }
           }
+        ]
+      },
+      "writes": {
+        "cognito-idp:UpdateUserPool": [
+          "AccountRecoverySetting",
+          "AcrConfiguration",
+          "AdminCreateUserConfig",
+          "AutoVerifiedAttributes",
+          "DcrConfiguration",
+          "DeletionProtection",
+          "DeviceConfiguration",
+          "EmailConfiguration",
+          "EmailVerificationMessage",
+          "EmailVerificationSubject",
+          "IssuerConfiguration",
+          "KeyConfiguration",
+          "LambdaConfig",
+          "MfaConfiguration",
+          "Policies",
+          "SmsAuthenticationMessage",
+          "SmsConfiguration",
+          "SmsVerificationMessage",
+          "UserAttributeUpdateSettings",
+          "UserPoolAddOns",
+          "UserPoolName",
+          "UserPoolTags",
+          "UserPoolTier",
+          "VerificationMessageTemplate"
+        ],
+        "cognito-idp:SetUserPoolMfaConfig": [
+          "EmailAuthenticationMessage",
+          "EmailAuthenticationSubject",
+          "EnabledMfas",
+          "MfaConfiguration",
+          "WebAuthnFactorConfiguration",
+          "WebAuthnRelyingPartyID",
+          "WebAuthnUserVerification"
+        ],
+        "cognito-idp:AddCustomAttributes": [
+          "Schema"
         ]
       }
     },
@@ -6275,6 +6924,18 @@
           }
         ]
       },
+      "writes": {
+        "dsql:UpdateCluster": [
+          "DeletionProtectionEnabled",
+          "KmsEncryptionKey",
+          "MetricGroups",
+          "MultiRegionProperties",
+          "RecoveryPeriodInDays"
+        ],
+        "dsql:PutMultiRegionProperties": [
+          "MultiRegionProperties"
+        ]
+      },
       "granting": {
         "PolicyDocument": {
           "give": [
@@ -6386,6 +7047,31 @@
               "ResourceName": "DBClusterIdentifier"
             }
           }
+        ]
+      },
+      "writes": {
+        "rds:ModifyDBCluster": [
+          "BackupRetentionPeriod",
+          "CopyTagsToSnapshot",
+          "DBClusterParameterGroupName",
+          "DBSubnetGroupName",
+          "DeletionProtection",
+          "EnableCloudwatchLogsExports",
+          "EngineVersion",
+          "ManageMasterUserPassword",
+          "MasterUserPassword",
+          "MasterUserSecretKmsKeyId",
+          "NetworkType",
+          "Port",
+          "PreferredBackupWindow",
+          "PreferredMaintenanceWindow",
+          "RotateMasterUserPassword",
+          "ServerlessV2ScalingConfiguration",
+          "StorageType",
+          "VpcSecurityGroupIds"
+        ],
+        "rds:RemoveFromGlobalCluster": [
+          "GlobalClusterIdentifier"
         ]
       }
     },
@@ -6687,6 +7373,25 @@
             }
           }
         ]
+      },
+      "writes": {
+        "dynamodb:UpdateTable": [
+          "AttributeDefinitions",
+          "BillingMode",
+          "GlobalSecondaryIndexes",
+          "GlobalTableWitnesses",
+          "MultiRegionConsistency",
+          "SSESpecification",
+          "StreamSpecification",
+          "VectorIndexes",
+          "WarmThroughput"
+        ],
+        "dynamodb:UpdateTimeToLive": [
+          "TimeToLiveSpecification"
+        ],
+        "dynamodb:UpdateTableReplicaAutoScaling": [
+          "GlobalSecondaryIndexes"
+        ]
       }
     },
     "AWS::DynamoDB::Table": {
@@ -6866,6 +7571,39 @@
               "ResourceArn": "TableName"
             }
           }
+        ]
+      },
+      "writes": {
+        "dynamodb:UpdateTable": [
+          "AttributeDefinitions",
+          "BillingMode",
+          "DeletionProtectionEnabled",
+          "GlobalSecondaryIndexes",
+          "OnDemandThroughput",
+          "ProvisionedThroughput",
+          "SSESpecification",
+          "StreamSpecification",
+          "TableClass",
+          "VectorIndexes",
+          "WarmThroughput"
+        ],
+        "dynamodb:UpdateTimeToLive": [
+          "TimeToLiveSpecification"
+        ],
+        "dynamodb:UpdateContinuousBackups": [
+          "PointInTimeRecoverySpecification"
+        ],
+        "dynamodb:UpdateContributorInsights": [
+          "ContributorInsightsSpecification"
+        ],
+        "dynamodb:UpdateKinesisStreamingDestination": [
+          "KinesisStreamSpecification"
+        ],
+        "dynamodb:EnableKinesisStreamingDestination": [
+          "KinesisStreamSpecification"
+        ],
+        "dynamodb:DisableKinesisStreamingDestination": [
+          "KinesisStreamSpecification"
         ]
       },
       "granting": {
@@ -7316,6 +8054,54 @@
               "Resources[]": "InstanceId"
             }
           }
+        ]
+      },
+      "writes": {
+        "ec2:ModifyPrivateDnsNameOptions": [
+          "PrivateDnsNameOptions"
+        ],
+        "ec2:AssociateIamInstanceProfile": [
+          "IamInstanceProfile"
+        ],
+        "ec2:DetachVolume": [
+          "Volumes"
+        ],
+        "ec2:DisassociateIamInstanceProfile": [
+          "IamInstanceProfile"
+        ],
+        "ec2:ModifyInstanceAttribute": [
+          "BlockDeviceMappings",
+          "DisableApiTermination",
+          "EbsOptimized",
+          "EnclaveOptions",
+          "InstanceInitiatedShutdownBehavior",
+          "InstanceType",
+          "KernelId",
+          "RamdiskId"
+        ],
+        "ec2:ModifyInstanceCreditSpecification": [
+          "CreditSpecification"
+        ],
+        "ec2:ModifyInstanceMetadataOptions": [
+          "MetadataOptions"
+        ],
+        "ec2:ModifyInstancePlacement": [
+          "Affinity",
+          "HostId",
+          "HostResourceGroupArn",
+          "Tenancy"
+        ],
+        "ec2:MonitorInstances": [
+          "Monitoring"
+        ],
+        "ec2:AttachVolume": [
+          "Volumes"
+        ],
+        "ec2:ReplaceIamInstanceProfileAssociation": [
+          "IamInstanceProfile"
+        ],
+        "ec2:UnmonitorInstances": [
+          "Monitoring"
         ]
       },
       "granting": {
@@ -7788,6 +8574,40 @@
           }
         ]
       },
+      "writes": {
+        "ec2:ModifyNetworkInterfaceAttribute": [
+          "ConnectionTrackingSpecification",
+          "Description",
+          "EnablePrimaryIpv6"
+        ],
+        "ec2:UnassignIpv6Addresses": [
+          "Ipv6AddressCount",
+          "Ipv6Addresses",
+          "Ipv6PrefixCount",
+          "Ipv6Prefixes"
+        ],
+        "ec2:AssignIpv6Addresses": [
+          "Ipv6AddressCount",
+          "Ipv6Addresses",
+          "Ipv6PrefixCount",
+          "Ipv6Prefixes"
+        ],
+        "ec2:UnassignPrivateIpAddresses": [
+          "Ipv4PrefixCount",
+          "Ipv4Prefixes",
+          "PrivateIpAddresses",
+          "SecondaryPrivateIpAddressCount"
+        ],
+        "ec2:AssignPrivateIpAddresses": [
+          "Ipv4PrefixCount",
+          "Ipv4Prefixes",
+          "PrivateIpAddresses",
+          "SecondaryPrivateIpAddressCount"
+        ],
+        "ec2:ModifyPublicIpDnsNameOptions": [
+          "PublicIpDnsHostnameTypeSpecification"
+        ]
+      },
       "granting": {
         "GroupSet": {
           "give": [
@@ -8150,6 +8970,14 @@
           }
         ]
       },
+      "writes": {
+        "ec2:UpdateSecurityGroupRuleDescriptionsIngress": [
+          "GroupName"
+        ],
+        "ec2:UpdateSecurityGroupRuleDescriptionsEgress": [
+          "GroupName"
+        ]
+      },
       "granting": {
         "SecurityGroupIngress": {
           "create": [
@@ -8345,6 +9173,22 @@
           }
         ]
       },
+      "writes": {
+        "ec2:ModifySubnetAttribute": [
+          "AssignIpv6AddressOnCreation",
+          "EnableDns64",
+          "EnableLniAtDeviceIndex",
+          "PrivateDnsNameOptionsOnLaunch"
+        ],
+        "ec2:AssociateSubnetCidrBlock": [
+          "CidrBlock",
+          "Ipv6CidrBlock"
+        ],
+        "ec2:DisassociateSubnetCidrBlock": [
+          "CidrBlock",
+          "Ipv6CidrBlock"
+        ]
+      },
       "granting": {
         "MapPublicIpOnLaunch": {
           "create": [
@@ -8492,6 +9336,22 @@
             }
           }
         ]
+      },
+      "writes": {
+        "ec2:ModifyTransitGateway": [
+          "AmazonSideAsn",
+          "AssociationDefaultRouteTableId",
+          "AutoAcceptSharedAttachments",
+          "DefaultRouteTableAssociation",
+          "DefaultRouteTablePropagation",
+          "Description",
+          "DnsSupport",
+          "EncryptionSupport",
+          "PropagationDefaultRouteTableId",
+          "SecurityGroupReferencingSupport",
+          "TransitGatewayCidrBlocks",
+          "VpnEcmpSupport"
+        ]
       }
     },
     "AWS::EC2::TransitGatewayAttachment": {
@@ -8562,6 +9422,12 @@
               "Resources[]": "Id"
             }
           }
+        ]
+      },
+      "writes": {
+        "ec2:ModifyTransitGatewayVpcAttachment": [
+          "Options",
+          "SubnetIds"
         ]
       }
     },
@@ -8807,6 +9673,14 @@
             }
           }
         ]
+      },
+      "writes": {
+        "ec2:ModifyTransitGatewayVpcAttachment": [
+          "AddSubnetIds",
+          "Options",
+          "RemoveSubnetIds",
+          "SubnetIds"
+        ]
       }
     },
     "AWS::EC2::VPC": {
@@ -8866,6 +9740,15 @@
               "Resources[]": "VpcId"
             }
           }
+        ]
+      },
+      "writes": {
+        "ec2:ModifyVpcAttribute": [
+          "EnableDnsHostnames",
+          "EnableDnsSupport"
+        ],
+        "ec2:ModifyVpcTenancy": [
+          "InstanceTenancy"
         ]
       }
     },
@@ -9049,6 +9932,20 @@
               "Resources[]": "ServiceId"
             }
           }
+        ]
+      },
+      "writes": {
+        "ec2:ModifyVpcEndpointServiceConfiguration": [
+          "AcceptanceRequired",
+          "GatewayLoadBalancerArns",
+          "NetworkLoadBalancerArns",
+          "PrivateDnsName",
+          "PrivateDnsNameConfiguration",
+          "SupportedIpAddressTypes",
+          "SupportedRegions"
+        ],
+        "ec2:ModifyVpcEndpointServicePayerResponsibility": [
+          "PayerResponsibility"
         ]
       }
     },
@@ -9341,6 +10238,20 @@
             }
           }
         ]
+      },
+      "writes": {
+        "ec2:ModifyVolume": [
+          "Iops",
+          "MultiAttachEnabled",
+          "MultiAvailabilityZoneConfiguration",
+          "Size",
+          "Throughput",
+          "TrimOnAttach",
+          "VolumeType"
+        ],
+        "ec2:ModifyVolumeAttribute": [
+          "AutoEnableIO"
+        ]
       }
     },
     "AWS::EC2::VolumeAttachment": {
@@ -9562,6 +10473,21 @@
           }
         ]
       },
+      "writes": {
+        "ecr:PutLifecyclePolicy": [
+          "LifecyclePolicy"
+        ],
+        "ecr:DeleteLifecyclePolicy": [
+          "LifecyclePolicy"
+        ],
+        "ecr:PutImageScanningConfiguration": [
+          "ImageScanningConfiguration"
+        ],
+        "ecr:PutImageTagMutability": [
+          "ImageTagMutability",
+          "ImageTagMutabilityExclusionFilters"
+        ]
+      },
       "granting": {
         "RepositoryPolicyText": {
           "create": [
@@ -9693,6 +10619,12 @@
             }
           }
         ]
+      },
+      "writes": {
+        "ecs:UpdateCapacityProvider": [
+          "AutoScalingGroupProvider",
+          "ManagedInstancesProvider"
+        ]
       }
     },
     "AWS::ECS::Cluster": {
@@ -9767,6 +10699,20 @@
               "resourceArn": "ClusterName"
             }
           }
+        ]
+      },
+      "writes": {
+        "ecs:UpdateCluster": [
+          "ClusterSettings",
+          "Configuration",
+          "ServiceConnectDefaults"
+        ],
+        "ecs:UpdateClusterSettings": [
+          "ClusterSettings"
+        ],
+        "ecs:PutClusterCapacityProviders": [
+          "CapacityProviders",
+          "DefaultCapacityProviderStrategy"
         ]
       }
     },
@@ -9860,6 +10806,35 @@
             "action": "ecs:UntagResource",
             "call": "ecs:UntagResource"
           }
+        ]
+      },
+      "writes": {
+        "ecs:StopServiceDeployment": [
+          "DeploymentConfiguration"
+        ],
+        "ecs:UpdateService": [
+          "AvailabilityZoneRebalancing",
+          "CapacityProviderStrategy",
+          "DeploymentConfiguration",
+          "DeploymentController",
+          "DesiredCount",
+          "EnableECSManagedTags",
+          "EnableExecuteCommand",
+          "ForceNewDeployment",
+          "GatewayConnectors",
+          "HealthCheckGracePeriodSeconds",
+          "LoadBalancers",
+          "Monitoring",
+          "NetworkConfiguration",
+          "PlacementConstraints",
+          "PlacementStrategies",
+          "PlatformVersion",
+          "PropagateTags",
+          "ServiceConnectConfiguration",
+          "ServiceRegistries",
+          "TaskDefinition",
+          "VolumeConfigurations",
+          "VpcLatticeConfigurations"
         ]
       }
     },
@@ -10044,6 +11019,30 @@
           }
         ]
       },
+      "writes": {
+        "elasticfilesystem:CreateReplicationConfiguration": [
+          "ReplicationConfiguration"
+        ],
+        "elasticfilesystem:DeleteReplicationConfiguration": [
+          "ReplicationConfiguration"
+        ],
+        "elasticfilesystem:PutBackupPolicy": [
+          "BackupPolicy"
+        ],
+        "elasticfilesystem:PutFileSystemPolicy": [
+          "BypassPolicyLockoutSafetyCheck"
+        ],
+        "elasticfilesystem:PutLifecycleConfiguration": [
+          "LifecyclePolicies"
+        ],
+        "elasticfilesystem:UpdateFileSystem": [
+          "ProvisionedThroughputInMibps",
+          "ThroughputMode"
+        ],
+        "elasticfilesystem:UpdateFileSystemProtection": [
+          "FileSystemProtection"
+        ]
+      },
       "granting": {
         "FileSystemPolicy": {
           "create": [
@@ -10174,6 +11173,18 @@
             "call": "eks:UntagResource"
           }
         ]
+      },
+      "writes": {
+        "eks:UpdateAccessEntry": [
+          "KubernetesGroups",
+          "Username"
+        ],
+        "eks:AssociateAccessPolicy": [
+          "AccessPolicies"
+        ],
+        "eks:DisassociateAccessPolicy": [
+          "AccessPolicies"
+        ]
       }
     },
     "AWS::EKS::Addon": {
@@ -10245,6 +11256,15 @@
             "call": "eks:UntagResource"
           }
         ]
+      },
+      "writes": {
+        "eks:UpdateAddon": [
+          "AddonVersion",
+          "ConfigurationValues",
+          "PodIdentityAssociations",
+          "ResolveConflicts",
+          "ServiceAccountRoleArn"
+        ]
       }
     },
     "AWS::EKS::Cluster": {
@@ -10315,6 +11335,33 @@
               "resourceArn": "Name"
             }
           }
+        ]
+      },
+      "writes": {
+        "eks:UpdateClusterConfig": [
+          "AccessConfig",
+          "ComputeConfig",
+          "ControlPlaneScalingConfig",
+          "DeletionProtection",
+          "KubeApiServerConfig",
+          "KubeControllerManagerConfig",
+          "KubeSchedulerConfig",
+          "KubernetesNetworkConfig",
+          "Logging",
+          "RemoteNetworkConfig",
+          "ResourcesVpcConfig",
+          "StorageConfig",
+          "UpgradePolicy",
+          "ZonalShiftConfig"
+        ],
+        "eks:UpdateClusterVersion": [
+          "Force",
+          "RollbackConfig",
+          "Version"
+        ],
+        "eks:ActivateCertificateAuthority": [
+          "ActiveCertificateAuthorityId",
+          "CertificateAuthority"
         ]
       }
     },
@@ -10458,6 +11505,25 @@
               "resourceArn": "Id"
             }
           }
+        ]
+      },
+      "writes": {
+        "eks:UpdateNodegroupConfig": [
+          "ClusterName",
+          "Labels",
+          "NodeRepairConfig",
+          "NodegroupName",
+          "ScalingConfig",
+          "Taints",
+          "UpdateConfig",
+          "WarmPoolConfig"
+        ],
+        "eks:UpdateNodegroupVersion": [
+          "ClusterName",
+          "LaunchTemplate",
+          "NodegroupName",
+          "ReleaseVersion",
+          "Version"
         ]
       }
     },
@@ -10635,6 +11701,53 @@
             "call": "elasticmapreduce:AddTags"
           }
         ]
+      },
+      "writes": {
+        "elasticmapreduce:ModifyCluster": [
+          "StepConcurrencyLevel"
+        ]
+      },
+      "granting": {
+        "ManagedScalingPolicy": {
+          "take": [
+            {
+              "action": "elasticmapreduce:RemoveManagedScalingPolicy",
+              "call": "elasticmapreduce:RemoveManagedScalingPolicy",
+              "members": {
+                "ClusterId": "Id"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "elasticmapreduce:PutManagedScalingPolicy",
+              "call": "elasticmapreduce:PutManagedScalingPolicy",
+              "members": {
+                "ClusterId": "Id"
+              }
+            }
+          ]
+        },
+        "AutoTerminationPolicy": {
+          "take": [
+            {
+              "action": "elasticmapreduce:RemoveAutoTerminationPolicy",
+              "call": "elasticmapreduce:RemoveAutoTerminationPolicy",
+              "members": {
+                "ClusterId": "Id"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "elasticmapreduce:PutAutoTerminationPolicy",
+              "call": "elasticmapreduce:PutAutoTerminationPolicy",
+              "members": {
+                "ClusterId": "Id"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::EMR::InstanceFleetConfig": {
@@ -10711,6 +11824,27 @@
             "call": "elasticmapreduce:RemoveAutoScalingPolicy"
           }
         ]
+      },
+      "writes": {
+        "elasticmapreduce:ModifyInstanceGroups": [
+          "InstanceCount"
+        ]
+      },
+      "granting": {
+        "AutoScalingPolicy": {
+          "give": [
+            {
+              "action": "elasticmapreduce:PutAutoScalingPolicy",
+              "call": "elasticmapreduce:PutAutoScalingPolicy"
+            }
+          ],
+          "take": [
+            {
+              "action": "elasticmapreduce:RemoveAutoScalingPolicy",
+              "call": "elasticmapreduce:RemoveAutoScalingPolicy"
+            }
+          ]
+        }
       }
     },
     "AWS::EMR::SecurityConfiguration": {
@@ -10988,6 +12122,27 @@
             "call": "elasticache:RemoveTagsFromResource"
           }
         ]
+      },
+      "writes": {
+        "elasticache:ModifyCacheCluster": [
+          "AZMode",
+          "AutoMinorVersionUpgrade",
+          "CacheNodeType",
+          "CacheParameterGroupName",
+          "Engine",
+          "EngineVersion",
+          "IpDiscovery",
+          "LogDeliveryConfigurations",
+          "NotificationTopicArn",
+          "NumCacheNodes",
+          "PreferredAvailabilityZone",
+          "PreferredAvailabilityZones",
+          "PreferredMaintenanceWindow",
+          "SnapshotRetentionLimit",
+          "SnapshotWindow",
+          "TransitEncryptionEnabled",
+          "VpcSecurityGroupIds"
+        ]
       }
     },
     "AWS::ElastiCache::ParameterGroup": {
@@ -11131,6 +12286,33 @@
             "action": "elasticache:RemoveTagsFromResource",
             "call": "elasticache:RemoveTagsFromResource"
           }
+        ]
+      },
+      "writes": {
+        "elasticache:ModifyReplicationGroup": [
+          "AuthToken",
+          "AutoMinorVersionUpgrade",
+          "AutomaticFailoverEnabled",
+          "CacheNodeType",
+          "CacheParameterGroupName",
+          "ClusterMode",
+          "Durability",
+          "Engine",
+          "EngineVersion",
+          "IpDiscovery",
+          "LogDeliveryConfigurations",
+          "MultiAZEnabled",
+          "NotificationTopicArn",
+          "PreferredMaintenanceWindow",
+          "PrimaryClusterId",
+          "ReplicationGroupDescription",
+          "SecurityGroupIds",
+          "SnapshotRetentionLimit",
+          "SnapshotWindow",
+          "SnapshottingClusterId",
+          "TransitEncryptionEnabled",
+          "TransitEncryptionMode",
+          "UserGroupIds"
         ]
       }
     },
@@ -11499,6 +12681,166 @@
             }
           }
         ]
+      },
+      "writes": {
+        "elasticloadbalancing:CreateLBCookieStickinessPolicy": [
+          "LBCookieStickinessPolicy"
+        ],
+        "elasticloadbalancing:CreateAppCookieStickinessPolicy": [
+          "AppCookieStickinessPolicy"
+        ],
+        "elasticloadbalancing:ModifyLoadBalancerAttributes": [
+          "AccessLoggingPolicy",
+          "ConnectionDrainingPolicy",
+          "ConnectionSettings",
+          "CrossZone"
+        ],
+        "elasticloadbalancing:CreateLoadBalancerPolicy": [
+          "Policies"
+        ],
+        "elasticloadbalancing:DeleteLoadBalancerPolicy": [
+          "Policies"
+        ]
+      },
+      "granting": {
+        "HealthCheck": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:ConfigureHealthCheck",
+              "call": "elasticloadbalancing:ConfigureHealthCheck",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "elasticloadbalancing:ConfigureHealthCheck",
+              "call": "elasticloadbalancing:ConfigureHealthCheck",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "elasticloadbalancing:ConfigureHealthCheck",
+              "call": "elasticloadbalancing:ConfigureHealthCheck",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ]
+        },
+        "Instances": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:RegisterInstancesWithLoadBalancer",
+              "call": "elasticloadbalancing:RegisterInstancesWithLoadBalancer",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "elasticloadbalancing:DeregisterInstancesFromLoadBalancer",
+              "call": "elasticloadbalancing:DeregisterInstancesFromLoadBalancer",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "elasticloadbalancing:RegisterInstancesWithLoadBalancer",
+              "call": "elasticloadbalancing:RegisterInstancesWithLoadBalancer",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ]
+        },
+        "Subnets": {
+          "take": [
+            {
+              "action": "elasticloadbalancing:DetachLoadBalancerFromSubnets",
+              "call": "elasticloadbalancing:DetachLoadBalancerFromSubnets",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "elasticloadbalancing:AttachLoadBalancerToSubnets",
+              "call": "elasticloadbalancing:AttachLoadBalancerToSubnets",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ]
+        },
+        "Listeners": {
+          "give": [
+            {
+              "action": "elasticloadbalancing:CreateLoadBalancerListeners",
+              "call": "elasticloadbalancing:CreateLoadBalancerListeners",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "elasticloadbalancing:DeleteLoadBalancerListeners",
+              "call": "elasticloadbalancing:DeleteLoadBalancerListeners",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ]
+        },
+        "SecurityGroups": {
+          "give": [
+            {
+              "action": "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer",
+              "call": "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer",
+              "call": "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ]
+        },
+        "AvailabilityZones": {
+          "take": [
+            {
+              "action": "elasticloadbalancing:DisableAvailabilityZonesForLoadBalancer",
+              "call": "elasticloadbalancing:DisableAvailabilityZonesForLoadBalancer",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "elasticloadbalancing:EnableAvailabilityZonesForLoadBalancer",
+              "call": "elasticloadbalancing:EnableAvailabilityZonesForLoadBalancer",
+              "members": {
+                "LoadBalancerName": "LoadBalancerName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::ElasticLoadBalancingV2::Listener": {
@@ -11553,6 +12895,34 @@
             "call": "elasticloadbalancing:RemoveTags"
           }
         ]
+      },
+      "writes": {
+        "elasticloadbalancing:ModifyListener": [
+          "AlpnPolicy",
+          "Certificates",
+          "DefaultActions",
+          "MutualAuthentication",
+          "Port",
+          "Protocol",
+          "SslPolicy"
+        ],
+        "elasticloadbalancing:ModifyListenerAttributes": [
+          "ListenerAttributes"
+        ]
+      },
+      "granting": {
+        "ListenerAttributes": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:ModifyListenerAttributes",
+              "call": "elasticloadbalancing:ModifyListenerAttributes",
+              "members": {
+                "ListenerArn": "ListenerArn"
+              },
+              "apart": true
+            }
+          ]
+        }
       }
     },
     "AWS::ElasticLoadBalancingV2::ListenerRule": {
@@ -11607,6 +12977,35 @@
             "call": "elasticloadbalancing:RemoveTags"
           }
         ]
+      },
+      "writes": {
+        "elasticloadbalancing:ModifyRule": [
+          "Actions",
+          "Conditions",
+          "Transforms"
+        ]
+      },
+      "granting": {
+        "Priority": {
+          "give": [
+            {
+              "action": "elasticloadbalancing:SetRulePriorities",
+              "call": "elasticloadbalancing:SetRulePriorities",
+              "members": {
+                "RulePriorities[].RuleArn": "RuleArn"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "elasticloadbalancing:SetRulePriorities",
+              "call": "elasticloadbalancing:SetRulePriorities",
+              "members": {
+                "RulePriorities[].RuleArn": "RuleArn"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer": {
@@ -11692,6 +13091,42 @@
             "call": "elasticloadbalancing:RemoveTags"
           }
         ]
+      },
+      "writes": {
+        "elasticloadbalancing:ModifyLoadBalancerAttributes": [
+          "LoadBalancerAttributes",
+          "Name"
+        ],
+        "elasticloadbalancing:ModifyCapacityReservation": [
+          "MinimumLoadBalancerCapacity"
+        ],
+        "elasticloadbalancing:SetSubnets": [
+          "EnablePrefixForIpv6SourceNat",
+          "IpAddressType",
+          "SubnetMappings",
+          "Subnets"
+        ],
+        "elasticloadbalancing:SetIpAddressType": [
+          "IpAddressType"
+        ],
+        "elasticloadbalancing:SetSecurityGroups": [
+          "EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic",
+          "SecurityGroups"
+        ]
+      },
+      "granting": {
+        "LoadBalancerAttributes": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:ModifyLoadBalancerAttributes",
+              "call": "elasticloadbalancing:ModifyLoadBalancerAttributes",
+              "members": {
+                "LoadBalancerArn": "LoadBalancerArn",
+                "LoadBalancerName": "Name"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::ElasticLoadBalancingV2::TargetGroup": {
@@ -11760,6 +13195,79 @@
             "call": "elasticloadbalancing:RemoveTags"
           }
         ]
+      },
+      "writes": {
+        "elasticloadbalancing:ModifyTargetGroup": [
+          "HealthCheckEnabled",
+          "HealthCheckIntervalSeconds",
+          "HealthCheckPath",
+          "HealthCheckPort",
+          "HealthCheckProtocol",
+          "HealthCheckTimeoutSeconds",
+          "HealthyThresholdCount",
+          "Matcher",
+          "UnhealthyThresholdCount"
+        ]
+      },
+      "granting": {
+        "Targets": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:RegisterTargets",
+              "call": "elasticloadbalancing:RegisterTargets",
+              "members": {
+                "TargetGroupArn": "TargetGroupArn"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "elasticloadbalancing:RegisterTargets",
+              "call": "elasticloadbalancing:RegisterTargets",
+              "members": {
+                "TargetGroupArn": "TargetGroupArn"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "elasticloadbalancing:DeregisterTargets",
+              "call": "elasticloadbalancing:DeregisterTargets",
+              "members": {
+                "TargetGroupArn": "TargetGroupArn"
+              }
+            }
+          ]
+        },
+        "TargetGroupAttributes": {
+          "create": [
+            {
+              "action": "elasticloadbalancing:ModifyTargetGroupAttributes",
+              "call": "elasticloadbalancing:ModifyTargetGroupAttributes",
+              "members": {
+                "TargetGroupArn": "TargetGroupArn"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "elasticloadbalancing:ModifyTargetGroupAttributes",
+              "call": "elasticloadbalancing:ModifyTargetGroupAttributes",
+              "members": {
+                "TargetGroupArn": "TargetGroupArn"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "elasticloadbalancing:ModifyTargetGroupAttributes",
+              "call": "elasticloadbalancing:ModifyTargetGroupAttributes",
+              "members": {
+                "TargetGroupArn": "TargetGroupArn"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::Events::ApiDestination": {
@@ -11915,6 +13423,14 @@
           }
         ]
       },
+      "writes": {
+        "events:UpdateEventBus": [
+          "DeadLetterConfig",
+          "Description",
+          "KmsKeyIdentifier",
+          "LogConfig"
+        ]
+      },
       "granting": {
         "Policy": {
           "create": [
@@ -12025,6 +13541,25 @@
             "action": "events:TagResource",
             "call": "events:TagResource"
           }
+        ]
+      },
+      "writes": {
+        "events:PutRule": [
+          "Description",
+          "EventBusName",
+          "EventPattern",
+          "Name",
+          "RoleArn",
+          "ScheduleExpression",
+          "State",
+          "Tags"
+        ],
+        "events:RemoveTargets": [
+          "Targets"
+        ],
+        "events:PutTargets": [
+          "EventBusName",
+          "Targets"
         ]
       }
     },
@@ -12210,6 +13745,19 @@
               "ResourceArn": "AcceleratorArn"
             }
           }
+        ]
+      },
+      "writes": {
+        "globalaccelerator:UpdateAccelerator": [
+          "Enabled",
+          "IpAddressType",
+          "IpAddresses",
+          "Name"
+        ],
+        "globalaccelerator:UpdateAcceleratorAttributes": [
+          "FlowLogsEnabled",
+          "FlowLogsS3Bucket",
+          "FlowLogsS3Prefix"
         ]
       }
     },
@@ -12543,6 +14091,12 @@
             }
           }
         ]
+      },
+      "writes": {
+        "glue:UpdateDatabase": [
+          "CatalogId",
+          "DatabaseInput"
+        ]
       }
     },
     "AWS::Glue::Job": {
@@ -12842,6 +14396,11 @@
               "Name": "Name"
             }
           }
+        ]
+      },
+      "writes": {
+        "glue:UpdateTable": [
+          "TableInput"
         ]
       }
     },
@@ -13446,6 +15005,15 @@
             "call": "iam:UntagOpenIDConnectProvider"
           }
         ]
+      },
+      "writes": {
+        "iam:UpdateOpenIDConnectProviderThumbprint": [
+          "ThumbprintList"
+        ],
+        "iam:UpdateOpenIDConnectProvider": [
+          "ContextProvider",
+          "IdentityCenterInstanceArn"
+        ]
       }
     },
     "AWS::IAM::Policy": {
@@ -13642,6 +15210,16 @@
               "RoleName": "RoleName"
             }
           }
+        ]
+      },
+      "writes": {
+        "iam:UpdateRole": [
+          "Description",
+          "MaxSessionDuration",
+          "MaxSigninSessionDuration"
+        ],
+        "iam:UpdateRoleDescription": [
+          "Description"
         ]
       },
       "granting": {
@@ -13980,6 +15558,17 @@
           }
         ]
       },
+      "writes": {
+        "iam:UpdateLoginProfile": [
+          "LoginProfile"
+        ],
+        "iam:CreateLoginProfile": [
+          "LoginProfile"
+        ],
+        "iam:DeleteLoginProfile": [
+          "LoginProfile"
+        ]
+      },
       "granting": {
         "PermissionsBoundary": {
           "give": [
@@ -14314,6 +15903,11 @@
           }
         ]
       },
+      "writes": {
+        "iot:SetDefaultPolicyVersion": [
+          "PolicyName"
+        ]
+      },
       "granting": {
         "PolicyDocument": {
           "give": [
@@ -14551,6 +16145,28 @@
           }
         ]
       },
+      "writes": {
+        "kms:DisableKey": [
+          "Enabled"
+        ],
+        "kms:DisableKeyRotation": [
+          "EnableKeyRotation",
+          "RotationPeriodInDays"
+        ],
+        "kms:EnableKey": [
+          "Enabled"
+        ],
+        "kms:EnableKeyRotation": [
+          "EnableKeyRotation",
+          "RotationPeriodInDays"
+        ],
+        "kms:PutKeyPolicy": [
+          "BypassPolicyLockoutSafetyCheck"
+        ],
+        "kms:UpdateKeyDescription": [
+          "Description"
+        ]
+      },
       "granting": {
         "KeyPolicy": {
           "give": [
@@ -14642,6 +16258,17 @@
               "KeyId": "KeyId"
             }
           }
+        ]
+      },
+      "writes": {
+        "kms:DisableKey": [
+          "Enabled"
+        ],
+        "kms:EnableKey": [
+          "Enabled"
+        ],
+        "kms:UpdateKeyDescription": [
+          "Description"
         ]
       },
       "granting": {
@@ -14818,6 +16445,42 @@
             }
           }
         ]
+      },
+      "writes": {
+        "kinesis:EnableEnhancedMonitoring": [
+          "DesiredShardLevelMetrics"
+        ],
+        "kinesis:DisableEnhancedMonitoring": [
+          "DesiredShardLevelMetrics"
+        ],
+        "kinesis:UpdateShardCount": [
+          "ShardCount"
+        ],
+        "kinesis:UpdateStreamMode": [
+          "StreamModeDetails",
+          "WarmThroughputMiBps"
+        ],
+        "kinesis:IncreaseStreamRetentionPeriod": [
+          "RetentionPeriodHours"
+        ],
+        "kinesis:DecreaseStreamRetentionPeriod": [
+          "RetentionPeriodHours"
+        ],
+        "kinesis:StartStreamEncryption": [
+          "StreamEncryption"
+        ],
+        "kinesis:StopStreamEncryption": [
+          "StreamEncryption"
+        ],
+        "kinesis:UpdateMaxRecordSize": [
+          "MaxRecordSizeInKiB"
+        ],
+        "kinesis:UpdateStreamWarmThroughput": [
+          "WarmThroughputMiBps"
+        ],
+        "kinesis:UpdateStreamRecordDistributionStrategy": [
+          "RecordDistributionStrategy"
+        ]
       }
     },
     "AWS::Kinesis::StreamConsumer": {
@@ -14945,6 +16608,42 @@
             }
           }
         ]
+      },
+      "writes": {
+        "firehose:UpdateDestination": [
+          "AmazonOpenSearchServerlessDestinationConfiguration",
+          "AmazonopensearchserviceDestinationConfiguration",
+          "ElasticsearchDestinationConfiguration",
+          "ExtendedS3DestinationConfiguration",
+          "HttpEndpointDestinationConfiguration",
+          "IcebergDestinationConfiguration",
+          "RedshiftDestinationConfiguration",
+          "S3DestinationConfiguration",
+          "SnowflakeDestinationConfiguration",
+          "SplunkDestinationConfiguration"
+        ]
+      },
+      "granting": {
+        "DeliveryStreamEncryptionConfigurationInput": {
+          "give": [
+            {
+              "action": "firehose:StartDeliveryStreamEncryption",
+              "call": "firehose:StartDeliveryStreamEncryption",
+              "members": {
+                "DeliveryStreamName": "DeliveryStreamName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "firehose:StopDeliveryStreamEncryption",
+              "call": "firehose:StopDeliveryStreamEncryption",
+              "members": {
+                "DeliveryStreamName": "DeliveryStreamName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::Lambda::Alias": {
@@ -14992,6 +16691,22 @@
               "FunctionName": "FunctionName"
             }
           }
+        ]
+      },
+      "writes": {
+        "lambda:UpdateAlias": [
+          "Description",
+          "FunctionName",
+          "FunctionVersion",
+          "Name",
+          "RoutingConfig"
+        ],
+        "lambda:PutProvisionedConcurrencyConfig": [
+          "FunctionName",
+          "ProvisionedConcurrencyConfig"
+        ],
+        "lambda:DeleteProvisionedConcurrencyConfig": [
+          "ProvisionedConcurrencyConfig"
         ]
       }
     },
@@ -15240,6 +16955,53 @@
             "call": "lambda:UntagResource"
           }
         ]
+      },
+      "writes": {
+        "lambda:PutFunctionConcurrency": [
+          "ReservedConcurrentExecutions"
+        ],
+        "lambda:UpdateFunctionConfiguration": [
+          "AcceleratorConfig",
+          "CapacityProviderConfig",
+          "DeadLetterConfig",
+          "Description",
+          "DurableConfig",
+          "Environment",
+          "EphemeralStorage",
+          "FileSystemConfigs",
+          "Handler",
+          "ImageConfig",
+          "KmsKeyArn",
+          "Layers",
+          "LoggingConfig",
+          "MemorySize",
+          "Role",
+          "Runtime",
+          "RuntimeConfig",
+          "SnapStart",
+          "Timeout",
+          "TracingConfig",
+          "VpcConfig"
+        ],
+        "lambda:UpdateFunctionCode": [
+          "Architectures",
+          "Code"
+        ],
+        "lambda:PutRuntimeManagementConfig": [
+          "RuntimeManagementConfig"
+        ],
+        "lambda:PutFunctionCodeSigningConfig": [
+          "CodeSigningConfigArn"
+        ],
+        "lambda:DeleteFunctionCodeSigningConfig": [
+          "CodeSigningConfigArn"
+        ],
+        "lambda:PutFunctionRecursionConfig": [
+          "RecursiveLoop"
+        ],
+        "lambda:PutFunctionScalingConfig": [
+          "FunctionScalingConfig"
+        ]
       }
     },
     "AWS::Lambda::LayerVersion": {
@@ -15334,6 +17096,23 @@
             "action": "lambda:UntagResource",
             "call": "lambda:UntagResource"
           }
+        ]
+      },
+      "writes": {
+        "lambda:UpdateMicrovmImage": [
+          "AdditionalOsCapabilities",
+          "BaseImageArn",
+          "BaseImageVersion",
+          "BuildRoleArn",
+          "CodeArtifact",
+          "CpuConfigurations",
+          "Description",
+          "EgressNetworkConnectors",
+          "EnvironmentVariables",
+          "Hooks",
+          "KmsKeyIdentifier",
+          "Logging",
+          "Resources"
         ]
       }
     },
@@ -15458,6 +17237,11 @@
             "action": "lambda:RemovePermission",
             "call": "lambda:RemovePermission"
           }
+        ]
+      },
+      "writes": {
+        "lambda:PutResourcePolicy": [
+          "PolicyDocument"
         ]
       }
     },
@@ -15653,53 +17437,6 @@
           {
             "action": "logs:PutAccountPolicy",
             "call": "logs:PutAccountPolicy"
-          },
-          {
-            "action": "logs:PutIndexPolicy",
-            "call": "logs:PutIndexPolicy"
-          },
-          {
-            "action": "logs:PutDataProtectionPolicy",
-            "call": "logs:PutDataProtectionPolicy"
-          },
-          {
-            "action": "logs:DeleteAccountPolicy",
-            "call": "logs:DeleteAccountPolicy"
-          },
-          {
-            "action": "logs:DeleteIndexPolicy",
-            "call": "logs:DeleteIndexPolicy"
-          },
-          {
-            "action": "logs:DeleteDataProtectionPolicy",
-            "call": "logs:DeleteDataProtectionPolicy"
-          },
-          {
-            "action": "logs:CreateLogDelivery"
-          },
-          {
-            "action": "logs:PutSubscriptionFilter",
-            "call": "logs:PutSubscriptionFilter"
-          },
-          {
-            "action": "logs:DeleteSubscriptionFilter",
-            "call": "logs:DeleteSubscriptionFilter"
-          },
-          {
-            "action": "logs:PutTransformer",
-            "call": "logs:PutTransformer"
-          },
-          {
-            "action": "logs:DeleteTransformer",
-            "call": "logs:DeleteTransformer"
-          },
-          {
-            "action": "logs:PutRetentionPolicy",
-            "call": "logs:PutRetentionPolicy"
-          },
-          {
-            "action": "logs:DeleteRetentionPolicy",
-            "call": "logs:DeleteRetentionPolicy"
           }
         ],
         "delete": [
@@ -15830,6 +17567,19 @@
               "resourceArn": "Name"
             }
           }
+        ]
+      },
+      "writes": {
+        "logs:PutDeliveryDestination": [
+          "DeliveryDestinationType",
+          "OutputFormat",
+          "Tags"
+        ],
+        "logs:DeleteDeliveryDestinationPolicy": [
+          "DeliveryDestinationPolicy"
+        ],
+        "logs:PutDeliveryDestinationPolicy": [
+          "DeliveryDestinationPolicy"
         ]
       }
     },
@@ -15968,6 +17718,16 @@
             }
           }
         ]
+      },
+      "writes": {
+        "logs:PutDestination": [
+          "RoleArn",
+          "Tags",
+          "TargetArn"
+        ],
+        "logs:PutDestinationPolicy": [
+          "DestinationPolicy"
+        ]
       }
     },
     "AWS::Logs::LogGroup": {
@@ -16102,6 +17862,32 @@
               "resourceArn": "LogGroupName"
             }
           }
+        ]
+      },
+      "writes": {
+        "logs:AssociateKmsKey": [
+          "KmsKeyId"
+        ],
+        "logs:DisassociateKmsKey": [
+          "KmsKeyId"
+        ],
+        "logs:PutRetentionPolicy": [
+          "RetentionInDays"
+        ],
+        "logs:PutDataProtectionPolicy": [
+          "DataProtectionPolicy"
+        ],
+        "logs:PutIndexPolicy": [
+          "FieldIndexPolicies"
+        ],
+        "logs:DeleteIndexPolicy": [
+          "FieldIndexPolicies"
+        ],
+        "logs:PutLogGroupDeletionProtection": [
+          "DeletionProtectionEnabled"
+        ],
+        "logs:PutBearerTokenAuthentication": [
+          "BearerTokenAuthenticationEnabled"
         ]
       },
       "granting": {
@@ -16266,6 +18052,11 @@
             "action": "logs:DeleteResourcePolicy",
             "call": "logs:DeleteResourcePolicy"
           }
+        ]
+      },
+      "writes": {
+        "logs:PutResourcePolicy": [
+          "PolicyDocument"
         ]
       }
     },
@@ -16465,6 +18256,33 @@
               "ResourceArn": "Arn"
             }
           }
+        ]
+      },
+      "writes": {
+        "kafka:UpdateMonitoring": [
+          "EnhancedMonitoring",
+          "LoggingInfo",
+          "OpenMonitoring"
+        ],
+        "kafka:UpdateClusterKafkaVersion": [
+          "ConfigurationInfo",
+          "KafkaVersion"
+        ],
+        "kafka:UpdateClusterConfiguration": [
+          "ConfigurationInfo"
+        ],
+        "kafka:UpdateStorage": [
+          "StorageMode"
+        ],
+        "kafka:UpdateSecurity": [
+          "ClientAuthentication",
+          "EncryptionInfo"
+        ],
+        "kafka:UpdateConnectivity": [
+          "ZookeeperAccess"
+        ],
+        "kafka:UpdateRebalancing": [
+          "Rebalancing"
         ]
       }
     },
@@ -16708,6 +18526,47 @@
             }
           }
         ]
+      },
+      "writes": {
+        "rds:ModifyDBCluster": [
+          "BackupRetentionPeriod",
+          "CopyTagsToSnapshot",
+          "DBClusterParameterGroupName",
+          "DBInstanceParameterGroupName",
+          "DBPort",
+          "DBSubnetGroupName",
+          "DeletionProtection",
+          "EnableCloudwatchLogsExports",
+          "EngineVersion",
+          "IamAuthEnabled",
+          "NetworkType",
+          "PreferredBackupWindow",
+          "PreferredMaintenanceWindow",
+          "ServerlessScalingConfiguration",
+          "VpcSecurityGroupIds"
+        ]
+      },
+      "granting": {
+        "AssociatedRoles": {
+          "give": [
+            {
+              "action": "rds:AddRoleToDBCluster",
+              "call": "rds:AddRoleToDBCluster",
+              "members": {
+                "DBClusterIdentifier": "DBClusterIdentifier"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "rds:RemoveRoleFromDBCluster",
+              "call": "rds:RemoveRoleFromDBCluster",
+              "members": {
+                "DBClusterIdentifier": "DBClusterIdentifier"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::Neptune::DBClusterParameterGroup": {
@@ -16764,6 +18623,14 @@
               "ResourceName": "Name"
             }
           }
+        ]
+      },
+      "writes": {
+        "rds:ModifyDBClusterParameterGroup": [
+          "Parameters"
+        ],
+        "rds:ResetDBClusterParameterGroup": [
+          "Parameters"
         ]
       }
     },
@@ -16833,6 +18700,17 @@
             }
           }
         ]
+      },
+      "writes": {
+        "rds:ModifyDBInstance": [
+          "AllowMajorVersionUpgrade",
+          "AutoMinorVersionUpgrade",
+          "DBInstanceClass",
+          "DBParameterGroupName",
+          "DBSubnetGroupName",
+          "PreferredMaintenanceWindow",
+          "PubliclyAccessible"
+        ]
       }
     },
     "AWS::Neptune::DBParameterGroup": {
@@ -16889,6 +18767,14 @@
               "ResourceName": "Name"
             }
           }
+        ]
+      },
+      "writes": {
+        "rds:ModifyDBParameterGroup": [
+          "Parameters"
+        ],
+        "rds:ResetDBParameterGroup": [
+          "Parameters"
         ]
       }
     },
@@ -17079,6 +18965,50 @@
               "ResourceArn": "FirewallArn"
             }
           }
+        ]
+      },
+      "writes": {
+        "network-firewall:AssociateSubnets": [
+          "FirewallName",
+          "SubnetMappings"
+        ],
+        "network-firewall:DisassociateSubnets": [
+          "FirewallName",
+          "SubnetMappings"
+        ],
+        "network-firewall:UpdateFirewallDescription": [
+          "Description",
+          "FirewallName"
+        ],
+        "network-firewall:UpdateFirewallDeleteProtection": [
+          "DeleteProtection",
+          "FirewallName"
+        ],
+        "network-firewall:UpdateSubnetChangeProtection": [
+          "FirewallName",
+          "SubnetChangeProtection"
+        ],
+        "network-firewall:UpdateFirewallPolicyChangeProtection": [
+          "FirewallPolicyChangeProtection"
+        ],
+        "network-firewall:AssociateFirewallPolicy": [
+          "FirewallPolicyArn"
+        ],
+        "network-firewall:UpdateFirewallAnalysisSettings": [
+          "EnabledAnalysisTypes",
+          "FirewallName"
+        ],
+        "network-firewall:DisassociateAvailabilityZones": [
+          "AvailabilityZoneMappings",
+          "FirewallName"
+        ],
+        "network-firewall:AssociateAvailabilityZones": [
+          "AvailabilityZoneMappings",
+          "FirewallName"
+        ],
+        "network-firewall:UpdateAvailabilityZoneChangeProtection": [
+          "AvailabilityZoneChangeProtection",
+          "FirewallName"
         ]
       }
     },
@@ -17308,6 +19238,36 @@
           }
         ]
       },
+      "writes": {
+        "es:UpdateDomainConfig": [
+          "AIMLOptions",
+          "AcceptedWarnings",
+          "AdvancedOptions",
+          "AdvancedSecurityOptions",
+          "AutomatedSnapshotPauseOptions",
+          "ClusterConfig",
+          "CognitoOptions",
+          "DeploymentStrategyOptions",
+          "DomainEndpointOptions",
+          "EBSOptions",
+          "EncryptionAtRestOptions",
+          "EngineMode",
+          "IPAddressType",
+          "IdentityCenterOptions",
+          "LogPublishingOptions",
+          "NodeToNodeEncryptionOptions",
+          "OffPeakWindowOptions",
+          "SnapshotOptions",
+          "SoftwareUpdateOptions",
+          "UseCase",
+          "VPCOptions"
+        ],
+        "es:UpgradeDomain": [
+          "AdvancedOptions",
+          "DeploymentStrategyOptions",
+          "EngineVersion"
+        ]
+      },
       "granting": {
         "AccessPolicies": {
           "give": [
@@ -17496,6 +19456,12 @@
             "action": "organizations:UntagResource",
             "call": "organizations:UntagResource"
           }
+        ]
+      },
+      "writes": {
+        "organizations:UpdatePolicy": [
+          "Description",
+          "Name"
         ]
       },
       "granting": {
@@ -17760,6 +19726,15 @@
             "call": "ram:UntagResource"
           }
         ]
+      },
+      "writes": {
+        "ram:UpdateResourceShare": [
+          "AllowExternalPrincipals",
+          "Name"
+        ],
+        "ram:AssociateResourceSharePermission": [
+          "PermissionArns"
+        ]
       }
     },
     "AWS::RDS::DBCluster": {
@@ -17900,6 +19875,94 @@
             }
           }
         ]
+      },
+      "writes": {
+        "rds:DisableHttpEndpoint": [
+          "EnableHttpEndpoint"
+        ],
+        "rds:DisableInternetAccessGateway": [
+          "EnableInternetAccessGateway"
+        ],
+        "rds:DisableVpcNetworking": [
+          "EnableVPCNetworking"
+        ],
+        "rds:EnableHttpEndpoint": [
+          "EnableHttpEndpoint"
+        ],
+        "rds:EnableInternetAccessGateway": [
+          "EnableInternetAccessGateway"
+        ],
+        "rds:EnableVpcNetworking": [
+          "EnableVPCNetworking"
+        ],
+        "rds:ModifyDBCluster": [
+          "AllocatedStorage",
+          "AutoMinorVersionUpgrade",
+          "BacktrackWindow",
+          "BackupRetentionPeriod",
+          "CopyTagsToSnapshot",
+          "DBClusterInstanceClass",
+          "DBClusterParameterGroupName",
+          "DBInstanceParameterGroupName",
+          "DBSubnetGroupName",
+          "DatabaseInsightsMode",
+          "DeletionProtection",
+          "Domain",
+          "DomainIAMRoleName",
+          "EnableCloudwatchLogsExports",
+          "EnableGlobalWriteForwarding",
+          "EnableHttpEndpoint",
+          "EnableIAMDatabaseAuthentication",
+          "EnableInternetAccessGateway",
+          "EnableLocalWriteForwarding",
+          "EnableVPCNetworking",
+          "EngineLifecycleSupport",
+          "EngineMode",
+          "EngineVersion",
+          "Iops",
+          "ManageMasterUserPassword",
+          "MasterUserAuthenticationType",
+          "MasterUserPassword",
+          "MasterUserSecret",
+          "MonitoringInterval",
+          "MonitoringRoleArn",
+          "NetworkType",
+          "PerformanceInsightsEnabled",
+          "PerformanceInsightsKmsKeyId",
+          "PerformanceInsightsRetentionPeriod",
+          "Port",
+          "PreferredBackupWindow",
+          "PreferredMaintenanceWindow",
+          "ScalingConfiguration",
+          "ServerlessV2ScalingConfiguration",
+          "StorageType",
+          "VpcSecurityGroupIds"
+        ],
+        "rds:RemoveFromGlobalCluster": [
+          "GlobalClusterIdentifier"
+        ]
+      },
+      "granting": {
+        "AssociatedRoles": {
+          "give": [
+            {
+              "action": "rds:AddRoleToDBCluster",
+              "call": "rds:AddRoleToDBCluster",
+              "members": {
+                "DBClusterIdentifier": "DBClusterIdentifier"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "rds:RemoveRoleFromDBCluster",
+              "call": "rds:RemoveRoleFromDBCluster",
+              "members": {
+                "DBClusterIdentifier": "DBClusterIdentifier"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::RDS::DBClusterEndpoint": {
@@ -18013,6 +20076,14 @@
               "ResourceName": "DBClusterParameterGroupName"
             }
           }
+        ]
+      },
+      "writes": {
+        "rds:ModifyDBClusterParameterGroup": [
+          "Parameters"
+        ],
+        "rds:ResetDBClusterParameterGroup": [
+          "Parameters"
         ]
       }
     },
@@ -18178,6 +20249,108 @@
             }
           }
         ]
+      },
+      "writes": {
+        "rds:ModifyDBInstance": [
+          "AdditionalStorageVolumes",
+          "AllocatedStorage",
+          "AllowMajorVersionUpgrade",
+          "ApplyImmediately",
+          "AutoMinorVersionUpgrade",
+          "BackupRetentionPeriod",
+          "CACertificateIdentifier",
+          "CertificateRotationRestart",
+          "CopyTagsToSnapshot",
+          "DBInstanceClass",
+          "DBParameterGroupName",
+          "DBSecurityGroups",
+          "DBSubnetGroupName",
+          "DatabaseInsightsMode",
+          "DedicatedLogVolume",
+          "DeletionProtection",
+          "Domain",
+          "DomainAuthSecretArn",
+          "DomainDnsIps",
+          "DomainFqdn",
+          "DomainIAMRoleName",
+          "DomainOu",
+          "EnableCloudwatchLogsExports",
+          "EnableIAMDatabaseAuthentication",
+          "EnablePerformanceInsights",
+          "Engine",
+          "EngineLifecycleSupport",
+          "EngineVersion",
+          "Iops",
+          "LicenseModel",
+          "ManageMasterUserPassword",
+          "MasterUserAuthenticationType",
+          "MasterUserPassword",
+          "MasterUserSecret",
+          "MaxAllocatedStorage",
+          "MonitoringInterval",
+          "MonitoringRoleArn",
+          "MultiAZ",
+          "NetworkType",
+          "OptionGroupName",
+          "PerformanceInsightsKMSKeyId",
+          "PerformanceInsightsRetentionPeriod",
+          "Port",
+          "PreferredBackupWindow",
+          "PreferredMaintenanceWindow",
+          "ProcessorFeatures",
+          "PromotionTier",
+          "PubliclyAccessible",
+          "ReplicaMode",
+          "StorageThroughput",
+          "StorageType",
+          "UseDefaultProcessorFeatures",
+          "VPCSecurityGroups"
+        ],
+        "rds:PromoteReadReplica": [
+          "BackupRetentionPeriod",
+          "PreferredBackupWindow"
+        ],
+        "rds:StartDBInstanceAutomatedBackupsReplication": [
+          "AutomaticBackupReplicationKmsKeyId",
+          "AutomaticBackupReplicationRegion",
+          "AutomaticBackupReplicationRetentionPeriod"
+        ],
+        "rds:StopDBInstanceAutomatedBackupsReplication": [
+          "AutomaticBackupReplicationKmsKeyId",
+          "AutomaticBackupReplicationRegion",
+          "AutomaticBackupReplicationRetentionPeriod"
+        ]
+      },
+      "granting": {
+        "AssociatedRoles": {
+          "create": [
+            {
+              "action": "rds:AddRoleToDBInstance",
+              "call": "rds:AddRoleToDBInstance",
+              "members": {
+                "DBInstanceIdentifier": "DBInstanceIdentifier"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "rds:AddRoleToDBInstance",
+              "call": "rds:AddRoleToDBInstance",
+              "members": {
+                "DBInstanceIdentifier": "DBInstanceIdentifier"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "rds:RemoveRoleFromDBInstance",
+              "call": "rds:RemoveRoleFromDBInstance",
+              "members": {
+                "DBInstanceIdentifier": "DBInstanceIdentifier"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::RDS::DBParameterGroup": {
@@ -18237,6 +20410,14 @@
               "ResourceName": "DBParameterGroupName"
             }
           }
+        ]
+      },
+      "writes": {
+        "rds:ModifyDBParameterGroup": [
+          "Parameters"
+        ],
+        "rds:ResetDBParameterGroup": [
+          "Parameters"
         ]
       }
     },
@@ -18427,6 +20608,21 @@
             }
           }
         ]
+      },
+      "writes": {
+        "rds:ModifyDBProxyTargetGroup": [
+          "ConnectionPoolConfigurationInfo",
+          "DBProxyName",
+          "TargetGroupName"
+        ],
+        "rds:RegisterDBProxyTargets": [
+          "DBClusterIdentifiers",
+          "DBInstanceIdentifiers"
+        ],
+        "rds:DeregisterDBProxyTargets": [
+          "DBClusterIdentifiers",
+          "DBInstanceIdentifiers"
+        ]
       }
     },
     "AWS::RDS::DBSubnetGroup": {
@@ -18548,6 +20744,20 @@
               "ResourceName": "SubscriptionName"
             }
           }
+        ]
+      },
+      "writes": {
+        "rds:ModifyEventSubscription": [
+          "Enabled",
+          "EventCategories",
+          "SnsTopicArn",
+          "SourceType"
+        ],
+        "rds:AddSourceIdentifierToSubscription": [
+          "SourceIds"
+        ],
+        "rds:RemoveSourceIdentifierFromSubscription": [
+          "SourceIds"
         ]
       }
     },
@@ -18882,6 +21092,70 @@
           }
         ]
       },
+      "writes": {
+        "redshift:ModifyCluster": [
+          "AllowVersionUpgrade",
+          "AutomatedSnapshotRetentionPeriod",
+          "AvailabilityZone",
+          "AvailabilityZoneRelocation",
+          "ClusterParameterGroupName",
+          "ClusterSecurityGroups",
+          "ClusterType",
+          "ClusterVersion",
+          "ElasticIp",
+          "Encrypted",
+          "EnhancedVpcRouting",
+          "HsmClientCertificateIdentifier",
+          "HsmConfigurationIdentifier",
+          "KmsKeyId",
+          "MaintenanceTrackName",
+          "ManageMasterPassword",
+          "ManualSnapshotRetentionPeriod",
+          "MasterPasswordSecretKmsKeyId",
+          "MasterUserPassword",
+          "MultiAZ",
+          "NodeType",
+          "NumberOfNodes",
+          "Port",
+          "PreferredMaintenanceWindow",
+          "PubliclyAccessible",
+          "VpcSecurityGroupIds"
+        ],
+        "redshift:EnableLogging": [
+          "LoggingProperties"
+        ],
+        "redshift:DisableLogging": [
+          "LoggingProperties"
+        ],
+        "redshift:EnableSnapshotCopy": [
+          "DestinationRegion",
+          "SnapshotCopyGrantName"
+        ],
+        "redshift:DisableSnapshotCopy": [
+          "DestinationRegion",
+          "SnapshotCopyGrantName"
+        ],
+        "redshift:ModifySnapshotCopyRetentionPeriod": [
+          "SnapshotCopyRetentionPeriod"
+        ],
+        "redshift:ModifyAquaConfiguration": [
+          "AquaConfigurationStatus"
+        ],
+        "redshift:ResizeCluster": [
+          "ClusterType",
+          "NodeType",
+          "NumberOfNodes"
+        ],
+        "redshift:ModifyClusterMaintenance": [
+          "DeferMaintenance",
+          "DeferMaintenanceDuration",
+          "DeferMaintenanceEndTime",
+          "DeferMaintenanceStartTime"
+        ],
+        "redshift:RotateEncryptionKey": [
+          "RotateEncryptionKey"
+        ]
+      },
       "granting": {
         "NamespaceResourcePolicy": {
           "create": [
@@ -18989,6 +21263,14 @@
               "ResourceName": "ParameterGroupName"
             }
           }
+        ]
+      },
+      "writes": {
+        "redshift:ResetClusterParameterGroup": [
+          "Parameters"
+        ],
+        "redshift:ModifyClusterParameterGroup": [
+          "Parameters"
         ]
       }
     },
@@ -19168,6 +21450,27 @@
           }
         ]
       },
+      "writes": {
+        "redshift-serverless:UpdateNamespace": [
+          "AdminPasswordSecretKmsKeyId",
+          "AdminUserPassword",
+          "AdminUsername",
+          "DefaultIamRoleArn",
+          "IamRoles",
+          "KmsKeyId",
+          "LogExports",
+          "ManageAdminPassword"
+        ],
+        "redshift-serverless:CreateSnapshotCopyConfiguration": [
+          "SnapshotCopyConfigurations"
+        ],
+        "redshift-serverless:UpdateSnapshotCopyConfiguration": [
+          "SnapshotCopyConfigurations"
+        ],
+        "redshift-serverless:DeleteSnapshotCopyConfiguration": [
+          "SnapshotCopyConfigurations"
+        ]
+      },
       "granting": {
         "NamespaceResourcePolicy": {
           "create": [
@@ -19263,6 +21566,21 @@
               "resourceArn": "WorkgroupName"
             }
           }
+        ]
+      },
+      "writes": {
+        "redshift-serverless:UpdateWorkgroup": [
+          "BaseCapacity",
+          "ConfigParameters",
+          "EnhancedVpcRouting",
+          "MaxCapacity",
+          "Port",
+          "PricePerformanceTarget",
+          "PubliclyAccessible",
+          "SecurityGroupIds",
+          "SubnetIds",
+          "TrackName",
+          "Workgroup"
         ]
       }
     },
@@ -19380,6 +21698,59 @@
             }
           }
         ]
+      },
+      "writes": {
+        "route53:UpdateHostedZoneComment": [
+          "HostedZoneConfig"
+        ],
+        "route53:UpdateHostedZoneFeatures": [
+          "HostedZoneFeatures"
+        ]
+      },
+      "granting": {
+        "QueryLoggingConfig": {
+          "create": [
+            {
+              "action": "route53:CreateQueryLoggingConfig",
+              "call": "route53:CreateQueryLoggingConfig"
+            }
+          ],
+          "give": [
+            {
+              "action": "route53:CreateQueryLoggingConfig",
+              "call": "route53:CreateQueryLoggingConfig"
+            }
+          ],
+          "take": [
+            {
+              "action": "route53:DeleteQueryLoggingConfig",
+              "call": "route53:DeleteQueryLoggingConfig",
+              "members": {
+                "Id": "Id"
+              }
+            }
+          ]
+        },
+        "VPCs": {
+          "give": [
+            {
+              "action": "route53:AssociateVPCWithHostedZone",
+              "call": "route53:AssociateVPCWithHostedZone",
+              "members": {
+                "HostedZoneId": "Id"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "route53:DisassociateVPCFromHostedZone",
+              "call": "route53:DisassociateVPCFromHostedZone",
+              "members": {
+                "HostedZoneId": "Id"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::Route53::RecordSet": {
@@ -19506,6 +21877,39 @@
             }
           }
         ]
+      },
+      "writes": {
+        "route53resolver:UpdateResolverEndpoint": [
+          "Dns64Enabled",
+          "Ipv6InternetAccessEnabled",
+          "Name",
+          "Protocols",
+          "ResolverEndpointType",
+          "RniEnhancedMetricsEnabled",
+          "TargetNameServerMetricsEnabled"
+        ]
+      },
+      "granting": {
+        "IpAddresses": {
+          "give": [
+            {
+              "action": "route53resolver:AssociateResolverEndpointIpAddress",
+              "call": "route53resolver:AssociateResolverEndpointIpAddress",
+              "members": {
+                "ResolverEndpointId": "ResolverEndpointId"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "route53resolver:DisassociateResolverEndpointIpAddress",
+              "call": "route53resolver:DisassociateResolverEndpointIpAddress",
+              "members": {
+                "ResolverEndpointId": "ResolverEndpointId"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::Route53Resolver::ResolverRule": {
@@ -19783,6 +22187,77 @@
           }
         ]
       },
+      "writes": {
+        "s3:PutBucketAbac": [
+          "AbacStatus"
+        ],
+        "s3:PutBucketDefaultStorageClass": [
+          "DefaultStorageClass"
+        ],
+        "s3:PutAnalyticsConfiguration": [
+          "AnalyticsConfigurations"
+        ],
+        "s3:PutEncryptionConfiguration": [
+          "BucketEncryption"
+        ],
+        "s3:PutBucketCORS": [
+          "CorsConfiguration"
+        ],
+        "s3:PutInventoryConfiguration": [
+          "InventoryConfigurations"
+        ],
+        "s3:PutLifecycleConfiguration": [
+          "LifecycleConfiguration"
+        ],
+        "s3:PutMetricsConfiguration": [
+          "MetricsConfigurations"
+        ],
+        "s3:PutBucketNotification": [
+          "NotificationConfiguration"
+        ],
+        "s3:PutBucketWebsite": [
+          "WebsiteConfiguration"
+        ],
+        "s3:PutAccelerateConfiguration": [
+          "AccelerateConfiguration"
+        ],
+        "s3:DeleteBucketMetadataTableConfiguration": [
+          "MetadataConfiguration",
+          "MetadataTableConfiguration"
+        ],
+        "s3:CreateBucketMetadataTableConfiguration": [
+          "MetadataConfiguration",
+          "MetadataTableConfiguration"
+        ],
+        "s3:UpdateBucketMetadataJournalTableConfiguration": [
+          "MetadataConfiguration"
+        ],
+        "s3:UpdateBucketMetadataInventoryTableConfiguration": [
+          "MetadataConfiguration"
+        ],
+        "s3:UpdateBucketMetadataAnnotationTableConfiguration": [
+          "MetadataConfiguration"
+        ],
+        "s3:PutReplicationConfiguration": [
+          "ReplicationConfiguration"
+        ],
+        "s3:PutIntelligentTieringConfiguration": [
+          "IntelligentTieringConfigurations"
+        ],
+        "s3:DeleteBucketWebsite": [
+          "WebsiteConfiguration"
+        ],
+        "s3:PutBucketLogging": [
+          "LoggingConfiguration"
+        ],
+        "s3:PutBucketVersioning": [
+          "VersioningConfiguration"
+        ],
+        "s3:PutBucketObjectLockConfiguration": [
+          "ObjectLockConfiguration",
+          "ObjectLockEnabled"
+        ]
+      },
       "granting": {
         "PublicAccessBlockConfiguration": {
           "create": [
@@ -20041,6 +22516,35 @@
             }
           }
         ]
+      },
+      "writes": {
+        "s3tables:DeleteTableBucketMetricsConfiguration": [
+          "MetricsConfiguration"
+        ],
+        "s3tables:PutTableBucketMaintenanceConfiguration": [
+          "UnreferencedFileRemoval"
+        ],
+        "s3tables:PutTableBucketMetricsConfiguration": [
+          "MetricsConfiguration"
+        ],
+        "s3tables:PutTableBucketEncryption": [
+          "EncryptionConfiguration"
+        ],
+        "s3tables:PutTableBucketStorageClass": [
+          "StorageClassConfiguration"
+        ],
+        "s3tables:PutTableBucketLogging": [
+          "LoggingConfiguration"
+        ],
+        "s3tables:PutTableBucketReplication": [
+          "ReplicationConfiguration"
+        ],
+        "s3tables:DeleteTableBucketReplication": [
+          "ReplicationConfiguration"
+        ],
+        "s3tables:DeleteTableBucketEncryption": [
+          "EncryptionConfiguration"
+        ]
       }
     },
     "AWS::S3Vectors::Index": {
@@ -20296,6 +22800,32 @@
             }
           }
         ]
+      },
+      "writes": {
+        "ses:PutConfigurationSetTrackingOptions": [
+          "TrackingOptions"
+        ],
+        "ses:PutConfigurationSetDeliveryOptions": [
+          "DeliveryOptions"
+        ],
+        "ses:PutConfigurationSetReputationOptions": [
+          "ReputationOptions"
+        ],
+        "ses:PutConfigurationSetSendingOptions": [
+          "SendingOptions"
+        ],
+        "ses:PutConfigurationSetSuppressionOptions": [
+          "SuppressionOptions"
+        ],
+        "ses:PutConfigurationSetVdmOptions": [
+          "VdmOptions"
+        ],
+        "ses:PutConfigurationSetArchivingOptions": [
+          "ArchivingOptions"
+        ],
+        "ses:UpdateConfigurationSet": [
+          "TrackingOptions"
+        ]
       }
     },
     "AWS::SES::ConfigurationSetEventDestination": {
@@ -20465,6 +22995,58 @@
             }
           }
         ]
+      },
+      "writes": {
+        "ses:PutEmailIdentityMailFromAttributes": [
+          "MailFromAttributes"
+        ],
+        "ses:PutEmailIdentityFeedbackAttributes": [
+          "FeedbackAttributes"
+        ],
+        "ses:PutEmailIdentityConfigurationSetAttributes": [
+          "ConfigurationSetAttributes"
+        ],
+        "ses:PutEmailIdentityDkimSigningAttributes": [
+          "DkimSigningAttributes"
+        ],
+        "ses:PutEmailIdentityDkimAttributes": [
+          "DkimAttributes"
+        ]
+      },
+      "granting": {
+        "MailFromAttributes": {
+          "create": [
+            {
+              "action": "ses:PutEmailIdentityMailFromAttributes",
+              "call": "ses:PutEmailIdentityMailFromAttributes",
+              "members": {
+                "EmailIdentity": "EmailIdentity"
+              }
+            }
+          ]
+        },
+        "FeedbackAttributes": {
+          "create": [
+            {
+              "action": "ses:PutEmailIdentityFeedbackAttributes",
+              "call": "ses:PutEmailIdentityFeedbackAttributes",
+              "members": {
+                "EmailIdentity": "EmailIdentity"
+              }
+            }
+          ]
+        },
+        "DkimAttributes": {
+          "create": [
+            {
+              "action": "ses:PutEmailIdentityDkimAttributes",
+              "call": "ses:PutEmailIdentityDkimAttributes",
+              "members": {
+                "EmailIdentity": "EmailIdentity"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::SES::ReceiptRule": {
@@ -20498,6 +23080,14 @@
             "action": "ses:DeleteReceiptRule",
             "call": "ses:DeleteReceiptRule"
           }
+        ]
+      },
+      "writes": {
+        "ses:SetReceiptRulePosition": [
+          "After"
+        ],
+        "ses:UpdateReceiptRule": [
+          "Rule"
         ]
       }
     },
@@ -20567,6 +23157,11 @@
               "ResourceArn": "Id"
             }
           }
+        ]
+      },
+      "writes": {
+        "ses:UpdateTemplate": [
+          "Template"
         ]
       }
     },
@@ -20702,6 +23297,28 @@
               "ResourceArn": "TopicArn"
             }
           }
+        ]
+      },
+      "writes": {
+        "sns:SetTopicAttributes": [
+          "ArchivePolicy",
+          "ContentBasedDeduplication",
+          "DeliveryStatusLogging",
+          "DisplayName",
+          "FifoThroughputScope",
+          "KmsMasterKeyId",
+          "MaximumMessageSize",
+          "SignatureVersion",
+          "TracingConfig"
+        ],
+        "sns:Subscribe": [
+          "Subscription"
+        ],
+        "sns:Unsubscribe": [
+          "Subscription"
+        ],
+        "sns:PutDataProtectionPolicy": [
+          "DataProtectionPolicy"
         ]
       }
     },
@@ -21021,6 +23638,15 @@
             "call": "ssm:RemoveTagsFromResource"
           }
         ]
+      },
+      "writes": {
+        "ssm:UpdateDocument": [
+          "Attachments",
+          "Content",
+          "DocumentFormat",
+          "TargetType",
+          "VersionName"
+        ]
       }
     },
     "AWS::SSM::Parameter": {
@@ -21154,6 +23780,24 @@
             "action": "ssm:RemoveTagsFromResource",
             "call": "ssm:RemoveTagsFromResource"
           }
+        ]
+      },
+      "writes": {
+        "ssm:UpdatePatchBaseline": [
+          "ApprovalRules",
+          "ApprovedPatches",
+          "ApprovedPatchesComplianceLevel",
+          "ApprovedPatchesEnableNonSecurity",
+          "AvailableSecurityUpdatesComplianceStatus",
+          "Description",
+          "GlobalFilters",
+          "Name",
+          "RejectedPatches",
+          "RejectedPatchesAction",
+          "Sources"
+        ],
+        "ssm:RegisterDefaultPatchBaseline": [
+          "DefaultBaseline"
         ]
       }
     },
@@ -21406,6 +24050,18 @@
               "InstanceArn": "InstanceArn"
             }
           }
+        ]
+      },
+      "writes": {
+        "sso:UpdatePermissionSet": [
+          "Description",
+          "SessionDuration"
+        ],
+        "sso:PutInlinePolicyToPermissionSet": [
+          "InlinePolicy"
+        ],
+        "sso:PutPermissionsBoundaryToPermissionSet": [
+          "PermissionsBoundary"
         ]
       }
     },
@@ -21823,6 +24479,21 @@
               "SecretId": "Id"
             }
           }
+        ]
+      },
+      "writes": {
+        "secretsmanager:UpdateSecret": [
+          "Description",
+          "GenerateSecretString",
+          "KmsKeyId",
+          "SecretString",
+          "Type"
+        ],
+        "secretsmanager:ReplicateSecretToRegions": [
+          "ReplicaRegions"
+        ],
+        "secretsmanager:RemoveRegionsFromReplication": [
+          "ReplicaRegions"
         ]
       }
     },
@@ -22309,6 +24980,41 @@
             "call": "servicediscovery:UntagResource"
           }
         ]
+      },
+      "writes": {
+        "servicediscovery:UpdateService": [
+          "Description",
+          "DnsConfig",
+          "HealthCheckConfig"
+        ]
+      },
+      "granting": {
+        "ServiceAttributes": {
+          "create": [
+            {
+              "action": "servicediscovery:UpdateServiceAttributes",
+              "call": "servicediscovery:UpdateServiceAttributes"
+            }
+          ],
+          "take": [
+            {
+              "action": "servicediscovery:DeleteServiceAttributes",
+              "call": "servicediscovery:DeleteServiceAttributes",
+              "members": {
+                "ServiceId": "Id"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "servicediscovery:UpdateServiceAttributes",
+              "call": "servicediscovery:UpdateServiceAttributes",
+              "members": {
+                "ServiceId": "Id"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::Signer::ProfilePermission": {
@@ -22616,6 +25322,25 @@
             }
           }
         ]
+      },
+      "writes": {
+        "transfer:UpdateServer": [
+          "Certificate",
+          "EndpointDetails",
+          "EndpointType",
+          "IdentityProviderDetails",
+          "IdentityProviderType",
+          "IpAddressType",
+          "LoggingRole",
+          "PostAuthenticationLoginBanner",
+          "PreAuthenticationLoginBanner",
+          "ProtocolDetails",
+          "Protocols",
+          "S3StorageOptions",
+          "SecurityPolicyName",
+          "StructuredLogDestinations",
+          "WorkflowDetails"
+        ]
       }
     },
     "AWS::Transfer::User": {
@@ -22687,6 +25412,57 @@
             }
           }
         ]
+      },
+      "writes": {
+        "transfer:ImportSshPublicKey": [
+          "ServerId",
+          "UserName"
+        ],
+        "transfer:UpdateUser": [
+          "HomeDirectory",
+          "HomeDirectoryMappings",
+          "HomeDirectoryType",
+          "Policy",
+          "PosixProfile",
+          "Role",
+          "ServerId",
+          "UserName"
+        ]
+      },
+      "granting": {
+        "SshPublicKeys": {
+          "create": [
+            {
+              "action": "transfer:ImportSshPublicKey",
+              "call": "transfer:ImportSshPublicKey",
+              "members": {
+                "ServerId": "ServerId",
+                "UserName": "UserName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "transfer:DeleteSshPublicKey",
+              "call": "transfer:DeleteSshPublicKey",
+              "members": {
+                "ServerId": "ServerId",
+                "UserName": "UserName"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "transfer:ImportSshPublicKey",
+              "call": "transfer:ImportSshPublicKey",
+              "members": {
+                "ServerId": "ServerId",
+                "UserName": "UserName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::VerifiedPermissions::IdentitySource": {
@@ -22815,6 +25591,29 @@
             }
           }
         ]
+      },
+      "writes": {
+        "verifiedpermissions:UpdatePolicyStore": [
+          "DeletionProtection",
+          "Description",
+          "ValidationSettings"
+        ],
+        "verifiedpermissions:PutSchema": [
+          "Schema"
+        ]
+      },
+      "granting": {
+        "Schema": {
+          "create": [
+            {
+              "action": "verifiedpermissions:PutSchema",
+              "call": "verifiedpermissions:PutSchema",
+              "members": {
+                "policyStoreId": "PolicyStoreId"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::VerifiedPermissions::PolicyTemplate": {

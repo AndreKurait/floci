@@ -98,7 +98,8 @@ THING = "AWS::Test::Thing"
 
 
 def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn",), properties=("ThingName", "Size"),
-          tagging=None, keys=None, tagged=None, grants=(), unknown=(), part="needs", methods=None):
+          tagging=None, keys=None, tagged=None, grants=(), unknown=(), part="needs", methods=None, members=None,
+          others=()):
     """What each operation of the type needs, given the actions its schema lists for each handler."""
     entry = {"handlers": handlers, "identifier": list(identifier), **({"tagging": tagging} if tagging else {})}
     actions = sorted({action for listed in handlers.values() for action in listed} - set(unknown))
@@ -115,7 +116,8 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
                     {"writes": writes, "tagging": tags, "permissions": {name: list(grants) for name in writes},
                      "unknown": {"test": [action.split(":")[1].lower() for action in unknown]}},
                     {"operations": tagged or {}}, *(methods or NO_METHODS),
-                    {resource_type: list(properties)})
+                    {resource_type: list(properties), **{other: [] for other in others}},
+                    lambda call: (members or {}).get(call, {}))
     return built["types"].get(resource_type, {}).get(part, {}), built["unasked"]
 
 
@@ -476,6 +478,76 @@ def test_an_action_that_only_hands_something_on_changes_nothing():
 
     assert actions(needed) == {"create": ["test:CreateThing"]}
     assert unasked == {f"{THING} update": "its handler lists no action that changes something"}
+
+
+def writes(updates, properties, members=None, **options):
+    """The actions of an update that write each of the properties, for those AWS says it of."""
+    found, _ = needs({"update": [f"test:{name}" for name in updates]}, properties=properties, part="writes",
+                     members={f"test:{name}": {member: [] for member in given} if isinstance(given, tuple) else given
+                              for name, given in (members or {}).items()}, **options)
+    return {each: [action.split(":")[1] for action, written in found.items() if each in written]
+            for each in properties if any(each in written for written in found.values())}
+
+
+def test_an_action_writes_what_its_request_has_a_member_for_or_what_it_is_named_after():
+    assert writes(["UpdateThing", "PutThingCapacity", "SetMode"], ("Size", "ThingLabel", "CapacityConfiguration", "Mode"),
+                  {"UpdateThing": ("ThingName", "Size", "Label")}) == {
+        "Size": ["UpdateThing"], "ThingLabel": ["UpdateThing"], "CapacityConfiguration": ["PutThingCapacity"],
+        "Mode": ["SetMode"]}
+
+
+def test_a_member_may_be_in_the_structure_of_the_type_or_among_its_options():
+    assert writes(["UpdateThing", "PutOther"], ("Size", "Speed", "Colour"),
+                  {"UpdateThing": {"thing": ["size"], "Options": ["Speed"], "Paint": ["Colour"]}}) == {
+        "Size": ["UpdateThing"], "Speed": ["UpdateThing"]}
+
+
+def test_names_are_the_same_whatever_form_they_have_or_however_they_name_a_thing_but_not_both():
+    assert writes(["UpdateThing", "PutOther"], ("StoreConfiguration", "VPCGroups", "NodeGroupConfiguration"),
+                  {"UpdateThing": ("StoreUpdate", "VpcGroupIds", "NodeGroupId")}) == {
+        "StoreConfiguration": ["UpdateThing"], "VPCGroups": ["UpdateThing"]}
+
+
+def test_what_turns_a_property_on_or_off_writes_it():
+    assert writes(["UpdateThing", "EnableDoor", "DisableDoor"], ("EnableDoor",), {"UpdateThing": ("EnableDoor",)}) == {
+        "EnableDoor": ["UpdateThing", "EnableDoor", "DisableDoor"]}
+    assert writes(["UpdateThing", "AssociateProfile", "ReplaceProfileAssociation"], ("Profile",)) == {
+        "Profile": ["AssociateProfile", "ReplaceProfileAssociation"]}
+
+
+def test_an_action_that_does_something_else_with_a_member_does_not_say_who_writes_it():
+    members = {"StartRun": ("Variables",), "CreateThing": ("Size",), "UpdateBox": ("Colour",)}
+
+    assert writes(["StartRun", "CreateThing", "UpdateBox", "UpdateThing"], ("Variables", "Size", "Colour"), members,
+                  others=("AWS::Test::Box",)) == {}
+    assert writes(["StartRun", "UpdateThing"], ("Variables",), members | {"UpdateThing": ("Variables",)}) == {
+        "Variables": ["UpdateThing"]}
+
+
+def test_a_member_that_says_what_to_add_or_take_away_is_of_the_list():
+    assert writes(["UpdateThing", "PutOther"], ("SubnetIds", "Indexes", "Policies", "Regions", "PolicyDocument"),
+                  {"UpdateThing": ("SubnetIdsToAdd", "IndexUpdates", "AddPolicies", "RemoveRegions", "Address")}) == {
+        name: ["UpdateThing"] for name in ("SubnetIds", "Indexes", "Policies", "Regions")}
+    assert writes(["PutThingPolicy", "UpdateThing"], ("Policies",), {"UpdateThing": ("PolicyDocument",)}) == {
+        "Policies": ["PutThingPolicy"]}
+
+
+def test_an_action_of_what_the_type_is_a_kind_of_is_none_of_another_type():
+    assert writes(["UpdateThing", "PutOther"], ("Size",), {"UpdateThing": ("Size",)},
+                  resource_type="AWS::Test::ReplicaThing", others=(THING,)) == {"Size": ["UpdateThing"]}
+
+
+def test_a_page_says_who_writes_a_property_and_which_is_left_open(monkeypatch):
+    monkeypatch.setattr(r, "PAGES", {(THING, "update"): {"writes": {"Enabled": ("test:Start", "test:Stop"),
+                                                                   "Size": ()}}})
+
+    assert writes(["UpdateThing", "Start", "Stop"], ("Enabled", "Size"), {"UpdateThing": ("Size",)}) == {
+        "Enabled": ["Start", "Stop"]}
+
+
+def test_a_property_with_an_action_of_its_own_and_an_update_of_one_action_say_nothing_more():
+    assert writes(["UpdateThing", "PutThingPolicy"], ("Policy",), grants=("PutThingPolicy",)) == {}
+    assert writes(["UpdateThing"], ("Size",), {"UpdateThing": ("Size",)}) == {}
 
 
 def test_check_fails_on_a_changed_table(tmp_path):

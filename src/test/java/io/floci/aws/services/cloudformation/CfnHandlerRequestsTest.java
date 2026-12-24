@@ -21,6 +21,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CfnHandlerRequestsTest {
 
@@ -123,6 +124,22 @@ class CfnHandlerRequestsTest {
     }
 
     @Test
+    void aChangeOfAPropertyNeedsTheActionsThatWriteItOrAnyOfTheUpdateWhereAwsSaysNone() {
+        assertEquals(List.of("lambda:UpdateFunctionCode"), writing("AWS::Lambda::Function", "Code"));
+        assertEquals(List.of("lambda:UpdateFunctionConfiguration"), writing("AWS::Lambda::Function", "Role"));
+        assertEquals(List.of("kms:DisableKey", "kms:EnableKey"), writing("AWS::KMS::Key", "Enabled"));
+        List<String> any = CfnHandlerRequests.needs("AWS::GuardDuty::Member", Work.UPDATE).stream().map(Need::action)
+                .toList();
+        assertTrue(any.size() > 1);
+        assertEquals(any, writing("AWS::GuardDuty::Member", "Status"));
+        assertEquals(List.of(), writing("Custom::Thing", "Name"));
+    }
+
+    private static List<String> writing(String resourceType, String property) {
+        return CfnHandlerRequests.writing(resourceType, property).stream().map(Need::action).toList();
+    }
+
+    @Test
     void anIdentifierGivesItsPropertiesTogetherWithWhatTheResourceIsKnownBy() {
         List<String> properties = CfnHandlerRequests.identifier("AWS::WAFv2::IPSet");
 
@@ -160,6 +177,8 @@ class CfnHandlerRequestsTest {
                     + "[{\"call\": \"test:Create\"}]}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"create\": "
                     + "[{\"action\": \"test:Create\", \"requestTags\": \"yes\"}]}}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"update\": "
+                    + "[{\"action\": \"test:Set\"}]}, \"writes\": {\"test:Put\": [\"Name\"]}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"operations\": {\"create\": {\"call\": \"test:Create\", "
                     + "\"members\": {}}}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"operations\": {\"invoke\": "

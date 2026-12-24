@@ -634,15 +634,15 @@ A role the template gives to a resource of another service needs
   `AdminCreateUser` names a role.
 
 To create, change or delete a resource, the stack operation needs what the handler of its type cannot do without. The
-types of IAM, the [resource policy types](#resource-policy-types), `AWS::SNS::TopicPolicy` and `AWS::SNS::Subscription`
-need what each of their requests does instead. The permissions a [resource
+types of IAM, the [resource policy types](#resource-policy-types), `AWS::EKS::AccessEntry`, `AWS::SNS::TopicPolicy` and
+`AWS::SNS::Subscription` need what each of their requests does instead. The permissions a [resource
 schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists for a handler
 are all it may need, more than one request takes, so Floci asks for less:
 
 | Work | What it needs |
 |---|---|
 | Create, or an update that replaces the resource | the action that makes the resource, such as `wafv2:CreateWebACL`, and where the template gives it tags one that tags it, such as `wafv2:TagResource` |
-| Update of a property | the action, or at least one of those, that the update handler may change the resource with |
+| Update of a property | an action that writes that property, such as `lambda:UpdateFunctionCode` for the `Code` of a function; where AWS does not say which does, at least one of those that the update handler may change the resource with |
 | Property that says who may use the resource, such as `KeyPolicy` of a key, `RepositoryPolicyText` of a repository or `PublicAccessBlockConfiguration` of a bucket | on a create or an update, its own action besides, such as `ecr:SetRepositoryPolicy`; taking it away, that one or the one that deletes it, and taking entries of a list away, such as rules of a security group, the one that takes one away |
 | Update that adds a tag or changes one | at least one of the tagging actions of the schema that give tags |
 | Update that only takes tags away | at least one of all its tagging actions |
@@ -651,11 +651,19 @@ are all it may need, more than one request takes, so Floci asks for less:
 - `src/main/resources/aws/cfn-handler-requests.json` has them, generated from the schemas and from what the
   [Service Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html) says
   each action does (`make cfn-handler-requests-sync`).
+- An action writes a property where its request in the AWS SDK has a member of the property's name or it is named after
+  the property. The [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)
+  says it where the two are named apart: `UserGroupIds` of a replication group needs
+  `elasticache:ModifyReplicationGroup`. Each changed property is asked for, and one that did not change needs nothing.
 - An action is a property's own where the Service Reference says that it manages permissions and it is named after the
   property. [`CreateKey`](https://docs.aws.amazon.com/kms/latest/APIReference/API_CreateKey.html) takes the key policy
   itself, so creating a key needs no other, and
   [`CreateBucket`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html) needs `s3:PutBucketAcl` for
   any `AccessControl` but `Private`.
+- What a resource is joined to counts the same where AWS has an action to add it and one to take it away: the
+  `SshPublicKeys` of a Transfer user, the `Targets` of a target group, the `AssociatedRoles` of a database, the `Users`
+  of a broker or the `VPCs` of a hosted zone. A create needs that action too where its own request does not take the
+  property, as for `Targets`.
 - The rules of an `AWS::EC2::SecurityGroup` need `ec2:AuthorizeSecurityGroupIngress` besides, since
   [`CreateSecurityGroup`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSecurityGroup.html) takes
   none. Egress rules other than the one every new group has need `ec2:AuthorizeSecurityGroupEgress`, and

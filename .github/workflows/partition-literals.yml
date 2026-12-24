@@ -149,8 +149,8 @@ jobs:
       - name: Check the vendored CloudFormation handler permissions are well-formed
         run: make cfn-handler-permissions-check
 
-      # And for the requests of those handlers and the actions they need, generated from vendored sources alone.
-      - name: Check the CloudFormation handler requests are what their vendored sources give
+      # And for the requests of those handlers and the actions they need, generated from vendored sources and botocore.
+      - name: Check the CloudFormation handler requests are what their sources give
         run: make cfn-handler-requests-check
 
       # Also offline: the service-linked role table is checked against the vendored managed

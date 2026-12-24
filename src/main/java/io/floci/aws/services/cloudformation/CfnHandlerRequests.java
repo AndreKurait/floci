@@ -86,7 +86,8 @@ public final class CfnHandlerRequests {
     }
 
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
-                                Map<Work, List<Need>> needs, Map<String, Map<Grant, List<Need>>> granting) {
+                                Map<Work, List<Need>> needs, Map<String, List<Need>> writing,
+                                Map<String, Map<Grant, List<Need>>> granting) {
     }
 
     private static final class Holder {
@@ -109,6 +110,17 @@ public final class CfnHandlerRequests {
     public static List<Need> needs(String resourceType, Work work) {
         ResourceType type = Holder.TYPES.get(resourceType);
         return type == null ? List.of() : type.needs().getOrDefault(work, List.of());
+    }
+
+    /**
+     * What changing {@code property} of a resource of {@code resourceType} needs: one of the actions that write it, as
+     * any other the handler may need for an update leaves it as it is. Where AWS does not say which do, what
+     * {@link #needs} gives for {@link Work#UPDATE}, so that nothing is refused that AWS may allow.
+     */
+    static List<Need> writing(String resourceType, String property) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        return type == null ? List.of()
+                : type.writing().getOrDefault(property, type.needs().getOrDefault(Work.UPDATE, List.of()));
     }
 
     /**
@@ -283,10 +295,27 @@ public final class CfnHandlerRequests {
             for (Map.Entry<String, JsonNode> property : entry.path("granting").properties()) {
                 granting.put(property.getKey(), needs(Grant.class, type.getKey(), property.getValue()));
             }
-            found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers,
-                    needs(Work.class, type.getKey(), needs), granting));
+            Map<Work, List<Need>> byWork = needs(Work.class, type.getKey(), needs);
+            found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork,
+                    writing(type.getKey(), entry.path("writes"), byWork.getOrDefault(Work.UPDATE, List.of())),
+                    granting));
         }
         return Map.copyOf(found);
+    }
+
+    /** The needs of {@code update} that write each property, by the properties {@code writes} gives each action. */
+    private static Map<String, List<Need>> writing(String resourceType, JsonNode writes, List<Need> update) {
+        Map<String, List<Need>> writing = new HashMap<>();
+        for (Map.Entry<String, JsonNode> action : writes.properties()) {
+            List<Need> needs = update.stream().filter(need -> need.action().equals(action.getKey())).toList();
+            if (needs.isEmpty()) {
+                throw malformed(resourceType, "properties written by " + action.getKey() + ", which no update needs");
+            }
+            for (JsonNode property : action.getValue()) {
+                writing.computeIfAbsent(text(resourceType, property), name -> new ArrayList<>()).addAll(needs);
+            }
+        }
+        return writing;
     }
 
     private static HandlerRequest request(String resourceType, JsonNode operation, List<String> identifier,
