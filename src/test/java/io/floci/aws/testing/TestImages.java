@@ -49,6 +49,9 @@ public final class TestImages {
     /** What EC2 guests of the volume tests run: it has the mount and file system tools they check with. */
     public static final String DEBIAN = "debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3";
 
+    /** A guest whose file system tools, e2fsprogs 1.42.9, are ten years older than those of Floci's volume helper. */
+    public static final String AMAZON_LINUX_2 = "amazonlinux:2";
+
     private TestImages() {
     }
 }
