@@ -147,7 +147,7 @@ class IamPolicyQuotaRollbackTest {
         String sibling = policy(limit - 648);
         put(kind, "first", "other", sibling);
         AwsException error = assertThrows(AwsException.class, () -> change.rollback().run());
-        assertEquals("ConcurrentModification", error.getErrorCode());
+        assertEquals("LimitExceeded", error.getErrorCode());
         assertEquals(409, error.getHttpStatus());
         assertEquals(sibling, get(kind, "first", "other"));
         if (deletion) {
@@ -218,6 +218,16 @@ class IamPolicyQuotaRollbackTest {
         assertEquals("ConcurrentModification", ((AwsException) failure.getSuppressed()[0]).getErrorCode());
         assertNotNull(resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         assertNull(resource.getAttributes().get("__FlociInlineCleanupPolicyName"));
+        if (!replace) {
+            // A retried rollback of the stack refuses the other writer's policy too.
+            StackResource previous = new StackResource();
+            previous.setPhysicalId("shared");
+            previous.setAttributes(new HashMap<>());
+            provisioner.mergeFailedUpdateResourceTracking(previous, resource);
+            assertEquals("ConcurrentModification", assertThrows(AwsException.class,
+                    () -> provisioner.rollbackUpdate(previous)).getErrorCode());
+            assertEquals(policy(300), get(kind, "first", "shared"));
+        }
         provisioner.delete(resource, "us-east-1");
         assertEquals(policy(300), get(kind, "first", "shared"));
     }
@@ -446,15 +456,18 @@ class IamPolicyQuotaRollbackTest {
         switch (kind) {
             case "User" -> doAnswer(call -> {
                 InlinePolicyChange change = (InlinePolicyChange) call.callRealMethod();
-                return new InlinePolicyChange(change.previousDocument(), () -> { throw failure; });
+                return new InlinePolicyChange(change.previousDocument(), change.principalId(),
+                        change.previousSize(), () -> { throw failure; });
             }).when(iam).putUserPolicyWithRollback("first", "shared", policy(1100));
             case "Group" -> doAnswer(call -> {
                 InlinePolicyChange change = (InlinePolicyChange) call.callRealMethod();
-                return new InlinePolicyChange(change.previousDocument(), () -> { throw failure; });
+                return new InlinePolicyChange(change.previousDocument(), change.principalId(),
+                        change.previousSize(), () -> { throw failure; });
             }).when(iam).putGroupPolicyWithRollback("first", "shared", policy(1100));
             case "Role" -> doAnswer(call -> {
                 InlinePolicyChange change = (InlinePolicyChange) call.callRealMethod();
-                return new InlinePolicyChange(change.previousDocument(), () -> { throw failure; });
+                return new InlinePolicyChange(change.previousDocument(), change.principalId(),
+                        change.previousSize(), () -> { throw failure; });
             }).when(iam).putRolePolicyWithRollback("first", "shared", policy(1100));
             default -> throw new IllegalArgumentException(kind);
         }

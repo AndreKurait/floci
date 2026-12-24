@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
+import io.floci.aws.services.iam.IamService.StoredInlinePolicyChange;
 import io.floci.aws.services.iam.model.ContextProvider;
 import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
@@ -124,11 +125,15 @@ class CfnIamTest {
             arguments[i] = types[i] == boolean.class ? false : types[i] == Boolean.class ? Boolean.TRUE
                     : types[i] == int.class || types[i] == Integer.class ? 7200 : types[i] == Map.class ? Map.of("team", "b")
                     : types[i] == List.class ? List.of("team")
-                    : types[i] == ContextProvider.class ? new ContextProvider() : ROLE_ID;
+                    : types[i] == ContextProvider.class ? new ContextProvider()
+                    : types[i] == StoredInlinePolicyChange.class
+                            ? new StoredInlinePolicyChange(ROLE_ID, DOCUMENT, OTHER_DOCUMENT, 0, false) : ROLE_ID;
         }
         if ("createPolicy".equals(write.getName())) {
             // The ARN of a policy the stack has under the name already, which is then not created.
             arguments[0] = null;
+        } else if ("undoInlinePolicyChange".equals(write.getName())) {
+            arguments[0] = "Role";
         }
         return arguments;
     }
@@ -259,8 +264,9 @@ class CfnIamTest {
         when(iam.getRole("app")).thenReturn(role);
         Runnable undone = mock(Runnable.class);
         when(iam.putRolePolicyWithRollback("app", "inline", DOCUMENT))
-                .thenReturn(new InlinePolicyChange(OTHER_DOCUMENT, undone));
-        when(iam.putRolePolicyWithRollback("app", "added", DOCUMENT)).thenReturn(new InlinePolicyChange(null, undone));
+                .thenReturn(new InlinePolicyChange(OTHER_DOCUMENT, ROLE_ID, 0, undone));
+        when(iam.putRolePolicyWithRollback("app", "added", DOCUMENT))
+                .thenReturn(new InlinePolicyChange(null, ROLE_ID, 0, undone));
         InlinePolicyChange changed = checked.putRolePolicyWithRollback("app", "inline", DOCUMENT);
         InlinePolicyChange added = checked.putRolePolicyWithRollback("app", "added", DOCUMENT);
 
@@ -272,6 +278,35 @@ class CfnIamTest {
         added.rollback().run();
         verify(access).requireIam("iam:DeleteRolePolicy", Map.of("RoleName", "app", "PolicyName", "added"));
         verify(undone).run();
+    }
+
+    /** The undo after the stack's update asks for the put or delete it makes, and for nothing where none is owed. */
+    @Test
+    void aStoredUndoAsksForTheRequestItStandsForUnlessThePolicyIsBackAlready() {
+        when(iam.getRole("app")).thenReturn(role);
+        when(iam.getRolePolicy("app", "changed")).thenReturn(DOCUMENT);
+        when(iam.getRolePolicy("app", "added")).thenReturn(DOCUMENT);
+        when(iam.getRolePolicy("app", "back")).thenReturn(OTHER_DOCUMENT);
+        when(iam.getRolePolicy("app", "off")).thenThrow(new AwsException("NoSuchEntity", "gone", 404));
+        StoredInlinePolicyChange changed = new StoredInlinePolicyChange(ROLE_ID, OTHER_DOCUMENT, DOCUMENT, 0, false);
+        StoredInlinePolicyChange added = new StoredInlinePolicyChange(ROLE_ID, null, DOCUMENT, 0, false);
+        StoredInlinePolicyChange same = new StoredInlinePolicyChange(ROLE_ID, DOCUMENT, DOCUMENT, 0, false);
+
+        checked.undoInlinePolicyChange("Role", "app", "back", changed);
+        checked.undoInlinePolicyChange("Role", "app", "off", added);
+        checked.undoInlinePolicyChange("Role", "app", "changed", same);
+        verify(access, never()).requireIam(anyString(), anyMap());
+        checked.undoInlinePolicyChange("Role", "app", "changed", changed);
+        verify(access).requireIam("iam:PutRolePolicy",
+                Map.of("RoleName", "app", "PolicyName", "changed", "PolicyDocument", OTHER_DOCUMENT));
+
+        doThrow(new AwsException("AccessDenied", "no", 403)).when(access).requireIam("iam:DeleteRolePolicy",
+                Map.of("RoleName", "app", "PolicyName", "added"));
+        assertThrows(AwsException.class, () -> checked.undoInlinePolicyChange("Role", "app", "added", added));
+
+        // Catches: an undo that is refused and still made.
+        verify(iam, never()).undoInlinePolicyChange("Role", "app", "added", added);
+        verify(iam).undoInlinePolicyChange("Role", "app", "changed", changed);
     }
 
     /** A principal that is gone is reported as gone, which a delete takes for done, whatever the caller may do. */

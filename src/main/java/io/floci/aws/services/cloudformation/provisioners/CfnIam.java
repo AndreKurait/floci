@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.iam.IamRequestShapes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
+import io.floci.aws.services.iam.IamService.StoredInlinePolicyChange;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.ContextProvider;
@@ -216,7 +217,7 @@ public class CfnIam {
 
     InlinePolicyChange putRolePolicyWithRollback(String roleName, String policyName, String document) {
         if (holdsRolePolicy(roleName, policyName, document)) {
-            return new InlinePolicyChange(document, NOTHING_TO_UNDO);
+            return new InlinePolicyChange(document, null, 0, NOTHING_TO_UNDO);
         }
         requirePut("Role", roleName, policyName, document);
         return checkedUndo("Role", roleName, policyName,
@@ -386,7 +387,7 @@ public class CfnIam {
 
     InlinePolicyChange putUserPolicyWithRollback(String userName, String policyName, String document) {
         if (holdsUserPolicy(userName, policyName, document)) {
-            return new InlinePolicyChange(document, NOTHING_TO_UNDO);
+            return new InlinePolicyChange(document, null, 0, NOTHING_TO_UNDO);
         }
         requirePut("User", userName, policyName, document);
         return checkedUndo("User", userName, policyName,
@@ -506,7 +507,7 @@ public class CfnIam {
 
     InlinePolicyChange putGroupPolicyWithRollback(String groupName, String policyName, String document) {
         if (holdsGroupPolicy(groupName, policyName, document)) {
-            return new InlinePolicyChange(document, NOTHING_TO_UNDO);
+            return new InlinePolicyChange(document, null, 0, NOTHING_TO_UNDO);
         }
         requirePut("Group", groupName, policyName, document);
         return checkedUndo("Group", groupName, policyName,
@@ -879,7 +880,7 @@ public class CfnIam {
     private InlinePolicyChange checkedUndo(String kind, String principal, String policyName,
                                            InlinePolicyChange change) {
         String previous = change.previousDocument();
-        return new InlinePolicyChange(previous, () -> {
+        return new InlinePolicyChange(previous, change.principalId(), change.previousSize(), () -> {
             if (previous == null) {
                 access.requireIam("iam:Delete" + kind + "Policy",
                         form(kind + "Name", principal, "PolicyName", policyName));
@@ -888,6 +889,33 @@ public class CfnIam {
             }
             change.rollback().run();
         });
+    }
+
+    /**
+     * Undoes {@code change} as {@link IamService#undoInlinePolicyChange} does, asking for the request it stands for:
+     * a put of the earlier document, or a delete. One that is as it was before the change already needs none.
+     */
+    void undoInlinePolicyChange(String kind, String principal, String policyName, StoredInlinePolicyChange change) {
+        String before = change.before();
+        if (access.enforces() && !Objects.equals(before, change.after())
+                && !Objects.equals(before, policyDocument(kind, principal, policyName).orElse(null))) {
+            if (before == null) {
+                access.requireIam("iam:Delete" + kind + "Policy",
+                        form(kind + "Name", principal, "PolicyName", policyName));
+            } else {
+                requirePut(kind, principal, policyName, before);
+            }
+        }
+        iam.undoInlinePolicyChange(kind, principal, policyName, change);
+    }
+
+    private Optional<String> policyDocument(String kind, String principal, String policyName) {
+        return switch (kind) {
+            case "Role" -> getRolePolicyDocument(principal, policyName);
+            case "User" -> getUserPolicyDocument(principal, policyName);
+            case "Group" -> getGroupPolicyDocument(principal, policyName);
+            default -> throw new IllegalArgumentException(kind);
+        };
     }
 
     /**

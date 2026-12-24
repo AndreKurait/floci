@@ -139,10 +139,10 @@ public final class CfnRollback {
     public static final String LAMBDA_PERMISSION_UPDATE_SNAPSHOT_ATTR = "__FlociLambdaPermissionUpdateSnapshot";
 
     /**
-     * Holds the inline policy each role, user and group had under the names an {@code AWS::IAM::Policy}
-     * update wrote or removed, and the physical id and targets the resource had, so a failed stack update
-     * can put them back. Written by {@code IamPolicyCfnProvisioner} once its writes are done and spent by
-     * its {@code rollbackUpdate}.
+     * Holds the inline policy each role, user and group had before and after an {@code AWS::IAM::Policy}
+     * update wrote or removed it, and the physical id and targets the resource had, so a failed stack update
+     * can put them back. Written by {@code IamPolicyCfnProvisioner} once its writes are done, or when its own
+     * undo did not complete, and spent by its {@code rollbackUpdate}.
      */
     public static final String IAM_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociIamPolicyUpdateSnapshot";
 
