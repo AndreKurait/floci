@@ -279,7 +279,10 @@ public class CloudControlService {
             "AWS::LakeFormation::PrincipalPermissions", "AWS::LakeFormation::Tag",
             "AWS::LakeFormation::TagAssociation",
             "AWS::Logs::AccountPolicy", "AWS::RAM::PrincipalAssociation", "AWS::RAM::ResourceAssociation",
-            "AWS::S3Tables::Namespace", "AWS::SSO::ApplicationAssignment", "AWS::SageMaker::UserProfile");
+            "AWS::S3Tables::Namespace", "AWS::SSO::ApplicationAssignment", "AWS::SageMaker::UserProfile",
+            "AWS::ServiceCatalog::PortfolioPrincipalAssociation", "AWS::ServiceCatalog::PortfolioProductAssociation",
+            "AWS::ServiceCatalog::PortfolioShare", "AWS::ServiceCatalog::ServiceActionAssociation",
+            "AWS::ServiceCatalog::TagOptionAssociation");
 
     /** The properties whose values an identifier has in front of the physical id, by type. */
     private static final Map<String, List<String>> PARENTS_IN_IDENTIFIER = Map.of(

@@ -310,6 +310,10 @@ AWS::SageMaker::EndpointConfig	CrossRegionTrafficConfig	accepted and ignored: th
 AWS::SecretsManager::RotationSchedule	ExternalSecretRotationMetadata	accepted and ignored
 AWS::SecretsManager::RotationSchedule	ExternalSecretRotationRoleArn	accepted and ignored
 AWS::SecurityHub::Standard	DisabledStandardsControls	accepted and ignored: controls are not evaluated
+AWS::ServiceCatalog::PortfolioPrincipalAssociation	AcceptLanguage	the language of messages; Floci answers in one
+AWS::ServiceCatalog::PortfolioProductAssociation	AcceptLanguage	the language of messages; Floci answers in one
+AWS::ServiceCatalog::PortfolioProductAssociation	SourcePortfolioId	accepted and ignored, as by AssociateProductWithPortfolio
+AWS::ServiceCatalog::StackSetConstraint	StackInstanceControl	accepted and ignored: CreateConstraint names no member for it
 AWS::Transfer::Server	CreateWithHostKey	rejected with a ValidationError: it is the private host key, which Floci does not keep, and the fingerprint it reports is not derived from a key
 AWS::WAFv2::RuleGroup	AvailableLabels	accepted and ignored: Floci does not evaluate rules, and its rule group lists no labels
 AWS::WAFv2::RuleGroup	ConsumedLabels	accepted and ignored: Floci does not evaluate rules, and its rule group lists no labels

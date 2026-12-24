@@ -419,6 +419,7 @@ public class ServiceCatalogJsonHandler {
 
     private Response createConstraintResponse(JsonNode request, String region, String accountId) {
         ObjectNode constraint = service.createConstraint(request, region, accountId);
+        constraint.remove("Parameters");
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ConstraintDetail", constraint);
         response.set("ConstraintParameters", request.path("Parameters"));
@@ -460,6 +461,9 @@ public class ServiceCatalogJsonHandler {
         detail.put("Type", JsonNodes.asText(constraint.path("Type")));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ConstraintDetail", detail);
+        if (constraint.has("Parameters")) {
+            response.set("ConstraintParameters", constraint.get("Parameters"));
+        }
         response.put("Status", "AVAILABLE");
         return Response.ok(response).build();
     }

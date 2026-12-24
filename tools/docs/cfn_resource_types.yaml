@@ -115,6 +115,7 @@ order:
   - AWS::Bedrock
   - AWS::BedrockAgentCore
   - AWS::CloudFormation
+  - AWS::ServiceCatalog
   - AWS::CloudTrail
   - Custom
   - AWS::CDK
@@ -264,6 +265,7 @@ service_labels:
   AWS::PaymentCryptography: Payment Cryptography
   AWS::ResourceExplorer2: Resource Explorer
   AWS::Lightsail: Lightsail
+  AWS::ServiceCatalog: Service Catalog
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -489,6 +491,20 @@ notes:
   AWS::Lightsail::Instance: '`Ref` returns the name; ports, disks and tags update in place; `AddOns` and a changed `KeyPairName` or `UserData` are ignored'
   AWS::Lightsail::KeyPair: '`Ref` returns the name; the stack does not give out the private key'
   AWS::Lightsail::StaticIp: '`Ref` returns the name; without `AttachedTo` an update detaches it'
+  AWS::ServiceCatalog::CloudFormationProduct: '`Ref` returns the product''s ID; a version keeps its ID while its template URL and name stay, unless `ReplaceProvisioningArtifacts` is on; the templates are not read'
+  AWS::ServiceCatalog::LaunchNotificationConstraint: '`Ref` returns the ID; its topics get no events'
+  AWS::ServiceCatalog::LaunchRoleConstraint: '`Ref` returns the ID; takes `RoleArn` or `LocalRoleName`, and needs `iam:PassRole` for it'
+  AWS::ServiceCatalog::LaunchTemplateConstraint: '`Ref` returns the ID; the rules are kept, not applied'
+  AWS::ServiceCatalog::Portfolio: '`Ref` returns the ID; everything updates in place, and a dropped `Description` stays'
+  AWS::ServiceCatalog::PortfolioPrincipalAssociation: '`Ref` returns `<PortfolioId>|<PrincipalARN>`'
+  AWS::ServiceCatalog::PortfolioProductAssociation: '`Ref` returns `<PortfolioId>|<ProductId>`'
+  AWS::ServiceCatalog::PortfolioShare: '`Ref` returns `<PortfolioId>|<AccountId>`; the other account does not see the portfolio'
+  AWS::ServiceCatalog::ResourceUpdateConstraint: '`Ref` returns the ID; kept, not applied'
+  AWS::ServiceCatalog::ServiceAction: '`Ref` returns the ID; everything updates in place'
+  AWS::ServiceCatalog::ServiceActionAssociation: '`Ref` returns `<ProductId>|<ProvisioningArtifactId>|<ServiceActionId>`'
+  AWS::ServiceCatalog::StackSetConstraint: '`Ref` returns the ID; kept, not applied; `StackInstanceControl` is ignored'
+  AWS::ServiceCatalog::TagOption: '`Ref` returns the ID; only `Active` updates in place'
+  AWS::ServiceCatalog::TagOptionAssociation: '`Ref` returns `<TagOptionId>|<ResourceId>`'
   AWS::ECR::PullThroughCacheRule: 'every change replaces it, and one that keeps `EcrRepositoryPrefix` fails; `UpstreamRoleArn` is accepted and ignored'
   AWS::ECR::RegistryScanningConfiguration: 'the one scanning configuration of the registry in the stack''s Region, whatever it held before; deleting it leaves basic scanning without rules'
   AWS::ECR::ReplicationConfiguration: 'the one replication configuration of the registry in the stack''s Region, whatever it held before; deleting it removes every rule'

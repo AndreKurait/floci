@@ -109,6 +109,38 @@ public class ServiceCatalogService implements PassedRoleLookup {
         return portfolio.deepCopy();
     }
 
+    /** Puts a portfolio back as {@code held}, which {@link #describePortfolio} gave before a change; not its tags. */
+    public void restorePortfolio(ObjectNode held) {
+        restore(portfolioStore, text(held, "Id"), "portfolio", held);
+    }
+
+    /** Puts a product back as {@code held}, with the versions it had under their ids; not its tags. */
+    public void restoreProduct(ObjectNode held) {
+        restore(productStore, text(held, "Id"), "product", held);
+    }
+
+    public void restoreTagOption(ObjectNode held) {
+        restore(tagOptionStore, text(held, "Id"), "TagOption", held);
+    }
+
+    public void restoreConstraint(ObjectNode held) {
+        restore(associationStore, text(held, "ConstraintId"), "constraint", held);
+    }
+
+    public void restoreServiceAction(ObjectNode held) {
+        restore(associationStore, text(held, "Id"), "service action", held);
+    }
+
+    private void restore(StorageBackend<String, ObjectNode> store, String id, String type, ObjectNode held) {
+        ObjectNode restored = held.deepCopy();
+        restored.remove("Tags");
+        JsonNode tags = require(store, id, type).get("Tags");
+        if (tags != null) {
+            restored.set("Tags", tags.deepCopy());
+        }
+        store.put(id, restored);
+    }
+
     public ObjectNode describePortfolio(String id) {
         return require(portfolioStore, id, "portfolio").deepCopy();
     }
@@ -190,7 +222,10 @@ public class ServiceCatalogService implements PassedRoleLookup {
         ArrayNode artifactIds = product.putArray("ProvisioningArtifactIds");
         ArrayNode artifactNames = product.putArray("ProvisioningArtifactNames");
         JsonNode artifacts = request.path("ProvisioningArtifactParameters");
-        if (artifacts.isArray()) {
+        if (artifacts.hasNonNull("Name")) {
+            artifactIds.add(id("pa"));
+            artifactNames.add(JsonNodes.asText(artifacts.path("Name")));
+        } else if (artifacts.isArray()) {
             for (JsonNode artifact : artifacts) {
                 artifactIds.add(id("pa"));
                 artifactNames.add(JsonNodes.asText(artifact.path("Name"), ""));
@@ -207,7 +242,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
     public ObjectNode updateProduct(String id, JsonNode request) {
         ObjectNode product = requireProduct(id);
         copyIfPresent(request, product, "Name", "Owner", "Description", "Distributor", "SupportDescription",
-                "SupportEmail", "SupportUrl", "ProvisioningArtifactParameters");
+                "SupportEmail", "SupportUrl", "ProvisioningArtifactParameters", "SourceConnection");
         retag(product, request);
         productStore.put(text(product, "Id"), product);
         return product.deepCopy();
@@ -752,8 +787,8 @@ public class ServiceCatalogService implements PassedRoleLookup {
                 result.put("PrincipalId", principalId);
                 result.put("Type", shareType);
                 result.put("Accepted", true);
-                result.put("ShareTagOptions", false);
-                result.put("SharePrincipals", false);
+                result.put("ShareTagOptions", JsonNodes.asBoolean(share.path("ShareTagOptions"), false));
+                result.put("SharePrincipals", JsonNodes.asBoolean(share.path("SharePrincipals"), false));
                 results.add(result);
             });
         }
@@ -1014,6 +1049,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (request.has("Description")) {
             constraint.put("Description", text(request, "Description"));
         }
+        constraint.set("Parameters", request.get("Parameters").deepCopy());
         associationStore.put(constraintId, constraint);
         return constraint.deepCopy();
     }
@@ -1343,6 +1379,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
                 .filter(node -> portfolioId.equals(text(node, "PortfolioId")) && node.has("ConstraintId"))
                 .filter(node -> productId == null || productId.isBlank() || productId.equals(text(node, "ProductId")))
                 .map(ObjectNode::deepCopy)
+                .<ObjectNode>map(detail -> detail.without("Parameters"))
                 .toList();
     }
 

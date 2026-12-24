@@ -6,6 +6,8 @@ import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static io.floci.aws.testing.ServiceCatalogRequests.call;
 import static io.floci.aws.testing.ServiceCatalogRequests.createProduct;
 import static org.hamcrest.Matchers.equalTo;
@@ -35,6 +37,19 @@ class ServiceCatalogProvisioningArtifactConsumerTest {
         return call("ListProvisioningArtifacts", "{\"ProductId\":\"" + productId + "\"}")
                 .then().statusCode(200)
                 .extract().path("ProvisioningArtifactDetails[0].Id");
+    }
+
+    /** The API's own form of the parameters is one structure, not a list. */
+    @Test
+    void createProduct_namesItsVersionAsTheRequestDoes() {
+        String productId = call("CreateProduct", "{\"Name\":\"ab-artifact-named\",\"Owner\":\"floci-test\","
+                + "\"ProvisioningArtifactParameters\":{\"Name\":\"spring\"}}")
+                .then().statusCode(200)
+                .extract().path("ProductViewDetail.ProductViewSummary.Id");
+        call("ListProvisioningArtifacts", "{\"ProductId\":\"" + productId + "\"}")
+        .then()
+            .statusCode(200)
+            .body("ProvisioningArtifactDetails.Name", equalTo(List.of("spring")));
     }
 
     // ---------- CreateProvisioningArtifact ----------

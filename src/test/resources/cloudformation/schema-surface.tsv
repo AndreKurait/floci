@@ -535,6 +535,20 @@ AWS::SecurityHub::Hub	ARN,SubscribedAt	AutoEnableControls,ControlFindingGenerato
 AWS::SecurityHub::OrganizationConfiguration	MemberAccountLimitReached,OrganizationConfigurationIdentifier,Status,StatusMessage	AutoEnable,AutoEnableStandards,ConfigurationType
 AWS::SecurityHub::PolicyAssociation	AssociationIdentifier,AssociationStatus,AssociationStatusMessage,AssociationType,UpdatedAt	ConfigurationPolicyId,TargetId,TargetType
 AWS::SecurityHub::Standard	StandardsSubscriptionArn	DisabledStandardsControls,StandardsArn
+AWS::ServiceCatalog::CloudFormationProduct	Id,ProductName,ProvisioningArtifactIds,ProvisioningArtifactNames	AcceptLanguage,Description,Distributor,Name,Owner,ProductType,ProvisioningArtifactParameters,ReplaceProvisioningArtifacts,SourceConnection,SupportDescription,SupportEmail,SupportUrl,Tags
+AWS::ServiceCatalog::LaunchNotificationConstraint	Id	AcceptLanguage,Description,NotificationArns,PortfolioId,ProductId
+AWS::ServiceCatalog::LaunchRoleConstraint	Id	AcceptLanguage,Description,LocalRoleName,PortfolioId,ProductId,RoleArn	iam:PassRole
+AWS::ServiceCatalog::LaunchTemplateConstraint	Id	AcceptLanguage,Description,PortfolioId,ProductId,Rules
+AWS::ServiceCatalog::Portfolio	Id,PortfolioName	AcceptLanguage,Description,DisplayName,ProviderName,Tags
+AWS::ServiceCatalog::PortfolioPrincipalAssociation		AcceptLanguage,PortfolioId,PrincipalARN,PrincipalType
+AWS::ServiceCatalog::PortfolioProductAssociation		AcceptLanguage,PortfolioId,ProductId,SourcePortfolioId
+AWS::ServiceCatalog::PortfolioShare		AcceptLanguage,AccountId,PortfolioId,ShareTagOptions
+AWS::ServiceCatalog::ResourceUpdateConstraint	Id	AcceptLanguage,Description,PortfolioId,ProductId,TagUpdateOnProvisionedProduct
+AWS::ServiceCatalog::ServiceAction	Id	AcceptLanguage,Definition,DefinitionType,Description,Name
+AWS::ServiceCatalog::ServiceActionAssociation		ProductId,ProvisioningArtifactId,ServiceActionId
+AWS::ServiceCatalog::StackSetConstraint	Id	AcceptLanguage,AccountList,AdminRole,Description,ExecutionRole,PortfolioId,ProductId,RegionList,StackInstanceControl
+AWS::ServiceCatalog::TagOption	Id	Active,Key,Value
+AWS::ServiceCatalog::TagOptionAssociation		ResourceId,TagOptionId
 AWS::ServiceDiscovery::HttpNamespace	Arn,Id	Description,Name,Tags
 AWS::ServiceDiscovery::Instance		InstanceAttributes,InstanceId,ServiceId
 AWS::ServiceDiscovery::PrivateDnsNamespace	Arn,HostedZoneId,Id	Description,Name,Properties,Tags,Vpc

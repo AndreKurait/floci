@@ -155,6 +155,9 @@ AWS::SSM::PatchBaseline	compares native operating system; replaces request field
 AWS::SSM::ResourceDataSync	compares persisted create-only inputs; rejects changed inputs under an existing name and owns replacement cleanup
 AWS::SSO::Instance	compares the live instance name and tags; no create-only property, so every update reconciles in place
 AWS::SecretsManager::SecretTargetAttachment	update not yet on the engine's changes (#6606)
+AWS::ServiceCatalog::PortfolioProductAssociation	compares the physical ID, which names both sides; another one is a new association
+AWS::ServiceCatalog::ServiceActionAssociation	compares the physical ID, which names both sides; another one is a new association
+AWS::ServiceCatalog::TagOptionAssociation	compares the physical ID, which names both sides; another one is a new association
 AWS::ServiceDiscovery::HttpNamespace	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::PrivateDnsNamespace	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::PublicDnsNamespace	update not yet on the engine's changes (#6606)

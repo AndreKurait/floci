@@ -285,6 +285,9 @@ import io.floci.aws.services.cloudformation.provisioners.SecretRotationScheduleC
 import io.floci.aws.services.cloudformation.provisioners.SecretTargetAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecretsManagerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecurityHubCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ServiceCatalogAssociationCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ServiceCatalogCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ServiceCatalogConstraintCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesContactListCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesEventDestinationCfnProvisioner;
@@ -459,6 +462,7 @@ import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.securityhub.SecurityHubService;
+import io.floci.aws.services.servicecatalog.ServiceCatalogService;
 import io.floci.aws.services.ses.SesAccountService;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesContactService;
@@ -873,6 +877,10 @@ final class CfnProvisionerFixture {
                     mock(BcmDataExportsJsonHandler.class), mock(BcmDataExportsService.class)));
             discovered.add(new AppIntegrationsCfnProvisioner(mock(AppIntegrationsService.class)));
             discovered.add(new RekognitionCfnProvisioner(mock(RekognitionCollectionService.class)));
+            discovered.add(new ServiceCatalogCfnProvisioner(mock(ServiceCatalogService.class),
+                    mock(CfnResourceAccess.class)));
+            discovered.add(new ServiceCatalogConstraintCfnProvisioner(mock(ServiceCatalogService.class)));
+            discovered.add(new ServiceCatalogAssociationCfnProvisioner(mock(ServiceCatalogService.class)));
             discovered.add(new LightsailCfnProvisioner(mock(LightsailService.class)));
             discovered.add(new PaymentCryptographyCfnProvisioner(mock(PaymentCryptographyJsonHandler.class),
                     mock(PaymentCryptographyService.class)));

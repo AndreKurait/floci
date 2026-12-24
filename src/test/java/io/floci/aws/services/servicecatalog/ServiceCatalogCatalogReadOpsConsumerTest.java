@@ -97,6 +97,18 @@ class ServiceCatalogCatalogReadOpsConsumerTest {
             .body("PortfolioShareDetails[0].Accepted", equalTo(true));
     }
 
+    @Test
+    void describePortfolioShares_answersWhatIsShared() {
+        String portfolioId = createPortfolio("ab-shares-options");
+        call("CreatePortfolioShare", "{\"PortfolioId\":\"" + portfolioId
+                + "\",\"AccountId\":\"222222222222\",\"ShareTagOptions\":true}").then().statusCode(200);
+        call("DescribePortfolioShares", "{\"PortfolioId\":\"" + portfolioId + "\",\"Type\":\"ACCOUNT\"}")
+        .then()
+            .statusCode(200)
+            .body("PortfolioShareDetails[0].ShareTagOptions", equalTo(true))
+            .body("PortfolioShareDetails[0].SharePrincipals", equalTo(false));
+    }
+
     /** A portfolio with no shares is an empty list, not an error. */
     @Test
     void describePortfolioShares_noShares_returnsEmptyList() {

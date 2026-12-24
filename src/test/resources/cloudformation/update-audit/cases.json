@@ -1905,6 +1905,98 @@
     "a": {"AttachedTo": {"Ref": "X"}},
     "b": {"AttachedTo": {"Ref": "Y"}}
   },
+  "CatalogProduct": {
+    "type": "AWS::ServiceCatalog::CloudFormationProduct",
+    "a": {"Name": "a-{S}", "Owner": "one", "Description": "first", "SupportEmail": "a@example.com", "ProvisioningArtifactParameters": [{"Name": "v1", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/one.json"}}, {"Name": "v2", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/two.json"}}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Name": "b-{S}", "Owner": "two", "Description": "second", "SupportEmail": "b@example.com", "ProvisioningArtifactParameters": [{"Name": "v1", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/one.json"}}, {"Name": "v3", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/three.json"}}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "CatalogNotification": {
+    "type": "AWS::ServiceCatalog::LaunchNotificationConstraint",
+    "extra": {"Shelf": {"Type": "AWS::ServiceCatalog::Portfolio", "Properties": {"DisplayName": "shelf-{S}", "ProviderName": "p"}}, "Item": {"Type": "AWS::ServiceCatalog::CloudFormationProduct", "Properties": {"Name": "item-{S}", "Owner": "o", "ProvisioningArtifactParameters": [{"Name": "v1", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/one.json"}}]}}, "Offer": {"Type": "AWS::ServiceCatalog::PortfolioProductAssociation", "Properties": {"PortfolioId": {"Ref": "Shelf"}, "ProductId": {"Ref": "Item"}}}},
+    "fixed": {"PortfolioId": {"Ref": "Shelf"}, "ProductId": {"Ref": "Item"}},
+    "a": {"NotificationArns": ["@{TopicA}"]},
+    "b": {"NotificationArns": ["@{TopicB}"]}
+  },
+  "CatalogLaunchRole": {
+    "type": "AWS::ServiceCatalog::LaunchRoleConstraint",
+    "extra": {"Shelf": {"Type": "AWS::ServiceCatalog::Portfolio", "Properties": {"DisplayName": "shelf-{S}", "ProviderName": "p"}}, "Item": {"Type": "AWS::ServiceCatalog::CloudFormationProduct", "Properties": {"Name": "item-{S}", "Owner": "o", "ProvisioningArtifactParameters": [{"Name": "v1", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/one.json"}}]}}, "Offer": {"Type": "AWS::ServiceCatalog::PortfolioProductAssociation", "Properties": {"PortfolioId": {"Ref": "Shelf"}, "ProductId": {"Ref": "Item"}}}},
+    "fixed": {"PortfolioId": {"Ref": "Shelf"}, "ProductId": {"Ref": "Item"}},
+    "a": {"Description": "first", "RoleArn": "@{RoleAArn}"},
+    "b": {"Description": "second", "RoleArn": "@{RoleBArn}"}
+  },
+  "CatalogRules": {
+    "type": "AWS::ServiceCatalog::LaunchTemplateConstraint",
+    "extra": {"Shelf": {"Type": "AWS::ServiceCatalog::Portfolio", "Properties": {"DisplayName": "shelf-{S}", "ProviderName": "p"}}, "Item": {"Type": "AWS::ServiceCatalog::CloudFormationProduct", "Properties": {"Name": "item-{S}", "Owner": "o", "ProvisioningArtifactParameters": [{"Name": "v1", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/one.json"}}]}}, "Offer": {"Type": "AWS::ServiceCatalog::PortfolioProductAssociation", "Properties": {"PortfolioId": {"Ref": "Shelf"}, "ProductId": {"Ref": "Item"}}}},
+    "fixed": {"PortfolioId": {"Ref": "Shelf"}, "ProductId": {"Ref": "Item"}},
+    "a": {"Rules": "{\"R\":{\"Assertions\":[{\"Assert\":{\"Fn::Equals\":[\"a\",\"a\"]}}]}}"},
+    "b": {"Rules": "{\"R\":{\"Assertions\":[{\"Assert\":{\"Fn::Equals\":[\"b\",\"b\"]}}]}}"}
+  },
+  "CatalogPortfolio": {
+    "type": "AWS::ServiceCatalog::Portfolio",
+    "a": {"DisplayName": "a-{S}", "ProviderName": "one", "Description": "first", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"DisplayName": "b-{S}", "ProviderName": "two", "Description": "second", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "CatalogPrincipal": {
+    "type": "AWS::ServiceCatalog::PortfolioPrincipalAssociation",
+    "extra": {"Shelf": {"Type": "AWS::ServiceCatalog::Portfolio", "Properties": {"DisplayName": "shelf-{S}", "ProviderName": "p"}}},
+    "fixed": {"PortfolioId": {"Ref": "Shelf"}, "PrincipalType": "IAM"},
+    "a": {"PrincipalARN": "@{RoleAArn}"},
+    "b": {"PrincipalARN": "@{RoleBArn}"}
+  },
+  "CatalogOffer": {
+    "type": "AWS::ServiceCatalog::PortfolioProductAssociation",
+    "extra": {"Shelf": {"Type": "AWS::ServiceCatalog::Portfolio", "Properties": {"DisplayName": "shelf-{S}", "ProviderName": "p"}}, "One": {"Type": "AWS::ServiceCatalog::CloudFormationProduct", "Properties": {"Name": "one-{S}", "Owner": "o", "ProvisioningArtifactParameters": [{"Name": "v1", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/one.json"}}]}}, "Two": {"Type": "AWS::ServiceCatalog::CloudFormationProduct", "Properties": {"Name": "two-{S}", "Owner": "o", "ProvisioningArtifactParameters": [{"Name": "v1", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/one.json"}}]}}},
+    "fixed": {"PortfolioId": {"Ref": "Shelf"}},
+    "a": {"ProductId": {"Ref": "One"}},
+    "b": {"ProductId": {"Ref": "Two"}}
+  },
+  "CatalogShare": {
+    "type": "AWS::ServiceCatalog::PortfolioShare",
+    "extra": {"Shelf": {"Type": "AWS::ServiceCatalog::Portfolio", "Properties": {"DisplayName": "shelf-{S}", "ProviderName": "p"}}},
+    "fixed": {"PortfolioId": {"Ref": "Shelf"}, "AccountId": "222222222222"},
+    "a": {"ShareTagOptions": true},
+    "b": {"ShareTagOptions": false}
+  },
+  "CatalogTagUpdates": {
+    "type": "AWS::ServiceCatalog::ResourceUpdateConstraint",
+    "extra": {"Shelf": {"Type": "AWS::ServiceCatalog::Portfolio", "Properties": {"DisplayName": "shelf-{S}", "ProviderName": "p"}}, "Item": {"Type": "AWS::ServiceCatalog::CloudFormationProduct", "Properties": {"Name": "item-{S}", "Owner": "o", "ProvisioningArtifactParameters": [{"Name": "v1", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/one.json"}}]}}, "Offer": {"Type": "AWS::ServiceCatalog::PortfolioProductAssociation", "Properties": {"PortfolioId": {"Ref": "Shelf"}, "ProductId": {"Ref": "Item"}}}},
+    "fixed": {"PortfolioId": {"Ref": "Shelf"}, "ProductId": {"Ref": "Item"}},
+    "a": {"TagUpdateOnProvisionedProduct": "ALLOWED"},
+    "b": {"TagUpdateOnProvisionedProduct": "NOT_ALLOWED"}
+  },
+  "CatalogAction": {
+    "type": "AWS::ServiceCatalog::ServiceAction",
+    "fixed": {"DefinitionType": "SSM_AUTOMATION"},
+    "a": {"Name": "a-{S}", "Description": "first", "Definition": [{"Key": "Name", "Value": "AWS-RestartEC2Instance"}, {"Key": "Version", "Value": "1"}]},
+    "b": {"Name": "b-{S}", "Description": "second", "Definition": [{"Key": "Name", "Value": "AWS-StopEC2Instance"}, {"Key": "Version", "Value": "2"}, {"Key": "AssumeRole", "Value": "@{RoleAArn}"}]}
+  },
+  "CatalogActionUse": {
+    "type": "AWS::ServiceCatalog::ServiceActionAssociation",
+    "extra": {"Item": {"Type": "AWS::ServiceCatalog::CloudFormationProduct", "Properties": {"Name": "item-{S}", "Owner": "o", "ProvisioningArtifactParameters": [{"Name": "v1", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/one.json"}}]}}, "One": {"Type": "AWS::ServiceCatalog::ServiceAction", "Properties": {"Name": "One-{S}", "DefinitionType": "SSM_AUTOMATION", "Definition": [{"Key": "Name", "Value": "AWS-StopEC2Instance"}, {"Key": "Version", "Value": "1"}]}}, "Two": {"Type": "AWS::ServiceCatalog::ServiceAction", "Properties": {"Name": "Two-{S}", "DefinitionType": "SSM_AUTOMATION", "Definition": [{"Key": "Name", "Value": "AWS-StopEC2Instance"}, {"Key": "Version", "Value": "1"}]}}},
+    "fixed": {"ProductId": {"Ref": "Item"}, "ProvisioningArtifactId": {"Fn::GetAtt": ["Item", "ProvisioningArtifactIds"]}},
+    "a": {"ServiceActionId": {"Ref": "One"}},
+    "b": {"ServiceActionId": {"Ref": "Two"}}
+  },
+  "CatalogStackSet": {
+    "type": "AWS::ServiceCatalog::StackSetConstraint",
+    "extra": {"Shelf": {"Type": "AWS::ServiceCatalog::Portfolio", "Properties": {"DisplayName": "shelf-{S}", "ProviderName": "p"}}, "Item": {"Type": "AWS::ServiceCatalog::CloudFormationProduct", "Properties": {"Name": "item-{S}", "Owner": "o", "ProvisioningArtifactParameters": [{"Name": "v1", "Info": {"LoadTemplateFromURL": "https://templates.s3.amazonaws.com/one.json"}}]}}, "Offer": {"Type": "AWS::ServiceCatalog::PortfolioProductAssociation", "Properties": {"PortfolioId": {"Ref": "Shelf"}, "ProductId": {"Ref": "Item"}}}},
+    "fixed": {"PortfolioId": {"Ref": "Shelf"}, "ProductId": {"Ref": "Item"}},
+    "a": {"Description": "first", "StackInstanceControl": "ALLOWED", "AccountList": ["111111111111"], "RegionList": ["us-east-1"], "AdminRole": "@{RoleAArn}", "ExecutionRole": "one"},
+    "b": {"Description": "second", "StackInstanceControl": "ALLOWED", "AccountList": ["111111111111", "222222222222"], "RegionList": ["eu-west-1"], "AdminRole": "@{RoleBArn}", "ExecutionRole": "two"}
+  },
+  "CatalogTagOption": {
+    "type": "AWS::ServiceCatalog::TagOption",
+    "fixed": {"Key": "team-{S}", "Value": "one"},
+    "a": {"Active": true},
+    "b": {"Active": false}
+  },
+  "CatalogTagOptionUse": {
+    "type": "AWS::ServiceCatalog::TagOptionAssociation",
+    "extra": {"Shelf": {"Type": "AWS::ServiceCatalog::Portfolio", "Properties": {"DisplayName": "shelf-{S}", "ProviderName": "p"}}, "One": {"Type": "AWS::ServiceCatalog::TagOption", "Properties": {"Key": "one-{S}", "Value": "1"}}, "Two": {"Type": "AWS::ServiceCatalog::TagOption", "Properties": {"Key": "two-{S}", "Value": "2"}}},
+    "fixed": {"ResourceId": {"Ref": "Shelf"}},
+    "a": {"TagOptionId": {"Ref": "One"}},
+    "b": {"TagOptionId": {"Ref": "Two"}}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

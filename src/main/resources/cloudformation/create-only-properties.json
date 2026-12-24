@@ -2426,6 +2426,58 @@
   "AWS::SecurityHub::Standard": [
     "StandardsArn"
   ],
+  "AWS::ServiceCatalog::CloudFormationProduct": [],
+  "AWS::ServiceCatalog::LaunchNotificationConstraint": [
+    "PortfolioId",
+    "ProductId"
+  ],
+  "AWS::ServiceCatalog::LaunchRoleConstraint": [
+    "PortfolioId",
+    "ProductId"
+  ],
+  "AWS::ServiceCatalog::LaunchTemplateConstraint": [
+    "PortfolioId",
+    "ProductId"
+  ],
+  "AWS::ServiceCatalog::Portfolio": [],
+  "AWS::ServiceCatalog::PortfolioPrincipalAssociation": [
+    "AcceptLanguage",
+    "PortfolioId",
+    "PrincipalARN",
+    "PrincipalType"
+  ],
+  "AWS::ServiceCatalog::PortfolioProductAssociation": [
+    "AcceptLanguage",
+    "PortfolioId",
+    "ProductId",
+    "SourcePortfolioId"
+  ],
+  "AWS::ServiceCatalog::PortfolioShare": [
+    "AccountId",
+    "PortfolioId"
+  ],
+  "AWS::ServiceCatalog::ResourceUpdateConstraint": [
+    "PortfolioId",
+    "ProductId"
+  ],
+  "AWS::ServiceCatalog::ServiceAction": [],
+  "AWS::ServiceCatalog::ServiceActionAssociation": [
+    "ProductId",
+    "ProvisioningArtifactId",
+    "ServiceActionId"
+  ],
+  "AWS::ServiceCatalog::StackSetConstraint": [
+    "PortfolioId",
+    "ProductId"
+  ],
+  "AWS::ServiceCatalog::TagOption": [
+    "Key",
+    "Value"
+  ],
+  "AWS::ServiceCatalog::TagOptionAssociation": [
+    "ResourceId",
+    "TagOptionId"
+  ],
   "AWS::ServiceDiscovery::HttpNamespace": [
     "Name"
   ],

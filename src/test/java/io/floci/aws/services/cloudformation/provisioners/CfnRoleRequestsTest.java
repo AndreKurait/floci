@@ -178,6 +178,8 @@ class CfnRoleRequestsTest {
             AWS::SageMaker::Model | {"ExecutionRoleArn":"@a"} | a>sagemaker
             AWS::SageMaker::UserProfile | {"UserSettings":{"ExecutionRole":"@a"}} | a>sagemaker
             AWS::Scheduler::Schedule | {"Target":{"RoleArn":"@a"}} | a>scheduler
+            AWS::ServiceCatalog::LaunchRoleConstraint | {"RoleArn":"@a"} | a>servicecatalog
+            AWS::ServiceCatalog::ServiceAction | {"Definition":[{"Key":"Name","Value":"AWS-RestartEC2Instance"},{"Key":"AssumeRole","Value":"@a"}]} | a>servicecatalog
             AWS::StepFunctions::StateMachine | {"RoleArn":"@a"} | a>states
             AWS::Transfer::Server | {"LoggingRole":"@a","IdentityProviderDetails":{"InvocationRole":"@b"},"WorkflowDetails":{"OnUpload":[{"ExecutionRole":"@c"}]}} | a>transfer b>transfer c>transfer
             AWS::Transfer::User | {"Role":"@a"} | a>transfer

@@ -31703,6 +31703,353 @@
         ]
       }
     },
+    "AWS::ServiceCatalog::CloudFormationProduct": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:CreateProduct"
+          }
+        ],
+        "update": [
+          {
+            "action": "servicecatalog:UpdateProduct"
+          },
+          {
+            "action": "servicecatalog:DeleteProvisioningArtifact"
+          },
+          {
+            "action": "servicecatalog:CreateProvisioningArtifact"
+          },
+          {
+            "action": "servicecatalog:UpdateProvisioningArtifact"
+          },
+          {
+            "action": "servicecatalog:DisassociateServiceActionFromProvisioningArtifact"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DeleteProduct"
+          }
+        ],
+        "tag": [
+          {
+            "action": "servicecatalog:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "servicecatalog:UntagResource"
+          }
+        ]
+      },
+      "tags": "/properties/Tags",
+      "writes": {
+        "servicecatalog:UpdateProduct": [
+          "AcceptLanguage",
+          "Description",
+          "Distributor",
+          "Name",
+          "Owner",
+          "SourceConnection",
+          "SupportDescription",
+          "SupportEmail",
+          "SupportUrl",
+          "Tags"
+        ],
+        "servicecatalog:UpdateProvisioningArtifact": [
+          "AcceptLanguage",
+          "Description",
+          "Name"
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::LaunchNotificationConstraint": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:CreateConstraint"
+          }
+        ],
+        "update": [
+          {
+            "action": "servicecatalog:UpdateConstraint"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DeleteConstraint"
+          }
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::LaunchRoleConstraint": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:CreateConstraint"
+          }
+        ],
+        "update": [
+          {
+            "action": "servicecatalog:UpdateConstraint"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DeleteConstraint"
+          }
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::LaunchTemplateConstraint": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:CreateConstraint"
+          }
+        ],
+        "update": [
+          {
+            "action": "servicecatalog:UpdateConstraint"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DeleteConstraint"
+          }
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::Portfolio": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:CreatePortfolio"
+          }
+        ],
+        "update": [
+          {
+            "action": "servicecatalog:UpdatePortfolio"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DeletePortfolio"
+          }
+        ],
+        "tag": [
+          {
+            "action": "servicecatalog:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "servicecatalog:UntagResource"
+          }
+        ]
+      },
+      "tags": "/properties/Tags"
+    },
+    "AWS::ServiceCatalog::PortfolioPrincipalAssociation": {
+      "identifier": [
+        "PortfolioId",
+        "PrincipalARN"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:AssociatePrincipalWithPortfolio"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DisassociatePrincipalFromPortfolio"
+          }
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::PortfolioProductAssociation": {
+      "identifier": [
+        "PortfolioId",
+        "ProductId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:AssociateProductWithPortfolio"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DisassociateProductFromPortfolio"
+          }
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::PortfolioShare": {
+      "identifier": [
+        "PortfolioId",
+        "AccountId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:CreatePortfolioShare"
+          }
+        ],
+        "update": [
+          {
+            "action": "servicecatalog:UpdatePortfolioShare"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DeletePortfolioShare"
+          }
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::ResourceUpdateConstraint": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:CreateConstraint"
+          }
+        ],
+        "update": [
+          {
+            "action": "servicecatalog:UpdateConstraint"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DeleteConstraint"
+          }
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::ServiceAction": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:CreateServiceAction"
+          }
+        ],
+        "update": [
+          {
+            "action": "servicecatalog:UpdateServiceAction"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DeleteServiceAction"
+          }
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::ServiceActionAssociation": {
+      "identifier": [
+        "ProductId",
+        "ProvisioningArtifactId",
+        "ServiceActionId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:AssociateServiceActionWithProvisioningArtifact"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DisassociateServiceActionFromProvisioningArtifact"
+          }
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::StackSetConstraint": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:CreateConstraint"
+          }
+        ],
+        "update": [
+          {
+            "action": "servicecatalog:UpdateConstraint"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DeleteConstraint"
+          }
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::TagOption": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:CreateTagOption"
+          }
+        ],
+        "update": [
+          {
+            "action": "servicecatalog:UpdateTagOption"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DeleteTagOption"
+          }
+        ]
+      }
+    },
+    "AWS::ServiceCatalog::TagOptionAssociation": {
+      "identifier": [
+        "TagOptionId",
+        "ResourceId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "servicecatalog:AssociateTagOptionWithResource"
+          }
+        ],
+        "delete": [
+          {
+            "action": "servicecatalog:DisassociateTagOptionFromResource"
+          }
+        ]
+      }
+    },
     "AWS::ServiceDiscovery::HttpNamespace": {
       "identifier": [
         "Id"

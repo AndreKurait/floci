@@ -260,6 +260,20 @@
     "AWS::SecurityHub::OrganizationConfiguration": "AWS::SecurityHub::OrganizationConfiguration",
     "AWS::SecurityHub::PolicyAssociation": "AWS::SecurityHub::PolicyAssociation",
     "AWS::SecurityHub::Standard": "AWS::SecurityHub::Standard",
+    "AWS::ServiceCatalog::CloudFormationProduct": "AWS::ServiceCatalog::CloudFormationProduct",
+    "AWS::ServiceCatalog::LaunchNotificationConstraint": "AWS::ServiceCatalog::LaunchNotificationConstraint",
+    "AWS::ServiceCatalog::LaunchRoleConstraint": "AWS::ServiceCatalog::LaunchRoleConstraint",
+    "AWS::ServiceCatalog::LaunchTemplateConstraint": "AWS::ServiceCatalog::LaunchTemplateConstraint",
+    "AWS::ServiceCatalog::Portfolio": "AWS::ServiceCatalog::Portfolio",
+    "AWS::ServiceCatalog::PortfolioPrincipalAssociation": "AWS::ServiceCatalog::PortfolioPrincipalAssociation",
+    "AWS::ServiceCatalog::PortfolioProductAssociation": "AWS::ServiceCatalog::PortfolioProductAssociation",
+    "AWS::ServiceCatalog::PortfolioShare": "AWS::ServiceCatalog::PortfolioShare",
+    "AWS::ServiceCatalog::ResourceUpdateConstraint": "AWS::ServiceCatalog::ResourceUpdateConstraint",
+    "AWS::ServiceCatalog::ServiceAction": "AWS::ServiceCatalog::ServiceAction",
+    "AWS::ServiceCatalog::ServiceActionAssociation": "AWS::ServiceCatalog::ServiceActionAssociation",
+    "AWS::ServiceCatalog::StackSetConstraint": "AWS::ServiceCatalog::StackSetConstraint",
+    "AWS::ServiceCatalog::TagOption": "AWS::ServiceCatalog::TagOption",
+    "AWS::ServiceCatalog::TagOptionAssociation": "AWS::ServiceCatalog::TagOptionAssociation",
     "AWS::ServiceDiscovery::Instance": "AWS::ServiceDiscovery::Instance",
     "AWS::VerifiedPermissions::PolicyStoreAlias": "AWS::VerifiedPermissions::PolicyStoreAlias",
     "AWS::XRay::SamplingRule": "AWS::XRay::SamplingRule"
@@ -27254,6 +27268,392 @@
     "AWS::SecurityHub::Standard/StandardsControl.StandardsControlArn": {
       "type": "string",
       "pattern": "arn:aws\\S*:securityhub:\\S*"
+    },
+    "AWS::ServiceCatalog::CloudFormationProduct": {
+      "type": "structure",
+      "members": {
+        "Owner": "String",
+        "Description": "String",
+        "SupportEmail": "String",
+        "SupportUrl": "String",
+        "ProductType": "String",
+        "ProvisioningArtifactParameters": "AWS::ServiceCatalog::CloudFormationProduct.ProvisioningArtifactParameters",
+        "ProductName": "String",
+        "Name": "String",
+        "ReplaceProvisioningArtifacts": "Boolean",
+        "SupportDescription": "String",
+        "Distributor": "String",
+        "ProvisioningArtifactIds": "String",
+        "ProvisioningArtifactNames": "String",
+        "AcceptLanguage": "String",
+        "Id": "String",
+        "SourceConnection": "AWS::ServiceCatalog::CloudFormationProduct/SourceConnection",
+        "Tags": "AWS::ServiceCatalog::CloudFormationProduct.Tags"
+      },
+      "required": [
+        "Owner",
+        "Name"
+      ]
+    },
+    "AWS::ServiceCatalog::CloudFormationProduct.ProvisioningArtifactParameters": {
+      "type": "list",
+      "member": "AWS::ServiceCatalog::CloudFormationProduct/ProvisioningArtifactProperties",
+      "uniqueItems": false
+    },
+    "AWS::ServiceCatalog::CloudFormationProduct.Tags": {
+      "type": "list",
+      "member": "AWS::ServiceCatalog::CloudFormationProduct/Tag",
+      "uniqueItems": false
+    },
+    "AWS::ServiceCatalog::CloudFormationProduct/CodeStarParameters": {
+      "type": "structure",
+      "members": {
+        "ArtifactPath": "String",
+        "Branch": "String",
+        "ConnectionArn": "String",
+        "Repository": "String"
+      },
+      "required": [
+        "ArtifactPath",
+        "Repository",
+        "Branch",
+        "ConnectionArn"
+      ]
+    },
+    "AWS::ServiceCatalog::CloudFormationProduct/ProvisioningArtifactProperties": {
+      "type": "structure",
+      "members": {
+        "Description": "String",
+        "Info": "AWS::ServiceCatalog::CloudFormationProduct/ProvisioningArtifactProperties.Info",
+        "DisableTemplateValidation": "Boolean",
+        "Name": "String",
+        "Type": "String"
+      },
+      "required": [
+        "Info"
+      ]
+    },
+    "AWS::ServiceCatalog::CloudFormationProduct/ProvisioningArtifactProperties.Info": {
+      "type": "structure",
+      "members": {
+        "LoadTemplateFromURL": "String",
+        "ImportFromPhysicalId": "String"
+      }
+    },
+    "AWS::ServiceCatalog::CloudFormationProduct/SourceConnection": {
+      "type": "structure",
+      "members": {
+        "ConnectionParameters": "AWS::ServiceCatalog::CloudFormationProduct/SourceConnection.ConnectionParameters",
+        "Type": "String"
+      },
+      "required": [
+        "ConnectionParameters",
+        "Type"
+      ]
+    },
+    "AWS::ServiceCatalog::CloudFormationProduct/SourceConnection.ConnectionParameters": {
+      "type": "structure",
+      "members": {
+        "CodeStar": "AWS::ServiceCatalog::CloudFormationProduct/CodeStarParameters"
+      }
+    },
+    "AWS::ServiceCatalog::CloudFormationProduct/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::ServiceCatalog::LaunchNotificationConstraint": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Description": "String",
+        "NotificationArns": "AWS::ServiceCatalog::LaunchNotificationConstraint.NotificationArns",
+        "AcceptLanguage": "String",
+        "PortfolioId": "String",
+        "ProductId": "String"
+      },
+      "required": [
+        "NotificationArns",
+        "PortfolioId",
+        "ProductId"
+      ]
+    },
+    "AWS::ServiceCatalog::LaunchNotificationConstraint.NotificationArns": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ServiceCatalog::LaunchRoleConstraint": {
+      "type": "structure",
+      "members": {
+        "Description": "String",
+        "AcceptLanguage": "String",
+        "PortfolioId": "String",
+        "ProductId": "String",
+        "Id": "String",
+        "LocalRoleName": "String",
+        "RoleArn": "AWS::ServiceCatalog::LaunchRoleConstraint.RoleArn"
+      },
+      "required": [
+        "PortfolioId",
+        "ProductId"
+      ]
+    },
+    "AWS::ServiceCatalog::LaunchRoleConstraint.RoleArn": {
+      "type": "string",
+      "pattern": "arn:(aws|aws-cn|aws-us-gov):iam::[0-9]*:(role)\\/.*"
+    },
+    "AWS::ServiceCatalog::LaunchTemplateConstraint": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Description": "String",
+        "AcceptLanguage": "String",
+        "PortfolioId": "String",
+        "ProductId": "String",
+        "Rules": "String"
+      },
+      "required": [
+        "Rules",
+        "PortfolioId",
+        "ProductId"
+      ]
+    },
+    "AWS::ServiceCatalog::Portfolio": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "PortfolioName": "String",
+        "ProviderName": "String",
+        "Description": "String",
+        "DisplayName": "String",
+        "AcceptLanguage": "String",
+        "Tags": "AWS::ServiceCatalog::Portfolio.Tags"
+      },
+      "required": [
+        "DisplayName",
+        "ProviderName"
+      ]
+    },
+    "AWS::ServiceCatalog::Portfolio.Tags": {
+      "type": "list",
+      "member": "AWS::ServiceCatalog::Portfolio/Tag",
+      "uniqueItems": false
+    },
+    "AWS::ServiceCatalog::Portfolio/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::ServiceCatalog::PortfolioPrincipalAssociation": {
+      "type": "structure",
+      "members": {
+        "PrincipalARN": "AWS::ServiceCatalog::PortfolioPrincipalAssociation.PrincipalARN",
+        "AcceptLanguage": "String",
+        "PortfolioId": "String",
+        "PrincipalType": "String"
+      },
+      "required": [
+        "PrincipalType"
+      ]
+    },
+    "AWS::ServiceCatalog::PortfolioPrincipalAssociation.PrincipalARN": {
+      "type": "string",
+      "pattern": "arn:(aws|aws-cn|aws-us-gov):iam::[0-9]*:(role|user|group)\\/.*"
+    },
+    "AWS::ServiceCatalog::PortfolioProductAssociation": {
+      "type": "structure",
+      "members": {
+        "SourcePortfolioId": "String",
+        "AcceptLanguage": "String",
+        "PortfolioId": "String",
+        "ProductId": "String"
+      }
+    },
+    "AWS::ServiceCatalog::PortfolioShare": {
+      "type": "structure",
+      "members": {
+        "AcceptLanguage": "String",
+        "PortfolioId": "String",
+        "AccountId": "AWS::ServiceCatalog::PortfolioShare.AccountId",
+        "ShareTagOptions": "Boolean"
+      },
+      "required": [
+        "AccountId",
+        "PortfolioId"
+      ]
+    },
+    "AWS::ServiceCatalog::PortfolioShare.AccountId": {
+      "type": "string",
+      "pattern": "^[0-9]{12}$"
+    },
+    "AWS::ServiceCatalog::ResourceUpdateConstraint": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Description": "String",
+        "AcceptLanguage": "String",
+        "TagUpdateOnProvisionedProduct": "String",
+        "PortfolioId": "String",
+        "ProductId": "String"
+      },
+      "required": [
+        "TagUpdateOnProvisionedProduct",
+        "PortfolioId",
+        "ProductId"
+      ]
+    },
+    "AWS::ServiceCatalog::ServiceAction": {
+      "type": "structure",
+      "members": {
+        "AcceptLanguage": "String",
+        "Name": "AWS::ServiceCatalog::ServiceAction.Name",
+        "DefinitionType": "String",
+        "Definition": "AWS::ServiceCatalog::ServiceAction.Definition",
+        "Description": "AWS::ServiceCatalog::ServiceAction.Description",
+        "Id": "AWS::ServiceCatalog::ServiceAction.Id"
+      },
+      "required": [
+        "Name",
+        "DefinitionType",
+        "Definition"
+      ]
+    },
+    "AWS::ServiceCatalog::ServiceAction.Definition": {
+      "type": "list",
+      "member": "AWS::ServiceCatalog::ServiceAction/DefinitionParameter"
+    },
+    "AWS::ServiceCatalog::ServiceAction.Description": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "AWS::ServiceCatalog::ServiceAction.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "AWS::ServiceCatalog::ServiceAction.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::ServiceCatalog::ServiceAction/DefinitionParameter": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::ServiceCatalog::ServiceAction/DefinitionParameter.Key",
+        "Value": "AWS::ServiceCatalog::ServiceAction/DefinitionParameter.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::ServiceCatalog::ServiceAction/DefinitionParameter.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "AWS::ServiceCatalog::ServiceAction/DefinitionParameter.Value": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "AWS::ServiceCatalog::ServiceActionAssociation": {
+      "type": "structure",
+      "members": {
+        "ProductId": "AWS::ServiceCatalog::ServiceActionAssociation.ProductId",
+        "ProvisioningArtifactId": "AWS::ServiceCatalog::ServiceActionAssociation.ProvisioningArtifactId",
+        "ServiceActionId": "AWS::ServiceCatalog::ServiceActionAssociation.ServiceActionId"
+      },
+      "required": [
+        "ProductId",
+        "ProvisioningArtifactId",
+        "ServiceActionId"
+      ]
+    },
+    "AWS::ServiceCatalog::ServiceActionAssociation.ProductId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,99}\\Z"
+    },
+    "AWS::ServiceCatalog::ServiceActionAssociation.ProvisioningArtifactId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,99}\\Z"
+    },
+    "AWS::ServiceCatalog::ServiceActionAssociation.ServiceActionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,99}\\Z"
+    },
+    "AWS::ServiceCatalog::StackSetConstraint": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Description": "String",
+        "StackInstanceControl": "String",
+        "AcceptLanguage": "String",
+        "PortfolioId": "String",
+        "ProductId": "String",
+        "RegionList": "AWS::ServiceCatalog::StackSetConstraint.RegionList",
+        "AdminRole": "String",
+        "AccountList": "AWS::ServiceCatalog::StackSetConstraint.AccountList",
+        "ExecutionRole": "String"
+      },
+      "required": [
+        "Description",
+        "StackInstanceControl",
+        "PortfolioId",
+        "ProductId",
+        "RegionList",
+        "AdminRole",
+        "AccountList",
+        "ExecutionRole"
+      ]
+    },
+    "AWS::ServiceCatalog::StackSetConstraint.AccountList": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ServiceCatalog::StackSetConstraint.RegionList": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ServiceCatalog::TagOption": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Active": "Boolean",
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::ServiceCatalog::TagOptionAssociation": {
+      "type": "structure",
+      "members": {
+        "TagOptionId": "String",
+        "ResourceId": "String"
+      }
     },
     "AWS::ServiceDiscovery::Instance": {
       "type": "structure",

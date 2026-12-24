@@ -104,6 +104,32 @@ class ServiceCatalogConstraintConsumerTest {
             .body("ConstraintDetail.Description", equalTo("updated"));
     }
 
+    /** The parameters are a member beside the detail, in no list and in none of the details. */
+    @Test
+    void describeConstraint_answersTheParametersItNowHas() {
+        String portfolioId = createPortfolio("ab-constraint-parameters-portfolio");
+        String productId = createProduct("ab-constraint-parameters-product");
+        String parameters = "{\\\"LocalRoleName\\\":\\\"%s\\\"}";
+        String constraintId = call("CreateConstraint", "{\"PortfolioId\":\"" + portfolioId + "\",\"ProductId\":\""
+                + productId + "\",\"Parameters\":\"" + parameters.formatted("one")
+                + "\",\"Type\":\"LAUNCH\",\"IdempotencyToken\":\"tok-parameters\"}")
+                .then().statusCode(200)
+                .body("ConstraintParameters", equalTo("{\"LocalRoleName\":\"one\"}"))
+                .body("ConstraintDetail.Parameters", Matchers.nullValue())
+                .extract().path("ConstraintDetail.ConstraintId");
+        call("DescribeConstraint", "{\"Id\":\"" + constraintId + "\"}").then().statusCode(200)
+                .body("ConstraintParameters", equalTo("{\"LocalRoleName\":\"one\"}"))
+                .body("ConstraintDetail.Parameters", Matchers.nullValue());
+
+        call("UpdateConstraint", "{\"Id\":\"" + constraintId + "\",\"Parameters\":\"" + parameters.formatted("two")
+                + "\"}").then().statusCode(200);
+        call("DescribeConstraint", "{\"Id\":\"" + constraintId + "\"}").then().statusCode(200)
+                .body("ConstraintParameters", equalTo("{\"LocalRoleName\":\"two\"}"));
+        call("ListConstraintsForPortfolio", "{\"PortfolioId\":\"" + portfolioId + "\"}").then().statusCode(200)
+                .body("ConstraintDetails.size()", equalTo(1))
+                .body("ConstraintDetails[0].Parameters", Matchers.nullValue());
+    }
+
     // ---------- DeleteConstraint ----------
 
     @Test

@@ -194,6 +194,10 @@ final class CfnRoleRequests {
             entry("AWS::SageMaker::Model", same("sagemaker:CreateModel", "ExecutionRoleArn")),
             entry("AWS::SageMaker::UserProfile", same("sagemaker:CreateUserProfile", "UserSettings")),
             entry("AWS::Scheduler::Schedule", same("scheduler:CreateSchedule", "Target")),
+            entry("AWS::ServiceCatalog::LaunchRoleConstraint", new Roles(List.of("RoleArn", "LocalRoleName"),
+                    CfnRoleRequests::launchRole)),
+            entry("AWS::ServiceCatalog::ServiceAction",
+                    new Roles(List.of("Definition"), CfnRoleRequests::serviceAction)),
             entry("AWS::StepFunctions::StateMachine", lower("states:CreateStateMachine", "RoleArn")),
             entry("AWS::Transfer::Server",
                     same("transfer:CreateServer", "LoggingRole", "IdentityProviderDetails", "WorkflowDetails")),
@@ -422,6 +426,18 @@ final class CfnRoleRequests {
         body.set("policyType", props.get("PolicyType"));
         body.put("policyDocument", document.isString() ? document.stringValue() : document.toString());
         return List.of(new RoleRequest("logs:PutAccountPolicy", body));
+    }
+
+    private static List<RoleRequest> launchRole(ObjectNode props) {
+        return List.of(new RoleRequest("servicecatalog:CreateConstraint", JsonNodeFactory.instance.objectNode()
+                .put("Type", "LAUNCH").put("Parameters", props.toString())));
+    }
+
+    /** The template has the definition, whose AssumeRole names the role, as a list. */
+    private static List<RoleRequest> serviceAction(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.set("Definition", ServiceCatalogCfnProvisioner.definition(props));
+        return List.of(new RoleRequest("servicecatalog:CreateServiceAction", body));
     }
 
     /** The template can give the content as an object, where the request takes its text. */
