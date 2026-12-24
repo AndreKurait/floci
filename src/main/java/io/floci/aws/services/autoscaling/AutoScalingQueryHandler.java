@@ -289,6 +289,7 @@ public class AutoScalingQueryHandler {
                 parsedTags.tags(),
                 parsedTags.propagateAtLaunch(),
                 parseAsgOptionalFields(p));
+        service.awaitCreatedInstances(region, p.getFirst("AutoScalingGroupName"));
         return ok(new XmlBuilder()
                 .start("CreateAutoScalingGroupResponse", NS)
                   .raw(AwsQueryResponse.responseMetadata())
