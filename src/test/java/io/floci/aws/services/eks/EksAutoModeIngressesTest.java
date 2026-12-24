@@ -48,6 +48,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -138,6 +139,7 @@ class EksAutoModeIngressesTest {
     /** The VPC prefixes the running node hands its pods: none, k3s's own network, unless a test says otherwise. */
     private List<String> podPrefixes = List.of();
     private final List<Rule> rules = new ArrayList<>();
+    private final Map<String, List<Listener>> listeners = new HashMap<>();
     private final Map<String, Map<String, String>> tags = new HashMap<>();
     private final Map<String, Subnet> subnetDetails = new HashMap<>();
 
@@ -205,10 +207,9 @@ class EksAutoModeIngressesTest {
                 argThat(targets -> "i-0node".equals(targets.getFirst().getId())));
         verify(elb, never()).createTargetGroup(any(), any(), any(), any(), anyInt(), any(), eq("ip"), any(), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any());
-        ArgumentCaptor<List<Action>> defaults = ArgumentCaptor.forClass(List.class);
         verify(elb, times(3)).createListener(eq(REGION), anyString(), eq("HTTP"), eq(80), isNull(), isNull(),
-                defaults.capture(), isNull(), any());
-        Action notFound = defaults.getAllValues().getFirst().getFirst();
+                argThat(actions -> "503".equals(actions.getFirst().getFixedResponseStatusCode())), isNull(), any());
+        Action notFound = defaultAction(lbs.getFirst());
         assertEquals(List.of("fixed-response", "404", "text/plain"), List.of(notFound.getType(),
                 notFound.getFixedResponseStatusCode(), notFound.getFixedResponseContentType()));
         ArgumentCaptor<List<RuleCondition>> conditions = ArgumentCaptor.forClass(List.class);
@@ -708,9 +709,102 @@ class EksAutoModeIngressesTest {
 
         ingresses.reconcile(cluster, REGION, node(), podPrefixes);
 
-        verify(elb).createListener(any(), any(), any(), eq(80), any(), any(), argThat(actions ->
+        assertEquals("fixed-response", defaultAction(lbs.getFirst()).getType());
+        assertEquals("503", defaultAction(lbs.getFirst()).getFixedResponseStatusCode());
+    }
+
+    // Catches: a new listener forwarding to the default backend what a rule that isn't there yet sends elsewhere.
+    @Test
+    void aNewListenerAnswers503UntilItsRulesAreThere() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, defaultAndPath("web", "/admin"));
+        holdElb();
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        InOrder order = inOrder(elb);
+        order.verify(elb).createListener(any(), any(), any(), eq(80), any(), any(), argThat(actions ->
                 "fixed-response".equals(actions.getFirst().getType())
                         && "503".equals(actions.getFirst().getFixedResponseStatusCode())), any(), any());
+        order.verify(elb).createRule(any(), any(), any(), anyInt(), any(), any());
+        order.verify(elb).modifyListener(any(), any(), any(), any(), any(), any(),
+                argThat(actions -> "forward".equals(actions.getFirst().getType())), any());
+        order.verify(elb, never()).createRule(any(), any(), any(), anyInt(), any(), any());
+        assertEquals("forward", defaultAction(lbs.getFirst()).getType());
+    }
+
+    @Test
+    void aNewListenerWhoseRulesElbV2RefusesKeepsAnswering503UntilItTakesThem() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, defaultAndPath("web", "/admin"));
+        holdElb();
+        AtomicInteger refusals = new AtomicInteger(2);
+        when(elb.createRule(any(), any(), any(), anyInt(), any(), any())).thenAnswer(inv -> {
+            if (refusals.getAndDecrement() > 0) {
+                throw new AwsException("TooManyRules", "refused", 400);
+            }
+            return new Rule();
+        });
+
+        for (int pass = 0; pass < 2; pass++) {
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+            verify(elb, never()).modifyListener(any(), any(), any(), any(), any(), any(), any(), any());
+            assertEquals("503", defaultAction(lbs.getFirst()).getFixedResponseStatusCode());
+        }
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        assertEquals("forward", defaultAction(lbs.getFirst()).getType());
+    }
+
+    // Catches: a new default backend getting the requests of a new rule before it is there, or of an old one once gone.
+    @Test
+    void aNewDefaultBackendTakesOverAfterTheNewRulesAndBeforeTheOldOnesGo() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, defaultAndPath("web", "/old"));
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        String web = defaultAction(lbs.getFirst()).getTargetGroupArn();
+        String old = rules.getFirst().getRuleArn();
+        clearInvocations(elb);
+        objects(cluster, defaultAndPath("api", "/new"));
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        InOrder order = inOrder(elb);
+        order.verify(elb).createRule(any(), any(), any(), anyInt(), any(), any());
+        order.verify(elb).modifyListener(any(), any(), any(), any(), any(), any(),
+                argThat(actions -> !web.equals(actions.getFirst().getTargetGroupArn())), any());
+        order.verify(elb).deleteRule(REGION, old);
+        assertEquals(List.of("/new", "/new/*"), rules.getFirst().getConditions().getFirst().getValues());
+        assertEquals(1, rules.size());
+    }
+
+    // Catches: working rules or a working default lost to a change ELBv2 refuses half of.
+    @Test
+    void aDefaultBackendElbV2RefusesLeavesTheOldRules() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, defaultAndPath("web", "/old"));
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        List<Rule> old = List.copyOf(rules);
+        doThrow(new AwsException("TargetGroupNotFound", "refused", 400)).when(elb).modifyListener(any(), any(), any(),
+                any(), any(), any(), any(), any());
+        objects(cluster, defaultAndPath("api", "/new"));
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        assertEquals(old, rules);
+    }
+
+    /** An Ingress whose default backend is {@code service} and whose {@code path} goes to the other of web and api. */
+    private static String defaultAndPath(String service, String path) {
+        String web = "{\"service\": {\"name\": \"web\", \"port\": {\"number\": 80}}}";
+        String api = "{\"service\": {\"name\": \"api\", \"port\": {\"number\": 8080}}}";
+        return """
+                {"items": [{"metadata": {"namespace": "shop", "name": "store"},
+                  "spec": {"ingressClassName": "alb", "defaultBackend": %s, "rules": [{"http": {"paths": [
+                    {"path": "%s", "pathType": "Prefix", "backend": %s}]}}]}}]}""".formatted(
+                "web".equals(service) ? web : api, path, "web".equals(service) ? api : web);
     }
 
     // A rule takes at most 128 characters: the longest beginning of the path keeps a wider route from its requests.
@@ -1206,7 +1300,6 @@ class EksAutoModeIngressesTest {
                 .when(elb).deleteLoadBalancer(anyString(), anyString());
         doAnswer(inv -> groups.removeIf(g -> g.getTargetGroupArn().equals(inv.getArgument(1))))
                 .when(elb).deleteTargetGroup(anyString(), anyString());
-        Map<String, List<Listener>> listeners = new HashMap<>();
         when(elb.createListener(anyString(), anyString(), anyString(), anyInt(), any(), any(), anyList(), any(), any()))
                 .thenAnswer(inv -> {
                     Listener listener = new Listener();
@@ -1216,6 +1309,12 @@ class EksAutoModeIngressesTest {
                     listeners.computeIfAbsent(inv.getArgument(1), k -> new ArrayList<>()).add(listener);
                     return listener;
                 });
+        doAnswer(inv -> {
+            listeners.values().stream().flatMap(List::stream)
+                    .filter(listener -> listener.getListenerArn().equals(inv.getArgument(1)))
+                    .forEach(listener -> listener.setDefaultActions(inv.getArgument(6)));
+            return null;
+        }).when(elb).modifyListener(anyString(), anyString(), any(), any(), any(), any(), anyList(), any());
         when(elb.describeListeners(anyString(), anyString(), isNull()))
                 .thenAnswer(inv -> List.copyOf(listeners.getOrDefault(inv.getArgument(1), List.of())));
         when(elb.createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any())).thenAnswer(inv -> {
@@ -1232,6 +1331,10 @@ class EksAutoModeIngressesTest {
                 .when(elb).deleteRule(anyString(), anyString());
         when(elb.describeRules(anyString(), anyString(), isNull())).thenAnswer(inv -> rules.stream()
                 .filter(rule -> rule.getListenerArn().equals(inv.getArgument(1))).toList());
+    }
+
+    private Action defaultAction(LoadBalancer lb) {
+        return listeners.get(lb.getLoadBalancerArn()).getFirst().getDefaultActions().getFirst();
     }
 
     private static Instance node() {

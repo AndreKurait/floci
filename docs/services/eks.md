@@ -832,7 +832,8 @@ spec:
   the path pattern `/*`, as AWS makes it, another `Prefix` path `/p` is `/p` and `/p/*`, and an `Exact` path is itself;
   a rule's `host` adds a host header condition. The rules are ordered as the AWS Load Balancer Controller orders them:
   the Ingress's rules as listed, and within each, `Exact` paths first, then `Prefix` paths longest first, then
-  `ImplementationSpecific` ones as listed.
+  `ImplementationSpecific` ones as listed. A new listener answers a fixed 503 until its rules are there, so the
+  `defaultBackend` gets no request meant for one of them.
 - **Routes that can't be served.** A route to a Service or Service port that isn't there answers a fixed 503, as the AWS
   Load Balancer Controller does [by default](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/deploy/configurations/)
   (`tolerate-non-existent-backend-service`), and so do a `defaultBackend` like it and every other route Floci can't

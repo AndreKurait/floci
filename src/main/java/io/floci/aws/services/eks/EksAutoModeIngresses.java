@@ -61,7 +61,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Floci's load balancers reach pods only on the VPC pod network, where pods hold addresses of the node's VPC
  * prefixes. A node on k3s's own network serves an {@code ip} Ingress as {@code instance}, through its Services'
  * NodePorts. A route that can't be served, to a Service that isn't there or has no NodePort say, answers a fixed 503,
- * with a warning, so a wider route doesn't take its requests. Only port 80 is served: HTTPS listeners and certificates
+ * with a warning, so a wider route doesn't take its requests. A new listener answers 503 until its rules are there, and
+ * an existing one gets a new default only after its new rules. Only port 80 is served: HTTPS listeners and certificates
  * aren't. Nor are the settings that limit who gets through a load balancer, a login or a list of CIDR blocks say, so
  * an Ingress that has one gets no load balancer, with a warning, and loses the one it had.
  */
@@ -715,15 +716,12 @@ final class EksAutoModeIngresses {
         // Without a default backend the listener's default is a fixed 404, as AWS makes it (measured).
         Action defaultAction = ingress.defaultBackend() == null ? fixedResponse("404")
                 : actionOf(ingress.defaultBackend(), groupArns);
+        // A new listener answers 503 until setRules has made its rules, so the default backend gets no request of theirs.
         List<Listener> listeners = elb.describeListeners(region, lb.getLoadBalancerArn(), null);
         Listener listener = listeners.stream().filter(l -> Integer.valueOf(80).equals(l.getPort())).findFirst()
                 .orElseGet(() -> elb.createListener(region, lb.getLoadBalancerArn(), "HTTP", 80, null, null,
-                        List.of(defaultAction), null, tags(cluster, ingress, "LoadBalancer")));
-        if (!sameAction(listener.getDefaultActions(), defaultAction)) {
-            // A default backend added, changed or dropped since the listener was made.
-            elb.modifyListener(region, listener.getListenerArn(), null, null, null, null, List.of(defaultAction), null);
-        }
-        setRules(cluster, region, listener, ingress, groupArns);
+                        List.of(fixedResponse("503")), null, tags(cluster, ingress, "LoadBalancer")));
+        setRules(cluster, region, listener, ingress, groupArns, defaultAction);
         groups.forEach((name, group) -> {
             if (!wanted.contains(name)) {
                 elb.deleteTargetGroup(region, group.getTargetGroupArn());
@@ -807,12 +805,13 @@ final class EksAutoModeIngresses {
     }
 
     /**
-     * The listener's rules become the Ingress's routes, in order, when they differ. The old rules go once ELBv2 has
-     * taken all the new ones, which get priorities below or above theirs. Rules go last first, so a wider one never
-     * takes the requests of a narrower one that went before it.
+     * The listener's rules become the Ingress's routes, in order, when they differ, and its default action
+     * {@code defaultAction}. The old rules go once ELBv2 has taken all the new ones, which get priorities below or above
+     * theirs, and the new default, which so never takes the requests of a new rule or of an old one. Rules go last
+     * first, so a wider one never takes the requests of a narrower one that went before it.
      */
     private void setRules(Cluster cluster, String region, Listener listener, AlbIngress ingress,
-                          Map<Backend, String> groupArns) {
+                          Map<Backend, String> groupArns, Action defaultAction) {
         List<Rule> current = elb.describeRules(region, listener.getListenerArn(), null).stream()
                 .filter(rule -> !"default".equals(rule.getPriority())).toList();
         List<String> desired = new ArrayList<>();
@@ -823,6 +822,7 @@ final class EksAutoModeIngresses {
         }
         List<String> have = current.stream().map(EksAutoModeIngresses::describe).toList();
         if (have.equals(desired)) {
+            setDefault(region, listener, defaultAction);
             return;
         }
         boolean roomBelow = current.stream().allMatch(rule -> Integer.parseInt(rule.getPriority()) > routes.size());
@@ -833,11 +833,19 @@ final class EksAutoModeIngresses {
                 made.add(elb.createRule(region, listener.getListenerArn(), conditions(route), priority++,
                         List.of(actionOf(route.backend(), groupArns)), Map.of()));
             }
+            setDefault(region, listener, defaultAction);
         } catch (RuntimeException e) {
             made.reversed().forEach(rule -> elb.deleteRule(region, rule.getRuleArn()));
             throw e;
         }
         current.reversed().forEach(rule -> elb.deleteRule(region, rule.getRuleArn()));
+    }
+
+    /** The listener's default action becomes {@code wanted}: a new listener's, or a changed default backend's. */
+    private void setDefault(String region, Listener listener, Action wanted) {
+        if (!sameAction(listener.getDefaultActions(), wanted)) {
+            elb.modifyListener(region, listener.getListenerArn(), null, null, null, null, List.of(wanted), null);
+        }
     }
 
     /**
