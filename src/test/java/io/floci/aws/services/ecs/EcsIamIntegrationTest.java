@@ -21,6 +21,7 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
 
@@ -319,6 +320,45 @@ class EcsIamIntegrationTest {
 
         call(ACCOUNT, "DescribeServices", Map.of("cluster", cluster, "services", List.of(name))).statusCode(200)
                 .body("services[0].status", equalTo("ACTIVE")).body("services[0].desiredCount", equalTo(0));
+    }
+
+    /** A deny on a container instance holds for its id and its ARN, and nothing else reaches the instance. */
+    @Test
+    void aDenyOnAContainerInstanceHoldsForEverySpellingThatReachesIt() {
+        String cluster = cluster();
+        String instance = call(ACCOUNT, "RegisterContainerInstance", Map.of("cluster", cluster)).statusCode(200)
+                .extract().path("containerInstance.containerInstanceArn");
+        cleanup.register(() -> call(ACCOUNT, "DeregisterContainerInstance",
+                Map.of("cluster", cluster, "containerInstance", instance, "force", true)));
+        String id = instance.substring(instance.lastIndexOf('/') + 1);
+        String user = user(denyOne(instance, "ecs:UpdateContainerInstancesState", "ecs:PutAttributes"));
+
+        for (String reference : List.of(id, instance)) {
+            denied(call(user, "UpdateContainerInstancesState", draining(cluster, reference)),
+                    "ecs:UpdateContainerInstancesState");
+            denied(call(user, "PutAttributes", attribute(cluster, reference)), "ecs:PutAttributes");
+        }
+        String unknown = cluster + "/" + id;
+        call(user, "UpdateContainerInstancesState", draining(cluster, unknown)).statusCode(200)
+                .body("containerInstances", empty()).body("failures[0].reason", equalTo("MISSING"));
+        call(user, "PutAttributes", attribute(cluster, unknown)).statusCode(400)
+                .body("__type", containsString("TargetNotFoundException"));
+        call(ACCOUNT, "ListTasks", Map.of("cluster", cluster, "containerInstance", unknown)).statusCode(200)
+                .body("taskArns", empty());
+        call(ACCOUNT, "StartTask", Map.of("cluster", cluster, "containerInstances", List.of(unknown),
+                "taskDefinition", family())).statusCode(400);
+
+        call(ACCOUNT, "DescribeContainerInstances", Map.of("cluster", cluster, "containerInstances", List.of(id)))
+                .statusCode(200).body("containerInstances[0].status", equalTo("ACTIVE"));
+    }
+
+    private static Map<String, ?> draining(String cluster, String instance) {
+        return Map.of("cluster", cluster, "containerInstances", List.of(instance), "status", "DRAINING");
+    }
+
+    private static Map<String, ?> attribute(String cluster, String instance) {
+        return Map.of("cluster", cluster, "attributes", List.of(Map.of("name", "stack", "value", "blue",
+                "targetType", "container-instance", "targetId", instance)));
     }
 
     @Test

@@ -151,6 +151,32 @@ class EcsTaskLookupIntegrationTest {
         }
     }
 
+    @Test
+    void anotherAccountOrRegionReadsNoDeploymentOrRevisionByArn() {
+        String cluster = cluster(owner, unique());
+        define(owner);
+        owner.call("CreateService", Map.of("cluster", cluster, "serviceName", "web", "taskDefinition", "lookup",
+                "desiredCount", 0)).statusCode(200);
+        cleanup.register(() -> owner.call("DeleteService", Map.of("cluster", cluster, "service", "web",
+                "force", true)));
+        String deployment = owner.call("ListServiceDeployments", Map.of("cluster", cluster, "service", "web"))
+                .statusCode(200).extract().path("serviceDeployments[0].serviceDeploymentArn");
+        String revision = owner.call("DescribeServiceDeployments",
+                Map.of("serviceDeploymentArns", List.of(deployment))).statusCode(200)
+                .extract().path("serviceDeployments[0].targetServiceRevision.arn");
+        owner.call("DescribeServiceRevisions", Map.of("serviceRevisionArns", List.of(revision))).statusCode(200)
+                .body("serviceRevisions.serviceRevisionArn", contains(revision));
+
+        for (Caller other : List.of(new Caller(OTHER_ACCOUNT, REGION), new Caller(ACCOUNT, OTHER_REGION))) {
+            other.call("DescribeServiceDeployments", Map.of("serviceDeploymentArns", List.of(deployment)))
+                    .statusCode(200).body("serviceDeployments", empty())
+                    .body("failures.arn", contains(deployment)).body("failures.reason", contains("MISSING"));
+            other.call("DescribeServiceRevisions", Map.of("serviceRevisionArns", List.of(revision)))
+                    .statusCode(200).body("serviceRevisions", empty())
+                    .body("failures.arn", contains(revision)).body("failures.reason", contains("MISSING"));
+        }
+    }
+
     /** Every operation that names a task answers {@code reference} as one that does not exist. */
     private static void missed(Caller caller, String cluster, String reference) {
         String expected = reference.startsWith("arn:") ? reference
@@ -196,9 +222,7 @@ class EcsTaskLookupIntegrationTest {
     }
 
     private String run(Caller caller, String cluster) {
-        caller.call("RegisterTaskDefinition", Map.of("family", "lookup", "containerDefinitions",
-                List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128))))
-                .statusCode(200);
+        define(caller);
         String instance = caller.call("RegisterContainerInstance", Map.of("cluster", cluster)).statusCode(200)
                 .extract().path("containerInstance.containerInstanceArn");
         cleanup.register(() -> caller.call("DeregisterContainerInstance",
@@ -207,6 +231,12 @@ class EcsTaskLookupIntegrationTest {
                 .extract().path("tasks[0].taskArn");
         cleanup.register(() -> caller.call("StopTask", Map.of("cluster", cluster, "task", task)));
         return task;
+    }
+
+    private static void define(Caller caller) {
+        caller.call("RegisterTaskDefinition", Map.of("family", "lookup", "containerDefinitions",
+                List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128))))
+                .statusCode(200);
     }
 
     private static String unique() {

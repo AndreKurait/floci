@@ -3511,22 +3511,12 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(t -> launchType == null || launchType == t.getLaunchType())
                 .filter(t -> startedBy == null || startedBy.isBlank() || startedBy.equals(t.getStartedBy()))
                 .filter(t -> containerInstance == null
-                        || matchesContainerInstance(t, containerInstance, clusterArn))
+                        || isNamedBy(containerInstance, t.getContainerInstanceArn()))
                 .filter(t -> serviceName == null || (svc != null && ownedBy(t, svc, cluster)))
                 .map(EcsTask::getTaskArn)
                 .toList();
 
         return paginate(matching, request.getMaxResults(), request.getNextToken());
-    }
-
-    /** A container instance filter takes the instance's id or its full ARN. */
-    private boolean matchesContainerInstance(EcsTask task, String containerInstance, String clusterArn) {
-        String taskInstanceArn = task.getContainerInstanceArn();
-        if (taskInstanceArn == null) {
-            return false;
-        }
-        return taskInstanceArn.equals(containerInstance)
-                || taskInstanceArn.endsWith("/" + containerInstance);
     }
 
     /**
@@ -4656,13 +4646,17 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         };
     }
 
+    private boolean isInCallersAccountAndRegion(String arn) {
+        return AwsArnUtils.parseIfArnIn(arn, "ecs", regionResolver.getRegion())
+                .filter(named -> named.accountId().equals(regionResolver.getAccountId())).isPresent();
+    }
+
     /**
      * The resource {@code arn} names in the caller's account and Region; null when there is none. The check comes
      * first because tasks and container instances are kept for every account and Region together.
      */
     private Object findByArn(String arn) {
-        if (AwsArnUtils.parseIfArnIn(arn, "ecs", regionResolver.getRegion())
-                .filter(named -> named.accountId().equals(regionResolver.getAccountId())).isEmpty()) {
+        if (!isInCallersAccountAndRegion(arn)) {
             return null;
         }
         if (AwsArnUtils.resourceIfArnFor(arn, "ecs").orElse("").startsWith(EcsResourceType.CAPACITY_PROVIDER.prefix())) {
@@ -6184,6 +6178,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     public List<ServiceDeployment> describeServiceDeployments(List<String> deploymentArns) {
         return deploymentArns.stream()
+                .filter(this::isInCallersAccountAndRegion)
                 .map(arn -> serviceDeployments.get(arn))
                 .filter(d -> d != null)
                 .map(this::settleStatus)
@@ -6212,6 +6207,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     public List<ServiceRevision> describeServiceRevisions(List<String> revisionArns) {
         return revisionArns.stream()
+                .filter(this::isInCallersAccountAndRegion)
                 .map(arn -> serviceRevisions.get(arn))
                 .filter(r -> r != null)
                 .toList();
@@ -8472,9 +8468,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return containerInstances.entrySet().stream()
                 .filter(e -> e.getKey().startsWith(prefix))
                 .map(Map.Entry::getValue)
-                .filter(ci -> ci.getContainerInstanceArn().equals(ref)
-                        || ci.getContainerInstanceArn().endsWith("/" + ref))
+                .filter(ci -> isNamedBy(ref, ci.getContainerInstanceArn()))
                 .findFirst().orElse(null);
+    }
+
+    /** Whether {@code reference} is the container instance's whole ARN or its id, the two forms ECS takes. */
+    private static boolean isNamedBy(String reference, String containerInstanceArn) {
+        return containerInstanceArn != null
+                && (containerInstanceArn.equals(reference) || id(containerInstanceArn).equals(reference));
     }
 
     private ContainerInstance resolveContainerInstanceOrThrow(String clusterArn, String ref) {
@@ -8590,8 +8591,7 @@ private ContainerInstance placeOnContainerInstance(EcsCluster cluster, String re
                 .sorted(Comparator.comparing(ContainerInstance::getContainerInstanceArn))
                 .toList();
         if (requestedArn != null) {
-            return active.stream().filter(ci -> requestedArn.equals(ci.getContainerInstanceArn())
-                            || requestedArn.endsWith("/" + id(ci.getContainerInstanceArn())))
+            return active.stream().filter(ci -> isNamedBy(requestedArn, ci.getContainerInstanceArn()))
                     .findFirst()
                     .orElseThrow(() -> new AwsException("InvalidParameterException",
                             "Container instance " + requestedArn + " is not an ACTIVE instance of this cluster.", 400));
