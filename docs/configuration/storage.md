@@ -83,6 +83,12 @@ old backup value. An interrupted import without a ready receipt is retried from 
 input. A ready receipt with missing or invalid data fails to open instead of silently restoring
 older state. Memory mode performs the same ownership conversion in memory without disk metadata.
 
+Earlier images could leave a dataset in that state after a reset in `wal` mode, or in `persistent`
+mode for a store that keeps a journal. If the error names a missing snapshot and the emulator was
+reset before its last stop, write `{}` into the file the error names: the store then opens with what
+its journal holds. Do not delete the directory, which would import the original files again. Floci
+cannot tell this state from a lost snapshot, so without such a reset restore the file from a backup.
+
 The import reads the files the store's current mode uses. Files another mode left are read only when
 the current mode has none, or when they are a journal of the same file that is not older than it. A copy
 of a data directory therefore has to keep the times of its files, as `cp -a` does.
