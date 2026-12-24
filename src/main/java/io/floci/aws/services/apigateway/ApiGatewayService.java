@@ -1091,6 +1091,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         if (mappingError != null) {
             throw new AwsException("BadRequestException", mappingError, 400);
         }
+        if ("*".equals(request.get("credentials"))) {
+            throw new AwsException("BadRequestException", "Invalid ARN specified in the request", 400);
+        }
 
         Integration integration = new Integration();
         integration.setType((String) request.get("type"));
