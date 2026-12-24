@@ -1870,6 +1870,21 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
 
     /** The RDB file of the {@code kind} named {@code sourceId}; {@code stateFault} when it has none to give. */
     private String readArchive(String kind, String stateFault, String sourceId, boolean available, String containerId) {
+        return readArchive(kind, stateFault, sourceId, sourceId, available, containerId);
+    }
+
+    /**
+     * The RDB data of the cache cluster that backs the serverless cache {@code cacheName}, for a snapshot of it;
+     * {@code InvalidServerlessCacheStateFault} when it has none to give.
+     */
+    String readServerlessArchive(String cacheName, CacheCluster backing) {
+        return readArchive("serverless cache", "InvalidServerlessCacheStateFault", cacheName,
+                backing.getCacheClusterId(), backing.getCacheClusterStatus() == CacheClusterStatus.AVAILABLE,
+                backing.getContainerId());
+    }
+
+    private String readArchive(String kind, String stateFault, String sourceId, String backendId, boolean available,
+                               String containerId) {
         String source = Character.toUpperCase(kind.charAt(0)) + kind.substring(1) + " " + sourceId;
         if (!available) {
             throw new AwsException(stateFault, source + " is not available.", 400);
@@ -1881,7 +1896,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         try {
             // The proxy turns the backend's default user off at its first session, so Floci signs in as its
             // administrator from then on.
-            archive = containerManager.snapshot(containerId, proxyManager.backendAdministrator(sourceId));
+            archive = containerManager.snapshot(containerId, proxyManager.backendAdministrator(backendId));
         } catch (RuntimeException e) {
             LOG.warnv(e, "Failed to snapshot {0} {1}", kind, sourceId);
             throw new AwsException(stateFault,

@@ -9,6 +9,7 @@ import io.floci.aws.services.elasticache.model.ServerlessCache;
 import io.floci.aws.services.elasticache.model.ServerlessCache.CacheUsageLimits;
 import io.floci.aws.services.elasticache.model.ServerlessCache.DataStorage;
 import io.floci.aws.services.elasticache.model.ServerlessCache.EcpuPerSecond;
+import io.floci.aws.services.elasticache.model.ServerlessCacheSnapshot;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -21,6 +22,9 @@ import java.util.Map;
 
 @ApplicationScoped
 public class ElastiCacheServerlessQueryHandler {
+    /** MaxResults of DescribeServerlessCacheSnapshots: "Default: 50. Max: 50". */
+    private static final int MAX_SNAPSHOT_RESULTS = 50;
+
     private final ElastiCacheServerlessService service;
 
     @Inject
@@ -52,6 +56,11 @@ public class ElastiCacheServerlessQueryHandler {
                     }
                     yield xml.end("ServerlessCaches").build();
                 }
+                case "CreateServerlessCacheSnapshot" -> snapshotXml(service.createServerlessCacheSnapshot(name,
+                        params.getFirst("ServerlessCacheSnapshotName"), params.getFirst("KmsKeyId"), tags(params)));
+                case "DeleteServerlessCacheSnapshot" -> snapshotXml(
+                        service.deleteServerlessCacheSnapshot(params.getFirst("ServerlessCacheSnapshotName")));
+                case "DescribeServerlessCacheSnapshots" -> describeSnapshots(name, params);
                 default -> throw new AwsException("UnsupportedOperation", "Unsupported serverless cache action.", 400);
             };
             return Response.ok(AwsQueryResponse.envelope(action, AwsNamespaces.EC, body)).build();
@@ -70,6 +79,48 @@ public class ElastiCacheServerlessQueryHandler {
 
     public Map<String, String> removeTagsFromResource(String resourceArn, List<String> tagKeys, String region) {
         return service.removeTagsFromResource(resourceArn, tagKeys, region);
+    }
+
+    private String describeSnapshots(String cacheName, MultivaluedMap<String, String> params) {
+        Integer maxResults = integer(params, "MaxResults");
+        if (maxResults != null && (maxResults < 1 || maxResults > MAX_SNAPSHOT_RESULTS)) {
+            throw new AwsException("InvalidParameterValue",
+                    "MaxResults must be between 1 and " + MAX_SNAPSHOT_RESULTS + ".", 400);
+        }
+        int limit = maxResults == null ? MAX_SNAPSHOT_RESULTS : maxResults;
+        String from = params.getFirst("NextToken");
+        List<ServerlessCacheSnapshot> found = service.describeServerlessCacheSnapshots(cacheName,
+                params.getFirst("ServerlessCacheSnapshotName"), params.getFirst("SnapshotType")).stream()
+                .filter(snapshot -> from == null || snapshot.getServerlessCacheSnapshotName().compareTo(from) >= 0)
+                .toList();
+        XmlBuilder xml = new XmlBuilder();
+        if (found.size() > limit) {
+            xml.elem("NextToken", found.get(limit).getServerlessCacheSnapshotName());
+        }
+        xml.start("ServerlessCacheSnapshots");
+        for (ServerlessCacheSnapshot snapshot : found.subList(0, Math.min(limit, found.size()))) {
+            xml.start("member").raw(snapshotFields(snapshot)).end("member");
+        }
+        return xml.end("ServerlessCacheSnapshots").build();
+    }
+
+    private static String snapshotXml(ServerlessCacheSnapshot snapshot) {
+        return new XmlBuilder().start("ServerlessCacheSnapshot").raw(snapshotFields(snapshot))
+                .end("ServerlessCacheSnapshot").build();
+    }
+
+    private static String snapshotFields(ServerlessCacheSnapshot snapshot) {
+        XmlBuilder xml = new XmlBuilder()
+                .elem("ServerlessCacheSnapshotName", snapshot.getServerlessCacheSnapshotName())
+                .elem("ARN", snapshot.getArn()).elem("SnapshotType", snapshot.getSnapshotType())
+                .elem("Status", snapshot.getStatus()).elem("CreateTime", snapshot.getCreateTime().toString())
+                .elem("BytesUsedForCache", String.valueOf(snapshot.getBytesUsedForCache()));
+        optional(xml, "KmsKeyId", snapshot.getKmsKeyId());
+        return xml.start("ServerlessCacheConfiguration")
+                .elem("ServerlessCacheName", snapshot.getServerlessCacheName())
+                .elem("Engine", snapshot.getEngine())
+                .elem("MajorEngineVersion", snapshot.getMajorEngineVersion())
+                .end("ServerlessCacheConfiguration").build();
     }
 
     private static String cacheXml(ServerlessCache cache) {

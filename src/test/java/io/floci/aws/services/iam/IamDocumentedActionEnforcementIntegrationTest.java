@@ -112,9 +112,9 @@ class IamDocumentedActionEnforcementIntegrationTest {
 
         userPolicy(user, statement("Allow", "elasticache:DeleteServerlessCache", "*") + ","
                 + statement("Allow", "elasticache:CreateServerlessCacheSnapshot", "*"));
-        // Past the check, the handler refuses a final snapshot it does not take.
+        // Past the check, the delete finds no cache to snapshot.
         notFound(elastiCache(accessKeyId, "DeleteServerlessCache").formParam("ServerlessCacheName", cache)
-                .formParam("FinalSnapshotName", "final"), 400, "Final snapshots are not supported locally.");
+                .formParam("FinalSnapshotName", "final"), 404, "ServerlessCacheNotFoundFault");
     }
 
     @Test

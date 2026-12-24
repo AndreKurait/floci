@@ -12,6 +12,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.elasticache.model.ServerlessCache;
 import software.amazon.awssdk.services.elasticache.model.ServerlessCacheNotFoundException;
+import software.amazon.awssdk.services.elasticache.model.ServerlessCacheSnapshotNotFoundException;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -190,6 +191,24 @@ class ElastiCacheServerlessIntegrationTest {
             } finally {
                 deleteIfPresent(client, "serverless-memcached");
             }
+        }
+    }
+
+    @Test
+    void snapshotCallsOnNamesThatDoNotExistFailWithTheirOwnFaults() {
+        try (ElastiCacheClient client = client()) {
+            assertThrows(ServerlessCacheNotFoundException.class,
+                    () -> client.createServerlessCacheSnapshot(request -> request.serverlessCacheName("no-such-cache")
+                            .serverlessCacheSnapshotName("snap")));
+            assertThrows(ServerlessCacheSnapshotNotFoundException.class,
+                    () -> client.deleteServerlessCacheSnapshot(request -> request
+                            .serverlessCacheSnapshotName("no-such-snapshot")));
+            assertThrows(ServerlessCacheSnapshotNotFoundException.class,
+                    () -> client.describeServerlessCacheSnapshots(request -> request
+                            .serverlessCacheSnapshotName("no-such-snapshot")));
+            assertThrows(ServerlessCacheNotFoundException.class,
+                    () -> client.deleteServerlessCache(request -> request.serverlessCacheName("no-such-cache")
+                            .finalSnapshotName("final")));
         }
     }
 

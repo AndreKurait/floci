@@ -114,7 +114,10 @@ without authentication relays these commands to the engine as sent.
 | `CreateServerlessCache` | Create a local Valkey, Redis or Memcached runtime with serverless metadata |
 | `DescribeServerlessCaches` | List serverless caches, settings and endpoints |
 | `ModifyServerlessCache` | Update metadata and user-group association while retaining cache data |
-| `DeleteServerlessCache` | Delete serverless metadata and its backing runtime |
+| `DeleteServerlessCache` | Delete serverless metadata and its backing runtime; `FinalSnapshotName` takes a snapshot first, and one that cannot be taken keeps the cache. See [Serverless snapshots](#serverless-snapshots) |
+| `CreateServerlessCacheSnapshot` | Take a manual snapshot of a Valkey or Redis serverless cache: its RDB data, `available` as soon as the call returns. `Tags` and `KmsKeyId` are kept; Floci does not encrypt it |
+| `DescribeServerlessCacheSnapshots` | List snapshots by `ServerlessCacheName`, `ServerlessCacheSnapshotName` and `SnapshotType`, paged by `MaxResults` (1 to 50) and `NextToken` |
+| `DeleteServerlessCacheSnapshot` | Delete a serverless cache snapshot and its data |
 | `DescribeCacheClusters` | List cache clusters: Memcached, single-node Redis/Valkey, and replication group members |
 | `DeleteCacheCluster` | Stop and remove a cache cluster |
 | `CreateCacheSubnetGroup` | Create a cache subnet group |
@@ -172,11 +175,38 @@ Tags on a serverless cache are set at creation and changed with `AddTagsToResour
 
 Local serverless caches have fixed capacity and plaintext TCP endpoints. Usage limits, subnet and
 security-group placement, KMS encryption and snapshot schedules are metadata; they do not enable
-autoscaling, VPC networking, encryption or snapshot storage. Snapshot restore and final snapshots
-are rejected explicitly. Engine/version transitions are rejected; supported major versions are
+autoscaling, VPC networking, encryption or scheduled snapshots. Restoring a serverless cache from a snapshot
+(`SnapshotArnsToRestore`) is rejected explicitly. Engine/version transitions are rejected; supported major versions are
 Valkey 8, Redis 7 and Memcached 1.6. With Docker unavailable, metadata operations still work and
-connections require a reachable Docker daemon and a runtime restart. Serverless snapshot APIs and
-serverless pagination are not implemented.
+connections require a reachable Docker daemon and a runtime restart. Serverless cache pagination is not
+implemented.
+
+### Serverless snapshots
+
+`CreateServerlessCacheSnapshot` saves the data of a Valkey or Redis serverless cache and keeps it with the
+snapshot record, named in lowercase (1 to 255 characters). The snapshot's ARN is
+`arn:aws:elasticache:<region>:<account>:serverlesscachesnapshot:<name>`, and `AddTagsToResource`,
+`RemoveTagsFromResource` and `ListTagsForResource` take it. A snapshot outlives its cache, and a name in use is
+refused with `ServerlessCacheSnapshotAlreadyExistsFault`. A Memcached serverless cache holds no data Floci can
+save, so it cannot be snapshotted and is refused with `InvalidServerlessCacheStateFault`. A snapshot cannot be
+restored into a serverless cache.
+
+`DeleteServerlessCache` with `FinalSnapshotName` takes that snapshot before it deletes anything, and deletes the
+cache only once the snapshot exists. A name in use, a Memcached cache or a cache whose data cannot be read
+fails the delete, and the cache stays as it was. A delete that fails after its snapshot was taken keeps that
+snapshot, because the delete may have destroyed the data before it failed. The retry of the same delete takes
+the name again, replacing the snapshot when the data can still be read and letting it stand when it cannot. A
+name held that way for another cache is refused. With IAM enforcement on, a `FinalSnapshotName` also asks
+`elasticache:CreateServerlessCacheSnapshot`, as AWS does.
+
+A CloudFormation stack applies the `FinalSnapshotName` of an
+[`AWS::ElastiCache::ServerlessCache`](cloudformation.md) when it deletes the cache, and when an update replaces
+the cache under a new `ServerlessCacheName` (not under `UpdateReplacePolicy: Retain`, which deletes nothing). The
+snapshot's action is asked before the delete, and for a replacement before the new cache is made. A snapshot that
+cannot be taken leaves the cache and the resource in `DELETE_FAILED`. The name in force is the one of the last
+deployment that created or updated the cache: a stack made before this support has none recorded, and its
+cache is deleted without a snapshot until the stack next updates the resource. The rollback of a create or of a
+replacement deletes the cache it made without a snapshot.
 
 ### Single-node Redis/Valkey clusters
 

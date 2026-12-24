@@ -13,6 +13,7 @@ import io.floci.aws.services.elasticache.model.ServerlessCache;
 import io.floci.aws.services.elasticache.model.ServerlessCache.CacheUsageLimits;
 import io.floci.aws.services.elasticache.model.ServerlessCache.DataStorage;
 import io.floci.aws.services.elasticache.model.ServerlessCache.EcpuPerSecond;
+import io.floci.aws.services.elasticache.model.ServerlessCacheSnapshot;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -20,6 +21,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -35,7 +37,11 @@ public class ElastiCacheServerlessService implements Resettable {
     /** The file of the caches, which {@link ElastiCacheService} reads too. */
     static final String STORE = "elasticache-serverless-caches.json";
 
+    /** The file of the snapshots of the caches, which outlive the cache they were taken of. */
+    static final String SNAPSHOT_STORE = "elasticache-serverless-snapshots.json";
+
     private final AccountAwareStorageBackend<ServerlessCache> caches;
+    private final AccountAwareStorageBackend<ServerlessCacheSnapshot> snapshots;
     private final RegionResolver resolver;
     private final ElastiCacheService runtime;
     private final ElastiCacheMemcachedService memcached;
@@ -46,6 +52,8 @@ public class ElastiCacheServerlessService implements Resettable {
                                         ElastiCacheMemcachedService memcached) {
         this.caches = factory.create("elasticache", STORE,
                 new TypeReference<Map<String, ServerlessCache>>() {});
+        this.snapshots = factory.create("elasticache", SNAPSHOT_STORE,
+                new TypeReference<Map<String, ServerlessCacheSnapshot>>() {});
         this.resolver = resolver;
         this.runtime = runtime;
         this.memcached = memcached;
@@ -282,6 +290,10 @@ public class ElastiCacheServerlessService implements Resettable {
     }
 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
+        if (namesSnapshot(resourceArn)) {
+            TagResourceRef ref = parseSnapshotArn(resourceArn, region);
+            return snapshotOf(ref).getTags();
+        }
         TagResourceRef ref = parseTagResourceArn(resourceArn, region);
         ServerlessCache cache = requireCache(ref.id());
         requireResourceArn(cache.getArn(), ref.resourceArn(), ref.id());
@@ -289,6 +301,16 @@ public class ElastiCacheServerlessService implements Resettable {
     }
 
     public Map<String, String> addTagsToResource(String resourceArn, Map<String, String> tags, String region) {
+        if (namesSnapshot(resourceArn)) {
+            TagResourceRef ref = parseSnapshotArn(resourceArn, region);
+            synchronized (lockFor("snapshot:" + ref.id())) {
+                ServerlessCacheSnapshot snapshot = snapshotOf(ref);
+                Map<String, String> previous = snapshot.getTags();
+                snapshot.setTags(TagCommits.with(previous, tags));
+                TagCommits.put(snapshots, key(ref.id()), snapshot, previous, snapshot::setTags);
+                return snapshot.getTags();
+            }
+        }
         TagResourceRef ref = parseTagResourceArn(resourceArn, region);
         synchronized (lockFor(ref.id())) {
             ServerlessCache cache = requireCache(ref.id());
@@ -301,6 +323,16 @@ public class ElastiCacheServerlessService implements Resettable {
     }
 
     public Map<String, String> removeTagsFromResource(String resourceArn, List<String> tagKeys, String region) {
+        if (namesSnapshot(resourceArn)) {
+            TagResourceRef ref = parseSnapshotArn(resourceArn, region);
+            synchronized (lockFor("snapshot:" + ref.id())) {
+                ServerlessCacheSnapshot snapshot = snapshotOf(ref);
+                Map<String, String> previous = snapshot.getTags();
+                snapshot.setTags(TagCommits.without(previous, tagKeys));
+                TagCommits.put(snapshots, key(ref.id()), snapshot, previous, snapshot::setTags);
+                return snapshot.getTags();
+            }
+        }
         TagResourceRef ref = parseTagResourceArn(resourceArn, region);
         synchronized (lockFor(ref.id())) {
             ServerlessCache cache = requireCache(ref.id());
@@ -322,13 +354,20 @@ public class ElastiCacheServerlessService implements Resettable {
         return deleteServerlessCache(name, null);
     }
 
+    /**
+     * Deletes the cache. A {@code finalSnapshotName} takes a snapshot of it first, and the cache is deleted only once
+     * that snapshot exists: one that cannot be taken (a name already in use, a Memcached cache, a cache whose data
+     * cannot be read) fails the delete and leaves the cache as it was. A delete that fails after the snapshot keeps it,
+     * because it may have destroyed the data before it failed; the retry of that delete takes the same name again.
+     */
     public ServerlessCache deleteServerlessCache(String name, String finalSnapshotName) {
-        if (finalSnapshotName != null) {
-            throw invalid("Final snapshots are not supported locally.");
-        }
         String normalized = normalizedName(name);
+        String finalName = finalSnapshotName == null ? null : normalizedSnapshotName(finalSnapshotName);
         synchronized (lockFor(normalized)) {
             ServerlessCache cache = requireCache(normalized);
+            if (finalName != null) {
+                takeFinalSnapshot(cache, finalName);
+            }
             try {
                 deleteBacking(cache.getEngine(), cache.getBackingCacheClusterId());
             } catch (AwsException e) {
@@ -342,10 +381,142 @@ public class ElastiCacheServerlessService implements Resettable {
                 runtime.detachServerlessCache(cache.getUserGroupId(), key(normalized));
             }
             caches.delete(key(normalized));
+            settleFinalSnapshot(finalName);
             ServerlessCache deleted = copy(cache);
             deleted.setStatus("deleting");
             return deleted;
         }
+    }
+
+    /**
+     * Takes the final snapshot of a delete, or resumes the one an earlier attempt of the same delete took and left
+     * marked as pending. The earlier attempt may have destroyed the data before it failed, so this one replaces its
+     * snapshot when the data can still be read and lets it stand when it cannot.
+     */
+    private void takeFinalSnapshot(ServerlessCache cache, String snapshotName) {
+        ServerlessCacheSnapshot earlier = snapshots.get(key(snapshotName)).orElse(null);
+        if (earlier == null || !earlier.isPendingFinal()
+                || !cache.getServerlessCacheName().equals(earlier.getServerlessCacheName())) {
+            requireNameFree(snapshotName);
+            takeSnapshot(cache, snapshotName, null, Map.of(), true);
+            return;
+        }
+        try {
+            takeSnapshot(cache, snapshotName, null, earlier.getTags(), true);
+        } catch (AwsException unreadable) {
+            LOG.warnv("Serverless cache {0} cannot be read again, its final snapshot {1} of an earlier attempt stands",
+                    cache.getServerlessCacheName(), snapshotName);
+        }
+    }
+
+    /** Marks the final snapshot of a delete that went through as an ordinary one. */
+    private void settleFinalSnapshot(String snapshotName) {
+        if (snapshotName == null) {
+            return;
+        }
+        try {
+            ServerlessCacheSnapshot snapshot = snapshots.get(key(snapshotName)).orElse(null);
+            if (snapshot != null) {
+                snapshot.setPendingFinal(false);
+                snapshots.put(key(snapshotName), snapshot);
+            }
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Final snapshot {0} stays marked as pending", snapshotName);
+        }
+    }
+
+    private void requireNameFree(String snapshotName) {
+        if (snapshots.get(key(snapshotName)).isPresent()) {
+            throw new AwsException("ServerlessCacheSnapshotAlreadyExistsFault",
+                    "Serverless cache snapshot " + snapshotName + " already exists.", 400);
+        }
+    }
+
+    public ServerlessCacheSnapshot createServerlessCacheSnapshot(String cacheName, String snapshotName,
+                                                                 String kmsKeyId, Map<String, String> tags) {
+        String name = normalizedName(cacheName);
+        String snapshot = normalizedSnapshotName(snapshotName);
+        validateTagCount(tags);
+        synchronized (lockFor(name)) {
+            requireNameFree(snapshot);
+            return copy(takeSnapshot(requireCache(name), snapshot, kmsKeyId, tags, false));
+        }
+    }
+
+    /**
+     * Takes the snapshot of {@code cache}, whose lock the caller holds, and stores it before it answers, so a caller
+     * that goes on to delete the cache does so only with the snapshot in place. Nothing is stored when it cannot be
+     * taken. The caller has checked that the name is free, or that it is the pending snapshot this one replaces.
+     */
+    private ServerlessCacheSnapshot takeSnapshot(ServerlessCache cache, String snapshotName, String kmsKeyId,
+                                                 Map<String, String> tags, boolean pendingFinal) {
+        String snapshotKey = key(snapshotName);
+        if ("memcached".equals(cache.getEngine())) {
+            throw new AwsException("InvalidServerlessCacheStateFault", "Serverless cache "
+                    + cache.getServerlessCacheName() + " runs Memcached, whose data Floci cannot snapshot.", 400);
+        }
+        CacheCluster backing;
+        try {
+            backing = runtime.getServerlessBacking(cache.getBackingCacheClusterId(), cache.getAccountId());
+        } catch (AwsException e) {
+            throw new AwsException("InvalidServerlessCacheStateFault", "Serverless cache "
+                    + cache.getServerlessCacheName() + " has no backing cache to snapshot.", 400);
+        }
+        String archive = runtime.readServerlessArchive(cache.getServerlessCacheName(), backing);
+        ServerlessCacheSnapshot snapshot = new ServerlessCacheSnapshot();
+        snapshot.setServerlessCacheSnapshotName(snapshotName);
+        snapshot.setArn(resolver.buildArn("elasticache", cache.getRegion(),
+                ElastiCacheResourceType.SERVERLESS_CACHE_SNAPSHOT.resource(snapshotName)));
+        snapshot.setSnapshotType("manual");
+        snapshot.setStatus("available");
+        snapshot.setKmsKeyId(kmsKeyId);
+        snapshot.setCreateTime(Instant.now());
+        snapshot.setServerlessCacheName(cache.getServerlessCacheName());
+        snapshot.setEngine(cache.getEngine());
+        snapshot.setMajorEngineVersion(cache.getMajorEngineVersion());
+        snapshot.setBytesUsedForCache(archive.length() * 3L / 4L);
+        snapshot.setArchive(archive);
+        snapshot.setPendingFinal(pendingFinal);
+        snapshot.setTags(tags);
+        snapshots.put(snapshotKey, snapshot);
+        LOG.infov("Serverless cache snapshot {0} of {1} created", snapshotName, cache.getServerlessCacheName());
+        return snapshot;
+    }
+
+    /** The snapshots of the request's Region, those of {@code cacheName} and of {@code snapshotName} when given. */
+    public List<ServerlessCacheSnapshot> describeServerlessCacheSnapshots(String cacheName, String snapshotName,
+                                                                         String snapshotType) {
+        if (snapshotName != null && !snapshotName.isBlank()) {
+            return List.of(copy(requireSnapshot(normalizedSnapshotName(snapshotName))));
+        }
+        String cache = cacheName == null || cacheName.isBlank() ? null : normalizedName(cacheName);
+        return snapshots.scan(key -> key.startsWith(resolver.getRegion() + "/")).stream()
+                .filter(snapshot -> cache == null || cache.equals(snapshot.getServerlessCacheName()))
+                .filter(snapshot -> snapshotType == null || snapshotType.isBlank()
+                        || snapshotType.equalsIgnoreCase(snapshot.getSnapshotType()))
+                .sorted(Comparator.comparing(ServerlessCacheSnapshot::getServerlessCacheSnapshotName))
+                .map(ElastiCacheServerlessService::copy).toList();
+    }
+
+    public ServerlessCacheSnapshot deleteServerlessCacheSnapshot(String snapshotName) {
+        String name = normalizedSnapshotName(snapshotName);
+        ServerlessCacheSnapshot snapshot = requireSnapshot(name);
+        snapshots.delete(key(name));
+        ServerlessCacheSnapshot deleted = copy(snapshot);
+        deleted.setStatus("deleting");
+        return deleted;
+    }
+
+    private ServerlessCacheSnapshot requireSnapshot(String name) {
+        return snapshots.get(key(name)).orElseThrow(() -> new AwsException("ServerlessCacheSnapshotNotFoundFault",
+                "Serverless cache snapshot " + name + " not found.", 404));
+    }
+
+    private static String normalizedSnapshotName(String name) {
+        if (name == null || name.isBlank() || name.length() > 255) {
+            throw invalid("ServerlessCacheSnapshotName must be between 1 and 255 characters.");
+        }
+        return name.toLowerCase(Locale.ROOT);
     }
 
     private void deleteBacking(String engine, String id) {
@@ -380,6 +551,30 @@ public class ElastiCacheServerlessService implements Resettable {
     private ServerlessCache requireCache(String name) {
         return caches.get(key(name)).orElseThrow(() -> new AwsException("ServerlessCacheNotFoundFault",
                 "Serverless cache " + name + " not found.", 404));
+    }
+
+    private static boolean namesSnapshot(String resourceArn) {
+        try {
+            return AwsArnUtils.parse(resourceArn).resource()
+                    .startsWith(ElastiCacheResourceType.SERVERLESS_CACHE_SNAPSHOT.prefix());
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: the parse of the caller's choice reports it.
+            return false;
+        }
+    }
+
+    private TagResourceRef parseSnapshotArn(String resourceArn, String region) {
+        return ElastiCacheTagResourceArn.parse(resourceArn, region, resolver,
+                ElastiCacheResourceType.SERVERLESS_CACHE_SNAPSHOT.stem());
+    }
+
+    private ServerlessCacheSnapshot snapshotOf(TagResourceRef ref) {
+        ServerlessCacheSnapshot snapshot = requireSnapshot(ref.id());
+        if (!ref.resourceArn().equals(snapshot.getArn())) {
+            throw new AwsException("ServerlessCacheSnapshotNotFoundFault",
+                    "Serverless cache snapshot " + ref.id() + " not found.", 404);
+        }
+        return snapshot;
     }
 
     private TagResourceRef parseTagResourceArn(String resourceArn, String region) {
@@ -493,6 +688,25 @@ public class ElastiCacheServerlessService implements Resettable {
             }
         }
         caches.clear();
+        snapshots.clear();
+    }
+
+    private static ServerlessCacheSnapshot copy(ServerlessCacheSnapshot snapshot) {
+        ServerlessCacheSnapshot copy = new ServerlessCacheSnapshot();
+        copy.setServerlessCacheSnapshotName(snapshot.getServerlessCacheSnapshotName());
+        copy.setArn(snapshot.getArn());
+        copy.setSnapshotType(snapshot.getSnapshotType());
+        copy.setStatus(snapshot.getStatus());
+        copy.setKmsKeyId(snapshot.getKmsKeyId());
+        copy.setCreateTime(snapshot.getCreateTime());
+        copy.setServerlessCacheName(snapshot.getServerlessCacheName());
+        copy.setEngine(snapshot.getEngine());
+        copy.setMajorEngineVersion(snapshot.getMajorEngineVersion());
+        copy.setBytesUsedForCache(snapshot.getBytesUsedForCache());
+        copy.setArchive(snapshot.getArchive());
+        copy.setPendingFinal(snapshot.isPendingFinal());
+        copy.setTags(snapshot.getTags());
+        return copy;
     }
 
     private static ServerlessCache copy(ServerlessCache cache) {

@@ -98,8 +98,9 @@ public class ElastiCacheQueryHandler {
             case "ModifyUserGroup"            -> handleModifyUserGroup(params);
             case "DeleteUserGroup"            -> handleDeleteUserGroup(params);
             case "CreateCacheCluster"         -> handleCreateCacheCluster(params, region);
-            case "CreateServerlessCache", "DescribeServerlessCaches", "ModifyServerlessCache", "DeleteServerlessCache" ->
-                    serverlessHandler.handle(action, params);
+            case "CreateServerlessCache", "DescribeServerlessCaches", "ModifyServerlessCache", "DeleteServerlessCache",
+                 "CreateServerlessCacheSnapshot", "DescribeServerlessCacheSnapshots",
+                 "DeleteServerlessCacheSnapshot" -> serverlessHandler.handle(action, params);
             case "DescribeCacheClusters"      -> handleDescribeCacheClusters(params, sent);
             case "DeleteCacheCluster"         -> handleDeleteCacheCluster(params, sent);
             case "CreateCacheSubnetGroup"     -> handleCreateCacheSubnetGroup(params);
@@ -1072,7 +1073,8 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             }
 
             Map<String, String> tags = Map.of();
-            if (ElastiCacheResourceType.SERVERLESS_CACHE.stem().equals(arn[5])) {
+            if (ElastiCacheResourceType.SERVERLESS_CACHE.stem().equals(arn[5])
+                    || ElastiCacheResourceType.SERVERLESS_CACHE_SNAPSHOT.stem().equals(arn[5])) {
                 tags = serverlessHandler.listTagsForResource(resourceName, regionResolver.getRegion());
             }
             if (ElastiCacheResourceType.REPLICATION_GROUP.stem().equals(arn[5])) {
@@ -1198,7 +1200,9 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
             String resource = arn.resource();
             int separator = resource.indexOf(':');
-            return separator > 0 && ElastiCacheResourceType.SERVERLESS_CACHE.stem().equals(resource.substring(0, separator));
+            String stem = separator > 0 ? resource.substring(0, separator) : "";
+            return ElastiCacheResourceType.SERVERLESS_CACHE.stem().equals(stem)
+                    || ElastiCacheResourceType.SERVERLESS_CACHE_SNAPSHOT.stem().equals(stem);
         } catch (IllegalArgumentException e) {
             return false;
         }

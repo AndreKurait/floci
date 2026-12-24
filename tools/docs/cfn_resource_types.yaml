@@ -586,7 +586,7 @@ notes:
   AWS::ElastiCache::ParameterGroup: 'has a generated name; `Description`, `Properties` and `Tags` update in place, a dropped parameter goes back to the family''s default and one set outside the stack stays; another `CacheParameterGroupFamily` replaces it'
   AWS::ElastiCache::User: Tags are ignored
   AWS::ElastiCache::UserGroup: Tags are ignored
-  AWS::ElastiCache::ServerlessCache: 'GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form'
+  AWS::ElastiCache::ServerlessCache: 'GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form; `FinalSnapshotName` takes a [serverless snapshot](elasticache.md#serverless-snapshots) when the stack deletes or replaces the cache, and a snapshot that cannot be taken keeps the cache and fails the delete'
   AWS::Redshift::ClusterSecurityGroup: accepted; no EC2-Classic security group model
   AWS::ElastiCache::Snapshot: 'of a replication group with cluster mode disabled and a running container; `Ref` returns the ARN; only the tags change in place'
   AWS::RDS::ClusterSnapshot: 'holds the cluster''s data, of PostgreSQL engines; `Ref` returns the ARN; only the tags change in place'

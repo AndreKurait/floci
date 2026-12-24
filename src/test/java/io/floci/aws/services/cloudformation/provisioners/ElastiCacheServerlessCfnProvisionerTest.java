@@ -8,8 +8,10 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessService;
 import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.ServerlessCache;
+import io.floci.aws.testing.InlineMocks;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -26,6 +28,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -40,6 +45,17 @@ class ElastiCacheServerlessCfnProvisionerTest {
             new ElastiCacheServerlessCfnProvisioner(serverless);
 
     private ProvisionContext ctx(String priorPhysicalId) {
+        return new ProvisionContext(engine(), "us-east-1", "000000000000", "my-stack", priorPhysicalId);
+    }
+
+    /** A context whose rights are decided by {@code work}, for an update from {@code prior} (a create when null). */
+    private ProvisionContext asking(CfnHandlerWork work, String prior, String updateReplacePolicy) {
+        CloudFormationTemplateEngine engine = engine();
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", prior, event -> { },
+                null, null, null, engine, null, null, null, work, updateReplacePolicy);
+    }
+
+    private CloudFormationTemplateEngine engine() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
@@ -54,7 +70,7 @@ class ElastiCacheServerlessCfnProvisionerTest {
             }
             return values;
         });
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
+        return engine;
     }
 
     private ObjectNode props(String json) throws Exception {
@@ -281,7 +297,7 @@ class ElastiCacheServerlessCfnProvisionerTest {
 
         assertTrue(serverlessProvisioner.hasReplacementUpdate(r));
         serverlessProvisioner.completeUpdate(r);
-        verify(serverless).deleteServerlessCache("old-sl");
+        verify(serverless).deleteServerlessCache("old-sl", null);
     }
 
     @Test
@@ -410,6 +426,231 @@ class ElastiCacheServerlessCfnProvisionerTest {
         verify(serverless, times(2)).modifyServerlessCache(request.capture());
         assertEquals("old", request.getAllValues().get(1).description());
         serverlessProvisioner.clearUpdate(r);
+        assertTrue(r.getAttributes().keySet().stream().noneMatch(k -> k.contains("ServerlessCacheUpdateSnapshot")));
+    }
+
+    private static final String SERVERLESS = "AWS::ElastiCache::ServerlessCache";
+    private static final String CREATE_SNAPSHOT = "elasticache:CreateServerlessCacheSnapshot";
+
+    private ServerlessCache named(String name) {
+        ServerlessCache cache = new ServerlessCache();
+        cache.setServerlessCacheName(name);
+        cache.setArn("arn");
+        cache.setStatus("available");
+        return cache;
+    }
+
+    private StackResource createdWithFinalSnapshot(String name, String finalSnapshotName) throws Exception {
+        when(serverless.createServerlessCache(any())).thenReturn(named(name));
+        StackResource r = resource(SERVERLESS, "Sl");
+        String snapshot = finalSnapshotName == null ? "" : ",\"FinalSnapshotName\":\"" + finalSnapshotName + "\"";
+        serverlessProvisioner.provision(r, props("{\"ServerlessCacheName\":\"" + name
+                + "\",\"Engine\":\"valkey\"" + snapshot + "}"), ctx(null));
+        return r;
+    }
+
+    @Test
+    void theStackDeleteTakesTheFinalSnapshotTheTemplateNames() throws Exception {
+        // Catches: the cache deleted by the stack with no snapshot, though the template asked for one.
+        StackResource r = createdWithFinalSnapshot("sl", "Final-One");
+
+        serverlessProvisioner.delete(r, "us-east-1");
+
+        verify(serverless).deleteServerlessCache("sl", "final-one");
+    }
+
+    @Test
+    void aStackDeleteWithoutAFinalSnapshotNameTakesNone() throws Exception {
+        StackResource r = createdWithFinalSnapshot("sl", null);
+
+        serverlessProvisioner.delete(r, "us-east-1");
+
+        verify(serverless).deleteServerlessCache("sl", null);
+        assertEquals(Map.of(), serverlessProvisioner.deleteRequests(r, "us-east-1"));
+    }
+
+    @Test
+    void aBlankFinalSnapshotNameTakesNone() throws Exception {
+        StackResource r = createdWithFinalSnapshot("sl", "  ");
+
+        serverlessProvisioner.delete(r, "us-east-1");
+
+        verify(serverless).deleteServerlessCache("sl", null);
+    }
+
+    @Test
+    void theStackDeleteAsksToCreateTheSnapshotItWillTake() throws Exception {
+        // Catches: a role that may delete the cache but not create a snapshot deleting it anyway.
+        StackResource r = createdWithFinalSnapshot("sl", "Final-One");
+
+        Map<String, JsonNode> asks = serverlessProvisioner.deleteRequests(r, "us-east-1");
+
+        assertEquals(List.of(CREATE_SNAPSHOT), List.copyOf(asks.keySet()));
+        assertEquals("sl", asks.get(CREATE_SNAPSHOT).path("ServerlessCacheName").asString());
+        assertEquals("final-one", asks.get(CREATE_SNAPSHOT).path("ServerlessCacheSnapshotName").asString());
+    }
+
+    @Test
+    void aFinalSnapshotThatCannotBeTakenFailsTheDeleteAndTheCacheStays() throws Exception {
+        // Catches: a failed snapshot treated as an already-deleted cache, so the stack reports the cache gone.
+        StackResource r = createdWithFinalSnapshot("sl", "final-one");
+        when(serverless.deleteServerlessCache("sl", "final-one")).thenThrow(
+                new AwsException("InvalidServerlessCacheStateFault", "cannot snapshot", 400));
+
+        AwsException failure = assertThrows(AwsException.class, () -> serverlessProvisioner.delete(r, "us-east-1"));
+
+        assertEquals("InvalidServerlessCacheStateFault", failure.getErrorCode());
+        assertEquals("sl", r.getPhysicalId());
+    }
+
+    @Test
+    void aCacheAlreadyGoneIsStillToleratedByTheStackDelete() throws Exception {
+        StackResource r = createdWithFinalSnapshot("sl", "final-one");
+        when(serverless.deleteServerlessCache("sl", "final-one")).thenThrow(
+                new AwsException("ServerlessCacheNotFoundFault", "gone", 404));
+
+        serverlessProvisioner.delete(r, "us-east-1");
+
+        verify(serverless).deleteServerlessCache("sl", "final-one");
+    }
+
+    @Test
+    void aFinalSnapshotNameOverTheLimitIsRefusedBeforeTheCacheIsMade() throws Exception {
+        StackResource r = resource(SERVERLESS, "Sl");
+
+        AwsException refused = assertThrows(AwsException.class, () -> serverlessProvisioner.provision(r, props(
+                "{\"ServerlessCacheName\":\"sl\",\"Engine\":\"valkey\",\"FinalSnapshotName\":\""
+                        + "x".repeat(256) + "\"}"), ctx(null)));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        verify(serverless, never()).createServerlessCache(any());
+    }
+
+    @Test
+    void theUndoOfACreateOrReplacementTakesNoFinalSnapshot() throws Exception {
+        // The rollback and the cleanup after a failed replacement delete by id alone.
+        createdWithFinalSnapshot("sl", "final-one");
+
+        serverlessProvisioner.delete(SERVERLESS, "sl", "us-east-1");
+
+        verify(serverless).deleteServerlessCache("sl", null);
+    }
+
+    @Test
+    void aReplacementAsksForTheDisplacedCachesSnapshotBeforeMakingTheNewCache() throws Exception {
+        // Catches: the displaced cache snapshotted in the cleanup for a role that may not create a snapshot.
+        StackResource r = createdWithFinalSnapshot("old-sl", "Old-Final");
+        clearInvocations(serverless);
+        when(serverless.createServerlessCache(any())).thenReturn(named("new-sl"));
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        ProvisionContext update = asking(work, "old-sl", null);
+
+        serverlessProvisioner.provision(r, props("{\"ServerlessCacheName\":\"new-sl\",\"Engine\":\"valkey\"}"),
+                update);
+
+        ArgumentCaptor<JsonNode> body = ArgumentCaptor.forClass(JsonNode.class);
+        InOrder order = inOrder(work, serverless);
+        order.verify(work).requireCall(eq(r), eq(CREATE_SNAPSHOT), body.capture(), any(ProvisionContext.class),
+                eq(false));
+        order.verify(serverless).createServerlessCache(any());
+        assertEquals("old-sl", body.getValue().path("ServerlessCacheName").asString());
+        assertEquals("old-final", body.getValue().path("ServerlessCacheSnapshotName").asString());
+    }
+
+    @Test
+    void aReplacementWhoseSnapshotIsRefusedMakesNoNewCache() throws Exception {
+        StackResource r = createdWithFinalSnapshot("old-sl", "old-final");
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        doThrow(new AwsException("AccessDenied", "not allowed", 403)).when(work)
+                .requireCall(any(), eq(CREATE_SNAPSHOT), any(), any(), eq(false));
+
+        AwsException refused = assertThrows(AwsException.class, () -> serverlessProvisioner.provision(r, props(
+                "{\"ServerlessCacheName\":\"new-sl\",\"Engine\":\"valkey\"}"), asking(work, "old-sl", null)));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        verify(serverless, times(1)).createServerlessCache(any());
+        assertEquals("old-sl", r.getPhysicalId());
+    }
+
+    @Test
+    void aReplacementThatRetainsTheOldCacheAsksNoSnapshot() throws Exception {
+        StackResource r = createdWithFinalSnapshot("old-sl", "old-final");
+        when(serverless.createServerlessCache(any())).thenReturn(named("new-sl"));
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+
+        serverlessProvisioner.provision(r, props("{\"ServerlessCacheName\":\"new-sl\",\"Engine\":\"valkey\"}"),
+                asking(work, "old-sl", "Retain"));
+
+        verify(work, never()).requireCall(any(), any(), any(), any(), eq(false));
+    }
+
+    @Test
+    void aFirstCreateAsksNoSnapshot() throws Exception {
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        when(serverless.createServerlessCache(any())).thenReturn(named("sl"));
+
+        serverlessProvisioner.provision(resource(SERVERLESS, "Sl"), props(
+                "{\"ServerlessCacheName\":\"sl\",\"Engine\":\"valkey\",\"FinalSnapshotName\":\"f\"}"),
+                asking(work, null, null));
+
+        verify(work, never()).requireCall(any(), any(), any(), any(), eq(false));
+    }
+
+    @Test
+    void aReplacedCacheIsDeletedWithItsOwnFinalSnapshotAndTheNewOneWithItsOwn() throws Exception {
+        // Catches: the displaced cache deleted with the new cache's snapshot name, or with none.
+        StackResource previous = createdWithFinalSnapshot("old-sl", "Old-Final");
+        when(serverless.createServerlessCache(any())).thenReturn(named("new-sl"));
+
+        StackResource r = ProvisionContexts.provisionUpdate(serverlessProvisioner, previous, props("""
+                {"ServerlessCacheName":"new-sl","Engine":"valkey","FinalSnapshotName":"New-Final"}
+                """), ctx("old-sl"));
+        assertTrue(serverlessProvisioner.hasReplacementUpdate(r));
+        serverlessProvisioner.completeUpdate(r);
+        serverlessProvisioner.delete(r, "us-east-1");
+
+        verify(serverless).deleteServerlessCache("old-sl", "old-final");
+        verify(serverless).deleteServerlessCache("new-sl", "new-final");
+    }
+
+    @Test
+    void anInPlaceUpdateChangesAndRemovesTheFinalSnapshotName() throws Exception {
+        StackResource r = createdWithFinalSnapshot("sl", "first");
+        ServerlessCache existing = named("sl");
+        when(serverless.getServerlessCache("sl")).thenReturn(existing);
+        when(serverless.modifyServerlessCache(any())).thenReturn(existing);
+        when(serverless.replaceTags(eq("sl"), any())).thenReturn(existing);
+
+        serverlessProvisioner.provision(r, props("""
+                {"ServerlessCacheName":"sl","Engine":"valkey","FinalSnapshotName":"Second"}
+                """), ctx("sl"));
+        serverlessProvisioner.delete(r, "us-east-1");
+        verify(serverless).deleteServerlessCache("sl", "second");
+
+        serverlessProvisioner.provision(r, props("{\"ServerlessCacheName\":\"sl\",\"Engine\":\"valkey\"}"),
+                ctx("sl"));
+        serverlessProvisioner.delete(r, "us-east-1");
+        verify(serverless).deleteServerlessCache("sl", null);
+        assertEquals(Map.of(), serverlessProvisioner.deleteRequests(r, "us-east-1"));
+        assertTrue(r.getAttributes().keySet().stream().noneMatch(k -> k.contains("FinalSnapshots")));
+    }
+
+    @Test
+    void rollbackOfAnInPlaceUpdateRestoresThePriorFinalSnapshotName() throws Exception {
+        // Catches: a rolled-back update leaving the new name, so the delete takes a snapshot the old template never named.
+        StackResource r = createdWithFinalSnapshot("sl", "first");
+        ServerlessCache existing = named("sl");
+        when(serverless.getServerlessCache("sl")).thenReturn(existing);
+        when(serverless.modifyServerlessCache(any())).thenReturn(existing);
+        when(serverless.replaceTags(eq("sl"), any())).thenReturn(existing);
+        serverlessProvisioner.provision(r, props("""
+                {"ServerlessCacheName":"sl","Engine":"valkey","FinalSnapshotName":"Second"}
+                """), ctx("sl"));
+
+        assertTrue(serverlessProvisioner.rollbackUpdate(r));
+        serverlessProvisioner.delete(r, "us-east-1");
+
+        verify(serverless).deleteServerlessCache("sl", "first");
         assertTrue(r.getAttributes().keySet().stream().noneMatch(k -> k.contains("ServerlessCacheUpdateSnapshot")));
     }
 }

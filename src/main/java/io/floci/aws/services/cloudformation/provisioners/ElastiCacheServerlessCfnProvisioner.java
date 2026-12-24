@@ -32,6 +32,10 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SERVERLESS_CACHE = "AWS::ElastiCache::ServerlessCache";
     private static final String CREATE_ONLY_ATTR = "__FlociCreateOnly";
+    /** The final snapshot name each cache the resource owns or displaced is deleted with, by physical id. */
+    private static final String FINAL_SNAPSHOTS_ATTR = "__FlociServerlessCacheFinalSnapshots";
+    private static final String CREATE_SNAPSHOT = "elasticache:CreateServerlessCacheSnapshot";
+    private static final int SNAPSHOT_NAME_MAX_LENGTH = 255;
 
     private final ElastiCacheServerlessService serverlessService;
 
@@ -54,12 +58,15 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         }
         // The service stores the name in lowercase, so the prior physical id only matches in that form.
         name = name.toLowerCase(Locale.ROOT);
+        String finalSnapshotName = requestedFinalSnapshot(props, ctx);
         ServerlessCache cache;
         if (ctx.reusesPriorEntity(name)) {
             cache = modify(r, name, props, ctx);
         } else {
+            requireDisplacedSnapshot(r, ctx);
             cache = create(name, engine, props, ctx);
         }
+        recordFinalSnapshot(r, cache.getServerlessCacheName(), finalSnapshotName);
 
         r.setPhysicalId(cache.getServerlessCacheName());
         r.getAttributes().put("ARN", cache.getArn());
@@ -151,6 +158,10 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         }
         snapshot.put("snapshotRetentionLimit",
                 existing.getSnapshotRetentionLimit() == null ? 0 : existing.getSnapshotRetentionLimit());
+        String finalSnapshotName = recordedFinalSnapshot(r, existing.getServerlessCacheName());
+        if (finalSnapshotName != null) {
+            snapshot.put("finalSnapshotName", finalSnapshotName);
+        }
         if (existing.getDailySnapshotTime() != null) {
             snapshot.put("dailySnapshotTime", existing.getDailySnapshotTime());
         }
@@ -194,7 +205,72 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
                 snapshot.hasNonNull("dailySnapshotTime") ? JsonNodes.asText(snapshot.get("dailySnapshotTime")) : null,
                 true));
         serverlessService.replaceTags(name, tags);
+        recordFinalSnapshot(r, name,
+                snapshot.hasNonNull("finalSnapshotName") ? JsonNodes.asText(snapshot.get("finalSnapshotName")) : null);
         r.getAttributes().remove(CfnRollback.SERVERLESS_CACHE_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    /** The final snapshot name the template gives, lowercased as the service stores it, or null for none. */
+    private static String requestedFinalSnapshot(JsonNode props, ProvisionContext ctx) {
+        String name = ctx.resolveOptional(props, "FinalSnapshotName");
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        if (name.length() > SNAPSHOT_NAME_MAX_LENGTH) {
+            throw new AwsException("ValidationException",
+                    "FinalSnapshotName must be at most " + SNAPSHOT_NAME_MAX_LENGTH + " characters", 400);
+        }
+        return name.toLowerCase(Locale.ROOT);
+    }
+
+    private static String recordedFinalSnapshot(StackResource r, String physicalId) {
+        return physicalId == null ? null : JsonNodes.asText(finalSnapshots(r).path(physicalId), null);
+    }
+
+    private static void recordFinalSnapshot(StackResource r, String physicalId, String name) {
+        ObjectNode names = finalSnapshots(r);
+        if (name == null) {
+            names.remove(physicalId);
+        } else {
+            names.put(physicalId, name);
+        }
+        if (names.isEmpty()) {
+            r.getAttributes().remove(FINAL_SNAPSHOTS_ATTR);
+        } else {
+            r.getAttributes().put(FINAL_SNAPSHOTS_ATTR, names.toString());
+        }
+    }
+
+    /** An unreadable record fails the delete that needs it, so a cache is never deleted without its snapshot. */
+    private static ObjectNode finalSnapshots(StackResource r) {
+        String raw = r.getAttributes().get(FINAL_SNAPSHOTS_ATTR);
+        if (raw == null || raw.isBlank()) {
+            return MAPPER.createObjectNode();
+        }
+        try {
+            return MAPPER.readTree(raw) instanceof ObjectNode names ? names : MAPPER.createObjectNode();
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Could not read the final snapshot names of " + r.getLogicalId(), e);
+        }
+    }
+
+    private static ObjectNode snapshotRequest(String cacheName, String snapshotName) {
+        return MAPPER.createObjectNode().put("ServerlessCacheName", cacheName)
+                .put("ServerlessCacheSnapshotName", snapshotName);
+    }
+
+    /**
+     * Asks, before an update makes the new cache, for the final snapshot the cleanup after it takes of the one it
+     * replaces: a role that may not should fail the update before anything is made, not in the cleanup.
+     */
+    private void requireDisplacedSnapshot(StackResource r, ProvisionContext ctx) {
+        if (!ctx.isUpdate() || "Retain".equals(ctx.updateReplacePolicy())) {
+            return;
+        }
+        String finalSnapshotName = recordedFinalSnapshot(r, ctx.priorPhysicalId());
+        if (finalSnapshotName != null) {
+            ctx.requireUpdateCall(r, CREATE_SNAPSHOT, snapshotRequest(ctx.priorPhysicalId(), finalSnapshotName));
+        }
     }
 
     private CacheUsageLimits usageLimits(JsonNode props, ProvisionContext ctx) {
@@ -279,7 +355,10 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.SERVERLESS_CACHE_UPDATE_SNAPSHOT_ATTR);
-        return ReplacementCleanup.complete(resource, this::delete);
+        return ReplacementCleanup.complete(resource, (resourceType, physicalId, region) -> {
+            deleteCache(physicalId, recordedFinalSnapshot(resource, physicalId));
+            recordFinalSnapshot(resource, physicalId, null);
+        });
     }
 
     @Override
@@ -300,12 +379,38 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         return true;
     }
 
+    /**
+     * Deletes the cache of the stack. A {@code FinalSnapshotName} has the service take that snapshot first, and one that
+     * cannot be taken fails the delete and keeps the cache. The id-only form below, which undoes a create or a
+     * replacement, takes none.
+     */
+    @Override
+    public void delete(StackResource resource, String region) {
+        String physicalId = resource.getPhysicalId();
+        if (physicalId == null) {
+            return;
+        }
+        deleteCache(physicalId, recordedFinalSnapshot(resource, physicalId));
+    }
+
+    @Override
+    public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        String finalSnapshotName = recordedFinalSnapshot(resource, resource.getPhysicalId());
+        return finalSnapshotName == null ? Map.of()
+                : Map.of(CREATE_SNAPSHOT, snapshotRequest(resource.getPhysicalId(), finalSnapshotName));
+    }
+
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         if (physicalId == null) {
             return;
         }
+        deleteCache(physicalId, null);
+    }
+
+    private void deleteCache(String physicalId, String finalSnapshotName) {
         CfnDeletes.safeDelete("ElastiCache serverless cache", physicalId,
-                () -> serverlessService.deleteServerlessCache(physicalId), "ServerlessCacheNotFoundFault");
+                () -> serverlessService.deleteServerlessCache(physicalId, finalSnapshotName),
+                "ServerlessCacheNotFoundFault");
     }
 }

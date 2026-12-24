@@ -19,6 +19,7 @@ import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.ServerlessCache;
+import io.floci.aws.services.elasticache.model.ServerlessCacheSnapshot;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
@@ -357,7 +358,8 @@ class ElastiCacheServerlessServiceTest {
                 List.of("arn:aws:elasticache:us-east-1:000000000000:serverlesscachesnapshot:test"), null)));
         assertTrue(List.copyOf(runtime.getUserGroup("team").getServerlessCacheEngines().keySet()).isEmpty());
         service.createServerlessCache(base);
-        error("InvalidParameterValue", () -> service.deleteServerlessCache("snapshot", "final-snapshot"));
+        error("InvalidServerlessCacheStateFault", () -> service.deleteServerlessCache("snapshot", "final-snapshot"));
+        assertTrue(service.describeServerlessCacheSnapshots(null, null, null).isEmpty());
         error("InvalidParameterValue", () -> service.modifyServerlessCache(new ElastiCacheServerlessService.ModifyServerlessCacheRequest(
                 "snapshot", "must-not-change", "redis", null, null, null, null, null, null, null)));
         error("UserGroupNotFound", () -> service.modifyServerlessCache(modify("snapshot", "absent", false)));
@@ -588,5 +590,174 @@ class ElastiCacheServerlessServiceTest {
 
         service.deleteServerlessCache("cache", null);
         assertEquals(VpcResource.UNKNOWN, validator.getValue().vpc());
+    }
+
+    private static final String ARCHIVE = "UkVESVMwMDEx";
+
+    @Test
+    void aFinalSnapshotIsTakenBeforeTheCacheIsDeleted() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        ServerlessCache cache = service.createServerlessCache(create("final-cache", "valkey", null));
+
+        ServerlessCache deleted = service.deleteServerlessCache("final-cache", "Final-One");
+
+        assertEquals("deleting", deleted.getStatus());
+        error("ServerlessCacheNotFoundFault", () -> service.getServerlessCache("final-cache"));
+        ServerlessCacheSnapshot snapshot = service.describeServerlessCacheSnapshots(null, "FINAL-ONE", null).get(0);
+        assertEquals("final-one", snapshot.getServerlessCacheSnapshotName());
+        assertEquals("available", snapshot.getStatus());
+        assertEquals("manual", snapshot.getSnapshotType());
+        assertEquals("final-cache", snapshot.getServerlessCacheName());
+        assertEquals("valkey", snapshot.getEngine());
+        assertEquals(cache.getArn().replace(":serverlesscache:final-cache", ":serverlesscachesnapshot:final-one"),
+                snapshot.getArn());
+        assertEquals(1, service.describeServerlessCacheSnapshots("final-cache", null, null).size());
+    }
+
+    @Test
+    void aDeleteWithoutAFinalSnapshotTakesNone() {
+        service.createServerlessCache(create("plain-cache", "valkey", null));
+
+        service.deleteServerlessCache("plain-cache", null);
+
+        assertTrue(service.describeServerlessCacheSnapshots(null, null, null).isEmpty());
+        verify(containers, never()).snapshot(anyString(), any());
+    }
+
+    @Test
+    void aFinalSnapshotNameInUseKeepsTheCacheAndItsBacking() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        ServerlessCache cache = service.createServerlessCache(create("kept-cache", "valkey", null));
+        service.createServerlessCacheSnapshot("kept-cache", "taken", null, Map.of());
+
+        error("ServerlessCacheSnapshotAlreadyExistsFault", () -> service.deleteServerlessCache("kept-cache", "taken"));
+
+        assertEquals("available", service.getServerlessCache("kept-cache").getStatus());
+        verify(proxies, never()).stopProxy(cache.getBackingCacheClusterId());
+        assertEquals(1, service.describeServerlessCacheSnapshots(null, null, null).size());
+    }
+
+    @Test
+    void aFinalSnapshotThatCannotBeReadKeepsTheCache() {
+        when(containers.snapshot(anyString(), any())).thenThrow(new IllegalStateException("no data"));
+        ServerlessCache cache = service.createServerlessCache(create("unread-cache", "valkey", null));
+
+        error("InvalidServerlessCacheStateFault", () -> service.deleteServerlessCache("unread-cache", "final"));
+
+        assertEquals("available", service.getServerlessCache("unread-cache").getStatus());
+        verify(proxies, never()).stopProxy(cache.getBackingCacheClusterId());
+        assertTrue(service.describeServerlessCacheSnapshots(null, null, null).isEmpty());
+    }
+
+    @Test
+    void aMemcachedCacheCannotGiveAFinalSnapshotAndStays() {
+        service.createServerlessCache(create("memcached-cache", "memcached", null));
+
+        error("InvalidServerlessCacheStateFault", () -> service.deleteServerlessCache("memcached-cache", "final"));
+
+        assertEquals("available", service.getServerlessCache("memcached-cache").getStatus());
+        assertTrue(service.describeServerlessCacheSnapshots(null, null, null).isEmpty());
+    }
+
+    @Test
+    void aDeleteThatFailsAfterItsFinalSnapshotKeepsItAndTheRetryCompletes() {
+        // Catches: the snapshot dropped with the failed delete, though the delete may have destroyed the data.
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        ServerlessCache cache = service.createServerlessCache(create("stuck-cache", "valkey", null));
+        doThrow(new IllegalStateException("stop failed")).when(proxies).stopProxy(cache.getBackingCacheClusterId());
+
+        assertThrows(IllegalStateException.class, () -> service.deleteServerlessCache("stuck-cache", "final"));
+
+        assertEquals("stuck-cache", service.getServerlessCache("stuck-cache").getServerlessCacheName());
+        assertEquals(1, service.describeServerlessCacheSnapshots(null, "final", null).size());
+        error("ServerlessCacheSnapshotAlreadyExistsFault",
+                () -> service.createServerlessCacheSnapshot("stuck-cache", "final", null, Map.of()));
+        doNothing().when(proxies).stopProxy(cache.getBackingCacheClusterId());
+        service.deleteServerlessCache("stuck-cache", "final");
+        assertEquals(1, service.describeServerlessCacheSnapshots(null, "final", null).size());
+        error("ServerlessCacheNotFoundFault", () -> service.getServerlessCache("stuck-cache"));
+    }
+
+    @Test
+    void aRetryThatCannotReadTheDataAgainSettlesOnTheSnapshotOfTheFirstAttempt() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        ServerlessCache cache = service.createServerlessCache(create("gone-cache", "valkey", null));
+        doThrow(new IllegalStateException("stop failed")).when(proxies).stopProxy(cache.getBackingCacheClusterId());
+        assertThrows(IllegalStateException.class, () -> service.deleteServerlessCache("gone-cache", "final"));
+        when(containers.snapshot(anyString(), any())).thenReturn(null);
+        doNothing().when(proxies).stopProxy(cache.getBackingCacheClusterId());
+
+        service.deleteServerlessCache("gone-cache", "final");
+
+        assertEquals(ARCHIVE, service.describeServerlessCacheSnapshots(null, "final", null).getFirst().getArchive());
+        error("ServerlessCacheNotFoundFault", () -> service.getServerlessCache("gone-cache"));
+    }
+
+    @Test
+    void aSettledFinalSnapshotIsNotTakenOverByAnotherDelete() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        service.createServerlessCache(create("first-cache", "valkey", null));
+        service.deleteServerlessCache("first-cache", "final");
+        service.createServerlessCache(create("first-cache", "valkey", null));
+
+        error("ServerlessCacheSnapshotAlreadyExistsFault", () -> service.deleteServerlessCache("first-cache", "final"));
+
+        assertEquals("available", service.getServerlessCache("first-cache").getStatus());
+    }
+
+    @Test
+    void aPendingFinalSnapshotIsNotTakenOverByTheDeleteOfAnotherCache() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        ServerlessCache stuck = service.createServerlessCache(create("stuck-cache", "valkey", null));
+        service.createServerlessCache(create("other-cache", "valkey", null));
+        doThrow(new IllegalStateException("stop failed")).when(proxies).stopProxy(stuck.getBackingCacheClusterId());
+        assertThrows(IllegalStateException.class, () -> service.deleteServerlessCache("stuck-cache", "final"));
+
+        error("ServerlessCacheSnapshotAlreadyExistsFault", () -> service.deleteServerlessCache("other-cache", "final"));
+
+        assertEquals("available", service.getServerlessCache("other-cache").getStatus());
+    }
+
+    @Test
+    void aSnapshotIsCreatedDescribedTaggedAndDeleted() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        service.createServerlessCache(create("snapped", "valkey", null));
+        service.createServerlessCache(create("other", "valkey", null));
+
+        ServerlessCacheSnapshot created = service.createServerlessCacheSnapshot("snapped", "Manual-1", null,
+                Map.of("env", "test"));
+        service.createServerlessCacheSnapshot("other", "manual-2", null, Map.of());
+
+        assertEquals("manual-1", created.getServerlessCacheSnapshotName());
+        assertEquals(List.of("manual-1"), service.describeServerlessCacheSnapshots("snapped", null, null).stream()
+                .map(ServerlessCacheSnapshot::getServerlessCacheSnapshotName).toList());
+        assertEquals(2, service.describeServerlessCacheSnapshots(null, null, "manual").size());
+        assertTrue(service.describeServerlessCacheSnapshots(null, null, "automated").isEmpty());
+        error("ServerlessCacheSnapshotAlreadyExistsFault",
+                () -> service.createServerlessCacheSnapshot("snapped", "manual-1", null, Map.of()));
+        error("ServerlessCacheNotFoundFault",
+                () -> service.createServerlessCacheSnapshot("absent", "manual-3", null, Map.of()));
+
+        assertEquals(Map.of("env", "test"), service.listTagsForResource(created.getArn(), "us-east-1"));
+        assertEquals(Map.of("env", "test", "team", "red"),
+                service.addTagsToResource(created.getArn(), Map.of("team", "red"), "us-east-1"));
+        assertEquals(Map.of("team", "red"),
+                service.removeTagsFromResource(created.getArn(), List.of("env"), "us-east-1"));
+        error("ServerlessCacheSnapshotNotFoundFault", () -> service.listTagsForResource(
+                created.getArn().replace(":manual-1", ":absent"), "us-east-1"));
+
+        assertEquals("deleting", service.deleteServerlessCacheSnapshot("MANUAL-1").getStatus());
+        error("ServerlessCacheSnapshotNotFoundFault", () -> service.describeServerlessCacheSnapshots(null, "manual-1", null));
+        error("ServerlessCacheSnapshotNotFoundFault", () -> service.deleteServerlessCacheSnapshot("manual-1"));
+    }
+
+    @Test
+    void aFinalSnapshotNameOutsideTheLimitsIsRefusedBeforeAnythingChanges() {
+        service.createServerlessCache(create("limits", "valkey", null));
+
+        error("InvalidParameterValue", () -> service.deleteServerlessCache("limits", ""));
+        error("InvalidParameterValue", () -> service.deleteServerlessCache("limits", "x".repeat(256)));
+
+        assertEquals("available", service.getServerlessCache("limits").getStatus());
     }
 }

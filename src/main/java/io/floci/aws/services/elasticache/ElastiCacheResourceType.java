@@ -10,6 +10,7 @@ public enum ElastiCacheResourceType implements ArnResourcePrefix {
     REPLICATION_GROUP("replicationgroup:"),
     SUBNET_GROUP("subnetgroup:"),
     SERVERLESS_CACHE("serverlesscache:"),
+    SERVERLESS_CACHE_SNAPSHOT("serverlesscachesnapshot:"),
     USER("user:"),
     USER_GROUP("usergroup:");
 
