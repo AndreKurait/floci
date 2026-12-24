@@ -4372,6 +4372,17 @@ public class ApiGatewayExecuteController {
                     .type(MediaType.APPLICATION_JSON).build(), null);
         }
 
+        // The guide's "nbf – Must be before the current time in UTC" and "iat – Must be before the current time in
+        // UTC": a token that is not yet valid, or claims to be issued in the future, is refused. A claim the token
+        // omits is not refused for it, as RFC 7519 makes both optional and a Cognito token carries iat without nbf.
+        // As for exp, the current second itself is admitted.
+        long now = System.currentTimeMillis() / 1000;
+        if (claims.nbf != null && claims.nbf > now || claims.iat != null && claims.iat > now) {
+            return new JwtAuthorizerResult(Response.status(401)
+                    .entity(jsonMessage("Unauthorized"))
+                    .type(MediaType.APPLICATION_JSON).build(), null);
+        }
+
         if (authorizer.getJwtConfiguration() != null) {
             String issuer = authorizer.getJwtConfiguration().issuer();
             if (issuer != null && !issuer.isBlank() && !issuer.equals(claims.iss)) {
@@ -4849,8 +4860,8 @@ public class ApiGatewayExecuteController {
     // Package-private (like buildV2ProxyEvent) so the wire-format rendering is unit-testable.
     // `audPresent` records whether the token carries an `aud` claim at all, separately from
     // `audiences`: an `aud` that is present but empty or malformed must not fall back to client_id.
-    record JwtClaims(String iss, boolean audPresent, List<String> audiences, String clientId, long exp,
-                     Map<String, String> raw, List<String> scopes) {}
+    record JwtClaims(String iss, boolean audPresent, List<String> audiences, String clientId, long exp, Long nbf,
+                     Long iat, Map<String, String> raw, List<String> scopes) {}
 
     /**
      * Whether a token satisfies a JWT authorizer's configured audience list. Like real API
@@ -4899,6 +4910,8 @@ public class ApiGatewayExecuteController {
             // JWT authorizers fall back to `client_id` only when `aud` is absent.
             String clientId = JsonNodes.asText(claims.path("client_id"), null);
             long exp = JsonNodes.asLong(claims.path("exp"), 0);
+            Long nbf = numericDate(claims, "nbf");
+            Long iat = numericDate(claims, "iat");
 
             // AWS's real requestContext.authorizer.jwt.claims flattens every claim to a string
             // - mirrored here rather than dropping or restructuring anything, since callers may
@@ -4912,11 +4925,27 @@ public class ApiGatewayExecuteController {
                 if (rendered != null) raw.put(field.getKey(), rendered);
             }
 
-            return new JwtClaims(iss, audPresent, audiences, clientId, exp, raw, deriveJwtScopes(claims));
+            return new JwtClaims(iss, audPresent, audiences, clientId, exp, nbf, iat, raw,
+                    deriveJwtScopes(claims));
         } catch (Exception e) {
             LOG.debugv("JWT parse error: {0}", e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * The NumericDate a claim holds, or null when the token omits it. A claim that is not a number is not a
+     * NumericDate, so the token is unreadable, as a token that does not parse is.
+     */
+    private static Long numericDate(JsonNode claims, String name) {
+        JsonNode value = claims.get(name);
+        if (value == null) {
+            return null;
+        }
+        if (!value.isNumber()) {
+            throw new IllegalArgumentException(name + " is not a NumericDate");
+        }
+        return value.asLong();
     }
 
     /**

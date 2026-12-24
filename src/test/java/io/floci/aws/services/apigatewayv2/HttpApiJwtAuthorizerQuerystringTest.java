@@ -23,6 +23,7 @@ import java.security.Signature;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Arrays;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -251,6 +252,74 @@ class HttpApiJwtAuthorizerQuerystringTest {
     }
 
     @Test
+    @Order(57)
+    void requestWithValidSignatureButNotBeforeInTheFutureIsUnauthorized() throws Exception {
+        // The guide requires nbf to be before the current time, so a token not yet valid is refused.
+        String token = signedJwt(ISSUER, AUDIENCE, privateKey, 9999999999L, epochSecondsNow() + 3600, null);
+
+        given()
+                .when().get("/execute-api/" + httpApiId + "/test/hello?token=" + token)
+                .then().statusCode(401)
+                .body("message", equalTo("Unauthorized"));
+    }
+
+    @Test
+    @Order(58)
+    void requestWithValidSignatureButIssuedInTheFutureIsUnauthorized() throws Exception {
+        // The guide requires iat to be before the current time, so a token claiming a later issue time is refused.
+        String token = signedJwt(ISSUER, AUDIENCE, privateKey, 9999999999L, null, epochSecondsNow() + 3600);
+
+        given()
+                .when().get("/execute-api/" + httpApiId + "/test/hello?token=" + token)
+                .then().statusCode(401)
+                .body("message", equalTo("Unauthorized"));
+    }
+
+    @Test
+    @Order(59)
+    void requestWithValidSignatureAndPastNbfAndIatIsAuthorized() throws Exception {
+        String token = signedJwt(ISSUER, AUDIENCE, privateKey, 9999999999L, epochSecondsNow() - 60,
+                epochSecondsNow() - 60);
+
+        given()
+                .when().get("/execute-api/" + httpApiId + "/test/hello?token=" + token)
+                .then().statusCode(502);
+    }
+
+    @Test
+    @Order(61)
+    void requestWithNbfOrIatThatIsNotANumberIsUnauthorized() throws Exception {
+        // A claim that is present but is no NumericDate is not absent: the token is refused, as an unreadable one is.
+        for (String claim : List.of("\"nbf\":null", "\"nbf\":\"soon\"", "\"iat\":null", "\"iat\":\"now\"")) {
+            String token = signedJwtWithRaw(ISSUER, AUDIENCE, privateKey, 9999999999L, claim);
+
+            given()
+                    .when().get("/execute-api/" + httpApiId + "/test/hello?token=" + token)
+                    .then().statusCode(401)
+                    .body("message", equalTo("Unauthorized"));
+        }
+    }
+
+    @Test
+    @Order(62)
+    void requestWithFractionalNbfAndIatIsReadNotTakenForZero() throws Exception {
+        // A NumericDate may carry a fraction. A past fraction is read as the second it falls in and admitted; a future
+        // one is read as well and refused, not taken for 0, which would be admitted for ever.
+        String fractionalPast = signedJwtWithRaw(ISSUER, AUDIENCE, privateKey, 9999999999L,
+                "\"nbf\":" + (epochSecondsNow() - 60) + ".5,\"iat\":" + (epochSecondsNow() - 60) + ".5");
+        String fractionalFuture = signedJwtWithRaw(ISSUER, AUDIENCE, privateKey, 9999999999L,
+                "\"nbf\":" + (epochSecondsNow() + 3600) + ".5");
+
+        given()
+                .when().get("/execute-api/" + httpApiId + "/test/hello?token=" + fractionalPast)
+                .then().statusCode(502);
+        given()
+                .when().get("/execute-api/" + httpApiId + "/test/hello?token=" + fractionalFuture)
+                .then().statusCode(401)
+                .body("message", equalTo("Unauthorized"));
+    }
+
+    @Test
     @Order(60)
     void requestWithValidSignatureButWrongAudienceIsUnauthorized() throws Exception {
         // Same: signature is genuinely valid, only the aud claim is wrong, isolating the
@@ -272,25 +341,53 @@ class HttpApiJwtAuthorizerQuerystringTest {
 
     private static String signedJwt(String issuer, String audience, RSAPrivateKey signingKey, Long exp)
             throws Exception {
-        ObjectNode header = OBJECT_MAPPER.createObjectNode();
-        header.put("alg", "RS256");
-        header.put("typ", "JWT");
-        header.put("kid", KEY_ID);
+        return signedJwt(issuer, audience, signingKey, exp, null, null);
+    }
 
+    /** A token whose payload holds iss, aud and exp, then {@code extra} as more members of the JSON object. */
+    private static String signedJwtWithRaw(String issuer, String audience, RSAPrivateKey signingKey, long exp,
+                                           String extra) throws Exception {
+        String payload = "{\"iss\":\"" + issuer + "\",\"aud\":\"" + audience + "\",\"exp\":" + exp + ","
+                + extra + "}";
+        return compact(payload, signingKey);
+    }
+
+    private static String signedJwt(String issuer, String audience, RSAPrivateKey signingKey, Long exp, Long nbf,
+                                    Long iat) throws Exception {
         ObjectNode payload = OBJECT_MAPPER.createObjectNode();
         payload.put("iss", issuer);
         payload.put("aud", audience);
         if (exp != null) {
             payload.put("exp", exp);
         }
+        if (nbf != null) {
+            payload.put("nbf", nbf);
+        }
+        if (iat != null) {
+            payload.put("iat", iat);
+        }
 
-        String signingInput = base64Url(header.toString()) + "." + base64Url(payload.toString());
+        return compact(payload.toString(), signingKey);
+    }
+
+    /** The JWT of {@code payload}, a JSON object, signed with RS256 under the test key id. */
+    private static String compact(String payload, RSAPrivateKey signingKey) throws Exception {
+        ObjectNode header = OBJECT_MAPPER.createObjectNode();
+        header.put("alg", "RS256");
+        header.put("typ", "JWT");
+        header.put("kid", KEY_ID);
+
+        String signingInput = base64Url(header.toString()) + "." + base64Url(payload);
         Signature signature = Signature.getInstance("SHA256withRSA");
         signature.initSign(signingKey);
         signature.update(signingInput.getBytes(StandardCharsets.UTF_8));
         String encodedSignature = Base64Url.encode(signature.sign());
 
         return signingInput + "." + encodedSignature;
+    }
+
+    private static long epochSecondsNow() {
+        return System.currentTimeMillis() / 1000;
     }
 
     private static String base64Url(String json) {

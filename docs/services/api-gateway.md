@@ -1636,6 +1636,10 @@ deletes nothing.
 A JWT authorizer takes only a token whose `exp` claim is after the current time, as the guide requires. A token
 that carries no `exp`, or a zero one, is refused with `401` `Unauthorized`, and an expired one with `401` as well.
 
+A JWT authorizer also refuses a token whose `nbf` or `iat` claim is after the current time, as the guide requires,
+with `401` `Unauthorized`. A token that omits either claim is not refused for that, while one whose `nbf` or `iat` is
+present but not a number is refused, and a fractional one is read as the second it falls in.
+
 A route with a JWT authorizer and `authorizationScopes` takes only a token whose `scp` or `scope` claim
 has at least one of them, and answers any other valid token with `403`
 ([AWS documentation](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-jwt-authorizer.html)).
