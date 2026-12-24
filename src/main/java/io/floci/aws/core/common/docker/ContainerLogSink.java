@@ -35,7 +35,8 @@ public interface ContainerLogSink {
     /**
      * This store as {@code writer} reaches it. Under IAM enforcement each call then needs what the same request made
      * directly by the role would, and throws when the role may not make it. A group or stream that exists needs nothing
-     * to be created.
+     * to be created. A stream that could not be created is asked for again with the next events for it, which then may be
+     * written: its log group, or the role's right to create it, can come after the workload's start.
      * A null {@code accountId} means the writer's.
      */
     ContainerLogSink writingAs(Writer writer);
