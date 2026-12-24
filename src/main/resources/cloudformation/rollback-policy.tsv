@@ -152,6 +152,19 @@ AWS::DMS::ReplicationInstance	own
 AWS::DMS::ReplicationSubnetGroup	own
 AWS::DMS::ReplicationTask	own
 AWS::DSQL::Cluster	none:the update cannot clear every property
+AWS::DataSync::Agent	own
+AWS::DataSync::LocationAzureBlob	own
+AWS::DataSync::LocationEFS	own
+AWS::DataSync::LocationFSxLustre	own
+AWS::DataSync::LocationFSxONTAP	own
+AWS::DataSync::LocationFSxOpenZFS	own
+AWS::DataSync::LocationFSxWindows	own
+AWS::DataSync::LocationHDFS	own
+AWS::DataSync::LocationNFS	own
+AWS::DataSync::LocationObjectStorage	own
+AWS::DataSync::LocationS3	own
+AWS::DataSync::LocationSMB	own
+AWS::DataSync::Task	own
 AWS::DocDB::DBCluster	own
 AWS::DocDB::DBClusterParameterGroup	own
 AWS::DocDB::DBInstance	own

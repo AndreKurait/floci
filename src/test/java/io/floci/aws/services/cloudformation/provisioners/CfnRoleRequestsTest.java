@@ -109,6 +109,15 @@ class CfnRoleRequestsTest {
             AWS::Config::ConfigurationRecorder | {"RoleARN":"@a"} | a>config
             AWS::DLM::LifecyclePolicy | {"ExecutionRoleArn":"@a"} | a>dlm
             AWS::DMS::Endpoint | {"MySqlSettings":{"SecretsManagerAccessRoleArn":"@a"},"S3Settings":{"ServiceAccessRoleArn":"@b"}} | a>dms b>dms
+            AWS::DataSync::LocationAzureBlob | {"CustomSecretConfig":{"SecretAccessRoleArn":"@a"},"FederatedIdentity":{"AwsIamRole":"@b"}} | a>datasync b>datasync
+            AWS::DataSync::LocationEFS | {"FileSystemAccessRoleArn":"@a"} | a>datasync
+            AWS::DataSync::LocationFSxONTAP | {"Protocol":{"SMB":{"CustomSecretConfig":{"SecretAccessRoleArn":"@a"}}}} | a>datasync
+            AWS::DataSync::LocationFSxWindows | {"CustomSecretConfig":{"SecretAccessRoleArn":"@a"}} | a>datasync
+            AWS::DataSync::LocationHDFS | {"CustomSecretConfig":{"SecretAccessRoleArn":"@a"}} | a>datasync
+            AWS::DataSync::LocationObjectStorage | {"CustomSecretConfig":{"SecretAccessRoleArn":"@a"},"FederatedIdentity":{"AwsIamRole":"@b"}} | a>datasync b>datasync
+            AWS::DataSync::LocationS3 | {"S3Config":{"BucketAccessRoleArn":"@a"}} | a>datasync
+            AWS::DataSync::LocationSMB | {"CustomSecretConfig":{"SecretAccessRoleArn":"@a"}} | a>datasync
+            AWS::DataSync::Task | {"ManifestConfig":{"Source":{"S3":{"BucketAccessRoleArn":"@a"}}},"TaskReportConfig":{"Destination":{"S3":{"BucketAccessRoleArn":"@b"}}}} | a>datasync b>datasync
             AWS::EC2::FlowLog | {"DeliverLogsPermissionArn":"@a"} | a>vpc-flow-logs
             AWS::EC2::LaunchTemplate | {"LaunchTemplateData":{"IamInstanceProfile":{"Arn":"%1$s"}}} | launched>ec2
             AWS::ECR::PullThroughCacheRule | {"CustomRoleArn":"@a","UpstreamRoleArn":"@b"} | a>ecr b>ecr

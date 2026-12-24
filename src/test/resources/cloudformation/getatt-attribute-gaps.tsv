@@ -10,6 +10,13 @@ AWS::CodePipeline::Webhook	Id	schema gives no description; Floci keys webhooks b
 AWS::Cognito::UserPoolClient	ClientSecretArn	added to AWS's schema with PublishSecretsInAWSSecretsManager; Floci does not publish a client secret to Secrets Manager, so there is no ARN to give
 AWS::DMS::Endpoint	ExternalId	DescribeEndpoints does not return it either; Floci checks nothing across accounts with it
 AWS::DSQL::Cluster	EncryptionDetails	an object, which attributes as Floci keeps them (text) cannot hold; on AWS an output naming it fails with "Every Value member must be a string", and EncryptionDetails.EncryptionStatus is refused as no attribute of the schema
+AWS::DataSync::LocationAzureBlob	ManagedSecretConfig	Floci makes no secret for the credentials
+AWS::DataSync::LocationFSxWindows	ManagedSecretConfig	Floci makes no secret for the credentials
+AWS::DataSync::LocationHDFS	ManagedSecretConfig	Floci makes no secret for the credentials
+AWS::DataSync::LocationObjectStorage	ManagedSecretConfig	Floci makes no secret for the credentials
+AWS::DataSync::LocationSMB	ManagedSecretConfig	Floci makes no secret for the credentials
+AWS::DataSync::Task	DestinationNetworkInterfaceArns	Floci makes no network interface for a task
+AWS::DataSync::Task	SourceNetworkInterfaceArns	Floci makes no network interface for a task
 AWS::DocDB::DBCluster	ServerlessV2PlatformVersion	Floci has no serverless DocumentDB platform to name
 AWS::EC2::Instance	State	the dotted State.Code and State.Name are set instead, the form AWS's GetAtt exposes for the nested State object
 AWS::EC2::InstanceConnectEndpoint	PublicDnsNames	an object, which attributes as Floci keeps them (text) cannot hold, and not on the reference page

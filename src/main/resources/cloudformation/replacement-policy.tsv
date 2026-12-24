@@ -152,6 +152,19 @@ AWS::DMS::ReplicationInstance	engine
 AWS::DMS::ReplicationSubnetGroup	engine
 AWS::DMS::ReplicationTask	engine
 AWS::DSQL::Cluster	unchecked:not read yet
+AWS::DataSync::Agent	engine
+AWS::DataSync::LocationAzureBlob	engine
+AWS::DataSync::LocationEFS	engine
+AWS::DataSync::LocationFSxLustre	engine
+AWS::DataSync::LocationFSxONTAP	engine
+AWS::DataSync::LocationFSxOpenZFS	engine
+AWS::DataSync::LocationFSxWindows	engine
+AWS::DataSync::LocationHDFS	engine
+AWS::DataSync::LocationNFS	engine
+AWS::DataSync::LocationObjectStorage	engine
+AWS::DataSync::LocationS3	engine
+AWS::DataSync::LocationSMB	engine
+AWS::DataSync::Task	engine
 AWS::DocDB::DBCluster	engine
 AWS::DocDB::DBClusterParameterGroup	engine
 AWS::DocDB::DBInstance	engine

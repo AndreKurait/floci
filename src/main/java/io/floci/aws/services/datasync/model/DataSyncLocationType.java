@@ -18,7 +18,7 @@ public enum DataSyncLocationType {
 
     AZURE_BLOB("AzureBlob", "azure-blob",
             List.of("ContainerUrl", "AuthenticationType"),
-            List.of("AuthenticationType", "BlobType", "AccessTier", "AgentArns",
+            List.of("AuthenticationType", "BlobType", "AccessTier", "AgentArns", "FederatedIdentity",
                     "CmkSecretConfig", "CustomSecretConfig")),
 
     EFS("Efs", "efs",
@@ -39,13 +39,13 @@ public enum DataSyncLocationType {
 
     FSX_WINDOWS("FsxWindows", "fsxw",
             List.of("FsxFilesystemArn", "SecurityGroupArns", "User"),
-            List.of("SecurityGroupArns", "User", "Domain")),
+            List.of("SecurityGroupArns", "User", "Domain", "CmkSecretConfig", "CustomSecretConfig")),
 
     HDFS("Hdfs", "hdfs",
             List.of("NameNodes", "AuthenticationType", "AgentArns"),
             List.of("NameNodes", "BlockSize", "ReplicationFactor", "KmsKeyProviderUri",
                     "QopConfiguration", "AuthenticationType", "SimpleUser", "KerberosPrincipal",
-                    "AgentArns")),
+                    "AgentArns", "CmkSecretConfig", "CustomSecretConfig")),
 
     NFS("Nfs", "nfs",
             List.of("Subdirectory", "ServerHostname", "OnPremConfig"),
@@ -53,7 +53,7 @@ public enum DataSyncLocationType {
 
     OBJECT_STORAGE("ObjectStorage", "object-storage",
             List.of("ServerHostname", "BucketName"),
-            List.of("AccessKey", "ServerPort", "ServerProtocol", "AgentArns", "ServerCertificate",
+            List.of("AccessKey", "FederatedIdentity", "ServerPort", "ServerProtocol", "AgentArns", "ServerCertificate",
                     "CmkSecretConfig", "CustomSecretConfig")),
 
     S3("S3", "s3",

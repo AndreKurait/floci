@@ -586,6 +586,49 @@
   "AWS::DSQL::Cluster": [
     "Source"
   ],
+  "AWS::DataSync::Agent": [
+    "ActivationKey",
+    "SecurityGroupArns",
+    "SubnetArns",
+    "VpcEndpointId"
+  ],
+  "AWS::DataSync::LocationAzureBlob": [
+    "AzureBlobContainerUrl"
+  ],
+  "AWS::DataSync::LocationEFS": [
+    "Ec2Config",
+    "EfsFilesystemArn"
+  ],
+  "AWS::DataSync::LocationFSxLustre": [
+    "FsxFilesystemArn",
+    "SecurityGroupArns"
+  ],
+  "AWS::DataSync::LocationFSxONTAP": [
+    "SecurityGroupArns",
+    "StorageVirtualMachineArn"
+  ],
+  "AWS::DataSync::LocationFSxOpenZFS": [
+    "FsxFilesystemArn",
+    "SecurityGroupArns"
+  ],
+  "AWS::DataSync::LocationFSxWindows": [
+    "FsxFilesystemArn",
+    "SecurityGroupArns"
+  ],
+  "AWS::DataSync::LocationHDFS": [],
+  "AWS::DataSync::LocationNFS": [],
+  "AWS::DataSync::LocationObjectStorage": [
+    "BucketName"
+  ],
+  "AWS::DataSync::LocationS3": [
+    "S3BucketArn"
+  ],
+  "AWS::DataSync::LocationSMB": [],
+  "AWS::DataSync::Task": [
+    "DestinationLocationArn",
+    "SourceLocationArn",
+    "TaskMode"
+  ],
   "AWS::DocDB::DBCluster": [
     "AvailabilityZones",
     "DBClusterIdentifier",

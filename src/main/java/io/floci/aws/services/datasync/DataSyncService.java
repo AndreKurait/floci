@@ -215,6 +215,14 @@ public class DataSyncService implements StoredResourceArns {
         return location;
     }
 
+    /** Gives the location the {@code configuration} it had, as {@link DataSyncLocation} keeps it; its tags stay. */
+    public void restoreLocation(String locationArn, JsonNode configuration) {
+        DataSyncLocation location = getLocation(locationArn);
+        location.setConfiguration(configuration.deepCopy());
+        location.setLocationUri(buildLocationUri(location.getLocationType(), configuration, location.getRegion()));
+        locations.put(locationArn, location);
+    }
+
     public void deleteLocation(String locationArn) {
         getLocation(locationArn);
         locations.delete(locationArn);
@@ -304,6 +312,20 @@ public class DataSyncService implements StoredResourceArns {
         return task;
     }
 
+    /** Gives the task the settings of {@code earlier}, which was read before an update; its tags stay. */
+    public void restoreTask(DataSyncTask earlier) {
+        DataSyncTask task = getTask(earlier.getTaskArn());
+        task.setName(earlier.getName());
+        task.setCloudWatchLogGroupArn(earlier.getCloudWatchLogGroupArn());
+        task.setOptions(earlier.getOptions());
+        task.setExcludes(earlier.getExcludes());
+        task.setIncludes(earlier.getIncludes());
+        task.setSchedule(earlier.getSchedule());
+        task.setManifestConfig(earlier.getManifestConfig());
+        task.setTaskReportConfig(earlier.getTaskReportConfig());
+        tasks.put(task.getTaskArn(), task);
+    }
+
     public void deleteTask(String taskArn) {
         getTask(taskArn);
         tasks.delete(taskArn);
@@ -319,6 +341,12 @@ public class DataSyncService implements StoredResourceArns {
         }
         all.sort(Comparator.comparing(DataSyncTask::getTaskArn));
         return paginate(all, DataSyncTask::getTaskArn, nextToken, maxResults);
+    }
+
+    /** Whether the Region has the agent, the location or the task {@code arn}. */
+    public boolean exists(String arn) {
+        return regionResolver.inRequestRegion(arn)
+                && (agents.get(arn).isPresent() || locations.get(arn).isPresent() || tasks.get(arn).isPresent());
     }
 
     // ---- Tags ----

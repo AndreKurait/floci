@@ -83,6 +83,7 @@ order:
   - AWS::Backup
   - AWS::DLM
   - AWS::DMS
+  - AWS::DataSync
   - AWS::Glue
   - AWS::GuardDuty
   - AWS::Pipes
@@ -240,6 +241,7 @@ service_labels:
   AWS::MemoryDB: MemoryDB
   AWS::LakeFormation: Lake Formation
   AWS::FIS: Fault Injection Service
+  AWS::DataSync: DataSync
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -377,6 +379,19 @@ notes:
   AWS::Athena::PreparedStatement: '`Ref` returns the name; a dropped `Description` stays, as `UpdatePreparedStatement` leaves it'
   AWS::Athena::WorkGroup: 'an update sets what the template drops back to its default, but for `ManagedQueryResultsConfiguration`, which stays; the encryption, owner and ACL of the query results and the settings of Spark sessions are accepted and ignored'
   AWS::AutoScaling::WarmPool: '`Ref` returns the group''s name; an update puts the whole pool, so a dropped setting goes back to its default; configuration only, as no instances are warmed'
+  AWS::DataSync::Agent: '`Ref` returns the ARN; needs an `ActivationKey`, of which Floci takes any; `AgentName` and `Tags` update in place'
+  AWS::DataSync::LocationAzureBlob: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationEFS: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationFSxLustre: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationFSxONTAP: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationFSxOpenZFS: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationFSxWindows: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationHDFS: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationNFS: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationObjectStorage: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationS3: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::LocationSMB: '`Ref` returns the ARN; an update keeps a setting that the template drops'
+  AWS::DataSync::Task: '`Ref` returns the ARN; the stack makes the task and starts no execution; an update keeps a setting that the template drops'
   AWS::DocDB::DBCluster: 'starts a real container; an update leaves a setting that the template drops, and leaves the master password'
   AWS::DocDB::DBClusterParameterGroup: '`Parameters` and `Tags` update in place, and a parameter that the template drops is reset'
   AWS::DocDB::DBInstance: 'an update leaves a setting that the template drops'

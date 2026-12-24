@@ -61,6 +61,19 @@
     "AWS::DMS::ReplicationSubnetGroup": "AWS::DMS::ReplicationSubnetGroup",
     "AWS::DMS::ReplicationTask": "AWS::DMS::ReplicationTask",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
+    "AWS::DataSync::Agent": "AWS::DataSync::Agent",
+    "AWS::DataSync::LocationAzureBlob": "AWS::DataSync::LocationAzureBlob",
+    "AWS::DataSync::LocationEFS": "AWS::DataSync::LocationEFS",
+    "AWS::DataSync::LocationFSxLustre": "AWS::DataSync::LocationFSxLustre",
+    "AWS::DataSync::LocationFSxONTAP": "AWS::DataSync::LocationFSxONTAP",
+    "AWS::DataSync::LocationFSxOpenZFS": "AWS::DataSync::LocationFSxOpenZFS",
+    "AWS::DataSync::LocationFSxWindows": "AWS::DataSync::LocationFSxWindows",
+    "AWS::DataSync::LocationHDFS": "AWS::DataSync::LocationHDFS",
+    "AWS::DataSync::LocationNFS": "AWS::DataSync::LocationNFS",
+    "AWS::DataSync::LocationObjectStorage": "AWS::DataSync::LocationObjectStorage",
+    "AWS::DataSync::LocationS3": "AWS::DataSync::LocationS3",
+    "AWS::DataSync::LocationSMB": "AWS::DataSync::LocationSMB",
+    "AWS::DataSync::Task": "AWS::DataSync::Task",
     "AWS::DocDB::DBCluster": "AWS::DocDB::DBCluster",
     "AWS::DocDB::DBClusterParameterGroup": "AWS::DocDB::DBClusterParameterGroup",
     "AWS::DocDB::DBInstance": "AWS::DocDB::DBInstance",
@@ -5292,6 +5305,1919 @@
       "required": [
         "Seconds"
       ]
+    },
+    "AWS::DataSync::Agent": {
+      "type": "structure",
+      "members": {
+        "AgentName": "AWS::DataSync::Agent.AgentName",
+        "ActivationKey": "AWS::DataSync::Agent.ActivationKey",
+        "SecurityGroupArns": "AWS::DataSync::Agent.SecurityGroupArns",
+        "SubnetArns": "AWS::DataSync::Agent.SubnetArns",
+        "VpcEndpointId": "AWS::DataSync::Agent.VpcEndpointId",
+        "EndpointType": "String",
+        "Tags": "AWS::DataSync::Agent.Tags",
+        "AgentArn": "AWS::DataSync::Agent.AgentArn"
+      }
+    },
+    "AWS::DataSync::Agent.ActivationKey": {
+      "type": "string",
+      "maxLength": 29,
+      "pattern": "[A-Z0-9]{5}(-[A-Z0-9]{5}){4}"
+    },
+    "AWS::DataSync::Agent.AgentArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:agent/agent-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::Agent.AgentName": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::Agent.SecurityGroupArns": {
+      "type": "list",
+      "member": "AWS::DataSync::Agent.SecurityGroupArns[]"
+    },
+    "AWS::DataSync::Agent.SecurityGroupArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):ec2:[a-z\\-0-9]*:[0-9]{12}:security-group/.*$"
+    },
+    "AWS::DataSync::Agent.SubnetArns": {
+      "type": "list",
+      "member": "AWS::DataSync::Agent.SubnetArns[]"
+    },
+    "AWS::DataSync::Agent.SubnetArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):ec2:[a-z\\-0-9]*:[0-9]{12}:subnet/.*$"
+    },
+    "AWS::DataSync::Agent.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::Agent/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::Agent.VpcEndpointId": {
+      "type": "string",
+      "pattern": "^vpce-[0-9a-f]{17}$"
+    },
+    "AWS::DataSync::Agent/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::Agent/Tag.Key",
+        "Value": "AWS::DataSync::Agent/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::Agent/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::Agent/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::LocationAzureBlob": {
+      "type": "structure",
+      "members": {
+        "AgentArns": "AWS::DataSync::LocationAzureBlob.AgentArns",
+        "AzureBlobAuthenticationType": "String",
+        "AzureBlobSasConfiguration": "AWS::DataSync::LocationAzureBlob/AzureBlobSasConfiguration",
+        "AzureBlobContainerUrl": "AWS::DataSync::LocationAzureBlob.AzureBlobContainerUrl",
+        "AzureBlobType": "String",
+        "AzureAccessTier": "String",
+        "Subdirectory": "AWS::DataSync::LocationAzureBlob.Subdirectory",
+        "Tags": "AWS::DataSync::LocationAzureBlob.Tags",
+        "LocationArn": "AWS::DataSync::LocationAzureBlob.LocationArn",
+        "LocationUri": "AWS::DataSync::LocationAzureBlob.LocationUri",
+        "CmkSecretConfig": "AWS::DataSync::LocationAzureBlob/CmkSecretConfig",
+        "CustomSecretConfig": "AWS::DataSync::LocationAzureBlob/CustomSecretConfig",
+        "ManagedSecretConfig": "AWS::DataSync::LocationAzureBlob/ManagedSecretConfig",
+        "FederatedIdentity": "AWS::DataSync::LocationAzureBlob/AzureFederatedIdentityConfig"
+      },
+      "required": [
+        "AzureBlobAuthenticationType"
+      ]
+    },
+    "AWS::DataSync::LocationAzureBlob.AgentArns": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationAzureBlob.AgentArns[]",
+      "minItems": 1,
+      "maxItems": 8
+    },
+    "AWS::DataSync::LocationAzureBlob.AgentArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:agent/agent-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationAzureBlob.AzureBlobContainerUrl": {
+      "type": "string",
+      "maxLength": 325,
+      "pattern": "^https://[A-Za-z0-9]((.|-+)?[A-Za-z0-9]){0,252}/[a-z0-9](-?[a-z0-9]){2,62}$"
+    },
+    "AWS::DataSync::LocationAzureBlob.LocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationAzureBlob.LocationUri": {
+      "type": "string",
+      "maxLength": 4356,
+      "pattern": "^(azure-blob)://[a-zA-Z0-9./\\-]+$"
+    },
+    "AWS::DataSync::LocationAzureBlob.Subdirectory": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^[\\p{L}\\p{M}\\p{Z}\\p{S}\\p{N}\\p{P}\\p{C}]*$"
+    },
+    "AWS::DataSync::LocationAzureBlob.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationAzureBlob/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::LocationAzureBlob/AzureBlobSasConfiguration": {
+      "type": "structure",
+      "members": {
+        "AzureBlobSasToken": "AWS::DataSync::LocationAzureBlob/AzureBlobSasConfiguration.AzureBlobSasToken"
+      },
+      "required": [
+        "AzureBlobSasToken"
+      ]
+    },
+    "AWS::DataSync::LocationAzureBlob/AzureBlobSasConfiguration.AzureBlobSasToken": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "(^.+$)"
+    },
+    "AWS::DataSync::LocationAzureBlob/AzureFederatedIdentityConfig": {
+      "type": "structure",
+      "members": {
+        "AwsIamRole": "AWS::DataSync::LocationAzureBlob/AzureFederatedIdentityConfig.AwsIamRole",
+        "AzureOidc": "AWS::DataSync::LocationAzureBlob/AzureOidcConfig"
+      }
+    },
+    "AWS::DataSync::LocationAzureBlob/AzureFederatedIdentityConfig.AwsIamRole": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*|)$"
+    },
+    "AWS::DataSync::LocationAzureBlob/AzureOidcConfig": {
+      "type": "structure",
+      "members": {
+        "TenantId": "AWS::DataSync::LocationAzureBlob/AzureOidcConfig.TenantId",
+        "ClientId": "AWS::DataSync::LocationAzureBlob/AzureOidcConfig.ClientId"
+      },
+      "required": [
+        "TenantId",
+        "ClientId"
+      ]
+    },
+    "AWS::DataSync::LocationAzureBlob/AzureOidcConfig.ClientId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "AWS::DataSync::LocationAzureBlob/AzureOidcConfig.TenantId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "AWS::DataSync::LocationAzureBlob/CmkSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationAzureBlob/CmkSecretConfig.SecretArn",
+        "KmsKeyArn": "AWS::DataSync::LocationAzureBlob/CmkSecretConfig.KmsKeyArn"
+      }
+    },
+    "AWS::DataSync::LocationAzureBlob/CmkSecretConfig.KmsKeyArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):kms:[a-z-0-9]+:[0-9]{12}:key/.*|)$"
+    },
+    "AWS::DataSync::LocationAzureBlob/CmkSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationAzureBlob/CustomSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationAzureBlob/CustomSecretConfig.SecretArn",
+        "SecretAccessRoleArn": "AWS::DataSync::LocationAzureBlob/CustomSecretConfig.SecretAccessRoleArn"
+      },
+      "required": [
+        "SecretArn",
+        "SecretAccessRoleArn"
+      ]
+    },
+    "AWS::DataSync::LocationAzureBlob/CustomSecretConfig.SecretAccessRoleArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*|)$"
+    },
+    "AWS::DataSync::LocationAzureBlob/CustomSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationAzureBlob/ManagedSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationAzureBlob/ManagedSecretConfig.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::DataSync::LocationAzureBlob/ManagedSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationAzureBlob/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::LocationAzureBlob/Tag.Key",
+        "Value": "AWS::DataSync::LocationAzureBlob/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::LocationAzureBlob/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::LocationAzureBlob/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::LocationEFS": {
+      "type": "structure",
+      "members": {
+        "Ec2Config": "AWS::DataSync::LocationEFS/Ec2Config",
+        "EfsFilesystemArn": "AWS::DataSync::LocationEFS.EfsFilesystemArn",
+        "AccessPointArn": "AWS::DataSync::LocationEFS.AccessPointArn",
+        "FileSystemAccessRoleArn": "AWS::DataSync::LocationEFS.FileSystemAccessRoleArn",
+        "InTransitEncryption": "String",
+        "Subdirectory": "AWS::DataSync::LocationEFS.Subdirectory",
+        "Tags": "AWS::DataSync::LocationEFS.Tags",
+        "LocationArn": "AWS::DataSync::LocationEFS.LocationArn",
+        "LocationUri": "AWS::DataSync::LocationEFS.LocationUri"
+      },
+      "required": [
+        "Ec2Config"
+      ]
+    },
+    "AWS::DataSync::LocationEFS.AccessPointArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):elasticfilesystem:[a-z\\-0-9]+:[0-9]{12}:access-point/fsap-[0-9a-f]{8,40}$"
+    },
+    "AWS::DataSync::LocationEFS.EfsFilesystemArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):elasticfilesystem:[a-z\\-0-9]*:[0-9]{12}:file-system/fs-.*$"
+    },
+    "AWS::DataSync::LocationEFS.FileSystemAccessRoleArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*$"
+    },
+    "AWS::DataSync::LocationEFS.LocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationEFS.LocationUri": {
+      "type": "string",
+      "maxLength": 4356,
+      "pattern": "^(efs|nfs|s3|smb|fsxw)://[a-zA-Z0-9.\\-/]+$"
+    },
+    "AWS::DataSync::LocationEFS.Subdirectory": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\$\\p{Zs}]+$"
+    },
+    "AWS::DataSync::LocationEFS.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationEFS/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::LocationEFS/Ec2Config": {
+      "type": "structure",
+      "members": {
+        "SecurityGroupArns": "AWS::DataSync::LocationEFS/Ec2Config.SecurityGroupArns",
+        "SubnetArn": "AWS::DataSync::LocationEFS/Ec2Config.SubnetArn"
+      },
+      "required": [
+        "SecurityGroupArns",
+        "SubnetArn"
+      ]
+    },
+    "AWS::DataSync::LocationEFS/Ec2Config.SecurityGroupArns": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationEFS/Ec2Config.SecurityGroupArns[]",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::DataSync::LocationEFS/Ec2Config.SecurityGroupArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):ec2:[a-z\\-0-9]*:[0-9]{12}:security-group/.*$"
+    },
+    "AWS::DataSync::LocationEFS/Ec2Config.SubnetArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):ec2:[a-z\\-0-9]*:[0-9]{12}:subnet/.*$"
+    },
+    "AWS::DataSync::LocationEFS/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::LocationEFS/Tag.Key",
+        "Value": "AWS::DataSync::LocationEFS/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::LocationEFS/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::LocationEFS/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::LocationFSxLustre": {
+      "type": "structure",
+      "members": {
+        "FsxFilesystemArn": "AWS::DataSync::LocationFSxLustre.FsxFilesystemArn",
+        "SecurityGroupArns": "AWS::DataSync::LocationFSxLustre.SecurityGroupArns",
+        "Subdirectory": "AWS::DataSync::LocationFSxLustre.Subdirectory",
+        "Tags": "AWS::DataSync::LocationFSxLustre.Tags",
+        "LocationArn": "AWS::DataSync::LocationFSxLustre.LocationArn",
+        "LocationUri": "AWS::DataSync::LocationFSxLustre.LocationUri"
+      },
+      "required": [
+        "SecurityGroupArns"
+      ]
+    },
+    "AWS::DataSync::LocationFSxLustre.FsxFilesystemArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):fsx:[a-z\\-0-9]+:[0-9]{12}:file-system/fs-[0-9a-f]+$"
+    },
+    "AWS::DataSync::LocationFSxLustre.LocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationFSxLustre.LocationUri": {
+      "type": "string",
+      "maxLength": 4356,
+      "pattern": "^(efs|nfs|s3|smb|fsxw|hdfs|fsxl)://[a-zA-Z0-9.:/\\-]+$"
+    },
+    "AWS::DataSync::LocationFSxLustre.SecurityGroupArns": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationFSxLustre.SecurityGroupArns[]",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::DataSync::LocationFSxLustre.SecurityGroupArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):ec2:[a-z\\-0-9]*:[0-9]{12}:security-group/sg-[a-f0-9]+$"
+    },
+    "AWS::DataSync::LocationFSxLustre.Subdirectory": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\$\\p{Zs}]+$"
+    },
+    "AWS::DataSync::LocationFSxLustre.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationFSxLustre/Tag",
+      "minItems": 0,
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::LocationFSxLustre/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::LocationFSxLustre/Tag.Key",
+        "Value": "AWS::DataSync::LocationFSxLustre/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::LocationFSxLustre/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::LocationFSxLustre/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::LocationFSxONTAP": {
+      "type": "structure",
+      "members": {
+        "StorageVirtualMachineArn": "AWS::DataSync::LocationFSxONTAP.StorageVirtualMachineArn",
+        "FsxFilesystemArn": "AWS::DataSync::LocationFSxONTAP.FsxFilesystemArn",
+        "SecurityGroupArns": "AWS::DataSync::LocationFSxONTAP.SecurityGroupArns",
+        "Protocol": "AWS::DataSync::LocationFSxONTAP/Protocol",
+        "Subdirectory": "AWS::DataSync::LocationFSxONTAP.Subdirectory",
+        "Tags": "AWS::DataSync::LocationFSxONTAP.Tags",
+        "LocationArn": "AWS::DataSync::LocationFSxONTAP.LocationArn",
+        "LocationUri": "AWS::DataSync::LocationFSxONTAP.LocationUri"
+      },
+      "required": [
+        "SecurityGroupArns",
+        "StorageVirtualMachineArn"
+      ]
+    },
+    "AWS::DataSync::LocationFSxONTAP.FsxFilesystemArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):fsx:[a-z\\-0-9]+:[0-9]{12}:file-system/fs-[0-9a-f]+$"
+    },
+    "AWS::DataSync::LocationFSxONTAP.LocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationFSxONTAP.LocationUri": {
+      "type": "string",
+      "maxLength": 4360,
+      "pattern": "^(efs|nfs|s3|smb|hdfs|fsx[a-z0-9-]+)://[a-zA-Z0-9.:/\\-]+$"
+    },
+    "AWS::DataSync::LocationFSxONTAP.SecurityGroupArns": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationFSxONTAP.SecurityGroupArns[]",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::DataSync::LocationFSxONTAP.SecurityGroupArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):ec2:[a-z\\-0-9]*:[0-9]{12}:security-group/sg-[a-f0-9]+$"
+    },
+    "AWS::DataSync::LocationFSxONTAP.StorageVirtualMachineArn": {
+      "type": "string",
+      "maxLength": 162,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):fsx:[a-z\\-0-9]+:[0-9]{12}:storage-virtual-machine/fs-[0-9a-f]+/svm-[0-9a-f]{17,}$"
+    },
+    "AWS::DataSync::LocationFSxONTAP.Subdirectory": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\$\\p{Zs}]+$"
+    },
+    "AWS::DataSync::LocationFSxONTAP.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationFSxONTAP/Tag",
+      "minItems": 0,
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::LocationFSxONTAP/CmkSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationFSxONTAP/CmkSecretConfig.SecretArn",
+        "KmsKeyArn": "AWS::DataSync::LocationFSxONTAP/CmkSecretConfig.KmsKeyArn"
+      }
+    },
+    "AWS::DataSync::LocationFSxONTAP/CmkSecretConfig.KmsKeyArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):kms:[a-z-0-9]+:[0-9]{12}:key/.*|)$"
+    },
+    "AWS::DataSync::LocationFSxONTAP/CmkSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationFSxONTAP/CustomSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationFSxONTAP/CustomSecretConfig.SecretArn",
+        "SecretAccessRoleArn": "AWS::DataSync::LocationFSxONTAP/CustomSecretConfig.SecretAccessRoleArn"
+      },
+      "required": [
+        "SecretArn",
+        "SecretAccessRoleArn"
+      ]
+    },
+    "AWS::DataSync::LocationFSxONTAP/CustomSecretConfig.SecretAccessRoleArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*|)$"
+    },
+    "AWS::DataSync::LocationFSxONTAP/CustomSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationFSxONTAP/ManagedSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationFSxONTAP/ManagedSecretConfig.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::DataSync::LocationFSxONTAP/ManagedSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationFSxONTAP/NFS": {
+      "type": "structure",
+      "members": {
+        "MountOptions": "AWS::DataSync::LocationFSxONTAP/NfsMountOptions"
+      },
+      "required": [
+        "MountOptions"
+      ]
+    },
+    "AWS::DataSync::LocationFSxONTAP/NfsMountOptions": {
+      "type": "structure",
+      "members": {
+        "Version": "String"
+      }
+    },
+    "AWS::DataSync::LocationFSxONTAP/Protocol": {
+      "type": "structure",
+      "members": {
+        "NFS": "AWS::DataSync::LocationFSxONTAP/NFS",
+        "SMB": "AWS::DataSync::LocationFSxONTAP/SMB"
+      }
+    },
+    "AWS::DataSync::LocationFSxONTAP/SMB": {
+      "type": "structure",
+      "members": {
+        "MountOptions": "AWS::DataSync::LocationFSxONTAP/SmbMountOptions",
+        "Domain": "AWS::DataSync::LocationFSxONTAP/SMB.Domain",
+        "Password": "AWS::DataSync::LocationFSxONTAP/SMB.Password",
+        "User": "AWS::DataSync::LocationFSxONTAP/SMB.User",
+        "CmkSecretConfig": "AWS::DataSync::LocationFSxONTAP/CmkSecretConfig",
+        "CustomSecretConfig": "AWS::DataSync::LocationFSxONTAP/CustomSecretConfig",
+        "ManagedSecretConfig": "AWS::DataSync::LocationFSxONTAP/ManagedSecretConfig"
+      },
+      "required": [
+        "User",
+        "MountOptions"
+      ]
+    },
+    "AWS::DataSync::LocationFSxONTAP/SMB.Domain": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^([A-Za-z0-9]+[A-Za-z0-9-.]*)*[A-Za-z0-9-]*[A-Za-z0-9]$"
+    },
+    "AWS::DataSync::LocationFSxONTAP/SMB.Password": {
+      "type": "string",
+      "maxLength": 104,
+      "pattern": "^.{0,104}$"
+    },
+    "AWS::DataSync::LocationFSxONTAP/SMB.User": {
+      "type": "string",
+      "maxLength": 104,
+      "pattern": "^[^\\x5B\\x5D\\\\/:;|=,+*?]{1,104}$"
+    },
+    "AWS::DataSync::LocationFSxONTAP/SmbMountOptions": {
+      "type": "structure",
+      "members": {
+        "Version": "String"
+      }
+    },
+    "AWS::DataSync::LocationFSxONTAP/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::LocationFSxONTAP/Tag.Key",
+        "Value": "AWS::DataSync::LocationFSxONTAP/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::LocationFSxONTAP/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::LocationFSxONTAP/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::LocationFSxOpenZFS": {
+      "type": "structure",
+      "members": {
+        "FsxFilesystemArn": "AWS::DataSync::LocationFSxOpenZFS.FsxFilesystemArn",
+        "SecurityGroupArns": "AWS::DataSync::LocationFSxOpenZFS.SecurityGroupArns",
+        "Protocol": "AWS::DataSync::LocationFSxOpenZFS/Protocol",
+        "Subdirectory": "AWS::DataSync::LocationFSxOpenZFS.Subdirectory",
+        "Tags": "AWS::DataSync::LocationFSxOpenZFS.Tags",
+        "LocationArn": "AWS::DataSync::LocationFSxOpenZFS.LocationArn",
+        "LocationUri": "AWS::DataSync::LocationFSxOpenZFS.LocationUri"
+      },
+      "required": [
+        "SecurityGroupArns",
+        "Protocol"
+      ]
+    },
+    "AWS::DataSync::LocationFSxOpenZFS.FsxFilesystemArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):fsx:[a-z\\-0-9]+:[0-9]{12}:file-system/fs-[0-9a-f]+$"
+    },
+    "AWS::DataSync::LocationFSxOpenZFS.LocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationFSxOpenZFS.LocationUri": {
+      "type": "string",
+      "maxLength": 4356,
+      "pattern": "^(efs|nfs|s3|smb|fsxw|hdfs|fsxl|fsxz)://[a-zA-Z0-9.:/\\-]+$"
+    },
+    "AWS::DataSync::LocationFSxOpenZFS.SecurityGroupArns": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationFSxOpenZFS.SecurityGroupArns[]",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::DataSync::LocationFSxOpenZFS.SecurityGroupArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):ec2:[a-z\\-0-9]*:[0-9]{12}:security-group/sg-[a-f0-9]+$"
+    },
+    "AWS::DataSync::LocationFSxOpenZFS.Subdirectory": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\$\\p{Zs}]+$"
+    },
+    "AWS::DataSync::LocationFSxOpenZFS.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationFSxOpenZFS/Tag",
+      "minItems": 0,
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::LocationFSxOpenZFS/MountOptions": {
+      "type": "structure",
+      "members": {
+        "Version": "String"
+      }
+    },
+    "AWS::DataSync::LocationFSxOpenZFS/NFS": {
+      "type": "structure",
+      "members": {
+        "MountOptions": "AWS::DataSync::LocationFSxOpenZFS/MountOptions"
+      },
+      "required": [
+        "MountOptions"
+      ]
+    },
+    "AWS::DataSync::LocationFSxOpenZFS/Protocol": {
+      "type": "structure",
+      "members": {
+        "NFS": "AWS::DataSync::LocationFSxOpenZFS/NFS"
+      }
+    },
+    "AWS::DataSync::LocationFSxOpenZFS/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::LocationFSxOpenZFS/Tag.Key",
+        "Value": "AWS::DataSync::LocationFSxOpenZFS/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::LocationFSxOpenZFS/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::LocationFSxOpenZFS/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::LocationFSxWindows": {
+      "type": "structure",
+      "members": {
+        "Domain": "AWS::DataSync::LocationFSxWindows.Domain",
+        "FsxFilesystemArn": "AWS::DataSync::LocationFSxWindows.FsxFilesystemArn",
+        "Password": "AWS::DataSync::LocationFSxWindows.Password",
+        "SecurityGroupArns": "AWS::DataSync::LocationFSxWindows.SecurityGroupArns",
+        "Subdirectory": "AWS::DataSync::LocationFSxWindows.Subdirectory",
+        "User": "AWS::DataSync::LocationFSxWindows.User",
+        "Tags": "AWS::DataSync::LocationFSxWindows.Tags",
+        "LocationArn": "AWS::DataSync::LocationFSxWindows.LocationArn",
+        "LocationUri": "AWS::DataSync::LocationFSxWindows.LocationUri",
+        "CmkSecretConfig": "AWS::DataSync::LocationFSxWindows/CmkSecretConfig",
+        "CustomSecretConfig": "AWS::DataSync::LocationFSxWindows/CustomSecretConfig",
+        "ManagedSecretConfig": "AWS::DataSync::LocationFSxWindows/ManagedSecretConfig"
+      },
+      "required": [
+        "User",
+        "SecurityGroupArns"
+      ]
+    },
+    "AWS::DataSync::LocationFSxWindows.Domain": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^([A-Za-z0-9]+[A-Za-z0-9-.]*)*[A-Za-z0-9-]*[A-Za-z0-9]$"
+    },
+    "AWS::DataSync::LocationFSxWindows.FsxFilesystemArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):fsx:[a-z\\-0-9]*:[0-9]{12}:file-system/fs-.*$"
+    },
+    "AWS::DataSync::LocationFSxWindows.LocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationFSxWindows.LocationUri": {
+      "type": "string",
+      "maxLength": 4356,
+      "pattern": "^(efs|nfs|s3|smb|fsxw)://[a-zA-Z0-9./\\-]+$"
+    },
+    "AWS::DataSync::LocationFSxWindows.Password": {
+      "type": "string",
+      "maxLength": 104,
+      "pattern": "^.{0,104}$"
+    },
+    "AWS::DataSync::LocationFSxWindows.SecurityGroupArns": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationFSxWindows.SecurityGroupArns[]"
+    },
+    "AWS::DataSync::LocationFSxWindows.SecurityGroupArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):ec2:[a-z\\-0-9]*:[0-9]{12}:security-group/.*$"
+    },
+    "AWS::DataSync::LocationFSxWindows.Subdirectory": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\$\\p{Zs}]+$"
+    },
+    "AWS::DataSync::LocationFSxWindows.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationFSxWindows/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::LocationFSxWindows.User": {
+      "type": "string",
+      "maxLength": 104,
+      "pattern": "^[^\\x5B\\x5D\\\\/:;|=,+*?]{1,104}$"
+    },
+    "AWS::DataSync::LocationFSxWindows/CmkSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationFSxWindows/CmkSecretConfig.SecretArn",
+        "KmsKeyArn": "AWS::DataSync::LocationFSxWindows/CmkSecretConfig.KmsKeyArn"
+      }
+    },
+    "AWS::DataSync::LocationFSxWindows/CmkSecretConfig.KmsKeyArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):kms:[a-z-0-9]+:[0-9]{12}:key/.*|)$"
+    },
+    "AWS::DataSync::LocationFSxWindows/CmkSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationFSxWindows/CustomSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationFSxWindows/CustomSecretConfig.SecretArn",
+        "SecretAccessRoleArn": "AWS::DataSync::LocationFSxWindows/CustomSecretConfig.SecretAccessRoleArn"
+      },
+      "required": [
+        "SecretArn",
+        "SecretAccessRoleArn"
+      ]
+    },
+    "AWS::DataSync::LocationFSxWindows/CustomSecretConfig.SecretAccessRoleArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*|)$"
+    },
+    "AWS::DataSync::LocationFSxWindows/CustomSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationFSxWindows/ManagedSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationFSxWindows/ManagedSecretConfig.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::DataSync::LocationFSxWindows/ManagedSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationFSxWindows/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::LocationFSxWindows/Tag.Key",
+        "Value": "AWS::DataSync::LocationFSxWindows/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::LocationFSxWindows/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::LocationFSxWindows/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::LocationHDFS": {
+      "type": "structure",
+      "members": {
+        "NameNodes": "AWS::DataSync::LocationHDFS.NameNodes",
+        "BlockSize": "Integer",
+        "ReplicationFactor": "Integer",
+        "KmsKeyProviderUri": "AWS::DataSync::LocationHDFS.KmsKeyProviderUri",
+        "QopConfiguration": "AWS::DataSync::LocationHDFS/QopConfiguration",
+        "AuthenticationType": "String",
+        "SimpleUser": "AWS::DataSync::LocationHDFS.SimpleUser",
+        "KerberosPrincipal": "AWS::DataSync::LocationHDFS.KerberosPrincipal",
+        "KerberosKeytab": "AWS::DataSync::LocationHDFS.KerberosKeytab",
+        "KerberosKrb5Conf": "AWS::DataSync::LocationHDFS.KerberosKrb5Conf",
+        "Tags": "AWS::DataSync::LocationHDFS.Tags",
+        "AgentArns": "AWS::DataSync::LocationHDFS.AgentArns",
+        "Subdirectory": "AWS::DataSync::LocationHDFS.Subdirectory",
+        "LocationArn": "AWS::DataSync::LocationHDFS.LocationArn",
+        "LocationUri": "AWS::DataSync::LocationHDFS.LocationUri",
+        "CmkSecretConfig": "AWS::DataSync::LocationHDFS/CmkSecretConfig",
+        "CustomSecretConfig": "AWS::DataSync::LocationHDFS/CustomSecretConfig",
+        "ManagedSecretConfig": "AWS::DataSync::LocationHDFS/ManagedSecretConfig"
+      },
+      "required": [
+        "NameNodes",
+        "AuthenticationType",
+        "AgentArns"
+      ]
+    },
+    "AWS::DataSync::LocationHDFS.AgentArns": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationHDFS.AgentArns[]",
+      "minItems": 1,
+      "maxItems": 8
+    },
+    "AWS::DataSync::LocationHDFS.AgentArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:agent/agent-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationHDFS.KerberosKeytab": {
+      "type": "string",
+      "maxLength": 87384
+    },
+    "AWS::DataSync::LocationHDFS.KerberosKrb5Conf": {
+      "type": "string",
+      "maxLength": 174764
+    },
+    "AWS::DataSync::LocationHDFS.KerberosPrincipal": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^.+$"
+    },
+    "AWS::DataSync::LocationHDFS.KmsKeyProviderUri": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^kms:\\/\\/http[s]?@(([a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9\\-]*[A-Za-z0-9])(;(([a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9\\-]*[A-Za-z0-9]))*:[0-9]{1,5}\\/kms$"
+    },
+    "AWS::DataSync::LocationHDFS.LocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationHDFS.LocationUri": {
+      "type": "string",
+      "maxLength": 4356,
+      "pattern": "^(efs|nfs|s3|smb|fsxw|hdfs)://[a-zA-Z0-9.:/\\-]+$"
+    },
+    "AWS::DataSync::LocationHDFS.NameNodes": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationHDFS/NameNode",
+      "minItems": 1
+    },
+    "AWS::DataSync::LocationHDFS.SimpleUser": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[_.A-Za-z0-9][-_.A-Za-z0-9]*$"
+    },
+    "AWS::DataSync::LocationHDFS.Subdirectory": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\$\\p{Zs}]+$"
+    },
+    "AWS::DataSync::LocationHDFS.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationHDFS/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::LocationHDFS/CmkSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationHDFS/CmkSecretConfig.SecretArn",
+        "KmsKeyArn": "AWS::DataSync::LocationHDFS/CmkSecretConfig.KmsKeyArn"
+      }
+    },
+    "AWS::DataSync::LocationHDFS/CmkSecretConfig.KmsKeyArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):kms:[a-z-0-9]+:[0-9]{12}:key/.*|)$"
+    },
+    "AWS::DataSync::LocationHDFS/CmkSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationHDFS/CustomSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationHDFS/CustomSecretConfig.SecretArn",
+        "SecretAccessRoleArn": "AWS::DataSync::LocationHDFS/CustomSecretConfig.SecretAccessRoleArn"
+      },
+      "required": [
+        "SecretArn",
+        "SecretAccessRoleArn"
+      ]
+    },
+    "AWS::DataSync::LocationHDFS/CustomSecretConfig.SecretAccessRoleArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*|)$"
+    },
+    "AWS::DataSync::LocationHDFS/CustomSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationHDFS/ManagedSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationHDFS/ManagedSecretConfig.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::DataSync::LocationHDFS/ManagedSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationHDFS/NameNode": {
+      "type": "structure",
+      "members": {
+        "Hostname": "AWS::DataSync::LocationHDFS/NameNode.Hostname",
+        "Port": "Integer"
+      },
+      "required": [
+        "Hostname",
+        "Port"
+      ]
+    },
+    "AWS::DataSync::LocationHDFS/NameNode.Hostname": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^(([a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9\\-]*[A-Za-z0-9])$"
+    },
+    "AWS::DataSync::LocationHDFS/QopConfiguration": {
+      "type": "structure",
+      "members": {
+        "RpcProtection": "String",
+        "DataTransferProtection": "String"
+      }
+    },
+    "AWS::DataSync::LocationHDFS/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::LocationHDFS/Tag.Key",
+        "Value": "AWS::DataSync::LocationHDFS/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::LocationHDFS/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::DataSync::LocationHDFS/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::DataSync::LocationNFS": {
+      "type": "structure",
+      "members": {
+        "MountOptions": "AWS::DataSync::LocationNFS/MountOptions",
+        "OnPremConfig": "AWS::DataSync::LocationNFS/OnPremConfig",
+        "ServerHostname": "AWS::DataSync::LocationNFS.ServerHostname",
+        "Subdirectory": "AWS::DataSync::LocationNFS.Subdirectory",
+        "Tags": "AWS::DataSync::LocationNFS.Tags",
+        "LocationArn": "AWS::DataSync::LocationNFS.LocationArn",
+        "LocationUri": "AWS::DataSync::LocationNFS.LocationUri"
+      },
+      "required": [
+        "OnPremConfig"
+      ]
+    },
+    "AWS::DataSync::LocationNFS.LocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationNFS.LocationUri": {
+      "type": "string",
+      "maxLength": 4356,
+      "pattern": "^(efs|nfs|s3|smb|fsxw)://[a-zA-Z0-9./\\-]+$"
+    },
+    "AWS::DataSync::LocationNFS.ServerHostname": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^(([a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9\\-]*[A-Za-z0-9])$"
+    },
+    "AWS::DataSync::LocationNFS.Subdirectory": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\$\\p{Zs}]+$"
+    },
+    "AWS::DataSync::LocationNFS.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationNFS/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::LocationNFS/MountOptions": {
+      "type": "structure",
+      "members": {
+        "Version": "String"
+      }
+    },
+    "AWS::DataSync::LocationNFS/OnPremConfig": {
+      "type": "structure",
+      "members": {
+        "AgentArns": "AWS::DataSync::LocationNFS/OnPremConfig.AgentArns"
+      },
+      "required": [
+        "AgentArns"
+      ]
+    },
+    "AWS::DataSync::LocationNFS/OnPremConfig.AgentArns": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationNFS/OnPremConfig.AgentArns[]",
+      "minItems": 1,
+      "maxItems": 8
+    },
+    "AWS::DataSync::LocationNFS/OnPremConfig.AgentArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:agent/agent-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationNFS/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::LocationNFS/Tag.Key",
+        "Value": "AWS::DataSync::LocationNFS/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::LocationNFS/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::LocationNFS/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::LocationObjectStorage": {
+      "type": "structure",
+      "members": {
+        "AccessKey": "AWS::DataSync::LocationObjectStorage.AccessKey",
+        "AgentArns": "AWS::DataSync::LocationObjectStorage.AgentArns",
+        "BucketName": "AWS::DataSync::LocationObjectStorage.BucketName",
+        "SecretKey": "AWS::DataSync::LocationObjectStorage.SecretKey",
+        "ServerCertificate": "AWS::DataSync::LocationObjectStorage.ServerCertificate",
+        "ServerHostname": "AWS::DataSync::LocationObjectStorage.ServerHostname",
+        "ServerPort": "Integer",
+        "ServerProtocol": "String",
+        "Subdirectory": "AWS::DataSync::LocationObjectStorage.Subdirectory",
+        "Tags": "AWS::DataSync::LocationObjectStorage.Tags",
+        "LocationArn": "AWS::DataSync::LocationObjectStorage.LocationArn",
+        "LocationUri": "AWS::DataSync::LocationObjectStorage.LocationUri",
+        "CmkSecretConfig": "AWS::DataSync::LocationObjectStorage/CmkSecretConfig",
+        "CustomSecretConfig": "AWS::DataSync::LocationObjectStorage/CustomSecretConfig",
+        "ManagedSecretConfig": "AWS::DataSync::LocationObjectStorage/ManagedSecretConfig",
+        "FederatedIdentity": "AWS::DataSync::LocationObjectStorage/ObjectStorageFederatedIdentityConfig"
+      }
+    },
+    "AWS::DataSync::LocationObjectStorage.AccessKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^.+$"
+    },
+    "AWS::DataSync::LocationObjectStorage.AgentArns": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationObjectStorage.AgentArns[]",
+      "minItems": 1,
+      "maxItems": 8
+    },
+    "AWS::DataSync::LocationObjectStorage.AgentArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:agent/agent-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationObjectStorage.BucketName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\$\\p{Zs}]+$"
+    },
+    "AWS::DataSync::LocationObjectStorage.LocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationObjectStorage.LocationUri": {
+      "type": "string",
+      "maxLength": 4356,
+      "pattern": "^(efs|nfs|s3|smb|fsxw|object-storage)://[a-zA-Z0-9./\\-]+$"
+    },
+    "AWS::DataSync::LocationObjectStorage.SecretKey": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 200,
+      "pattern": "^.+$"
+    },
+    "AWS::DataSync::LocationObjectStorage.ServerCertificate": {
+      "type": "string",
+      "maxLength": 32768
+    },
+    "AWS::DataSync::LocationObjectStorage.ServerHostname": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^(([a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9\\-]*[A-Za-z0-9])$"
+    },
+    "AWS::DataSync::LocationObjectStorage.Subdirectory": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\p{Zs}]*$"
+    },
+    "AWS::DataSync::LocationObjectStorage.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationObjectStorage/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::LocationObjectStorage/CmkSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationObjectStorage/CmkSecretConfig.SecretArn",
+        "KmsKeyArn": "AWS::DataSync::LocationObjectStorage/CmkSecretConfig.KmsKeyArn"
+      }
+    },
+    "AWS::DataSync::LocationObjectStorage/CmkSecretConfig.KmsKeyArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):kms:[a-z-0-9]+:[0-9]{12}:key/.*|)$"
+    },
+    "AWS::DataSync::LocationObjectStorage/CmkSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationObjectStorage/CustomSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationObjectStorage/CustomSecretConfig.SecretArn",
+        "SecretAccessRoleArn": "AWS::DataSync::LocationObjectStorage/CustomSecretConfig.SecretAccessRoleArn"
+      },
+      "required": [
+        "SecretArn",
+        "SecretAccessRoleArn"
+      ]
+    },
+    "AWS::DataSync::LocationObjectStorage/CustomSecretConfig.SecretAccessRoleArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*|)$"
+    },
+    "AWS::DataSync::LocationObjectStorage/CustomSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationObjectStorage/GoogleOidcConfig": {
+      "type": "structure",
+      "members": {
+        "ProjectName": "AWS::DataSync::LocationObjectStorage/GoogleOidcConfig.ProjectName",
+        "ProjectNumber": "AWS::DataSync::LocationObjectStorage/GoogleOidcConfig.ProjectNumber",
+        "IdentityPoolName": "AWS::DataSync::LocationObjectStorage/GoogleOidcConfig.IdentityPoolName",
+        "IdentityProviderName": "AWS::DataSync::LocationObjectStorage/GoogleOidcConfig.IdentityProviderName"
+      },
+      "required": [
+        "ProjectName",
+        "ProjectNumber",
+        "IdentityPoolName",
+        "IdentityProviderName"
+      ]
+    },
+    "AWS::DataSync::LocationObjectStorage/GoogleOidcConfig.IdentityPoolName": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 32,
+      "pattern": "^(?!gcp-)[a-z][a-z0-9-]{2,30}[a-z0-9]$"
+    },
+    "AWS::DataSync::LocationObjectStorage/GoogleOidcConfig.IdentityProviderName": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 32,
+      "pattern": "^(?!gcp-)[a-z][a-z0-9-]{2,30}[a-z0-9]$"
+    },
+    "AWS::DataSync::LocationObjectStorage/GoogleOidcConfig.ProjectName": {
+      "type": "string",
+      "minLength": 6,
+      "maxLength": 30,
+      "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+    },
+    "AWS::DataSync::LocationObjectStorage/GoogleOidcConfig.ProjectNumber": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20,
+      "pattern": "^[0-9]+$"
+    },
+    "AWS::DataSync::LocationObjectStorage/ManagedSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationObjectStorage/ManagedSecretConfig.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::DataSync::LocationObjectStorage/ManagedSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationObjectStorage/ObjectStorageExternalIdentityConfig": {
+      "type": "structure",
+      "members": {
+        "GoogleOidc": "AWS::DataSync::LocationObjectStorage/GoogleOidcConfig"
+      }
+    },
+    "AWS::DataSync::LocationObjectStorage/ObjectStorageFederatedIdentityConfig": {
+      "type": "structure",
+      "members": {
+        "AwsIamRole": "AWS::DataSync::LocationObjectStorage/ObjectStorageFederatedIdentityConfig.AwsIamRole",
+        "ExternalIdentity": "AWS::DataSync::LocationObjectStorage/ObjectStorageExternalIdentityConfig"
+      }
+    },
+    "AWS::DataSync::LocationObjectStorage/ObjectStorageFederatedIdentityConfig.AwsIamRole": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*|)$"
+    },
+    "AWS::DataSync::LocationObjectStorage/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::LocationObjectStorage/Tag.Key",
+        "Value": "AWS::DataSync::LocationObjectStorage/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::LocationObjectStorage/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::LocationObjectStorage/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::LocationS3": {
+      "type": "structure",
+      "members": {
+        "S3Config": "AWS::DataSync::LocationS3/S3Config",
+        "S3BucketArn": "AWS::DataSync::LocationS3.S3BucketArn",
+        "Subdirectory": "AWS::DataSync::LocationS3.Subdirectory",
+        "S3StorageClass": "String",
+        "Tags": "AWS::DataSync::LocationS3.Tags",
+        "LocationArn": "AWS::DataSync::LocationS3.LocationArn",
+        "LocationUri": "AWS::DataSync::LocationS3.LocationUri"
+      },
+      "required": [
+        "S3Config"
+      ]
+    },
+    "AWS::DataSync::LocationS3.LocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationS3.LocationUri": {
+      "type": "string",
+      "maxLength": 4356,
+      "pattern": "^(efs|nfs|s3|smb|fsxw)://[a-zA-Z0-9.\\-/]+$"
+    },
+    "AWS::DataSync::LocationS3.S3BucketArn": {
+      "type": "string",
+      "maxLength": 156,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):s3:[a-z\\-0-9]*:[0-9]*:.*$"
+    },
+    "AWS::DataSync::LocationS3.Subdirectory": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^[\\p{L}\\p{M}\\p{Z}\\p{S}\\p{N}\\p{P}\\p{C}]*$"
+    },
+    "AWS::DataSync::LocationS3.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationS3/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::LocationS3/S3Config": {
+      "type": "structure",
+      "members": {
+        "BucketAccessRoleArn": "AWS::DataSync::LocationS3/S3Config.BucketAccessRoleArn"
+      },
+      "required": [
+        "BucketAccessRoleArn"
+      ]
+    },
+    "AWS::DataSync::LocationS3/S3Config.BucketAccessRoleArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*$"
+    },
+    "AWS::DataSync::LocationS3/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::LocationS3/Tag.Key",
+        "Value": "AWS::DataSync::LocationS3/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::LocationS3/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::LocationS3/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::LocationSMB": {
+      "type": "structure",
+      "members": {
+        "AgentArns": "AWS::DataSync::LocationSMB.AgentArns",
+        "Domain": "AWS::DataSync::LocationSMB.Domain",
+        "MountOptions": "AWS::DataSync::LocationSMB/MountOptions",
+        "Password": "AWS::DataSync::LocationSMB.Password",
+        "ServerHostname": "AWS::DataSync::LocationSMB.ServerHostname",
+        "Subdirectory": "AWS::DataSync::LocationSMB.Subdirectory",
+        "User": "AWS::DataSync::LocationSMB.User",
+        "Tags": "AWS::DataSync::LocationSMB.Tags",
+        "LocationArn": "AWS::DataSync::LocationSMB.LocationArn",
+        "LocationUri": "AWS::DataSync::LocationSMB.LocationUri",
+        "AuthenticationType": "String",
+        "DnsIpAddresses": "AWS::DataSync::LocationSMB.DnsIpAddresses",
+        "KerberosPrincipal": "AWS::DataSync::LocationSMB.KerberosPrincipal",
+        "KerberosKeytab": "AWS::DataSync::LocationSMB.KerberosKeytab",
+        "KerberosKrb5Conf": "AWS::DataSync::LocationSMB.KerberosKrb5Conf",
+        "CmkSecretConfig": "AWS::DataSync::LocationSMB/CmkSecretConfig",
+        "CustomSecretConfig": "AWS::DataSync::LocationSMB/CustomSecretConfig",
+        "ManagedSecretConfig": "AWS::DataSync::LocationSMB/ManagedSecretConfig"
+      },
+      "required": [
+        "AgentArns"
+      ]
+    },
+    "AWS::DataSync::LocationSMB.AgentArns": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationSMB.AgentArns[]",
+      "minItems": 1,
+      "maxItems": 8
+    },
+    "AWS::DataSync::LocationSMB.AgentArns[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:agent/agent-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationSMB.DnsIpAddresses": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationSMB.DnsIpAddresses[]",
+      "maxItems": 2
+    },
+    "AWS::DataSync::LocationSMB.DnsIpAddresses[]": {
+      "type": "string",
+      "minLength": 7,
+      "maxLength": 15,
+      "pattern": "\\A(25[0-5]|2[0-4]\\d|[0-1]?\\d?\\d)(\\.(25[0-5]|2[0-4]\\d|[0-1]?\\d?\\d)){3}\\z"
+    },
+    "AWS::DataSync::LocationSMB.Domain": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^([A-Za-z0-9]+[A-Za-z0-9-.]*)*[A-Za-z0-9-]*[A-Za-z0-9]$"
+    },
+    "AWS::DataSync::LocationSMB.KerberosKeytab": {
+      "type": "string",
+      "maxLength": 87384
+    },
+    "AWS::DataSync::LocationSMB.KerberosKrb5Conf": {
+      "type": "string",
+      "maxLength": 174764
+    },
+    "AWS::DataSync::LocationSMB.KerberosPrincipal": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^.+$"
+    },
+    "AWS::DataSync::LocationSMB.LocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::LocationSMB.LocationUri": {
+      "type": "string",
+      "maxLength": 4356,
+      "pattern": "^(efs|nfs|s3|smb|fsxw)://[a-zA-Z0-9./\\-]+$"
+    },
+    "AWS::DataSync::LocationSMB.Password": {
+      "type": "string",
+      "maxLength": 104,
+      "pattern": "^.{0,104}$"
+    },
+    "AWS::DataSync::LocationSMB.ServerHostname": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^(([a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9\\-]*[A-Za-z0-9])$"
+    },
+    "AWS::DataSync::LocationSMB.Subdirectory": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\$\\p{Zs}]+$"
+    },
+    "AWS::DataSync::LocationSMB.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::LocationSMB/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::LocationSMB.User": {
+      "type": "string",
+      "maxLength": 104,
+      "pattern": "^[^\\x5B\\x5D\\\\/:;|=,+*?]{1,104}$"
+    },
+    "AWS::DataSync::LocationSMB/CmkSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationSMB/CmkSecretConfig.SecretArn",
+        "KmsKeyArn": "AWS::DataSync::LocationSMB/CmkSecretConfig.KmsKeyArn"
+      }
+    },
+    "AWS::DataSync::LocationSMB/CmkSecretConfig.KmsKeyArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):kms:[a-z-0-9]+:[0-9]{12}:key/.*|)$"
+    },
+    "AWS::DataSync::LocationSMB/CmkSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationSMB/CustomSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationSMB/CustomSecretConfig.SecretArn",
+        "SecretAccessRoleArn": "AWS::DataSync::LocationSMB/CustomSecretConfig.SecretAccessRoleArn"
+      },
+      "required": [
+        "SecretArn",
+        "SecretAccessRoleArn"
+      ]
+    },
+    "AWS::DataSync::LocationSMB/CustomSecretConfig.SecretAccessRoleArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*|)$"
+    },
+    "AWS::DataSync::LocationSMB/CustomSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationSMB/ManagedSecretConfig": {
+      "type": "structure",
+      "members": {
+        "SecretArn": "AWS::DataSync::LocationSMB/ManagedSecretConfig.SecretArn"
+      },
+      "required": [
+        "SecretArn"
+      ]
+    },
+    "AWS::DataSync::LocationSMB/ManagedSecretConfig.SecretArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^(arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):secretsmanager:[a-z-0-9]+:[0-9]{12}:secret:.*|)$"
+    },
+    "AWS::DataSync::LocationSMB/MountOptions": {
+      "type": "structure",
+      "members": {
+        "Version": "String"
+      }
+    },
+    "AWS::DataSync::LocationSMB/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::LocationSMB/Tag.Key",
+        "Value": "AWS::DataSync::LocationSMB/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::LocationSMB/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::LocationSMB/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::Task": {
+      "type": "structure",
+      "members": {
+        "Excludes": "AWS::DataSync::Task.Excludes",
+        "Includes": "AWS::DataSync::Task.Includes",
+        "Tags": "AWS::DataSync::Task.Tags",
+        "CloudWatchLogGroupArn": "AWS::DataSync::Task.CloudWatchLogGroupArn",
+        "DestinationLocationArn": "AWS::DataSync::Task.DestinationLocationArn",
+        "Name": "AWS::DataSync::Task.Name",
+        "Options": "AWS::DataSync::Task/Options",
+        "TaskReportConfig": "AWS::DataSync::Task/TaskReportConfig",
+        "ManifestConfig": "AWS::DataSync::Task/ManifestConfig",
+        "Schedule": "AWS::DataSync::Task/TaskSchedule",
+        "SourceLocationArn": "AWS::DataSync::Task.SourceLocationArn",
+        "TaskArn": "AWS::DataSync::Task.TaskArn",
+        "TaskMode": "String",
+        "Status": "String",
+        "SourceNetworkInterfaceArns": "AWS::DataSync::Task/SourceNetworkInterfaceArns",
+        "DestinationNetworkInterfaceArns": "AWS::DataSync::Task/DestinationNetworkInterfaceArns"
+      },
+      "required": [
+        "DestinationLocationArn",
+        "SourceLocationArn"
+      ]
+    },
+    "AWS::DataSync::Task.CloudWatchLogGroupArn": {
+      "type": "string",
+      "maxLength": 562,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):logs:[a-z\\-0-9]*:[0-9]{12}:log-group:([^:\\*]*)(:\\*)?$"
+    },
+    "AWS::DataSync::Task.DestinationLocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::Task.Excludes": {
+      "type": "list",
+      "member": "AWS::DataSync::Task/FilterRule",
+      "minItems": 0,
+      "maxItems": 1
+    },
+    "AWS::DataSync::Task.Includes": {
+      "type": "list",
+      "member": "AWS::DataSync::Task/FilterRule",
+      "minItems": 0,
+      "maxItems": 1
+    },
+    "AWS::DataSync::Task.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::Task.SourceLocationArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$"
+    },
+    "AWS::DataSync::Task.Tags": {
+      "type": "list",
+      "member": "AWS::DataSync::Task/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::DataSync::Task.TaskArn": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\\-0-9]*:[0-9]{12}:task/task-[0-9a-f]{17}$"
+    },
+    "AWS::DataSync::Task/DestinationNetworkInterfaceArns": {
+      "type": "list",
+      "member": "AWS::DataSync::Task/DestinationNetworkInterfaceArns[]",
+      "maxItems": 128
+    },
+    "AWS::DataSync::Task/DestinationNetworkInterfaceArns[]": {
+      "type": "string",
+      "pattern": "^arn:aws[\\-a-z]{0,}:ec2:[a-z\\-0-9]*:[0-9]{12}:network-interface/eni-[0-9a-f]+$"
+    },
+    "AWS::DataSync::Task/FilterRule": {
+      "type": "structure",
+      "members": {
+        "FilterType": "AWS::DataSync::Task/FilterRule.FilterType",
+        "Value": "AWS::DataSync::Task/FilterRule.Value"
+      }
+    },
+    "AWS::DataSync::Task/FilterRule.FilterType": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[A-Z0-9_]+$"
+    },
+    "AWS::DataSync::Task/FilterRule.Value": {
+      "type": "string",
+      "maxLength": 409600,
+      "pattern": "^[^\\x00]+$"
+    },
+    "AWS::DataSync::Task/ManifestConfig": {
+      "type": "structure",
+      "members": {
+        "Action": "String",
+        "Format": "String",
+        "Source": "AWS::DataSync::Task/ManifestConfig.Source"
+      },
+      "required": [
+        "Source"
+      ]
+    },
+    "AWS::DataSync::Task/ManifestConfig.Source": {
+      "type": "structure",
+      "members": {
+        "S3": "AWS::DataSync::Task/ManifestConfigSourceS3"
+      }
+    },
+    "AWS::DataSync::Task/ManifestConfigSourceS3": {
+      "type": "structure",
+      "members": {
+        "ManifestObjectPath": "AWS::DataSync::Task/ManifestConfigSourceS3.ManifestObjectPath",
+        "BucketAccessRoleArn": "AWS::DataSync::Task/ManifestConfigSourceS3.BucketAccessRoleArn",
+        "S3BucketArn": "AWS::DataSync::Task/ManifestConfigSourceS3.S3BucketArn",
+        "ManifestObjectVersionId": "AWS::DataSync::Task/ManifestConfigSourceS3.ManifestObjectVersionId"
+      }
+    },
+    "AWS::DataSync::Task/ManifestConfigSourceS3.BucketAccessRoleArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*$"
+    },
+    "AWS::DataSync::Task/ManifestConfigSourceS3.ManifestObjectPath": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^[\\p{L}\\p{M}\\p{Z}\\p{S}\\p{N}\\p{P}\\p{C}]*$"
+    },
+    "AWS::DataSync::Task/ManifestConfigSourceS3.ManifestObjectVersionId": {
+      "type": "string",
+      "maxLength": 100,
+      "pattern": "^.+$"
+    },
+    "AWS::DataSync::Task/ManifestConfigSourceS3.S3BucketArn": {
+      "type": "string",
+      "maxLength": 156,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):(s3|s3-outposts):[a-z\\-0-9]*:[0-9]*:.*$"
+    },
+    "AWS::DataSync::Task/Options": {
+      "type": "structure",
+      "members": {
+        "Atime": "String",
+        "BytesPerSecond": "Integer",
+        "Gid": "String",
+        "LogLevel": "String",
+        "Mtime": "String",
+        "OverwriteMode": "String",
+        "PosixPermissions": "String",
+        "PreserveDeletedFiles": "String",
+        "PreserveDevices": "String",
+        "SecurityDescriptorCopyFlags": "String",
+        "TaskQueueing": "String",
+        "TransferMode": "String",
+        "Uid": "String",
+        "VerifyMode": "String",
+        "ObjectTags": "String",
+        "ObjectMetadata": "String"
+      }
+    },
+    "AWS::DataSync::Task/SourceNetworkInterfaceArns": {
+      "type": "list",
+      "member": "AWS::DataSync::Task/SourceNetworkInterfaceArns[]",
+      "maxItems": 128
+    },
+    "AWS::DataSync::Task/SourceNetworkInterfaceArns[]": {
+      "type": "string",
+      "pattern": "^arn:aws[\\-a-z]{0,}:ec2:[a-z\\-0-9]*:[0-9]{12}:network-interface/eni-[0-9a-f]+$"
+    },
+    "AWS::DataSync::Task/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DataSync::Task/Tag.Key",
+        "Value": "AWS::DataSync::Task/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DataSync::Task/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:/-]+$"
+    },
+    "AWS::DataSync::Task/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s+=._:@/-]+$"
+    },
+    "AWS::DataSync::Task/TaskReportConfig": {
+      "type": "structure",
+      "members": {
+        "Destination": "AWS::DataSync::Task/TaskReportConfig.Destination",
+        "OutputType": "String",
+        "ReportLevel": "String",
+        "ObjectVersionIds": "String",
+        "Overrides": "AWS::DataSync::Task/TaskReportConfig.Overrides"
+      },
+      "required": [
+        "Destination",
+        "OutputType"
+      ]
+    },
+    "AWS::DataSync::Task/TaskReportConfig.Destination": {
+      "type": "structure",
+      "members": {
+        "S3": "AWS::DataSync::Task/TaskReportConfigDestinationS3"
+      }
+    },
+    "AWS::DataSync::Task/TaskReportConfig.Overrides": {
+      "type": "structure",
+      "members": {
+        "Transferred": "AWS::DataSync::Task/TaskReportConfig.Overrides.Transferred",
+        "Verified": "AWS::DataSync::Task/TaskReportConfig.Overrides.Verified",
+        "Deleted": "AWS::DataSync::Task/TaskReportConfig.Overrides.Deleted",
+        "Skipped": "AWS::DataSync::Task/TaskReportConfig.Overrides.Skipped"
+      }
+    },
+    "AWS::DataSync::Task/TaskReportConfig.Overrides.Deleted": {
+      "type": "structure",
+      "members": {
+        "ReportLevel": "String"
+      }
+    },
+    "AWS::DataSync::Task/TaskReportConfig.Overrides.Skipped": {
+      "type": "structure",
+      "members": {
+        "ReportLevel": "String"
+      }
+    },
+    "AWS::DataSync::Task/TaskReportConfig.Overrides.Transferred": {
+      "type": "structure",
+      "members": {
+        "ReportLevel": "String"
+      }
+    },
+    "AWS::DataSync::Task/TaskReportConfig.Overrides.Verified": {
+      "type": "structure",
+      "members": {
+        "ReportLevel": "String"
+      }
+    },
+    "AWS::DataSync::Task/TaskReportConfigDestinationS3": {
+      "type": "structure",
+      "members": {
+        "Subdirectory": "AWS::DataSync::Task/TaskReportConfigDestinationS3.Subdirectory",
+        "BucketAccessRoleArn": "AWS::DataSync::Task/TaskReportConfigDestinationS3.BucketAccessRoleArn",
+        "S3BucketArn": "AWS::DataSync::Task/TaskReportConfigDestinationS3.S3BucketArn"
+      }
+    },
+    "AWS::DataSync::Task/TaskReportConfigDestinationS3.BucketAccessRoleArn": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):iam::[0-9]{12}:role/.*$"
+    },
+    "AWS::DataSync::Task/TaskReportConfigDestinationS3.S3BucketArn": {
+      "type": "string",
+      "maxLength": 156,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):(s3|s3-outposts):[a-z\\-0-9]*:[0-9]*:.*$"
+    },
+    "AWS::DataSync::Task/TaskReportConfigDestinationS3.Subdirectory": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\p{Zs}]*$"
+    },
+    "AWS::DataSync::Task/TaskSchedule": {
+      "type": "structure",
+      "members": {
+        "ScheduleExpression": "AWS::DataSync::Task/TaskSchedule.ScheduleExpression",
+        "Status": "String"
+      }
+    },
+    "AWS::DataSync::Task/TaskSchedule.ScheduleExpression": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\ \\_\\*\\?\\,\\|\\^\\-\\/\\#\\s\\(\\)\\+]*$"
     },
     "AWS::DocDB::DBCluster": {
       "type": "structure",

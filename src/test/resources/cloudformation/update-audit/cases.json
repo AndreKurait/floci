@@ -1502,6 +1502,82 @@
     "a": {"RoleArn": "arn:aws:iam::111122223333:role/a", "Description": "a"},
     "b": {"RoleArn": "arn:aws:iam::111122223333:role/b", "Description": "b"}
   },
+  "DataSyncAgent": {
+    "type": "AWS::DataSync::Agent",
+    "fixed": {"ActivationKey": "AAAAA-7AAAA-GG7MC-3I9R3-27COD"},
+    "a": {"AgentName": "a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"AgentName": "b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncLocationAzureBlob": {
+    "type": "AWS::DataSync::LocationAzureBlob",
+    "fixed": {"AzureBlobContainerUrl": "https://account.blob.core.windows.net/box"},
+    "a": {"AzureBlobAuthenticationType": "SAS", "AzureBlobSasConfiguration": {"AzureBlobSasToken": "token-a"}, "AzureBlobType": "BLOCK", "AzureAccessTier": "HOT", "AgentArns": ["arn:aws:datasync:us-east-1:000000000000:agent/agent-0aaaaaaaaaaaaaaaa"], "Subdirectory": "/a", "CustomSecretConfig": {"SecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:a", "SecretAccessRoleArn": "@{RoleAArn}"}, "FederatedIdentity": {"AwsIamRole": "@{RoleAArn}", "AzureOidc": {"TenantId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "ClientId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"AzureBlobAuthenticationType": "NONE", "AzureBlobSasConfiguration": {"AzureBlobSasToken": "token-b"}, "AzureBlobType": "BLOCK", "AzureAccessTier": "COOL", "AgentArns": ["arn:aws:datasync:us-east-1:000000000000:agent/agent-0bbbbbbbbbbbbbbbb"], "Subdirectory": "/b", "CustomSecretConfig": {"SecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:b", "SecretAccessRoleArn": "@{RoleBArn}"}, "FederatedIdentity": {"AwsIamRole": "@{RoleBArn}", "AzureOidc": {"TenantId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "ClientId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncLocationEFS": {
+    "type": "AWS::DataSync::LocationEFS",
+    "fixed": {"EfsFilesystemArn": "arn:aws:elasticfilesystem:us-east-1:000000000000:file-system/fs-1", "Ec2Config": {"SecurityGroupArns": ["arn:aws:ec2:us-east-1:000000000000:security-group/@{SgA}"], "SubnetArn": "arn:aws:ec2:us-east-1:000000000000:subnet/@{SubnetA}"}},
+    "a": {"AccessPointArn": "arn:aws:elasticfilesystem:us-east-1:000000000000:access-point/fsap-0aaaaaaaaaaaaaaaa", "FileSystemAccessRoleArn": "@{RoleAArn}", "InTransitEncryption": "TLS1_2", "Subdirectory": "/a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"AccessPointArn": "arn:aws:elasticfilesystem:us-east-1:000000000000:access-point/fsap-0bbbbbbbbbbbbbbbb", "FileSystemAccessRoleArn": "@{RoleBArn}", "InTransitEncryption": "NONE", "Subdirectory": "/b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncLocationFSxLustre": {
+    "type": "AWS::DataSync::LocationFSxLustre",
+    "fixed": {"FsxFilesystemArn": "arn:aws:fsx:us-east-1:000000000000:file-system/fs-1", "SecurityGroupArns": ["arn:aws:ec2:us-east-1:000000000000:security-group/@{SgA}"]},
+    "a": {"Subdirectory": "/a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Subdirectory": "/b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncLocationFSxONTAP": {
+    "type": "AWS::DataSync::LocationFSxONTAP",
+    "fixed": {"StorageVirtualMachineArn": "arn:aws:fsx:us-east-1:000000000000:storage-virtual-machine/fs-1/svm-0aaaaaaaaaaaaaaaa", "SecurityGroupArns": ["arn:aws:ec2:us-east-1:000000000000:security-group/@{SgA}"]},
+    "a": {"Protocol": {"NFS": {"MountOptions": {"Version": "NFS3"}}}, "Subdirectory": "/a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Protocol": {"SMB": {"MountOptions": {"Version": "SMB3"}, "User": "u", "Domain": "d", "Password": "p", "CustomSecretConfig": {"SecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:b", "SecretAccessRoleArn": "@{RoleBArn}"}}}, "Subdirectory": "/b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncLocationFSxOpenZFS": {
+    "type": "AWS::DataSync::LocationFSxOpenZFS",
+    "fixed": {"FsxFilesystemArn": "arn:aws:fsx:us-east-1:000000000000:file-system/fs-1", "SecurityGroupArns": ["arn:aws:ec2:us-east-1:000000000000:security-group/@{SgA}"]},
+    "a": {"Protocol": {"NFS": {"MountOptions": {"Version": "NFS3"}}}, "Subdirectory": "/fsx/a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Protocol": {"NFS": {"MountOptions": {"Version": "NFS4_1"}}}, "Subdirectory": "/fsx/b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncLocationFSxWindows": {
+    "type": "AWS::DataSync::LocationFSxWindows",
+    "fixed": {"FsxFilesystemArn": "arn:aws:fsx:us-east-1:000000000000:file-system/fs-1", "SecurityGroupArns": ["arn:aws:ec2:us-east-1:000000000000:security-group/@{SgA}"]},
+    "a": {"User": "a", "Domain": "a.example.com", "Password": "a", "CustomSecretConfig": {"SecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:a", "SecretAccessRoleArn": "@{RoleAArn}"}, "Subdirectory": "/a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"User": "b", "Domain": "b.example.com", "Password": "b", "CustomSecretConfig": {"SecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:b", "SecretAccessRoleArn": "@{RoleBArn}"}, "Subdirectory": "/b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncLocationHDFS": {
+    "type": "AWS::DataSync::LocationHDFS",
+    "a": {"NameNodes": [{"Hostname": "a.example.com", "Port": 8020}], "BlockSize": 1048576, "ReplicationFactor": 1, "KmsKeyProviderUri": "kms://http@a:9600/kms", "QopConfiguration": {"RpcProtection": "PRIVACY", "DataTransferProtection": "PRIVACY"}, "AuthenticationType": "SIMPLE", "SimpleUser": "a", "AgentArns": ["arn:aws:datasync:us-east-1:000000000000:agent/agent-0aaaaaaaaaaaaaaaa"], "CustomSecretConfig": {"SecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:a", "SecretAccessRoleArn": "@{RoleAArn}"}, "Subdirectory": "/a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"NameNodes": [{"Hostname": "b.example.com", "Port": 8021}], "BlockSize": 2097152, "ReplicationFactor": 2, "KmsKeyProviderUri": "kms://http@b:9600/kms", "QopConfiguration": {"RpcProtection": "DISABLED", "DataTransferProtection": "INTEGRITY"}, "AuthenticationType": "KERBEROS", "SimpleUser": "b", "KerberosPrincipal": "b@EXAMPLE.COM", "KerberosKeytab": "Yg==", "KerberosKrb5Conf": "Yg==", "AgentArns": ["arn:aws:datasync:us-east-1:000000000000:agent/agent-0bbbbbbbbbbbbbbbb"], "CustomSecretConfig": {"SecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:b", "SecretAccessRoleArn": "@{RoleBArn}"}, "Subdirectory": "/b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncLocationNFS": {
+    "type": "AWS::DataSync::LocationNFS",
+    "a": {"ServerHostname": "a.example.com", "OnPremConfig": {"AgentArns": ["arn:aws:datasync:us-east-1:000000000000:agent/agent-0aaaaaaaaaaaaaaaa"]}, "MountOptions": {"Version": "NFS3"}, "Subdirectory": "/a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ServerHostname": "b.example.com", "OnPremConfig": {"AgentArns": ["arn:aws:datasync:us-east-1:000000000000:agent/agent-0bbbbbbbbbbbbbbbb"]}, "MountOptions": {"Version": "NFS4_0"}, "Subdirectory": "/b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncLocationObjectStorage": {
+    "type": "AWS::DataSync::LocationObjectStorage",
+    "fixed": {"BucketName": "box"},
+    "a": {"ServerHostname": "a.example.com", "ServerPort": 8080, "ServerProtocol": "HTTP", "ServerCertificate": "YQ==", "AccessKey": "access-a", "SecretKey": "secret-a", "AgentArns": ["arn:aws:datasync:us-east-1:000000000000:agent/agent-0aaaaaaaaaaaaaaaa"], "CustomSecretConfig": {"SecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:a", "SecretAccessRoleArn": "@{RoleAArn}"}, "FederatedIdentity": {"AwsIamRole": "@{RoleAArn}"}, "Subdirectory": "/a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ServerHostname": "b.example.com", "ServerPort": 8443, "ServerProtocol": "HTTPS", "ServerCertificate": "Yg==", "AccessKey": "access-b", "SecretKey": "secret-b", "AgentArns": ["arn:aws:datasync:us-east-1:000000000000:agent/agent-0bbbbbbbbbbbbbbbb"], "CustomSecretConfig": {"SecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:b", "SecretAccessRoleArn": "@{RoleBArn}"}, "FederatedIdentity": {"AwsIamRole": "@{RoleBArn}"}, "Subdirectory": "/b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncLocationS3": {
+    "type": "AWS::DataSync::LocationS3",
+    "fixed": {"S3BucketArn": "arn:aws:s3:::@{BucketA}"},
+    "a": {"S3Config": {"BucketAccessRoleArn": "@{RoleAArn}"}, "S3StorageClass": "STANDARD", "Subdirectory": "/a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"S3Config": {"BucketAccessRoleArn": "@{RoleBArn}"}, "S3StorageClass": "GLACIER", "Subdirectory": "/b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncLocationSMB": {
+    "type": "AWS::DataSync::LocationSMB",
+    "a": {"ServerHostname": "a.example.com", "User": "a", "Domain": "a", "Password": "a", "AgentArns": ["arn:aws:datasync:us-east-1:000000000000:agent/agent-0aaaaaaaaaaaaaaaa"], "MountOptions": {"Version": "SMB2"}, "AuthenticationType": "NTLM", "CustomSecretConfig": {"SecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:a", "SecretAccessRoleArn": "@{RoleAArn}"}, "DnsIpAddresses": ["10.0.0.1"], "Subdirectory": "/a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ServerHostname": "b.example.com", "User": "b", "Domain": "b", "Password": "b", "AgentArns": ["arn:aws:datasync:us-east-1:000000000000:agent/agent-0bbbbbbbbbbbbbbbb"], "MountOptions": {"Version": "SMB3"}, "AuthenticationType": "KERBEROS", "CustomSecretConfig": {"SecretArn": "arn:aws:secretsmanager:us-east-1:000000000000:secret:b", "SecretAccessRoleArn": "@{RoleBArn}"}, "DnsIpAddresses": ["10.0.0.2"], "KerberosPrincipal": "b@EXAMPLE.COM", "KerberosKeytab": "Yg==", "KerberosKrb5Conf": "Yg==", "Subdirectory": "/b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DataSyncTask": {
+    "type": "AWS::DataSync::Task",
+    "extra": {"Src": {"Type": "AWS::DataSync::LocationS3", "Properties": {"S3BucketArn": "arn:aws:s3:::@{BucketA}", "S3Config": {"BucketAccessRoleArn": "@{RoleAArn}"}}}, "Dst": {"Type": "AWS::DataSync::LocationS3", "Properties": {"S3BucketArn": "arn:aws:s3:::@{BucketB}", "S3Config": {"BucketAccessRoleArn": "@{RoleAArn}"}}}},
+    "fixed": {"SourceLocationArn": {"Ref": "Src"}, "DestinationLocationArn": {"Ref": "Dst"}, "TaskMode": "BASIC"},
+    "a": {"Name": "a", "CloudWatchLogGroupArn": "@{LogAArn}", "Options": {"VerifyMode": "NONE", "BytesPerSecond": 1048576}, "Excludes": [{"FilterType": "SIMPLE_PATTERN", "Value": "/a"}], "Includes": [{"FilterType": "SIMPLE_PATTERN", "Value": "/in/a"}], "ManifestConfig": {"Action": "TRANSFER", "Format": "CSV", "Source": {"S3": {"ManifestObjectPath": "a.csv", "BucketAccessRoleArn": "@{RoleAArn}", "S3BucketArn": "arn:aws:s3:::@{BucketA}"}}}, "TaskReportConfig": {"OutputType": "STANDARD", "ReportLevel": "ERRORS_ONLY", "Destination": {"S3": {"Subdirectory": "a", "BucketAccessRoleArn": "@{RoleAArn}", "S3BucketArn": "arn:aws:s3:::@{BucketA}"}}}, "Schedule": {"ScheduleExpression": "rate(1 day)", "Status": "ENABLED"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Name": "b", "CloudWatchLogGroupArn": "@{LogBArn}", "Options": {"VerifyMode": "ONLY_FILES_TRANSFERRED", "LogLevel": "BASIC"}, "Excludes": [{"FilterType": "SIMPLE_PATTERN", "Value": "/b"}], "Includes": [{"FilterType": "SIMPLE_PATTERN", "Value": "/in/b"}], "ManifestConfig": {"Action": "TRANSFER", "Format": "CSV", "Source": {"S3": {"ManifestObjectPath": "b.csv", "BucketAccessRoleArn": "@{RoleBArn}", "S3BucketArn": "arn:aws:s3:::@{BucketA}"}}}, "TaskReportConfig": {"OutputType": "STANDARD", "ReportLevel": "ERRORS_ONLY", "Destination": {"S3": {"Subdirectory": "b", "BucketAccessRoleArn": "@{RoleBArn}", "S3BucketArn": "arn:aws:s3:::@{BucketA}"}}}, "Schedule": {"ScheduleExpression": "rate(2 days)", "Status": "DISABLED"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

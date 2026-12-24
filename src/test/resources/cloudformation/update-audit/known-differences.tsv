@@ -10,6 +10,8 @@ Bucket	ba	s3-buckets.inventoryConfigurations	an empty map is no configuration
 Bucket	ba	s3-buckets.notificationConfiguration	an empty configuration is no notification
 Bucket	ba	s3-buckets.versioning	versioning that was on can be suspended, not removed
 Cluster	ba	cwlogs-groups	the log group of Container Insights stays when it is turned off
+DataSyncLocationHDFS	ba	datasync-locations.configuration.KerberosPrincipal	open: no AWS page says what dropping it does
+DataSyncLocationSMB	ba	datasync-locations.configuration.KerberosPrincipal	open: no AWS page says what dropping it does
 Database	ba	rds-instances.autoMinorVersionUpgrade	AWS keeps it when an update drops it
 Database	ba	rds-instances.backupRetentionPeriod	AWS keeps it when an update drops it
 Database	ba	rds-instances.copyTagsToSnapshot	AWS keeps it when an update drops it

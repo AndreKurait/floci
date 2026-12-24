@@ -100,6 +100,15 @@ cannot use `POINT_IN_TIME_CONSISTENT` at all, so asking for that combination fai
 `InvalidRequestException`. `UpdateTaskRequest` carries no `TaskMode`, so a task keeps the
 mode it was created with and `UpdateTask` applies the same rule against that stored mode.
 
+## CloudFormation
+
+A stack makes `AWS::DataSync::Agent`, `AWS::DataSync::Task` and the eleven `AWS::DataSync::Location*` types. `Ref` returns
+the ARN. An update that needs no replacement goes through `UpdateAgent`, `UpdateLocation*` or `UpdateTask`, which leave a
+setting that the request, and so the template, no longer has.
+
+With IAM enforcement on, the stack's caller needs `iam:PassRole` for the roles a location or a task names, as for the
+direct calls. The KMS key of a `CmkSecretConfig` is not checked, as Floci makes no secret with it.
+
 ## Not emulated
 
 The task-execution data plane (`StartTaskExecution`, `DescribeTaskExecution`,

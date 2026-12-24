@@ -107,6 +107,8 @@ import io.floci.aws.services.cloudformation.provisioners.ConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ConfigServiceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CostAnomalyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CustomResourceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.DataSyncCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.DataSyncLocationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DlmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DmsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DocDbCfnProvisioner;
@@ -305,6 +307,7 @@ import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
 import io.floci.aws.services.configservice.AwsConfigService;
 import io.floci.aws.services.configservice.ConfigServiceJsonHandler;
+import io.floci.aws.services.datasync.DataSyncService;
 import io.floci.aws.services.dlm.DlmService;
 import io.floci.aws.services.dms.DmsService;
 import io.floci.aws.services.docdb.DocDbService;
@@ -764,6 +767,8 @@ final class CfnProvisionerFixture {
                     mock(LakeFormationService.class), mock(CfnResourceAccess.class)));
             discovered.add(new LakeFormationPermissionsCfnProvisioner(mock(LakeFormationService.class)));
             discovered.add(new FisCfnProvisioner(mock(FisService.class)));
+            discovered.add(new DataSyncCfnProvisioner(mock(DataSyncService.class)));
+            discovered.add(new DataSyncLocationCfnProvisioner(mock(DataSyncService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));
             discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),

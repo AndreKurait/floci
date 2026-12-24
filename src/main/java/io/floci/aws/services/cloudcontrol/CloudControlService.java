@@ -808,6 +808,13 @@ public class CloudControlService {
             case "AWS::LakeFormation::DataLakeSettings" -> "UniqueId";
             case "AWS::FIS::TargetAccountConfiguration" -> "ExperimentTemplateId";
             case "AWS::FIS::ExperimentTemplate" -> "Id";
+            case "AWS::DataSync::Agent" -> "AgentArn";
+            case "AWS::DataSync::LocationAzureBlob", "AWS::DataSync::LocationEFS", "AWS::DataSync::LocationFSxLustre",
+                 "AWS::DataSync::LocationFSxONTAP", "AWS::DataSync::LocationFSxOpenZFS",
+                 "AWS::DataSync::LocationFSxWindows", "AWS::DataSync::LocationHDFS", "AWS::DataSync::LocationNFS",
+                 "AWS::DataSync::LocationObjectStorage", "AWS::DataSync::LocationS3",
+                 "AWS::DataSync::LocationSMB" -> "LocationArn";
+            case "AWS::DataSync::Task" -> "TaskArn";
             default -> "Id";
         };
     }
