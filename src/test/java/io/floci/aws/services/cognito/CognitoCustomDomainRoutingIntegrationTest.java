@@ -28,9 +28,9 @@ import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.confiden
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.createPool;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.customDomain;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.expect;
+import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.jwtPayload;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.requestCertificate;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.requestCertificateAs;
-import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.jwtPayload;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.signIn;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static io.restassured.RestAssured.given;
