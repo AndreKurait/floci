@@ -72,6 +72,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -784,6 +785,26 @@ class EmrServerlessSparkRunnerTest {
         assertTrue(runner.run(roleJob("emr-serverless"), progress).failure().startsWith(
                 "Could not assume execution role job "));
         verify(iam, times(1)).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any(), any());
+    }
+
+    // An EMR on EKS job, whose service asks for itself, as the run starts and not before.
+    @Test
+    void aRoleCheckThatRefusesAJobLeavesItNoSession() {
+        IamService iam = trusting("lambda.amazonaws.com", "{}");
+        EmrServerlessSparkRunner runner = enforcing(iam);
+        AtomicReference<String> refusal = new AtomicReference<>();
+        SparkJobRunner.Job job = roleJob("emr-containers").withRoleCheck(() -> Optional.ofNullable(refusal.get()));
+
+        refusal.set("Its pods do not get the role.");
+        assertEquals(SparkJobRunner.Outcome.couldNotStart("Its pods do not get the role."), runner.run(job, progress));
+        verify(lifecycle, never()).create(any());
+        verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any(), any());
+
+        refusal.set(null);
+        assertEquals(SparkJobRunner.Outcome.exitedWith(0), runner.run(job, progress));
+        verify(iam).registerLambdaExecutionRoleSession(eq("123456789012"), any(), any(), any(), eq(ROLE), any(), any(),
                 any(), any());
     }
 

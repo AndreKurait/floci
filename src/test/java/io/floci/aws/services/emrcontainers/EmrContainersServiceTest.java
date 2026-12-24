@@ -703,13 +703,44 @@ class EmrContainersServiceTest {
         assertThrows(AwsException.class, () -> service.describeVirtualCluster(clusterId));
     }
 
+    // Refuses no role until a test has it do so.
+    private final EmrContainersExecutionRoles executionRoles = mock(EmrContainersExecutionRoles.class);
+
+    // Catches: a run, an endpoint or its kernel given its role's session without asking whether its pods get it.
+    @Test
+    void whatRunsOnAVirtualClusterAsksWhetherItsPodsGetItsRole() {
+        Optional<String> refusal = Optional.of("not for its pods");
+        when(executionRoles.refusal(ROLE, ACCOUNT_ID, REGION, EKS_CLUSTER, "spark")).thenReturn(refusal);
+        FakeRunner runs = new FakeRunner();
+        QueuedExecutor executor = new QueuedExecutor();
+        EmrContainersService jobs = dockerService(runs, executor);
+        startJobRun(jobs, virtualCluster(jobs, EKS_CLUSTER));
+        executor.runAll();
+
+        assertEquals(refusal, runs.jobs.getFirst().roleCheck().refusal());
+
+        GatewayRunner runner = new GatewayRunner();
+        EmrContainersService service = gatewayService(runner, stores());
+        String clusterId = virtualCluster(service, EKS_CLUSTER);
+        String endpointId = overriddenEndpoint(service, clusterId);
+        awaitEndpoint(service, clusterId, endpointId, "ACTIVE");
+        SparkJobRunner.Job gateway = runner.awaitJob(endpointId);
+        assertEquals(refusal, gateway.roleCheck().refusal());
+        assertNull(service.startKernelContainer(endpointId, KERNEL,
+                gateway.environment().get(EmrContainersGateways.SECRET_VARIABLE),
+                kernelStart("spark-python-kubernetes", "10.0.0.5:40000")));
+        assertEquals(refusal, runner.awaitJob(endpointId + "-" + KERNEL + "-1").roleCheck().refusal());
+        runner.stop(endpointId);
+    }
+
     // A docker runner mode service whose run threads the test runs, by runAll(), over these stores.
     private EmrContainersService dockerService(FakeRunner runner, QueuedExecutor executor,
                                                List<AccountAwareStorageBackend<ObjectNode>> stores) {
         IamService iam = mock(IamService.class);
         when(iam.resolveCallerArn(eq(null))).thenReturn(Optional.empty());
         return new EmrContainersService(stores.get(0), stores.get(1), stores.get(2), stores.get(3), stores.get(4),
-                mapper, new RegionResolver(REGION, ACCOUNT_ID), eks, iam, null, clock, 0, runner, executor,
+                mapper, new RegionResolver(REGION, ACCOUNT_ID), eks, iam, executionRoles, null, clock, 0, runner,
+                executor,
                 "registry.internal/emr-on-eks/spark/%s", "floci-net", delays, null);
     }
 
@@ -1341,7 +1372,8 @@ class EmrContainersServiceTest {
                 Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()), null,
                 (host, port) -> gatewayUnanswered.get(), clock);
         return new EmrContainersService(stores.get(0), stores.get(1), stores.get(2), stores.get(3), stores.get(4),
-                mapper, new RegionResolver(REGION, ACCOUNT_ID), eks, iam, null, clock, 0, runner, Runnable::run,
+                mapper, new RegionResolver(REGION, ACCOUNT_ID), eks, iam, executionRoles, null, clock, 0, runner,
+                Runnable::run,
                 null, "floci-net", delays, new EmrContainersService.EndpointGateways(servers,
                         new EmrContainersKernelContainers(runner, task -> Thread.ofPlatform().daemon().start(task)),
                         "registry.internal/emr-on-eks/notebook-spark/%s", "http://floci.test:4566/"));

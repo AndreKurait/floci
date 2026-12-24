@@ -899,10 +899,16 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      * errors in EMR Serverless": "This error indicates that the job runtime role that you specified for the job doesn't
      * exist, or that the role doesn't have a trust relationship for EMR Serverless permissions"
      * (https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/jobs-troubleshoot.html). The other services
-     * whose jobs run here do not assume a job's role themselves: an EMR cluster's instances do, and an EMR on EKS job's
-     * pods.
+     * whose jobs run here do not assume a job's role themselves: an EMR cluster's instances do, which EMR asks for
+     * before it starts a job, and an EMR on EKS job's pods, which its {@link Job#roleCheck} asks for.
      */
     private void requireAssumable(Job job) {
+        if (job.roleCheck() != null) {
+            Optional<String> refusal = job.roleCheck().refusal();
+            if (refusal.isPresent()) {
+                throw new IllegalArgumentException(refusal.get());
+            }
+        }
         if (!EMR_SERVERLESS.equals(job.service())) {
             return;
         }

@@ -35,6 +35,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
@@ -57,6 +58,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.Set;
@@ -182,6 +184,7 @@ public class EmrContainersService implements Resettable, AccountPurgeable, Store
     private final RegionResolver regionResolver;
     private final EksService eksService;
     private final IamService iamService;
+    private final EmrContainersExecutionRoles executionRoles;
     private final RequestContext requestContext;
     private final Clock clock;
     private final int jobRunDurationSeconds;
@@ -206,14 +209,15 @@ public class EmrContainersService implements Resettable, AccountPurgeable, Store
 
     @Inject
     public EmrContainersService(StorageFactory storageFactory, ObjectMapper mapper, RegionResolver regionResolver,
-                                EksService eksService, IamService iamService, RequestContext requestContext,
+                                EksService eksService, IamService iamService,
+                                EmrContainersExecutionRoles executionRoles, RequestContext requestContext,
                                 Clock clock, EmulatorConfig config, EmrServerlessSparkRunner sparkRunner) {
         this(storage(storageFactory, "emr-containers-virtual-clusters.json"),
                 storage(storageFactory, "emr-containers-job-runs.json"),
                 storage(storageFactory, "emr-containers-endpoints.json"),
                 storage(storageFactory, "emr-containers-job-templates.json"),
                 storage(storageFactory, "emr-containers-security-configurations.json"),
-                mapper, regionResolver, eksService, iamService, requestContext, clock,
+                mapper, regionResolver, eksService, iamService, executionRoles, requestContext, clock,
                 config.services().emrcontainers().jobRunDurationSeconds(),
                 RUNNER_DOCKER.equalsIgnoreCase(config.services().emrcontainers().runnerMode()) ? sparkRunner : null,
                 Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-containers-run-", 0).factory()),
@@ -239,9 +243,10 @@ public class EmrContainersService implements Resettable, AccountPurgeable, Store
                          ObjectMapper mapper, RegionResolver regionResolver, EksService eksService,
                          IamService iamService, RequestContext requestContext, Clock clock,
                          int jobRunDurationSeconds) {
+        // The immediate runner mode, in which nothing gets a role's session.
         this(virtualClusters, jobRuns, endpoints, jobTemplates, securityConfigurations, mapper, regionResolver,
-                eksService, iamService, requestContext, clock, jobRunDurationSeconds, null, Runnable::run, null, null,
-                null, null);
+                eksService, iamService, null, requestContext, clock, jobRunDurationSeconds, null, Runnable::run, null,
+                null, null, null);
     }
 
     EmrContainersService(AccountAwareStorageBackend<ObjectNode> virtualClusters,
@@ -250,7 +255,8 @@ public class EmrContainersService implements Resettable, AccountPurgeable, Store
                          AccountAwareStorageBackend<ObjectNode> jobTemplates,
                          AccountAwareStorageBackend<ObjectNode> securityConfigurations,
                          ObjectMapper mapper, RegionResolver regionResolver, EksService eksService,
-                         IamService iamService, RequestContext requestContext, Clock clock,
+                         IamService iamService, EmrContainersExecutionRoles executionRoles,
+                         RequestContext requestContext, Clock clock,
                          int jobRunDurationSeconds, SparkJobRunner sparkRunner, Executor runExecutor,
                          String imageTemplate, String dockerNetwork, Delays delays, EndpointGateways gateways) {
         this.virtualClusters = virtualClusters;
@@ -262,6 +268,10 @@ public class EmrContainersService implements Resettable, AccountPurgeable, Store
         this.regionResolver = regionResolver;
         this.eksService = eksService;
         this.iamService = iamService;
+        if (sparkRunner != null) {
+            Objects.requireNonNull(executionRoles, "executionRoles");
+        }
+        this.executionRoles = executionRoles;
         this.requestContext = requestContext;
         this.clock = clock;
         this.jobRunDurationSeconds = jobRunDurationSeconds;
@@ -686,8 +696,8 @@ public class EmrContainersService implements Resettable, AccountPurgeable, Store
         endpoints.put(arn, endpoint);
         if (gateways != null) {
             gateways.servers().launch(EmrContainersGateways.job(endpoint, gateways.imageTemplate(), dockerNetwork,
-                    gateways.kernels().secretFor(id, regionResolver.getAccountId(), regionResolver.getRegion())),
-                    gatewayOwner);
+                    gateways.kernels().secretFor(id, regionResolver.getAccountId(), regionResolver.getRegion()))
+                    .withRoleCheck(roleCheck(endpoint)), gatewayOwner);
         }
         return pick(endpoint, "id", "name", "arn", "virtualClusterId");
     }
@@ -833,7 +843,7 @@ public class EmrContainersService implements Resettable, AccountPurgeable, Store
                 // Refused where the gateway's end has taken its secret and kernels since its secret was checked.
                 return gateways.kernels().launch(endpointId, kernelId, EmrContainersGateways.kernelJob(endpoint,
                         gateways.kernels().runId(endpointId, kernelId), kernel, kernelId, responseAddress, publicKey,
-                        environment, gateways.imageTemplate(), dockerNetwork)) ? null
+                        environment, gateways.imageTemplate(), dockerNetwork).withRoleCheck(roleCheck(endpoint))) ? null
                         : new KernelContainerRefusal(409, "Endpoint " + endpointId + "'s gateway has stopped.");
             }
         });
@@ -1265,6 +1275,18 @@ public class EmrContainersService implements Resettable, AccountPurgeable, Store
                         cluster.path("containerProvider").path("id").stringValue(""))).orElse(Told.UNKNOWN));
     }
 
+    // Asked as what is on the virtual cluster starts, a job run, an endpoint or its kernel, whether its pods there get
+    // its execution role.
+    private SparkJobRunner.RoleCheck roleCheck(ObjectNode work) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(work.get("arn").stringValue(null));
+        JsonNode provider = virtualCluster(work.get("virtualClusterId").stringValue(null))
+                .map(cluster -> cluster.path("containerProvider")).orElse(MissingNode.getInstance());
+        String eksCluster = provider.path("id").stringValue(null);
+        String namespace = provider.path("info").path("eksInfo").path("namespace").stringValue(null);
+        String role = work.get("executionRoleArn").stringValue(null);
+        return () -> executionRoles.refusal(role, arn.accountId(), arn.region(), eksCluster, namespace);
+    }
+
     private Optional<ObjectNode> virtualCluster(String id) {
         return virtualClusters.get(arn(VIRTUAL_CLUSTERS + id));
     }
@@ -1566,7 +1588,7 @@ public class EmrContainersService implements Resettable, AccountPurgeable, Store
                     jobRuns.put(arn, withId);
                 }
                 SparkJobRunner.Job job = EmrContainersSparkJobs.job(run, imageTemplate, dockerNetwork,
-                        applicationId, driverPod(run));
+                        applicationId, driverPod(run)).withRoleCheck(roleCheck(run));
                 runExecutor.execute(() -> execute(arn, job, launchedIn));
             } catch (RuntimeException e) {
                 LOG.warnv(e, "EMR on EKS job run {0} could not be handed to a thread", run.get("id").stringValue(null));

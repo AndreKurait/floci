@@ -165,7 +165,19 @@ wrapper with `FLOCI_SERVICES_EMRCONTAINERS_RUNNER_MODE=docker` (see [Docker](../
   Floci's Glue. The driver gets its execution role's credentials. With
   `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an execution role of another account gets none: the run fails
   without starting, as a role can be passed only to a service of its own account. So does one IAM does not hold in
-  the virtual cluster's account.
+  the virtual cluster's account, and one the run's pods could not get on EMR on EKS, where "an administrator must
+  create a trust relationship between the job execution role and the identity of the EMR managed service account"
+  ("Update the trust policy of the job execution role"). Floci asks for each of the service accounts EMR makes for a
+  Spark job, `emr-containers-sa-spark-client-<account>-<role>`, `…-driver-…` and `…-executor-…`, `<role>` being the
+  role's name in base 36, in the virtual cluster's namespace. Both ways of the guide work: the role's trust policy
+  lets the EKS cluster's OIDC provider assume it with `sts:AssumeRoleWithWebIdentity` for the service account, as
+  `aws emr-containers update-role-trust-policy` writes it; or an EKS Pod Identity association gives the service account
+  the role, which trusts `pods.eks.amazonaws.com`, on a cluster with the `eks-pod-identity-agent` add-on or EKS Auto
+  Mode. There an association takes precedence, as it does for the cluster's own pods, so one of another role, with a
+  target role or with a session policy refuses the run. As for a pod's own token, the OIDC provider need not be
+  registered in IAM (see [EKS](eks.md#what-sts-validates)), and an association counts for a release before `emr-7.3.0`
+  too, though EMR on EKS supports Pod Identity from that one on. `StartJobRun` does not refuse such a role; AWS does
+  not document how its run ends, so it ends as one whose container cannot start (see **States**), and no retry is made.
 * **Image**: `spark.kubernetes.driver.container.image`, or else `spark.kubernetes.container.image`, from the
   `spark-defaults` or a `--conf` in the parameters, names the run's custom image, as the development guide's
   "Customizing Docker images" has it. An image in Floci's ECR is pulled from Floci's registry.
@@ -224,7 +236,11 @@ remote kernel lifecycle management capability that interactive clients need" (EM
   `public.ecr.aws/emr-on-eks/notebook-spark/emr-7.5.0:latest`. That image holds jupyter_server and ipykernel but
   no Enterprise Gateway, so a program of Floci's own serves the gateway's kernels API on jupyter_server. The first
   endpoint of a release pulls its image. The container gets the endpoint's execution role's credentials and the
-  `spark-defaults` of its `configurationOverrides`, and reaches Floci's S3, as a job run's driver does.
+  `spark-defaults` of its `configurationOverrides`, and reaches Floci's S3, as a job run's driver does. With
+  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` its role has to be one a job run's pods in the virtual cluster's
+  namespace would get, and so again for each kernel in a container of its own: the guide has the endpoint's role set
+  up as a job run's, and names no service accounts of its own for it. An association made with
+  `aws emr-containers create-role-associations --type interactive_endpoint` alone does not count yet.
 * **States**: an endpoint is `CREATING` until its gateway answers ("Initially, your endpoint is in the CREATING
   state"), then `ACTIVE`, with its `serverUrl` and `stateDetails` "Endpoint created successfully. It took
   *m* Minutes *s* Seconds", the guide's wording. `DeleteManagedEndpoint` makes it `TERMINATING` until its gateway

@@ -170,11 +170,7 @@ public class EksPodIdentityCredentialsController {
         }
 
         PodIdentityAssociation association = maybeAssociation.get();
-        // As Pod Identity assumes the association's role: in the cluster's own account, trusting
-        // pods.eks.amazonaws.com, with the session tags it sends (which a trust condition may name) unless the
-        // association turns them off.
-        Optional<String> refusal = serviceRoleAuthorizer.refusalWithRequestKeys(association.roleArn(),
-                callerAccountId, POD_IDENTITY_PRINCIPAL, null, null, sessionTagKeys(cluster, association), List.of());
+        Optional<String> refusal = podIdentityRefusal(serviceRoleAuthorizer, cluster, callerAccountId, association);
         if (refusal.isPresent()) {
             return error(400, "AccessDeniedException: The role of the association cannot be assumed: "
                     + refusal.get() + "\n");
@@ -182,6 +178,17 @@ public class EksPodIdentityCredentialsController {
         return roleCredentials(callerAccountId, association.roleArn(),
                 podIdentitySessionName(cluster.getName(), association.serviceAccount()), association.policy(),
                 "The role of the association cannot be assumed: ");
+    }
+
+    /**
+     * Why Pod Identity may not assume the role of {@code association} on {@code cluster}, or empty when it may: in the
+     * cluster's own account, trusting {@code pods.eks.amazonaws.com}, with the session tags it sends (which a trust
+     * condition may name) unless the association turns them off.
+     */
+    static Optional<String> podIdentityRefusal(ServiceRoleAuthorizer serviceRoles, Cluster cluster, String accountId,
+                                               PodIdentityAssociation association) {
+        return serviceRoles.refusalWithRequestKeys(association.roleArn(), accountId, POD_IDENTITY_PRINCIPAL, null, null,
+                sessionTagKeys(cluster, association), List.of());
     }
 
     /**
