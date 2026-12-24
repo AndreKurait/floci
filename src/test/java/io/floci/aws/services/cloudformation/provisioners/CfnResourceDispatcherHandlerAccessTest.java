@@ -225,6 +225,70 @@ class CfnResourceDispatcherHandlerAccessTest {
                 + "\", \"RoleArn\": \"" + idAndRole[1] + "\"}") + "]}";
     }
 
+    /** A stream has a policy of its own, which the right to change the table's stream does not give. */
+    @Test
+    void aPolicyInsideAnotherPropertyNeedsItsOwnActionAndTheRestOfThatOneItsOwn() {
+        type = "AWS::DynamoDB::Table";
+        String plain = stream("KEYS_ONLY", "");
+        String shared = stream("KEYS_ONLY", ", \"ResourcePolicy\": {\"PolicyDocument\": {\"Statement\": []}}");
+        String put = "dynamodb:PutResourcePolicy";
+        String delete = "dynamodb:DeleteResourcePolicy";
+        String table = "dynamodb:UpdateTable";
+
+        assertRefused(update(allowed(table, delete), plain, shared), put);
+        assertRefused(update(allowed(table), shared, plain), delete);
+        assertRefused(update(allowed(put), plain, shared.replace("KEYS_ONLY", "NEW_IMAGE")), table);
+        assertEquals(List.of(), done);
+
+        StackResource given = update(allowed(put), plain, shared);
+        assertAllowed(given);
+        assertThrows(AwsException.class, () -> rollback(allowed(table), given));
+        rollback(allowed(put), given);
+        assertAllowed(update(allowed(delete), shared, plain));
+        assertAllowed(update(allowed(table), shared, shared.replace("KEYS_ONLY", "NEW_IMAGE")));
+        // The policy goes with the stream it is of.
+        assertAllowed(update(allowed(table), shared, "{\"TableName\": \"one\"}"));
+    }
+
+    @Test
+    void whatIsInsideEachEntryOfAListNeedsItsOwnAction() {
+        type = "AWS::DynamoDB::GlobalTable";
+        String policy = "\"ResourcePolicy\": {\"PolicyDocument\": \"a\"}";
+        String prior = replicas("", policy);
+        String put = "dynamodb:PutResourcePolicy";
+
+        assertRefused(update(allowed("dynamodb:UpdateTable"), prior, replicas(policy, policy)), put);
+        assertRefused(update(allowed("dynamodb:UpdateTable"), prior, replicas(policy, "")), put);
+        assertRefused(update(allowed("dynamodb:UpdateTable", put), prior,
+                replicas("\"PointInTimeRecoverySpecification\": {\"PointInTimeRecoveryEnabled\": true}", policy)),
+                "dynamodb:UpdateContinuousBackups");
+        assertEquals(List.of(), done);
+        assertAllowed(update(allowed(put), prior, replicas(policy, policy)));
+        assertAllowed(update(allowed("dynamodb:UpdateTable"), prior, replicas("\"TableClass\": \"b\"", policy)));
+    }
+
+    /** Who may set the monitoring of a cluster may not open it to the internet by that. */
+    @Test
+    void thePublicAccessOfAClusterNeedsTheActionForItsConnectivity() {
+        type = "AWS::MSK::Cluster";
+        String prior = "{\"BrokerNodeGroupInfo\": {\"InstanceType\": \"a\"}}";
+        String open = "{\"BrokerNodeGroupInfo\": {\"InstanceType\": \"a\","
+                + " \"ConnectivityInfo\": {\"PublicAccess\": {\"Type\": \"SERVICE_PROVIDED_EIPS\"}}}}";
+
+        assertRefused(update(allowed("kafka:UpdateMonitoring", "kafka:UpdateBrokerType"), prior, open),
+                "kafka:UpdateConnectivity");
+        assertAllowed(update(allowed("kafka:UpdateConnectivity"), prior, open));
+    }
+
+    private static String stream(String view, String more) {
+        return "{\"TableName\": \"one\", \"StreamSpecification\": {\"StreamViewType\": \"" + view + "\"" + more + "}}";
+    }
+
+    private static String replicas(String first, String second) {
+        return "{\"TableName\": \"one\", \"Replicas\": [{\"Region\": \"us-east-1\"" + (first.isEmpty() ? "" : ", ")
+                + first + "}, {\"Region\": \"us-west-2\"" + (second.isEmpty() ? "" : ", ") + second + "}]}";
+    }
+
     /** Whoever gave a property may take it back, and nobody else. */
     @Test
     void undoingAPropertyNeedsAnActionThatGivesOrTakesIt() {

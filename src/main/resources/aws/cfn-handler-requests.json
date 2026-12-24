@@ -7485,9 +7485,74 @@
         "dynamodb:UpdateTimeToLive": [
           "TimeToLiveSpecification"
         ],
+        "dynamodb:UpdateContinuousBackups": [
+          "Replicas[Region]/PointInTimeRecoverySpecification"
+        ],
+        "dynamodb:UpdateContributorInsights": [
+          "Replicas[Region]/ContributorInsightsSpecification"
+        ],
+        "dynamodb:EnableKinesisStreamingDestination": [
+          "Replicas[Region]/KinesisStreamSpecification"
+        ],
         "dynamodb:UpdateTableReplicaAutoScaling": [
           "GlobalSecondaryIndexes"
+        ],
+        "dynamodb:UpdateKinesisStreamingDestination": [
+          "Replicas[Region]/KinesisStreamSpecification"
         ]
+      },
+      "takes": {
+        "dynamodb:DisableKinesisStreamingDestination": [
+          "Replicas[Region]/KinesisStreamSpecification"
+        ]
+      },
+      "granting": {
+        "Replicas[Region]/ResourcePolicy": {
+          "create": [
+            {
+              "action": "dynamodb:PutResourcePolicy",
+              "call": "dynamodb:PutResourcePolicy",
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "dynamodb:PutResourcePolicy",
+              "call": "dynamodb:PutResourcePolicy",
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "dynamodb:DeleteResourcePolicy",
+              "call": "dynamodb:DeleteResourcePolicy",
+              "apart": true
+            }
+          ]
+        },
+        "Replicas[Region]/ReplicaStreamSpecification/ResourcePolicy": {
+          "create": [
+            {
+              "action": "dynamodb:PutResourcePolicy",
+              "call": "dynamodb:PutResourcePolicy",
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "dynamodb:PutResourcePolicy",
+              "call": "dynamodb:PutResourcePolicy",
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "dynamodb:DeleteResourcePolicy",
+              "call": "dynamodb:DeleteResourcePolicy",
+              "apart": true
+            }
+          ]
+        }
       },
       "creating": {
         "TimeToLiveSpecification": [
@@ -7739,6 +7804,35 @@
               "members": {
                 "ResourceArn": "TableName"
               }
+            }
+          ]
+        },
+        "StreamSpecification/ResourcePolicy": {
+          "create": [
+            {
+              "action": "dynamodb:PutResourcePolicy",
+              "call": "dynamodb:PutResourcePolicy",
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "dynamodb:PutResourcePolicy",
+              "call": "dynamodb:PutResourcePolicy",
+              "members": {
+                "ResourceArn": "StreamArn"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "dynamodb:DeleteResourcePolicy",
+              "call": "dynamodb:DeleteResourcePolicy",
+              "members": {
+                "ResourceArn": "StreamArn"
+              },
+              "apart": true
             }
           ]
         }
@@ -18815,15 +18909,26 @@
         "kafka:UpdateClusterConfiguration": [
           "ConfigurationInfo"
         ],
+        "kafka:UpdateBrokerType": [
+          "BrokerNodeGroupInfo/InstanceType"
+        ],
+        "kafka:UpdateBrokerCount": [
+          "NumberOfBrokerNodes"
+        ],
+        "kafka:UpdateBrokerStorage": [
+          "BrokerNodeGroupInfo/StorageInfo"
+        ],
         "kafka:UpdateStorage": [
-          "StorageMode"
+          "StorageMode",
+          "BrokerNodeGroupInfo/StorageInfo"
         ],
         "kafka:UpdateSecurity": [
           "ClientAuthentication",
           "EncryptionInfo"
         ],
         "kafka:UpdateConnectivity": [
-          "ZookeeperAccess"
+          "ZookeeperAccess",
+          "BrokerNodeGroupInfo/ConnectivityInfo"
         ],
         "kafka:UpdateRebalancing": [
           "Rebalancing"

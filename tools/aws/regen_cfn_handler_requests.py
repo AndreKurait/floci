@@ -95,10 +95,14 @@ repository with one needs PutLifecyclePolicy too.
 `granting` are the properties that say who may use the resource, where any one of an update's actions is not as good as
 another. Such a property needs the action the Service Reference says manages permissions and that is named after it, or
 after the type and it (PutBackupVaultAccessPolicy, of a BackupVault's AccessPolicy), or that an AWS page gives it
-(`PAGES`): `create` for a create with it,
-`give` for an update that sets it and `take` for one that takes it away, which is the giving one where the handler lists
-none to take it with. A create with the value `unless` does not need it, and one with `apart` needs it on another kind
-of resource than it makes, so on which one is not known. An action a type has for a property named otherwise stays one of the update's.
+(`PAGES`): `create` for a create with it, `give` for an update that sets it and `take` for one that takes it away, which
+is the giving one where the handler lists none to take it with. A create with the value `unless` does not need it, and
+one with `apart` needs it on another resource than the type's, so on which one is not known but by its `members`. An
+action a type has for a property named otherwise stays one of the update's.
+
+A part of a property may have actions of its own: `StreamSpecification/ResourcePolicy` is the policy in the
+specification, and `Replicas[Region]/ResourcePolicy` that of each replica, which its `Region` tells from the others. A
+change of nothing else of the property needs those alone.
 
 A handler with no published permissions, or listing no writing action, needs none that AWS says: `unasked` says why for
 each.
@@ -204,8 +208,9 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",)}
 # `members`: the property giving a request member where the two are named apart. `needs`: the one action the page says
 # is needed, which takes a property away too. `names`: the action a listed name that is none stands for. `covers`: the
 # properties it gives with no action of their own. `own`: the actions of a property that says who may use the resource,
-# where the two are named apart, and `unless` the value of one that a create gives without it. `writes`: the actions of
-# an update of which any one writes a property where no request says so, none where a part of it decides.
+# where the two are named apart, and `unless` the value of one that a create gives without it. `elsewhere`: those of
+# them that are of another resource than the type's, with the members that name it. `writes`: the actions of an update
+# of which any one writes a property where no request says so, none where a part of it decides.
 CACHE_CLUSTER = {
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
             "aws-resource-elasticache-cachecluster.html",
@@ -464,6 +469,27 @@ WAREHOUSE = {"LoggingProperties": ("redshift:EnableLogging", "redshift:DisableLo
 # "update the parameter values for stack instances".
 STACK_INSTANCES = {"StackInstancesGroup": tuple(
     f"cloudformation:{verb}StackInstances" for verb in ("Create", "Update", "Delete"))}
+# "attach a resource-based policy to the resource", "delete the resource-based policy attached to the resource": a
+# stream of a table has one of its own, and so does each replica of a global table.
+POLICY = ("dynamodb:PutResourcePolicy", "dynamodb:DeleteResourcePolicy")
+STREAM_POLICY = {"StreamSpecification/ResourcePolicy": POLICY}
+IN_STREAM = {"elsewhere": {"StreamSpecification/ResourcePolicy": {"ResourceArn": "StreamArn"}}}
+REPLICA_POLICIES = {f"Replicas[Region]/{part}ResourcePolicy": POLICY for part in ("", "ReplicaStreamSpecification/")}
+IN_REPLICAS = {"elsewhere": {part: {} for part in REPLICA_POLICIES}}
+KINESIS_COPIES = tuple(f"dynamodb:{verb}KinesisStreamingDestination" for verb in ("Enable", "Disable", "Update"))
+# "enable or disable continuous backups", "update the status for contributor insights for a specific table or global
+# secondary index". Another setting of a replica is not always UpdateTable's: any action will do for it.
+REPLICA_PARTS = {"Replicas": ()} | {f"Replicas[Region]/{part}": actions for part, actions in {
+    "ContributorInsightsSpecification": ("dynamodb:UpdateContributorInsights",),
+    "KinesisStreamSpecification": KINESIS_COPIES,
+    "PointInTimeRecoverySpecification": ("dynamodb:UpdateContinuousBackups",)}.items()}
+# "update the connectivity settings for the MSK cluster", "update the broker type of an Amazon MSK cluster", "update the
+# storage size of the brokers of the MSK cluster", "update the EBS storage (size or provisioned throughput) associated
+# with MSK brokers", "update the number of brokers of the MSK cluster".
+BROKERS = {"BrokerNodeGroupInfo/ConnectivityInfo": ("kafka:UpdateConnectivity",),
+           "BrokerNodeGroupInfo/InstanceType": ("kafka:UpdateBrokerType",),
+           "BrokerNodeGroupInfo/StorageInfo": ("kafka:UpdateBrokerStorage", "kafka:UpdateStorage"),
+           "NumberOfBrokerNodes": ("kafka:UpdateBrokerCount",)}
 # "modify settings for a cluster", "modify the settings for a replication group".
 CACHE_SETTINGS = by("elasticache:ModifyCacheCluster", "VpcSecurityGroupIds", "TransitEncryptionEnabled",
                     "PreferredAvailabilityZone", "PreferredAvailabilityZones")
@@ -644,10 +670,10 @@ PAGES = {
     ("AWS::CodePipeline::Pipeline", UPDATE): reference("codepipeline", TRANSITIONS),
     # "start table data replication to the specified Kinesis data stream", "stop replication", "update data replication
     # configurations", "update the status for contributor insights for a specific table".
+    ("AWS::DynamoDB::Table", CREATE): reference("dynamodb", **STREAM_POLICY) | IN_STREAM,
     ("AWS::DynamoDB::Table", UPDATE): reference("dynamodb", by(
         "dynamodb:UpdateContributorInsights", "ContributorInsightsSpecification") | {
-            "KinesisStreamSpecification": tuple(
-                f"dynamodb:{verb}KinesisStreamingDestination" for verb in ("Enable", "Disable", "Update"))}),
+            "KinesisStreamSpecification": KINESIS_COPIES}, **STREAM_POLICY) | IN_STREAM,
     # "increase the stream's retention period", "decrease [it]", "enable enhanced Kinesis data stream monitoring for
     # shard-level metrics", "disables enhanced monitoring".
     ("AWS::Kinesis::Stream", UPDATE): reference("kinesis", {
@@ -666,10 +692,9 @@ PAGES = {
     # "activate a certificate authority for an Amazon EKS cluster".
     ("AWS::EKS::Cluster", UPDATE): reference(
         "eks", by("eks:ActivateCertificateAuthority", "ActiveCertificateAuthorityId")),
-    # A replica's own settings take the action of each: a change of one is not always UpdateTable's.
-    ("AWS::DynamoDB::GlobalTable", UPDATE): {
-        "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
-                "aws-properties-dynamodb-globaltable-replicaspecification.html", "writes": {"Replicas": ()}},
+    ("AWS::DynamoDB::GlobalTable", CREATE): reference("dynamodb", **REPLICA_POLICIES) | IN_REPLICAS,
+    ("AWS::DynamoDB::GlobalTable", UPDATE): reference("dynamodb", REPLICA_PARTS, **REPLICA_POLICIES) | IN_REPLICAS,
+    ("AWS::MSK::Cluster", UPDATE): reference("kafka", BROKERS),
     # "register an AWS Batch job definition in your account": every change makes a revision, the other action ends one.
     ("AWS::Batch::JobDefinition", UPDATE): {
         "page": REFERENCE.format("batch"), "needs": "batch:RegisterJobDefinition"},
@@ -754,6 +779,12 @@ def nouns(resource_type: str) -> set[str]:
     """What an action names the type: by its own name, or by its service's and its own (`CreateCacheCluster`)."""
     service, name = resource_type.split("::")[1:3]
     return {singular(name), singular(service + name)}
+
+
+def is_part(name: str) -> bool:
+    """Whether the name is that of a part of a property, `StreamSpecification/ResourcePolicy`, or of each entry of one,
+    known by the member in brackets: `Replicas[Region]/ResourcePolicy`."""
+    return "/" in name
 
 
 def parts(action: str, other: str) -> bool:
@@ -934,7 +965,7 @@ class Needs:
         aside = {*entry["identifier"], entry.get("tagging", {}).get("property", "").removeprefix("/properties/"),
                  *(each for each, needs in granting.items() if {"give", "take"} & needs.keys())}
         known = {each: said[each] if each in said else self.writers(resource_type, each, told)
-                 for each in self.properties[resource_type] if each not in aside}
+                 for each in (*self.properties[resource_type], *filter(is_part, said)) if each not in aside}
         found: dict[str, dict[str, list[str]]] = {}
         for action in actions:
             for each in known:
@@ -1050,11 +1081,17 @@ class Needs:
                         continue
                     said = name.removeprefix(verb).lower()
                     kind = CREATE if operation == CREATE else "give" if verb in giving else "take"
-                    for each in self.properties[resource_type]:
+                    for each in (*self.properties[resource_type], *filter(is_part, page.get("own", {}))):
                         if each not in identifier and each not in page.get("covers", ()) and (
                                 action in page.get("own", {}).get(each, ())
                                 or said in {noun + stem(each) for noun in ("", *nouns(resource_type))}):
                             unless = page.get("unless", {}).get(each)
+                            if each in page.get("elsewhere", {}):
+                                members = page["elsewhere"][each] if operation == UPDATE else {}
+                                found.setdefault(each, {}).setdefault(kind, []).append(
+                                    {"action": action, "call": call, **({"members": members} if members else {}),
+                                     "apart": True})
+                                continue
                             found.setdefault(each, {}).setdefault(kind, []).append(
                                 {**self.request(resource_type, operation, action, call),
                                  **({"unless": unless} if unless else {}),

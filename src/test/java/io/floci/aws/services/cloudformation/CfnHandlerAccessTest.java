@@ -380,6 +380,24 @@ class CfnHandlerAccessTest {
         }
     }
 
+    /** The policy of a stream is on the stream, and not on its table. */
+    @Test
+    void aPolicyOfAnotherResourceIsAskedForThere() {
+        String table = "arn:aws:dynamodb:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":table/orders";
+        String stream = table + "/stream/2026-01-01T00:00:00.000";
+        Map<String, List<Grant>> policy = Map.of("StreamSpecification/ResourcePolicy", List.of(Grant.GIVE));
+        for (Map<String, String> held : List.of(Map.of("Arn", table), Map.of("Arn", table, "StreamArn", stream))) {
+            assertDoesNotThrow(() -> grant(table + "/stream/*", policy, held));
+        }
+        assertRefused(() -> grant(table, policy, Map.of("Arn", table, "StreamArn", stream)));
+    }
+
+    private static void grant(String resource, Map<String, List<Grant>> grants, Map<String, String> held) {
+        new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(on("Allow", "dynamodb:PutResourcePolicy",
+                resource)))).requireGrants("AWS::DynamoDB::Table", grants, null, UnaryOperator.identity(), "orders",
+                held, REGION);
+    }
+
     private static void write(String action, String type, Grant grant, String... properties) {
         new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statement("Allow", action)))).requireWritten(type,
                 Arrays.stream(properties).collect(Collectors.toMap(UnaryOperator.identity(),
@@ -398,6 +416,15 @@ class CfnHandlerAccessTest {
         assertTrue(assertRefused(() -> create(create, type, shared)).getMessage().contains(share));
         assertDoesNotThrow(() -> create(create + "," + statement("Allow", share), type, shared));
         assertDoesNotThrow(() -> create(create, type, destination.formatted("")));
+
+        String stream = "{\"TableName\": \"t\", \"StreamSpecification\": {\"StreamViewType\": \"KEYS_ONLY\"%s}}";
+        String policy = ", \"ResourcePolicy\": {\"PolicyDocument\": {}}";
+        String table = statement("Allow", "dynamodb:CreateTable");
+        assertTrue(assertRefused(() -> create(table, "AWS::DynamoDB::Table", stream.formatted(policy)))
+                .getMessage().contains("dynamodb:PutResourcePolicy"));
+        assertDoesNotThrow(() -> create(table, "AWS::DynamoDB::Table", stream.formatted("")));
+        assertRefused(() -> create(table, "AWS::DynamoDB::GlobalTable",
+                "{\"TableName\": \"t\", \"Replicas\": [{\"Region\": \"us-east-1\"" + policy + "}]}"));
 
         String rule = "{\"Name\": \"n\", \"Targets\": [{\"Id\": \"a\", \"Arn\": \"b\"}]}";
         assertTrue(assertRefused(() -> create(statement("Allow", "events:PutRule"), "AWS::Events::Rule", rule))

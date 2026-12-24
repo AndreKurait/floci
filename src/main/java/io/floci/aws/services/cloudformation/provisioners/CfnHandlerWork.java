@@ -96,10 +96,11 @@ public final class CfnHandlerWork {
         List<Work> works = tagWorks(type, changes, written, ctx);
         Map<String, List<Grant>> grants = updateGrants(type, changes, recovers, ctx);
         written.removeAll(grants.keySet());
-        if (recovers && written.isEmpty()) {
+        Map<String, List<Grant>> writes = writes(type, changes, written, grants, recovers, ctx);
+        if (recovers && writes.isEmpty()) {
             works.add(Work.UPDATE);
         }
-        if (works.isEmpty() && grants.isEmpty() && written.isEmpty()) {
+        if (works.isEmpty() && grants.isEmpty() && writes.isEmpty()) {
             // A value that cannot be read counts as unchanged, and fails the resource as provisioning it would.
             ctx.engine().resolveNodeOmittingNoValue(properties);
             resource.getAttributes().put(WORK_ATTR, NONE);
@@ -107,13 +108,12 @@ public final class CfnHandlerWork {
         }
         handlers.requireGrants(type, grants, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
-        handlers.requireWritten(type, written.stream().collect(Collectors.toMap(UnaryOperator.identity(), property ->
-                        written(changes.byName().get(property), changes.written().contains(property), ctx))),
-                properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(), resource.getAttributes(), ctx.region());
+        handlers.requireWritten(type, writes, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
+                resource.getAttributes(), ctx.region());
         handlers.requireChange(type, works, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
         remember(resource, GRANTS_ATTR, grants.keySet());
-        remember(resource, WRITTEN_ATTR, written);
+        remember(resource, WRITTEN_ATTR, writes.keySet());
         // Undoing a change of tags takes away what it added or puts back what it took.
         remember(resource, WORK_ATTR, works.stream().map(work -> work == Work.TAG ? Work.UNTAG : work)
                 .map(Work::name).toList());
@@ -121,13 +121,51 @@ public final class CfnHandlerWork {
     }
 
     /**
-     * What is done to a property that says nothing of who may use the resource.
+     * What is done to each of {@code written} that says nothing of who may use the resource. A part of a property with
+     * actions of its own ({@link CfnHandlerRequests#parts}) is written by those, or is added to {@code grants}; where
+     * nothing else of the property changed, nothing else is needed for it.
      *
-     * @param changed whether its value changed, and is not only written again
+     * @param again whether those are written again that did not change
      */
-    private static List<Grant> written(PropertyChange change, boolean changed, ProvisionContext ctx) {
-        return CfnPropertyValues.change(changed ? value(change.prior(), ctx.priorEngine()) : null,
-                value(change.current(), ctx.engine()));
+    private static Map<String, List<Grant>> writes(String resourceType, PropertyChanges changes, Set<String> written,
+                                                   Map<String, List<Grant>> grants, boolean again,
+                                                   ProvisionContext ctx) {
+        Map<String, List<Grant>> writes = new LinkedHashMap<>();
+        for (String property : written) {
+            PropertyChange change = changes.byName().get(property);
+            JsonNode prior = changes.written().contains(property) ? value(change.prior(), ctx.priorEngine()) : null;
+            JsonNode current = value(change.current(), ctx.engine());
+            Set<String> parts = CfnHandlerRequests.parts(resourceType, property);
+            boolean changed = false;
+            for (String part : parts) {
+                boolean grant = CfnHandlerRequests.granting(resourceType).contains(part);
+                List<Grant> done = partly(CfnPropertyValues.part(part, prior), CfnPropertyValues.part(part, current),
+                        grant, again);
+                if (!done.isEmpty()) {
+                    changed = true;
+                    (grant ? grants : writes).put(part, done);
+                }
+            }
+            if (!changed || again || prior == null || current == null || !CfnPropertyValues.without(parts, prior)
+                    .equals(CfnPropertyValues.without(parts, current))) {
+                writes.put(property, CfnPropertyValues.change(prior, current));
+            }
+        }
+        return writes;
+    }
+
+    /** What is done to a part of a property, by the entries it is in: what an entry had that is gone went with it. */
+    private static List<Grant> partly(Map<String, JsonNode> before, Map<String, JsonNode> after, boolean grant,
+                                      boolean again) {
+        Set<Grant> done = new LinkedHashSet<>();
+        after.forEach((entry, value) -> {
+            JsonNode prior = before.get(entry);
+            if (value == null ? prior != null : again || !value.equals(prior)) {
+                done.addAll(grant ? List.of(value == null ? Grant.TAKE : Grant.GIVE)
+                        : CfnPropertyValues.change(prior, value));
+            }
+        });
+        return List.copyOf(done);
     }
 
     private static void remember(StackResource resource, String attribute, Collection<String> needed) {

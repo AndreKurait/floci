@@ -7,6 +7,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 
@@ -49,6 +51,33 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
 
         deploy("UpdateStack", caller(STACKS_ONLY, PASS), stackSet("SNS::Topic"), "UPDATE_COMPLETE");
         deleteStack(root);
+    }
+
+    /** The policy of a table's stream says who reads its changes, whoever may set up the stream. */
+    @Test
+    void aStreamGetsAPolicyOnlyFromWhoMayGiveItOne() {
+        String shared = """
+                , "ResourcePolicy": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                  "Principal": {"AWS": "arn:aws:iam::%s:root"}, "Action": "dynamodb:GetRecords", "Resource": "*"}]}}"""
+                .formatted(account);
+        deploy("CreateStack", root, table("", ""), "CREATE_COMPLETE");
+
+        assertUpdateRefused(table(shared, ""), "dynamodb:PutResourcePolicy",
+                allow("dynamodb:UpdateTable", "dynamodb:DeleteResourcePolicy"));
+
+        Map<String, String> sharer = caller(STACKS_ONLY, allow("dynamodb:PutResourcePolicy"));
+        deploy("UpdateStack", sharer, table(shared, CfnStackWaits.failingResourceAfter("Table")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", sharer, table(shared, ""), "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private static String table(String policy, String more) {
+        return """
+                {"Resources": {"Table": {"Type": "AWS::DynamoDB::Table", "Properties": {
+                  "BillingMode": "PAY_PER_REQUEST", "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}],
+                  "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}],
+                  "StreamSpecification": {"StreamViewType": "KEYS_ONLY"%s}}}%s}}""".formatted(policy, more);
     }
 
     private void assertUpdateRefused(String template, String action, String statement) {

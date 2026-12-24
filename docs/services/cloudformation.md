@@ -661,6 +661,10 @@ are all it may need, more than one request takes, so Floci asks for less:
 - An action that only takes something away gives nothing: `events:RemoveTargets` does not allow a new target. An entry of
   a list with the name, ID or ARN of a former one is given again and not dropped. Where the entries have none of these,
   a changed one needs only the action that gives it.
+- A part of a property may have an action of its own, as the `ResourcePolicy` in the
+  [`StreamSpecification`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-dynamodb-table-streamspecification.html)
+  of a DynamoDB table and in each of the `Replicas` of a global table needs `dynamodb:PutResourcePolicy`, and the
+  `ConnectivityInfo` in the `BrokerNodeGroupInfo` of an MSK cluster `kafka:UpdateConnectivity`.
 - A create asks for the action of such a property where the template gives it a list or a structure. A single value, such
   as `RetentionInDays` of a log group, and a structure of switches alone, such as `BackupPolicy` of a file system, may be
   what the resource has anyway, and AWS does not say whether the handler makes a request for it then.

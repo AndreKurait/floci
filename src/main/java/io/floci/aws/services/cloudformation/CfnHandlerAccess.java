@@ -16,6 +16,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -107,9 +108,12 @@ public final class CfnHandlerAccess {
         Need create = needs.getFirst();
         String call = needs.size() == 1 ? create.call() : null;
         for (String property : CfnHandlerRequests.granting(resourceType)) {
-            JsonNode value = given.apply(property);
+            JsonNode whole = given.apply(CfnPropertyValues.property(property));
+            Collection<JsonNode> values = property.contains("/") ? CfnPropertyValues.part(property, whole).values()
+                    : Collections.singleton(whole);
             List<Need> granting = CfnHandlerRequests.needs(resourceType, property, Grant.CREATE);
-            if (gives(value) && granting.stream().noneMatch(need -> value.asString("").equals(need.unless()))) {
+            if (values.stream().anyMatch(value -> gives(value)
+                    && granting.stream().noneMatch(need -> value.asString("").equals(need.unless())))) {
                 refuse(anyRefusal(granting, need -> refusal(new Needed(create.action(), need.apart() ? null : call,
                         need.action(), null, List.of(), Map.of(), ANY_TAGS), bodies(create, given), region)));
             }
@@ -230,7 +234,8 @@ public final class CfnHandlerAccess {
         needs.removeIf(need -> on(need, known).filter(arn -> !AwsArnUtils.parse(arn).service()
                 .equals(need.action().substring(0, need.action().indexOf(':')))).isPresent());
         return anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null,
-                on(need, known).orElse(null), arns, Map.of(), ANY_TAGS), bodiesOfHeld(need, known), region));
+                on(need, known).orElse(null), need.apart() ? List.of() : arns, Map.of(), ANY_TAGS),
+                bodiesOfHeld(need, known), region));
     }
 
     /**

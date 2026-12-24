@@ -4,7 +4,9 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -25,6 +27,68 @@ public final class CfnPropertyValues {
     private static final List<String> NAMING = List.of("name", "arn", "id", "key", "region");
 
     private CfnPropertyValues() {
+    }
+
+    /** The property that {@code name} is or is a part of ({@link CfnHandlerRequests#parts}). */
+    public static String property(String name) {
+        return name.split("[/\\[]", 2)[0];
+    }
+
+    /**
+     * What {@code value} of a property has at the part {@code name}, by the entries of lists it is in: null where the
+     * structure or the entry that may have the part does not.
+     */
+    public static Map<String, JsonNode> part(String name, JsonNode value) {
+        String member = name.substring(name.lastIndexOf('/') + 1);
+        Map<String, JsonNode> found = new LinkedHashMap<>();
+        holders(name, value).forEach((entry, holder) -> {
+            JsonNode part = holder.get(member);
+            found.put(entry, part == null || part.isNull() ? null : part);
+        });
+        return found;
+    }
+
+    /** What {@code value} of a property has beside each of {@code parts}. */
+    public static JsonNode without(Collection<String> parts, JsonNode value) {
+        JsonNode rest = value == null ? null : value.deepCopy();
+        for (String name : parts) {
+            holders(name, rest).values().forEach(holder -> holder.remove(name.substring(name.lastIndexOf('/') + 1)));
+        }
+        return rest;
+    }
+
+    /** The structures that may have the part, by the entries of lists they are in. */
+    private static Map<String, ObjectNode> holders(String name, JsonNode value) {
+        String[] steps = name.split("/");
+        Map<String, JsonNode> found = new LinkedHashMap<>();
+        if (value != null) {
+            found.put("", value);
+        }
+        for (int at = 0; at < steps.length - 1; at++) {
+            String step = property(steps[at]);
+            String key = steps[at].substring(step.length()).replaceAll("[\\[\\]]", "");
+            Map<String, JsonNode> next = new LinkedHashMap<>();
+            for (Map.Entry<String, JsonNode> each : found.entrySet()) {
+                JsonNode held = at == 0 ? each.getValue() : each.getValue().path(step);
+                if (key.isEmpty()) {
+                    next.put(each.getKey(), held);
+                } else {
+                    for (JsonNode entry : held) {
+                        String known = each.getKey() + "/" + entry.path(key).asString("");
+                        // Which of two entries with one key a service takes is its own: the second is another one.
+                        next.put(next.containsKey(known) ? known + "/" + next.size() : known, entry);
+                    }
+                }
+            }
+            found = next;
+        }
+        Map<String, ObjectNode> holders = new LinkedHashMap<>();
+        found.forEach((entry, holder) -> {
+            if (holder instanceof ObjectNode structure) {
+                holders.put(entry, structure);
+            }
+        });
+        return holders;
     }
 
     /**

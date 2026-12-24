@@ -2,15 +2,19 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** What the value of a property says of the requests its handler makes for it. */
@@ -62,6 +66,24 @@ class CfnPropertyValuesTest {
             "{\"Status\": \"Suspended\", \"Days\": 3}", "\"{not json\""})
     void aPlainValueAndASwitchMayBeWhatTheResourceHasAnyway(String value) {
         assertFalse(CfnPropertyValues.sets(read(value)));
+    }
+
+    @Test
+    void aPartOfAPropertyIsKnownByTheEntryItIsIn() {
+        String part = "Replicas[Region]/Stream/Policy";
+        JsonNode replicas = read("""
+                [{"Region": "a", "Stream": {"Policy": 1, "View": 2}}, {"Region": "b", "Stream": {}}, {"Region": "c"},
+                 {"Region": "a", "Stream": {"Policy": 3}}]""");
+
+        assertEquals("Replicas", CfnPropertyValues.property(part));
+        Map<String, JsonNode> found = CfnPropertyValues.part(part, replicas);
+        assertEquals(List.of("/a", "/b", "/a/3"), List.copyOf(found.keySet()));
+        assertEquals("[1, null, 3]", found.values().toString());
+        assertEquals(read("""
+                [{"Region": "a", "Stream": {"View": 2}}, {"Region": "b", "Stream": {}}, {"Region": "c"},
+                 {"Region": "a", "Stream": {}}]"""), CfnPropertyValues.without(List.of(part), replicas));
+        assertEquals(Map.of(), CfnPropertyValues.part(part, null));
+        assertNull(CfnPropertyValues.without(List.of(part), null));
     }
 
     private static JsonNode read(String json) {

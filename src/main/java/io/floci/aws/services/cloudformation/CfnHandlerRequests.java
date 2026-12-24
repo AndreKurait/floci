@@ -18,7 +18,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -80,7 +82,7 @@ public final class CfnHandlerRequests {
      * @param on           the property giving the ARN the action is needed on, for one of another service than the
      *                     type's that will do where that ARN is one of its service, or null
      * @param unless       the value of the property it is for that a create gives without it, or null
-     * @param apart        whether a create needs it on another kind of resource than the one it makes
+     * @param apart        whether it is needed on another resource than the one of the type
      */
     public record Need(String action, String call, Map<String, String> members, Map<String, String> conditions,
                        boolean requestTags, boolean tagsIncluded, String on, String unless, boolean apart) {
@@ -88,7 +90,7 @@ public final class CfnHandlerRequests {
 
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
                                 Map<Work, List<Need>> needs, Writers writers, Map<String, List<Need>> creating,
-                                Map<String, Map<Grant, List<Need>>> granting) {
+                                Map<String, Map<Grant, List<Need>>> granting, Map<String, Set<String>> parts) {
     }
 
     /** The needs of an update that write each property, that take it away and that drop an entry of it. */
@@ -143,6 +145,16 @@ public final class CfnHandlerRequests {
         }
         List<Need> writing = type.writers().of(property, grant);
         return writing.isEmpty() ? type.needs().getOrDefault(Work.UPDATE, List.of()) : writing;
+    }
+
+    /**
+     * The parts of {@code property} that take actions of their own, as a policy in it does: {@code
+     * StreamSpecification/ResourcePolicy}, or {@code Replicas[Region]/ResourcePolicy} of each entry of a list, which
+     * its {@code Region} tells from the others.
+     */
+    public static Set<String> parts(String resourceType, String property) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        return type == null ? Set.of() : type.parts().getOrDefault(property, Set.of());
     }
 
     /**
@@ -333,10 +345,14 @@ public final class CfnHandlerRequests {
             }
             Map<Work, List<Need>> byWork = needs(Work.class, type.getKey(), needs);
             List<Need> update = byWork.getOrDefault(Work.UPDATE, List.of());
-            found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork,
-                    new Writers(writing(type.getKey(), entry.path("writes"), update),
-                            writing(type.getKey(), entry.path("takes"), update),
-                            writing(type.getKey(), entry.path("drops"), update)), creating, granting));
+            Writers writers = new Writers(writing(type.getKey(), entry.path("writes"), update),
+                    writing(type.getKey(), entry.path("takes"), update),
+                    writing(type.getKey(), entry.path("drops"), update));
+            Map<String, Set<String>> parts = Stream.of(granting.keySet(), writers.writes().keySet())
+                    .flatMap(Set::stream).filter(name -> name.contains("/"))
+                    .collect(Collectors.groupingBy(CfnPropertyValues::property, Collectors.toCollection(TreeSet::new)));
+            found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork, writers, creating,
+                    granting, parts));
         }
         return Map.copyOf(found);
     }

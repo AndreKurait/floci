@@ -639,3 +639,19 @@ def test_every_type_that_can_be_made_or_deleted_needs_something_or_says_why_not(
               and not {name, f"{name} {operation}"} & set(table["unasked"])]
 
     assert silent == []
+
+
+def test_a_policy_inside_another_property_has_the_actions_a_page_gives_it():
+    types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
+    policy = types["AWS::DynamoDB::Table"]["granting"]["StreamSpecification/ResourcePolicy"]
+
+    assert {kind: [need["action"] for need in needs] for kind, needs in policy.items()} == {
+        "create": ["dynamodb:PutResourcePolicy"], "give": ["dynamodb:PutResourcePolicy"],
+        "take": ["dynamodb:DeleteResourcePolicy"]}
+    # The stream is another resource than the table, and the one a create makes has no ARN yet.
+    assert all(need["apart"] for needs in policy.values() for need in needs)
+    assert [needs[0].get("members") for needs in policy.values()] == [
+        None, {"ResourceArn": "StreamArn"}, {"ResourceArn": "StreamArn"}]
+    assert "StreamSpecification" in types["AWS::DynamoDB::Table"]["writes"]["dynamodb:UpdateTable"]
+    assert types["AWS::MSK::Cluster"]["writes"]["kafka:UpdateConnectivity"] == [
+        "ZookeeperAccess", "BrokerNodeGroupInfo/ConnectivityInfo"]
