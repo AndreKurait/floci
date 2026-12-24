@@ -676,6 +676,22 @@ class CloudWatchMetricsServiceTest {
     }
 
     @Test
+    void getMetricStatisticsCountsARepeatedDimensionOnce() {
+        service.putMetricData(NAMESPACE, List.of(datumWithDimension("Latency", 5, "Host", "one")), REGION);
+        Dimension one = new Dimension("Host", "one");
+
+        assertEquals(1, latencyPoints(List.of(one)));
+        assertEquals(1, latencyPoints(List.of(one, one)));
+        assertEquals(0, latencyPoints(List.of(one, new Dimension("Host", "two"))));
+    }
+
+    private int latencyPoints(List<Dimension> dimensions) {
+        Instant now = Instant.now();
+        return service.getMetricStatistics(NAMESPACE, "Latency", dimensions, now.minusSeconds(300), now.plusSeconds(60),
+                3600, List.of("Sum"), null, REGION).size();
+    }
+
+    @Test
     void getMetricStatisticsReturnsEmptyOutsideRange() {
         MetricDatum d = datum("Requests", 10);
         d.setTimestamp(Instant.now().minusSeconds(7200).getEpochSecond());

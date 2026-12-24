@@ -2073,11 +2073,13 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
 
     // ──────────────────────────── Helpers ────────────────────────────
 
+    /** The dimensions of a metric in any order. One that is named twice with the same value counts once, as in AWS. */
     static String buildDimKey(List<Dimension> dimensions) {
         if (dimensions == null || dimensions.isEmpty()) {
             return "";
         }
         return dimensions.stream()
+                .distinct()
                 .sorted(Comparator.comparing(Dimension::name))
                 .map(d -> d.name() + "=" + d.value())
                 .collect(Collectors.joining(","));
