@@ -5468,7 +5468,7 @@ public class CloudFormationService implements ResourceProvider {
             for (StackResource resource : List.copyOf(pending)) {
                 String cleanupPhysicalId = announced.get(resource);
                 UpdateCleanupResult result = deleting.test(resource)
-                        ? dispatcher.completeDeleteCleanup(resource, stack.getRegion())
+                        ? completeDeleteCleanup(stack, resource)
                         : completeUpdate(stack, resource);
                 if (!result.applicable()) {
                     pending.remove(resource);
@@ -5524,6 +5524,12 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         return failures;
+    }
+
+    private UpdateCleanupResult completeDeleteCleanup(Stack stack, StackResource resource) {
+        List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
+        return peers.isEmpty() ? dispatcher.completeDeleteCleanup(resource, stack.getRegion())
+                : dispatcher.completeDeleteCleanup(resource, stack.getRegion(), peers);
     }
 
     private UpdateCleanupResult completeUpdate(Stack stack, StackResource resource) {

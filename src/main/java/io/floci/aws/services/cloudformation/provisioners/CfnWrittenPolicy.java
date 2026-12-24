@@ -8,6 +8,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -65,12 +66,23 @@ final class CfnWrittenPolicy {
     }
 
     /**
+     * The key of the inline policy a role, user or group holds under a name ({@code kind} is {@code Role},
+     * {@code User} or {@code Group}), shared by every resource type that puts one so each sees the other's claim.
+     */
+    static String inlinePolicyKey(String kind, String principal, String policyName) {
+        return "iam:" + kind + ":" + principal + ":" + policyName;
+    }
+
+    /**
      * The resources among {@code stackResources} that may claim what {@code resource} would take off: those still in
-     * the stack other than itself that kept claims, or the marks of a topic that kept none.
+     * the stack other than itself that kept claims, or the marks of a topic that kept none. A resource is itself by
+     * its logical id, since the stack hands out copies of its resources, and a copy of this one must not count as
+     * its own peer.
      */
     static List<StackResource> claimingPeers(StackResource resource, Collection<StackResource> stackResources) {
         return stackResources.stream()
-                .filter(peer -> peer != resource && !"DELETE_COMPLETE".equals(peer.getStatus())
+                .filter(peer -> !Objects.equals(peer.getLogicalId(), resource.getLogicalId())
+                        && !"DELETE_COMPLETE".equals(peer.getStatus())
                         && peer.getAttributes() != null && (peer.getAttributes().containsKey(CLAIMS_ATTR)
                         || peer.getAttributes().keySet().stream()
                         .anyMatch(key -> key.startsWith(INLINE_SUBSCRIPTION_MARK))))

@@ -65,8 +65,101 @@ class CloudFormationPolicyResourceMoveIntegrationTest {
                 "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
                   "Sid": "%2$s", "Effect": "%3$s", "Action": "s3:GetObject", "Resource": "*"}]}}}""";
 
+    /** The inline policy types, which put the same policy on the same targets as the types above. */
+    private static final String INLINE_POLICIES = """
+            ,
+              "%1$sTopicInline": {"Type": "AWS::SNS::TopicInlinePolicy", "Properties": {
+                "TopicArn": {"Ref": "Topic"},
+                "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                  "Sid": "%2$s", "Effect": "%3$s", "Principal": {"AWS": "*"},
+                  "Action": "sns:Publish", "Resource": {"Ref": "Topic"}}]}}},
+              "%1$sQueueInline": {"Type": "AWS::SQS::QueueInlinePolicy", "Properties": {
+                "Queue": {"Ref": "Queue"},
+                "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                  "Sid": "%2$s", "Effect": "%3$s", "Principal": "*",
+                  "Action": "sqs:SendMessage", "Resource": {"Fn::GetAtt": ["Queue", "Arn"]}}]}}},
+              "%1$sRoleInline": {"Type": "AWS::IAM::RolePolicy", "Properties": {
+                "PolicyName": "shared",
+                "RoleName": {"Ref": "Role"},
+                "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                  "Sid": "%2$s", "Effect": "%3$s", "Action": "s3:GetObject", "Resource": "*"}]}}}""";
+
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-policy-move");
+
+    @Test
+    void movingATargetFromAnInlinePolicyResourceToAPolicyResourceKeepsTheNewPolicy() {
+        Stack created = stack.create(inlineTemplate("Old", "AllowOld", "Allow"));
+        String topicArn = output(created, "TopicArn");
+        String queueUrl = output(created, "QueueUrl");
+        assertTrue(topicPolicy(topicArn).contains("AllowOld"), topicPolicy(topicArn));
+        assertTrue(queuePolicy(queueUrl).contains("AllowOld"), queuePolicy(queueUrl));
+        assertTrue(rolePolicy().contains("AllowOld"), rolePolicy());
+
+        stack.update(template("New", "DenyNew", "Deny"), "UPDATE_COMPLETE");
+
+        // Catches: an inline policy resource that kept no claim, so that the delete of the old resource, after the
+        // new one had written its policy to the same topic, queue and role, took that policy off again.
+        for (String policy : new String[] {topicPolicy(topicArn), queuePolicy(queueUrl), rolePolicy()}) {
+            assertTrue(policy.contains("DenyNew"), policy);
+            assertFalse(policy.contains("AllowOld"), policy);
+        }
+    }
+
+    @Test
+    void removingAnInlinePolicyResourceTakesItsPolicyOffItsTargets() {
+        Stack created = stack.create(inlineTemplate("Old", "AllowOld", "Allow"));
+        String topicArn = output(created, "TopicArn");
+        String queueUrl = output(created, "QueueUrl");
+
+        stack.update(template(null, null, null), "UPDATE_COMPLETE");
+
+        assertFalse(topicPolicy(topicArn).contains("AllowOld"), topicPolicy(topicArn));
+        assertEquals("", queuePolicy(queueUrl));
+        assertThrows(NoSuchEntityException.class, () -> rolePolicy());
+    }
+
+    @Test
+    void replacingABucketPolicyWhileAnotherResourceTakesItsBucketOverLeavesThatPolicy() {
+        String bucketOne = stack.name() + "-b1";
+        String bucketTwo = stack.name() + "-b2";
+        stack.create(twoBuckets(bucketPolicyResource("Policy", "BucketOne", bucketOne, "AllowOld", "Allow")));
+        assertTrue(bucketPolicy(bucketOne).contains("AllowOld"), bucketPolicy(bucketOne));
+
+        stack.update(twoBuckets(bucketPolicyResource("Policy", "BucketTwo", bucketTwo, "AllowOld", "Allow")
+                + bucketPolicyResource("Taker", "BucketOne", bucketOne, "DenyNew", "Deny")), "UPDATE_COMPLETE");
+
+        // Guards the bucket the other resource took over: whatever cleanup a replaced policy gets, it must leave the
+        // policy that resource wrote to that bucket in the same update.
+        assertTrue(bucketPolicy(bucketOne).contains("DenyNew"), bucketPolicy(bucketOne));
+        assertFalse(bucketPolicy(bucketOne).contains("AllowOld"), bucketPolicy(bucketOne));
+        assertTrue(bucketPolicy(bucketTwo).contains("AllowOld"), bucketPolicy(bucketTwo));
+    }
+
+    private String twoBuckets(String policies) {
+        return """
+                {"Resources": {
+                  "BucketOne": {"Type": "AWS::S3::Bucket", "Properties": {"BucketName": "%1$s-b1"}},
+                  "BucketTwo": {"Type": "AWS::S3::Bucket", "Properties": {"BucketName": "%1$s-b2"}}%2$s
+                }}""".formatted(stack.name(), policies);
+    }
+
+    private static String bucketPolicyResource(String logicalId, String bucketLogicalId, String bucket, String sid,
+                                               String effect) {
+        return """
+                ,
+                  "%1$s": {"Type": "AWS::S3::BucketPolicy", "Properties": {
+                    "Bucket": {"Ref": "%2$s"},
+                    "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
+                      "Sid": "%4$s", "Effect": "%5$s",
+                      "Principal": {"AWS": "arn:aws:iam::000000000000:root"},
+                      "Action": "s3:GetObject", "Resource": "arn:aws:s3:::%3$s/*"}]}}}"""
+                .formatted(logicalId, bucketLogicalId, bucket, sid, effect);
+    }
+
+    private String inlineTemplate(String policyName, String sid, String effect) {
+        return TEMPLATE.formatted(stack.name(), INLINE_POLICIES.formatted(policyName, sid, effect));
+    }
 
     @Test
     void movingATargetToANewPolicyResourceKeepsTheNewPolicy() {

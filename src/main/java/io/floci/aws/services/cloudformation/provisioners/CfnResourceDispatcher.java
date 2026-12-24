@@ -695,6 +695,17 @@ public class CfnResourceDispatcher {
         }
     }
 
+    /** As {@link #completeDeleteCleanup(StackResource, String)}, with the {@link #claimingPeers} of the resource. */
+    public UpdateCleanupResult completeDeleteCleanup(StackResource resource, String region,
+                                                     Collection<StackResource> peers) {
+        refuseCleanup(resource, region);
+        return registry.forType(resource.getResourceType())
+                .map(owner -> peers == null ? owner.completeDeleteCleanup(resource)
+                        : owner.completeDeleteCleanup(resource, peers))
+                .filter(UpdateCleanupResult::applicable)
+                .orElseGet(UpdateCleanupResult::notApplicable);
+    }
+
     /** Clears completed replacement cleanup without assuming a stack update committed. */
     public void clearDeleteCleanup(StackResource resource) {
         registry.forType(resource.getResourceType()).ifPresent(owner -> owner.clearDeleteCleanup(resource));

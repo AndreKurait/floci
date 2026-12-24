@@ -9,6 +9,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -71,12 +73,29 @@ public class IamInlinePolicyCfnProvisioner implements CfnResourceProvisioner {
         if (previous != null && !update) {
             throw CfnExceptions.alreadyExists(type, physicalId);
         }
+        String priorClaims = r.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR);
         put(type, principal, policyName, document);
         r.setPhysicalId(physicalId);
+        CfnWrittenPolicy.claim(r.getAttributes(), List.of(claimKey(type, principal, policyName)), document);
         if (update) {
-            r.getAttributes().put(SNAPSHOT_ATTR,
-                    MAPPER.createObjectNode().put("document", previous).toString());
+            r.getAttributes().put(SNAPSHOT_ATTR, MAPPER.createObjectNode()
+                    .put("document", previous).put("claims", priorClaims).toString());
         }
+    }
+
+    /**
+     * The key this resource claims the principal's policy by, the one {@code AWS::IAM::Policy} claims it by too, so
+     * that a stack update moving a principal's policy from one type to the other leaves the new policy on it
+     * ({@link CfnWrittenPolicy}).
+     */
+    private static String claimKey(String type, String principal, String policyName) {
+        String kind = switch (type) {
+            case ROLE_POLICY_TYPE -> "Role";
+            case USER_POLICY_TYPE -> "User";
+            case GROUP_POLICY_TYPE -> "Group";
+            default -> throw new IllegalStateException("IamInlinePolicyCfnProvisioner cannot handle " + type);
+        };
+        return CfnWrittenPolicy.inlinePolicyKey(kind, principal, policyName);
     }
 
     private Map<String, String> policies(String type, String principal) {
@@ -107,21 +126,37 @@ public class IamInlinePolicyCfnProvisioner implements CfnResourceProvisioner {
     /** A principal or policy that is gone has nothing left to delete; a refusal keeps the resource. */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
+        deleteWithPeers(resourceType, physicalId, List.of());
+    }
+
+    /**
+     * As the delete by id, but a policy that another resource of the stack wrote stays: a stack update that moves a
+     * principal's policy from one resource to another, of this type or of {@code AWS::IAM::Policy}, writes the new one
+     * first and deletes the old one after ({@link CfnWrittenPolicy}).
+     */
+    @Override
+    public void delete(StackResource resource, String region, Collection<StackResource> peers) {
+        deleteWithPeers(resource.getResourceType(), resource.getPhysicalId(), peers);
+    }
+
+    private void deleteWithPeers(String resourceType, String physicalId, Collection<StackResource> peers) {
         int separator = physicalId == null ? -1 : physicalId.lastIndexOf(SEPARATOR);
         if (separator < 0) {
             return;
         }
         String policyName = physicalId.substring(0, separator);
         String principal = physicalId.substring(separator + 1);
-        CfnDeletes.safeDelete("IAM inline policy", physicalId, () -> {
-            switch (resourceType) {
-                case ROLE_POLICY_TYPE -> iam.deleteRolePolicy(principal, policyName);
-                case USER_POLICY_TYPE -> iam.deleteUserPolicy(principal, policyName);
-                case GROUP_POLICY_TYPE -> iam.deleteGroupPolicy(principal, policyName);
-                default -> throw new IllegalStateException(
-                        "IamInlinePolicyCfnProvisioner cannot handle " + resourceType);
-            }
-        }, "NoSuchEntity");
+        CfnWrittenPolicy.clearUnlessClaimed("IAM inline policy", physicalId,
+                claimKey(resourceType, principal, policyName), CfnWrittenPolicy.attributesOf(peers),
+                () -> policies(resourceType, principal).get(policyName), () -> {
+                    switch (resourceType) {
+                        case ROLE_POLICY_TYPE -> iam.deleteRolePolicy(principal, policyName);
+                        case USER_POLICY_TYPE -> iam.deleteUserPolicy(principal, policyName);
+                        case GROUP_POLICY_TYPE -> iam.deleteGroupPolicy(principal, policyName);
+                        default -> throw new IllegalStateException(
+                                "IamInlinePolicyCfnProvisioner cannot handle " + resourceType);
+                    }
+                }, "NoSuchEntity");
     }
 
     /** A replacement is deleted; an update in place puts the earlier document back, and one that wrote nothing stays. */
@@ -143,6 +178,12 @@ public class IamInlinePolicyCfnProvisioner implements CfnResourceProvisioner {
             put(resource.getResourceType(), physicalId.substring(separator + 1), physicalId.substring(0, separator),
                     document);
         }
+        String claims = CfnRollback.snapshotText(snapshot, "claims");
+        if (claims == null) {
+            resource.getAttributes().remove(CfnWrittenPolicy.CLAIMS_ATTR);
+        } else {
+            resource.getAttributes().put(CfnWrittenPolicy.CLAIMS_ATTR, claims);
+        }
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
     }
@@ -155,8 +196,20 @@ public class IamInlinePolicyCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return completeUpdate(resource, List.of());
+    }
+
+    /** As {@link #completeUpdate(StackResource)}; the policy a displaced resource named stays when a peer took it. */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return ReplacementCleanup.complete(resource, this::delete);
+        return ReplacementCleanup.complete(resource,
+                (resourceType, physicalId, region) -> deleteWithPeers(resourceType, physicalId, peers));
+    }
+
+    @Override
+    public UpdateCleanupResult completeDeleteCleanup(StackResource resource, Collection<StackResource> peers) {
+        return completeUpdate(resource, peers);
     }
 
     @Override

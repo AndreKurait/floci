@@ -538,7 +538,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** The key a queue policy resource claims a queue by: SQS keys a queue on the path of its URL. */
-    private static String queueKey(String queueUrl) {
+    static String queueKey(String queueUrl) {
         return "queue:" + SqsService.extractQueuePath(queueUrl);
     }
 

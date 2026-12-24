@@ -840,7 +840,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** The key a topic policy resource claims a topic by. */
-    private static String topicKey(String topicArn) {
+    static String topicKey(String topicArn) {
         return "topic:" + topicArn;
     }
 

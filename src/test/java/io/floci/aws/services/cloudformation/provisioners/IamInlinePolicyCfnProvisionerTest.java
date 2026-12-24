@@ -18,6 +18,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.nio.file.Path;
 import java.time.Clock;
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.json;
@@ -155,6 +156,133 @@ class IamInlinePolicyCfnProvisionerTest {
         assertEquals("app|first", updated.getPhysicalId());
         assertEquals(document("s3:Get*"), policies("Role", "first").get("app"));
         provisioner.delete("AWS::IAM::RolePolicy", "my-stack-Policy-1a2b3c4d", "us-east-1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Role", "User", "Group"})
+    void theResourceClaimsThePolicyUnderTheKeyAnIamPolicyResourceUses(String kind) {
+        StackResource resource = created(kind, "app", "first", "s3:Get*");
+        StackResource peer = wroteByIamPolicy(kind, "app", "second", "s3:Get*");
+
+        // Catches: a resource of this type keeping no claim, or one under a key of its own, so that a stack update
+        // moving the principal's policy to an AWS::IAM::Policy never saw it and took the new policy off again.
+        assertEquals(CfnWrittenPolicy.digest(document("s3:Get*")) + "\tiam:" + kind + ":first:app",
+                resource.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
+        assertEquals(resource.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR).replace("first", "second"),
+                peer.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Role", "User", "Group"})
+    void anUpdateInPlaceClaimsTheNewDocumentAndARollbackClaimsTheOldOne(String kind) {
+        StackResource resource = created(kind, "app", "first", "s3:Get*");
+
+        StackResource updated = updated(kind, resource, "app", "first", "s3:Put*");
+
+        assertEquals(CfnWrittenPolicy.digest(document("s3:Put*")) + "\tiam:" + kind + ":first:app",
+                updated.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
+        assertTrue(provisioner.rollbackUpdate(updated));
+        assertEquals(CfnWrittenPolicy.digest(document("s3:Get*")) + "\tiam:" + kind + ":first:app",
+                updated.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Role", "User", "Group"})
+    void aDeleteLeavesThePolicyAnIamPolicyResourceWroteAndTakesOffAnyOther(String kind) {
+        StackResource resource = created(kind, "app", "first", "s3:Get*");
+        StackResource peer = wroteByIamPolicy(kind, "app", "first", "s3:Put*");
+
+        provisioner.delete(resource, "us-east-1", List.of(peer));
+
+        // Catches: the delete of the resource a stack update moved away from taking off the policy the new resource
+        // wrote, a Deny in it too.
+        assertEquals(Map.of("app", document("s3:Put*")), policies(kind, "first"));
+
+        putByHand(kind, "first", "app", document("s3:*"));
+        provisioner.delete(resource, "us-east-1", List.of(peer));
+        assertEquals(Map.of(), policies(kind, "first"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Role", "User", "Group"})
+    void aDeleteTakesOffThePolicyWhenNoPeerClaimsIt(String kind) {
+        StackResource resource = created(kind, "app", "first", "s3:Get*");
+        StackResource claimsAnotherPrincipal = wroteByIamPolicy(kind, "app", "second", "s3:Get*");
+        StackResource claimsAnotherName = wroteByIamPolicy(kind, "other", "first", "s3:Get*");
+        StackResource claimsNothing = ProvisionContexts.resource("AWS::IAM::Policy", "Peer");
+
+        provisioner.delete(resource, "us-east-1",
+                List.of(claimsAnotherPrincipal, claimsAnotherName, claimsNothing));
+
+        // Catches: a peer's claim on a principal or a name that is not this resource's keeping its policy.
+        assertEquals(Map.of("other", document("s3:Get*")), policies(kind, "first"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Role", "User", "Group"})
+    void aDeleteWithNoPeersTakesOffThePolicyAsBefore(String kind) {
+        StackResource resource = created(kind, "app", "first", "s3:Get*");
+
+        provisioner.delete(resource, "us-east-1", List.of());
+
+        assertEquals(Map.of(), policies(kind, "first"));
+        provisioner.delete(resource, "us-east-1", List.of());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Role", "User", "Group"})
+    void theCleanupOfAReplacedResourceLeavesThePolicyAnIamPolicyResourceTookOver(String kind) {
+        StackResource resource = created(kind, "app", "first", "s3:Get*");
+        StackResource moved = updated(kind, resource, "app", "second", "s3:Get*");
+        StackResource peer = wroteByIamPolicy(kind, "app", "first", "s3:Put*");
+
+        provisioner.completeUpdate(moved, List.of(peer));
+
+        // Catches: the cleanup of the old principal's policy, which has only the replaced id to go by, taking off the
+        // policy another resource wrote there.
+        assertEquals(Map.of("app", document("s3:Put*")), policies(kind, "first"));
+        assertEquals(Map.of("app", document("s3:Get*")), policies(kind, "second"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Role", "User", "Group"})
+    void theCleanupOfAReplacedResourceTakesOffTheOldPolicyWhenNoPeerTookItOver(String kind) {
+        StackResource resource = created(kind, "app", "first", "s3:Get*");
+        StackResource moved = updated(kind, resource, "app", "second", "s3:Get*");
+        StackResource peer = wroteByIamPolicy(kind, "app", "second", "s3:Get*");
+
+        provisioner.completeUpdate(moved, List.of(peer));
+
+        assertEquals(Map.of(), policies(kind, "first"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Role", "User", "Group"})
+    void anIamPolicyResourceLeavesWhatAnInlinePolicyResourceWroteTheSame(String kind) {
+        StackResource resource = created(kind, "app", "first", "s3:Get*");
+        StackResource peer = wroteByIamPolicy(kind, "app", "first", "s3:Get*");
+
+        new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam)).delete(peer, "us-east-1",
+                List.of(resource));
+
+        // Catches: the two types keeping their claims under different keys, so that neither saw the other's.
+        assertEquals(Map.of("app", document("s3:Get*")), policies(kind, "first"));
+    }
+
+    private StackResource wroteByIamPolicy(String kind, String name, String principal, String action) {
+        StackResource peer = ProvisionContexts.resource("AWS::IAM::Policy", "Peer");
+        new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam)).provision(peer,
+                json("{\"PolicyName\":\"" + name + "\",\"PolicyDocument\":" + document(action) + ",\"" + kind
+                        + "s\":[\"" + principal + "\"]}"), standalone(null, null));
+        return peer;
+    }
+
+    private void putByHand(String kind, String principal, String name, String document) {
+        switch (kind) {
+            case "Role" -> iam.putRolePolicy(principal, name, document);
+            case "User" -> iam.putUserPolicy(principal, name, document);
+            default -> iam.putGroupPolicy(principal, name, document);
+        }
     }
 
     private StackResource created(String kind, String name, String principal, String action) {

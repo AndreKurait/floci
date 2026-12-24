@@ -13,6 +13,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -124,10 +126,16 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
         if (previous != null && !update) {
             throw CfnExceptions.alreadyExists(type, id);
         }
+        String priorClaims = r.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR);
         store.put(id, policy, ctx.region());
         r.setPhysicalId(id);
+        String claimKey = claimKey(type, id);
+        if (claimKey != null) {
+            CfnWrittenPolicy.claim(r.getAttributes(), List.of(claimKey), policy.document());
+        }
         if (update) {
-            ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("document", previous);
+            ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("document", previous)
+                    .put("claims", priorClaims);
             if (ctx.priorProperties() != null && ctx.priorProperties().has(BLOCK_PUBLIC_POLICY)) {
                 snapshot.put("blockPublic", ctx.priorEngine().resolve(ctx.priorProperties().get(BLOCK_PUBLIC_POLICY)));
             }
@@ -164,20 +172,55 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
     /** A stub from before the type was provisioned put no policy, so it takes none off. */
     @Override
     public void delete(StackResource resource, String region) {
+        delete(resource, region, List.of());
+    }
+
+    /**
+     * As the delete by id, but the policy of a queue or topic that another resource of the stack wrote stays: a stack
+     * update that moves the target from one policy resource to another writes the new one first and deletes the old
+     * one after ({@link CfnWrittenPolicy}).
+     */
+    @Override
+    public void delete(StackResource resource, String region, Collection<StackResource> peers) {
         if (!CfnResourceDispatcher.isStub(resource.getPhysicalId(), resource.getAttributes())) {
-            delete(resource.getResourceType(), resource.getPhysicalId(), region);
+            deleteWithPeers(resource.getResourceType(), resource.getPhysicalId(), region, peers);
         }
     }
 
     /** A resource or policy that is gone has nothing left to delete; a refusal keeps the stack's resource. */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
+        deleteWithPeers(resourceType, physicalId, region, List.of());
+    }
+
+    private void deleteWithPeers(String resourceType, String physicalId, String region,
+                                 Collection<StackResource> peers) {
         Store store = policies.store(resourceType);
-        CfnDeletes.safeDelete("resource policy", physicalId, () -> {
+        Runnable clear = () -> {
             if (store.find(physicalId, region) != null) {
                 store.delete(physicalId, region);
             }
-        }, MISSING_CODES);
+        };
+        String claimKey = peers.isEmpty() ? null : claimKey(resourceType, physicalId);
+        if (claimKey == null) {
+            CfnDeletes.safeDelete("resource policy", physicalId, clear, MISSING_CODES);
+            return;
+        }
+        CfnWrittenPolicy.clearUnlessClaimed("resource policy", physicalId, claimKey,
+                CfnWrittenPolicy.attributesOf(peers), () -> store.find(physicalId, region), clear, MISSING_CODES);
+    }
+
+    /**
+     * The key the other policy resources of the stack claim the target by: a queue and a topic have two types of
+     * policy resource each, which see each other's claims. The other types have one resource of their own, so no
+     * claim.
+     */
+    private static String claimKey(String resourceType, String physicalId) {
+        return switch (resourceType) {
+            case QUEUE -> SqsCfnProvisioner.queueKey(physicalId);
+            case TOPIC -> SnsCfnProvisioner.topicKey(physicalId);
+            default -> null;
+        };
     }
 
     /** A replacement is deleted; an update in place puts the earlier document back. */
@@ -201,6 +244,12 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
             store.requirePut(id, policy, region);
             store.put(id, policy, region);
         }
+        String claims = CfnRollback.snapshotText(snapshot, "claims");
+        if (claims == null) {
+            resource.getAttributes().remove(CfnWrittenPolicy.CLAIMS_ATTR);
+        } else {
+            resource.getAttributes().put(CfnWrittenPolicy.CLAIMS_ATTR, claims);
+        }
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
     }
@@ -218,8 +267,20 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return completeUpdate(resource, List.of());
+    }
+
+    /** As {@link #completeUpdate(StackResource)}; the policy of a displaced queue or topic stays when a peer took it. */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return ReplacementCleanup.complete(resource, this::delete);
+        return ReplacementCleanup.complete(resource,
+                (resourceType, physicalId, region) -> deleteWithPeers(resourceType, physicalId, region, peers));
+    }
+
+    @Override
+    public UpdateCleanupResult completeDeleteCleanup(StackResource resource, Collection<StackResource> peers) {
+        return completeUpdate(resource, peers);
     }
 
     @Override

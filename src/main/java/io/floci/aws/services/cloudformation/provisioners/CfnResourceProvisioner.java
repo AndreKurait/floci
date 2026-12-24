@@ -265,6 +265,11 @@ public interface CfnResourceProvisioner {
         return completeUpdate(resource);
     }
 
+    /** As {@link #completeDeleteCleanup(StackResource)}, with the claiming peers of the resource. */
+    default UpdateCleanupResult completeDeleteCleanup(StackResource resource, Collection<StackResource> peers) {
+        return completeDeleteCleanup(resource);
+    }
+
     /**
      * Whether this update replaced the physical entity, so the stack has cleanup pending and enters
      * UPDATE_COMPLETE_CLEANUP_IN_PROGRESS. The default checks for recorded displaced entities.

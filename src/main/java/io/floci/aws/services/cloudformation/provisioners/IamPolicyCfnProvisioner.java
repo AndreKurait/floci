@@ -323,7 +323,7 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
 
     /** The key a policy resource claims a principal's inline policy by: the kind, the principal and the name. */
     private static String claimKey(String kind, String principal, String policyName) {
-        return "iam:" + kind + ":" + principal + ":" + policyName;
+        return CfnWrittenPolicy.inlinePolicyKey(kind, principal, policyName);
     }
 
     /**
