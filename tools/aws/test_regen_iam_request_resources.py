@@ -10764,6 +10764,28 @@ def test_a_list_acts_on_every_one_of_a_kind_of_its_type_its_action_requires_too(
     assert listed("application-inference-profile") == listed("inference-profile", "prompt") == []
 
 
+def test_an_arn_member_another_request_gives_an_identifier_in_names_its_type_by_a_name_too():
+    modeled = model({"RemoveFromPool": {"ThingIdentifier": "String"}, "DeleteThing": {"thingIdentifier": "String"}},
+                    protocol="query")
+    modeled["shapes"]["RemoveFromPoolIn"]["required"] = ["ThingIdentifier"]
+    members = {name: modeled["shapes"][f"{name}In"]["members"] for name in modeled["operations"]}
+    members["RemoveFromPool"]["ThingIdentifier"]["documentation"] = (
+        "<p>The Amazon Resource Name (ARN) identifying the thing that was detached from the pool.</p>")
+
+    def acts_on(deleted: str) -> list[dict]:
+        members["DeleteThing"]["thingIdentifier"]["documentation"] = deleted
+        return r.read_resources("svc:RemoveFromPool", ["thing"], FORMATS, {"svc": modeled})
+
+    arn = {"types": ["thing"], "arn": "ThingIdentifier"}
+    assert acts_on("<p>The identifier of the thing to delete.</p>") == [
+        arn, {"type": "thing", "fill": {"ThingName": "ThingIdentifier"}}]
+    assert acts_on("<p>The identifier of the thing to delete, its ARN.</p>") == acts_on("<p>What to delete.</p>") == [arn]
+    # A pattern that takes an ARN alone leaves no name to give.
+    modeled["shapes"]["ThingArn"] = {"type": "string", "pattern": "arn:aws:svc:.*"}
+    members["RemoveFromPool"]["ThingIdentifier"]["shape"] = "ThingArn"
+    assert acts_on("<p>The identifier of the thing to delete.</p>") == [arn]
+
+
 def test_a_list_acts_on_what_the_things_it_lists_are_kept_in_too():
     vault = "arn:${Partition}:bedrock-agentcore:${Region}:${Account}:token-vault/${TokenVaultId}"
     formats = {"token-vault": vault, "apikeycredentialprovider": vault + "/apikeycredentialprovider/${Name}",

@@ -1907,7 +1907,8 @@ botocore models. Parameter groups, subnet groups, DB instances and DB clusters
 use their named ARNs. Stored proxy and endpoint identities are resolved from
 request names, and target group lookups include the owning proxy. ARN-valued
 members, including `RemoveFromGlobalCluster`'s `DbClusterIdentifier`, are checked
-as ARNs. Unfiltered describe requests continue to require a wildcard grant.
+as ARNs, and a cluster that member gives by its name on that cluster's. Unfiltered
+describe requests continue to require a wildcard grant.
 
 For modeled taggable RDS resources (including endpoints and proxies) and
 DocumentDB clusters, instances and snapshots sharing the RDS ARN namespace,

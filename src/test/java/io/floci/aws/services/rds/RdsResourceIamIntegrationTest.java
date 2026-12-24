@@ -356,6 +356,36 @@ class RdsResourceIamIntegrationTest {
     }
 
     @Test
+    void removingAGlobalMemberByItsNameAuthorizesTheClusterToo() {
+        String name = "iam-detach-" + UUID.randomUUID().toString().substring(0, 8);
+        String user = "detach-user-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+                RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                        credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String clusterArn = create(root, "cluster", name, "us-east-1", "team-a");
+            String globalArn = root.createGlobalCluster(r -> r.globalClusterIdentifier(name)
+                    .sourceDBClusterIdentifier(clusterArn)).globalCluster().globalClusterArn();
+            try {
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:RemoveFromGlobalCluster","Resource":"%s"}]
+                        """.formatted(globalArn));
+                denied(() -> limited.removeFromGlobalCluster(r -> r.globalClusterIdentifier(name)
+                        .dbClusterIdentifier(name)));
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:RemoveFromGlobalCluster","Resource":["%s","%s"]}]
+                        """.formatted(globalArn, clusterArn));
+                assertEquals(0, limited.removeFromGlobalCluster(r -> r.globalClusterIdentifier(name)
+                        .dbClusterIdentifier(name)).globalCluster().globalClusterMembers().size());
+            } finally {
+                delete(root, "cluster", name);
+                root.deleteGlobalCluster(r -> r.globalClusterIdentifier(name));
+            }
+        }
+    }
+
+    @Test
     void makingAGlobalClusterOfAClusterAndPromotingAMemberAuthorizeBothOfThem() {
         String name = "iam-promote-" + UUID.randomUUID().toString().substring(0, 8);
         String globalArn = "arn:aws:rds::" + ACCOUNT + ":global-cluster:" + name;

@@ -9572,6 +9572,8 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_patterned_identifiers(resources, types, formats, models, name)
     resources = with_answered_through(resources, types, formats, models, name)
     resources = with_got_by(resources, name, types, members)
+    resources = with_named_for_an_arn(resources, formats, identified_members(models) - {
+        member.lower() for member in arn_members})
     resources = with_typed_structure(resources, name, types, formats, models)
     resources = with_answered_link(resources, name, types, models)
     resources = with_specified_names(resources, types, formats, models, name)
@@ -9744,6 +9746,38 @@ def with_answered_link(resources: list[dict], operation: str, types: list[str], 
                             for field in fields for kind in types):
                 found.add(f"{record}Id")
     return [{"types": list(types), "through": member} for member in sorted(found)]
+
+
+def identified_members(models: dict[str, dict]) -> set[str]:
+    """The members, lowercased, some request of the service is documented to give an identifier in and not an ARN: RDS's
+    `dbclusteridentifier`, "The DB cluster identifier for the DB cluster to be deleted"."""
+    found = set()
+    for model in models.values():
+        for spec in model["operations"].values():
+            for name, member in model["shapes"].get(spec.get("input", {}).get("shape"), {}).get("members", {}).items():
+                lead = _lead_text(member.get("documentation"))
+                if kind_of(name) == "identifier" and "identifier" in lead and not re.search(r"\barn\b", lead):
+                    found.add(name.lower())
+    return found
+
+
+def with_named_for_an_arn(resources: list[dict], formats: dict[str, str], identified: set[str]) -> list[dict]:
+    """The resources, and for a member read as an ARN alone that another of the service's requests gives an identifier
+    in (`identified_members`), the resource of its type under the name it gives in place of an ARN: a value that is an
+    ARN names the same resource in both rows. None for one whose pattern takes an ARN alone. RDS documents
+    RemoveFromGlobalCluster's `DbClusterIdentifier` as an ARN, and every other request's as the cluster's name."""
+    read = {path for resource in resources for path in [*resource.get("fill", {}).values(), *resource.get("find", [])]}
+    added = []
+    for resource in resources:
+        path = resource.get("arn", "")
+        if set(resource) != {"types", "arn"} or path in read or path.lower() not in identified:
+            continue
+        named = sorted((kind for kind in resource["types"] if kind in formats and stem(path).endswith(stem(kind))),
+                       key=lambda kind: len(stem(kind)))[-1:]
+        own = [variable for kind in named for variable in VARIABLE_RE.findall(formats[kind])
+               if variable not in KNOWN_VARIABLES]
+        added += [{"type": named[0], "fill": {own[0]: path}}] if len(own) == 1 else []
+    return resources + added
 
 
 def with_patterned_identifiers(resources: list[dict], types: list[str], formats: dict[str, str],
