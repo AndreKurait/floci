@@ -12,6 +12,7 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
@@ -231,6 +232,32 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
                     .body("endpointAccessMode", equalTo("BASIC"))
                     .body("tags.team", equalTo("edge"))
                     .body("tags.stage", equalTo("dev"));
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    @Test
+    void aFailedUpdatePutsThePolicyBackThoughItsDocumentStays() {
+        String stack = "apigw-cfn-restapi-body-policy-rollback-it";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"execute-api:Invoke",
+                  "Principal":{"AWS":"%s"},"Resource":"execute-api:/*"}]}""";
+        String body = """
+                ,"Body":{"openapi":"3.0.1","info":{"title":"cfn-restapi-settings","version":"1"},"paths":{},
+                  "x-amazon-apigateway-policy":%s}""".formatted(policy.formatted("444455556666"));
+        try {
+            stackAction(stack, "CreateStack", SETTINGS_TEMPLATE.formatted(
+                    body + ",\"Policy\":" + policy.formatted("111122223333"), ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+
+            stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted(body, """
+                    ,
+                        "Broken": {"Type":"AWS::ApiGateway::Resource", "Properties":{
+                          "RestApiId":{"Ref":"Api"}, "ParentId":"missing0", "PathPart":"broken"}}"""));
+            outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_FAILED");
+            given().when().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("policy", containsString("111122223333"));
         } finally {
             deleteStack(stack);
         }

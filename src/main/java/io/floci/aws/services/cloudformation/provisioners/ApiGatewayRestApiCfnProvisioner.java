@@ -390,11 +390,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         JsonNode snapshot = readSnapshot(resource);
+        restore(resource.getPhysicalId(), snapshot);
+        // The settings and the policy are back; the definition an OpenAPI document replaced has no copy.
         if (JsonNodes.asBoolean(snapshot.path("body"), false)) {
             return false;
         }
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
-        restore(resource.getPhysicalId(), snapshot);
         resource.getAttributes().remove(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
