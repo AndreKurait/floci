@@ -1933,7 +1933,9 @@ A new `AWS::RDS::DBInstance` gets its data from what its template names, looked 
 2. The source of a read replica: `SourceDBInstanceIdentifier` alone.
 3. A snapshot of the same account and Region: `DBSnapshotIdentifier`.
 
-It needs the right to that one, whatever else the template names. A `SourceDBClusterIdentifier` has no effect.
+It needs the right to that one, whatever else the template names. A `SourceDBClusterIdentifier` has no effect. A
+template that also changes the new instance, as with a `MasterUserPassword`, a `DBParameterGroupName` or a
+`BackupRetentionPeriod`, needs `rds:ModifyDBInstance` too, for the request that AWS's handler makes then.
 
 The checks and limits are those of the [direct requests](rds.md#read-replicas). Engine, credentials, database and
 encryption come from the source, and the other settings the template declares are then changed on the new instance. When

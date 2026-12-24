@@ -303,6 +303,42 @@ class RdsInstanceSettingsCfnProvisionerTest {
                 arguments("modifyDbInstance").getFirst());
     }
 
+    /** Who may only copy an instance would otherwise give the copy a password of their own and read it. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "DBSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"MasterUserPassword\":\"password2\" | true",
+            "SourceDBInstanceIdentifier | CreateDBInstanceReadReplica | \"MasterUserPassword\":\"password2\" | true",
+            "SourceDbiResourceId | RestoreDBInstanceToPointInTime | \"DBParameterGroupName\":\"mine\" | true",
+            "DBSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"MasterUserPassword\":\"false\" | true",
+            "DBSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"MasterUserPassword\":0 | true",
+            "DBSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"MonitoringInterval\":0 | false",
+            "DBSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"DeletionProtection\":\"false\" | false"})
+    void theRightToCopyAnInstanceIsNoneToChangeTheCopy(String source, String copy, String setting, boolean changes) {
+        String template = "{\"" + source + "\":\"source\"," + setting + "}";
+
+        allow("rds:" + copy);
+        StackResource made = provision(template, null, null, Map.of());
+        assertEquals(changes ? "CREATE_FAILED" : "CREATE_COMPLETE", made.getStatus(), made.getStatusReason());
+        if (changes) {
+            assertTrue(made.getStatusReason().contains("rds:ModifyDBInstance"), made.getStatusReason());
+            verify(rds, never()).deleteDbInstance(any(), any());
+            for (String method : List.of("restoreDbInstanceFromDbSnapshot", "createDbInstanceReadReplica",
+                    "restoreDbInstanceToPointInTime")) {
+                assertEquals(List.of(), arguments(method));
+            }
+        }
+
+        allow("rds:" + copy, "rds:ModifyDBInstance");
+        create(template);
+    }
+
+    private void allow(String... actions) {
+        provisioner = CfnProvisionerFixture.builder().ssm(mock(SsmService.class)).objectMapper(mapper)
+                .rds(rds, operationCaller).access(CfnResourceAccesses.enforcing("""
+                        {"Statement": {"Effect": "Allow", "Resource": "*", "Action": ["%s"]}}""".formatted(
+                        String.join("\", \"", actions)))).build();
+    }
+
     /** A restored instance has the default windows, a replica those of its source. */
     @ParameterizedTest
     @CsvSource({"DBSnapshotIdentifier, mon:02:00-mon:02:30", "SourceDBInstanceIdentifier,"})

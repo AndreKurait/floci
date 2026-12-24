@@ -167,6 +167,17 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static final List<String> DB_INSTANCE_SOURCES = List.of("DBSnapshotIdentifier", "SourceDBInstanceIdentifier",
             "SourceDbiResourceId", "SourceDBInstanceAutomatedBackupsArn", "RestoreTime");
 
+    /**
+     * What AWS's handler changes on a DB instance it gave the data of another with a ModifyDBInstance request, which
+     * it leaves out where the template sets none of these.
+     */
+    private static final List<String> CHANGED_AFTER_COPY = List.of("CACertificateIdentifier", "DBParameterGroupName",
+            "EngineVersion", "MasterUserPassword", "PreferredBackupWindow", "PreferredMaintenanceWindow",
+            "MonitoringRoleArn");
+    /** As {@link #CHANGED_AFTER_COPY}, where the template gives another value than 0 or false. */
+    private static final List<String> SWITCHED_ON_AFTER_COPY = List.of("BackupRetentionPeriod", "MonitoringInterval",
+            "DeletionProtection", "EnablePerformanceInsights");
+
     private static final List<String> BACKUP_REPLICATION = List.of("AutomaticBackupReplicationRegion",
             "AutomaticBackupReplicationRetentionPeriod", "AutomaticBackupReplicationKmsKeyId");
     private static final String DB_TAGS_PRIOR_ATTR = "__FlociDbTagsPrior";
@@ -1123,6 +1134,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             DbInstanceSettings settings = instanceSettings(props, engine, true)
                     .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                     .withCaCertificateIdentifier(caCertificate);
+            requireChangeAfterCopy(r, id, props, ctx);
             instance = copiedDbInstance(id, props, ctx, settings, vpcSecurityGroups, declaredTags);
         } else {
             Boolean autoMinorVersionUpgrade = parseOptionalStrictBoolProp(props, "AutoMinorVersionUpgrade", engine);
@@ -1301,6 +1313,20 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } catch (RuntimeException refusal) {
             deleteRefusedInstance(id, region, refusal);
             throw refusal;
+        }
+    }
+
+    /** The right to give an instance another's data is none to change it then, as its master password. */
+    private void requireChangeAfterCopy(StackResource r, String id, JsonNode props, ProvisionContext ctx) {
+        boolean changes = CHANGED_AFTER_COPY.stream()
+                .map(name -> blankToNull(resolveOptionalWithoutDynamicReferences(props, name, ctx.engine())))
+                .anyMatch(Objects::nonNull);
+        boolean switchesOn = SWITCHED_ON_AFTER_COPY.stream()
+                .map(name -> blankToNull(resolveOptional(props, name, ctx.engine())))
+                .anyMatch(value -> value != null && !"0".equals(value) && !"false".equalsIgnoreCase(value));
+        if (changes || switchesOn) {
+            ctx.requireUpdateCall(r, "rds:ModifyDBInstance",
+                    MAPPER.createObjectNode().put("DBInstanceIdentifier", id));
         }
     }
 
