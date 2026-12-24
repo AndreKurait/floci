@@ -77,6 +77,20 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
         assertEquals("true", attributes.get("RawMessageDelivery"));
     }
 
+    // Catches: an ArchivePolicy the stack sets that GetTopicAttributes does not show, and a failed update that
+    // leaves the policy it set in place of the one the topic had.
+    @Test
+    void aLaterFailureGivesTheTopicItsPreviousArchivePolicy() {
+        SnsClient sns = stack.client(SnsClient.builder());
+        Stack created = stack.create(archiveTemplate("7", false));
+        String topic = output(created, "TopicArn");
+        assertEquals("{\"MessageRetentionPeriod\":\"7\"}", archivePolicy(sns, topic));
+
+        stack.update(archiveTemplate("30", true), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("{\"MessageRetentionPeriod\":\"7\"}", archivePolicy(sns, topic));
+    }
+
     private static List<String> endpoints(SnsClient sns, String topic) {
         return sns.listSubscriptionsByTopic(request -> request.topicArn(topic)).subscriptions().stream()
                 .map(Subscription::endpoint).toList();
@@ -85,6 +99,22 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
     private static String filterPolicy(SnsClient sns, String subscription) {
         return sns.getSubscriptionAttributes(request -> request.subscriptionArn(subscription)).attributes()
                 .get("FilterPolicy");
+    }
+
+    private static String archivePolicy(SnsClient sns, String topic) {
+        return sns.getTopicAttributes(request -> request.topicArn(topic)).attributes().get("ArchivePolicy");
+    }
+
+    private static String archiveTemplate(String days, boolean fail) {
+        return """
+                {
+                  "Resources": {
+                    "Topic": {"Type": "AWS::SNS::Topic", "Properties": {
+                      "FifoTopic": true, "ArchivePolicy": {"MessageRetentionPeriod": "%s"}}}%s
+                  },
+                  "Outputs": {"TopicArn": {"Value": {"Ref": "Topic"}}}
+                }
+                """.formatted(days, fail ? CfnStackWaits.failingResourceAfter("Topic") : "");
     }
 
     private static String topicTemplate(String size, String displayName, String queue, boolean fail) {

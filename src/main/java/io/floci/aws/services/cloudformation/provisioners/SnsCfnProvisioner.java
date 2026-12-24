@@ -61,7 +61,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     /** A topic attribute that goes back to unset, as a fresh topic has it, when the template drops its property. */
     private static final List<String> CLEARED_WHEN_DROPPED = List.of("KmsMasterKeyId", "TracingConfig",
-            "SignatureVersion");
+            "SignatureVersion", "ArchivePolicy");
 
     /**
      * The {@code DeliveryStatusLogging} protocols and the prefix SetTopicAttributes gives each one's
@@ -374,6 +374,13 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (signatureVersion != null) {
             attributes.put("SignatureVersion", signatureVersion);
         }
+        // A JSON document: resolveJsonAttribute serializes it once, as SetTopicAttributes takes it. A
+        // property that resolves to blank is absent, which is how Fn::If drops it with AWS::NoValue.
+        String archivePolicy = props != null && props.has("ArchivePolicy") && !props.path("ArchivePolicy").isNull()
+                ? ctx.engine().resolveJsonAttribute(props.path("ArchivePolicy")) : null;
+        if (archivePolicy != null && !archivePolicy.isBlank()) {
+            attributes.put("ArchivePolicy", archivePolicy);
+        }
         attributes.putAll(deliveryStatusAttributes(props, ctx));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (displayName != null) {
@@ -412,6 +419,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             displayNameUndo = rememberDisplayName(r, props, ctx, creation);
             desired.putAll(attributes);
+            // CloudFormation sets the archive policy only when the template changed it, so a policy
+            // changed outside the stack stays while the update does something else.
+            if (ctx.leaves(TOPIC, props, "ArchivePolicy")) {
+                desired.remove("ArchivePolicy");
+            }
             if (fifo) {
                 desired.putIfAbsent("ContentBasedDeduplication", "false");
                 desired.putIfAbsent("FifoThroughputScope", "Topic");

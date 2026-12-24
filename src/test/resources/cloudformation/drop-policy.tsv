@@ -348,6 +348,7 @@ AWS::SES::ConfigurationSet	SuppressionOptions	clear	the set falls back to the ac
 AWS::SES::ConfigurationSet	Tags	clear	only the tag keys the stack declared are removed
 AWS::SES::ConfigurationSet	TrackingOptions	clear	GetConfigurationSet reads back no TrackingOptions
 AWS::SES::ConfigurationSet	VdmOptions	clear	GetConfigurationSet reads back no VdmOptions
+AWS::SNS::Topic	ArchivePolicy	clear	remove the attribute, so the topic has no archive policy
 AWS::SNS::Topic	ContentBasedDeduplication	default:false	on a FIFO topic
 AWS::SNS::Topic	DeliveryStatusLogging	clear	the feedback attributes of every protocol the template no longer lists are removed once the stack has declared the property
 AWS::SNS::Topic	DisplayName	clear	a declared-then-dropped name goes back to the empty value GetTopicAttributes reports; one the stack never declared is left alone

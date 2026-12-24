@@ -471,21 +471,22 @@ CloudFormation carries both settings through: `AWS::SNS::Topic` forwards `FifoTh
 |---|---|
 | `Tags` | Tags the topic. An update untags a key the template dropped, and a template with no `Tags` leaves the topic untagged. A rolled-back update puts the earlier tags back |
 | `TracingConfig`, `SignatureVersion` | Set as the topic attributes of the same name. Dropping one removes the attribute, which is the default (`PassThrough`, signature version `1`) |
+| `ArchivePolicy` | Set as the topic attribute of the same name, serialized as JSON, when the template adds or changes it. Dropping it removes the attribute. A rolled-back update puts the earlier policy back |
 | `DeliveryStatusLogging` | Each entry's `SuccessFeedbackRoleArn`, `SuccessFeedbackSampleRate` and `FailureFeedbackRoleArn` become the topic attributes named for its protocol (`SQSSuccessFeedbackRoleArn` for `sqs`, `HTTPSuccessFeedbackRoleArn` for `http/s`, and so on for `lambda`, `firehose` and `application`). A protocol the template stops listing has its attributes removed. A `Protocol` that is not one of those five is refused |
 
 `AWS::SNS::Subscription` writes `DeliveryPolicy` as the subscription attribute of that name, serialized
 as JSON, and an update that drops it clears it. `SignatureVersion` picks the signature version of the
 notifications the topic delivers (see Message signatures). Floci stores `TracingConfig` and the feedback
 attributes and returns them from `GetTopicAttributes`, but does not trace or write delivery status logs
-because of them.
+because of them. It does the same with `ArchivePolicy`: the policy is stored and returned, and no message is
+archived because of it.
 
 Two `AWS::SNS::Subscription` resources of a stack with the same topic, protocol and endpoint are one
 subscription, and both return its ARN. It is removed with the last of them, so a resource that only gets
 another logical ID keeps its subscription.
 
-`DataProtectionPolicy` and `ArchivePolicy` on the topic, and `ReplayPolicy` on the subscription, are
-accepted by CloudFormation and not applied: Floci has no data protection, message archive or replay
-feature behind them.
+`DataProtectionPolicy` on the topic, and `ReplayPolicy` on the subscription, are accepted by
+CloudFormation and not applied: Floci has no data protection or replay feature behind them.
 
 ## Control Tower managed topic
 

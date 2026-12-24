@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sns.SnsService;
@@ -69,6 +70,11 @@ class SnsCfnProvisionerTest {
     private static final String SET_SUBSCRIPTION_ATTRIBUTES = "sns:SetSubscriptionAttributes";
     private static final String UNSUBSCRIBE = "sns:Unsubscribe";
     private static final String QUEUE_ENTRY = "[{\"Protocol\":\"sqs\",\"Endpoint\":\"arn:queue\"}]";
+    private static final String ARCHIVE_7 = "{\"MessageRetentionPeriod\":\"7\"}";
+    private static final String ARCHIVE_30 = "{\"MessageRetentionPeriod\":\"30\"}";
+    private static final String FIFO_TOPIC_WITH_ARCHIVE = """
+            {"TopicName": "events.fifo", "ArchivePolicy": {"MessageRetentionPeriod": "%s"}%s}
+            """;
 
     private SnsService sns;
     private CfnResourceAccess access;
@@ -706,6 +712,147 @@ class SnsCfnProvisionerTest {
                 """);
 
         verify(sns, never()).removeTopicAttribute(anyString(), anyString(), anyString());
+    }
+
+    private static String archived(String days) {
+        return FIFO_TOPIC_WITH_ARCHIVE.formatted(days, "");
+    }
+
+    // Catches: an ArchivePolicy the template sets that never reaches the topic, or one written onto a topic
+    // whose template has none.
+    @Test
+    void anArchivePolicyIsStoredOnTheTopicOnlyWhenSet() {
+        ArgumentCaptor<Map<String, String>> attrs = ArgumentCaptor.forClass(Map.class);
+        when(sns.createTopic(anyString(), attrs.capture(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
+
+        provision("AWS::SNS::Topic", archived("30"));
+        assertEquals(ARCHIVE_30, attrs.getValue().get("ArchivePolicy"));
+
+        setUp();
+        ArgumentCaptor<Map<String, String>> plain = ArgumentCaptor.forClass(Map.class);
+        when(sns.createTopic(anyString(), plain.capture(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events.fifo"}
+                """);
+        assertFalse(plain.getValue().containsKey("ArchivePolicy"));
+    }
+
+    // Catches: an update that changes the ArchivePolicy and leaves the topic with the old one.
+    @Test
+    void anUpdateWritesAChangedArchivePolicyOnTheExistingTopic() {
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate(archived("7"), archived("30"));
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "ArchivePolicy", ARCHIVE_30, REGION);
+    }
+
+    // Catches: an update of something else that writes the ArchivePolicy again, over what was set outside
+    // the stack.
+    @Test
+    void anUpdateThatLeavesTheArchivePolicyAsItIsDoesNotWriteIt() {
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate(FIFO_TOPIC_WITH_ARCHIVE.formatted("7", ", \"DisplayName\": \"one\""),
+                FIFO_TOPIC_WITH_ARCHIVE.formatted("7", ", \"DisplayName\": \"two\""));
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "DisplayName", "two", REGION);
+        verify(sns, never()).setTopicAttributes(eq(TOPIC_ARN), eq("ArchivePolicy"), anyString(), eq(REGION));
+        verify(sns, never()).removeTopicAttribute(eq(TOPIC_ARN), eq("ArchivePolicy"), eq(REGION));
+    }
+
+    // Catches: an update that drops the ArchivePolicy and leaves the topic archiving.
+    @Test
+    void anUpdateThatDropsTheArchivePolicyRemovesIt() {
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate(archived("7"), """
+                {"TopicName": "events.fifo"}
+                """);
+
+        verify(sns).removeTopicAttribute(TOPIC_ARN, "ArchivePolicy", REGION);
+    }
+
+    // Catches: a rollback that leaves the ArchivePolicy the failed update set, instead of the earlier one.
+    @Test
+    void rollingBackAnUpdateGivesTheTopicTheArchivePolicyItHad() {
+        Topic live = topic(TOPIC_ARN);
+        live.getAttributes().put("ArchivePolicy", ARCHIVE_7);
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource resource = provisionUpdate(archived("7"), archived("30"));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        InOrder order = inOrder(sns);
+        order.verify(sns).setTopicAttributes(TOPIC_ARN, "ArchivePolicy", ARCHIVE_30, REGION);
+        order.verify(sns).setTopicAttributes(TOPIC_ARN, "ArchivePolicy", ARCHIVE_7, REGION);
+    }
+
+    // Catches: a rollback that leaves an ArchivePolicy the failed update added to a topic that had none.
+    @Test
+    void rollingBackAnUpdateThatAddedAnArchivePolicyRemovesIt() {
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource resource = provisionUpdate("""
+                {"TopicName": "events.fifo"}
+                """, archived("30"));
+        verify(sns).setTopicAttributes(TOPIC_ARN, "ArchivePolicy", ARCHIVE_30, REGION);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(sns).removeTopicAttribute(TOPIC_ARN, "ArchivePolicy", REGION);
+    }
+
+    private static String policyDenying(String action) {
+        return """
+                {"Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"},
+                 {"Effect": "Deny", "Action": ["%s"], "Resource": "*"}]}""".formatted(action);
+    }
+
+    /** An update of the existing topic from {@code prior} to {@code next}, as the caller's access lets it. */
+    private StackResource updateAs(CfnResourceAccess caller, String prior, String next) {
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        when(sns.readTopicForDrift(TOPIC_ARN, REGION, "000000000000"))
+                .thenReturn(new SnsService.DriftTopic(TOPIC_ARN, "events.fifo", Instant.EPOCH, Map.of(), Map.of(),
+                        false));
+        return new CfnResourceDispatcher(MAPPER, new CloudFormationResourceRegistry(List.of(provisioner)),
+                mock(CfnDynamicReferences.class), null, caller).provision("Topic", "AWS::SNS::Topic",
+                MAPPER.readTree(next), CloudFormationTemplateEngine.standalone("000000000000", REGION, "my-stack",
+                        MAPPER, value -> value),
+                REGION, "000000000000", "my-stack", TOPIC_ARN, Map.of(), event -> { },
+                MAPPER.readTree(prior), null, null, null, null, null, null);
+    }
+
+    // Catches: a changed ArchivePolicy that reaches the topic for a caller who may not set its attributes, or
+    // that is serialized differently from the document the template holds.
+    @Test
+    void aChangedArchivePolicyIsAskedAsSetTopicAttributesBeforeTheTopicIsChanged() {
+        StackResource refused = updateAs(CfnResourceAccesses.enforcing(policyDenying(SET_TOPIC_ATTRIBUTES)),
+                archived("7"), archived("30"));
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(refused.getStatusReason().contains(SET_TOPIC_ATTRIBUTES), refused.getStatusReason());
+        verify(sns, never()).setTopicAttributes(anyString(), anyString(), anyString(), anyString());
+        verify(sns, never()).removeTopicAttribute(anyString(), anyString(), anyString());
+
+        StackResource allowed = updateAs(CfnResourceAccesses.unchecked(), archived("7"), archived("30"));
+
+        assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
+        verify(sns).setTopicAttributes(TOPIC_ARN, "ArchivePolicy", ARCHIVE_30, REGION);
+    }
+
+    // Catches: an ArchivePolicy that the update leaves as it is, asked for the attribute action again.
+    @Test
+    void anUnchangedArchivePolicyNeedsNoSetTopicAttributesAction() {
+        StackResource updated = updateAs(CfnResourceAccesses.enforcing(policyDenying(SET_TOPIC_ATTRIBUTES)),
+                FIFO_TOPIC_WITH_ARCHIVE.formatted("7", ", \"Tags\": [{\"Key\": \"a\", \"Value\": \"1\"}]"),
+                FIFO_TOPIC_WITH_ARCHIVE.formatted("7", ", \"Tags\": [{\"Key\": \"a\", \"Value\": \"2\"}]"));
+
+        assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
+        verify(sns, never()).setTopicAttributes(eq(TOPIC_ARN), eq("ArchivePolicy"), anyString(), eq(REGION));
     }
 
     @Test
