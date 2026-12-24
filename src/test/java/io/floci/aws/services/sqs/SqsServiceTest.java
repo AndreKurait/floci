@@ -305,6 +305,36 @@ class SqsServiceTest {
     }
 
     @ParameterizedTest
+    @CsvSource({
+        "VisibilityTimeout,43201", "VisibilityTimeout,-1", "VisibilityTimeout,abc", "VisibilityTimeout,' 5'",
+        "ReceiveMessageWaitTimeSeconds,21", "ReceiveMessageWaitTimeSeconds,-1",
+        "ReceiveMessageWaitTimeSeconds,abc"})
+    void timeoutAttributeOutsideAwsRangeIsRejected(String attribute, String invalid) {
+        String region = "eu-west-1";
+        AwsException onCreate = assertThrows(AwsException.class,
+                () -> sqsService.createQueue("timeout-range", Map.of(attribute, invalid), region));
+        assertEquals("InvalidAttributeValue", onCreate.getErrorCode());
+        assertEquals("Invalid value for the parameter " + attribute + ".", onCreate.getMessage());
+
+        Queue queue = sqsService.createQueue("timeout-range", null, region);
+        AwsException onSet = assertThrows(AwsException.class,
+                () -> sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of(attribute, invalid), region));
+        assertEquals("InvalidAttributeValue", onSet.getErrorCode());
+        assertEquals("Invalid value for the parameter " + attribute + ".", onSet.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"VisibilityTimeout,0", "VisibilityTimeout,43200", "ReceiveMessageWaitTimeSeconds,0",
+        "ReceiveMessageWaitTimeSeconds,20"})
+    void timeoutAttributeAtAwsBoundIsAccepted(String attribute, String bound) {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("timeout-bound", Map.of(attribute, bound), region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of(attribute, bound), region);
+        assertEquals(bound, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of(attribute), region)
+                .get(attribute));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"{\"Statement\":[", "{\"Statement\":[]} {}", " ", "[]", "5", "true"})
     void policyAttributeThatIsNotOneJsonObjectIsRejected(String invalid) {
         String region = "eu-west-1";
@@ -357,6 +387,67 @@ class SqsServiceTest {
         sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("DelaySeconds", "0"), region);
         sqsService.sendMessage(queue.getQueueUrl(), "x", 0, region);
         sqsService.sendMessage(queue.getQueueUrl(), "x", 900, region);
+    }
+
+    static String invalidBodyCharacter(String hex) {
+        return "Invalid binary character '#x" + hex + "' was found in the message body, the set of allowed characters "
+                + "is #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF].";
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "1", "8", "B", "1F", "D800", "DC00", "FFFE", "FFFF"})
+    void sendMessageRefusesABodyCharacterOutsideTheAllowedSet(String hex) {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("body-characters", null, region);
+        String body = "a" + (char) Integer.parseInt(hex, 16) + "b";
+        AwsException e = assertThrows(AwsException.class,
+                () -> sqsService.sendMessage(queue.getQueueUrl(), body, null, region));
+        assertEquals("InvalidMessageContents", e.getErrorCode());
+        assertEquals(invalidBodyCharacter(hex), e.getMessage());
+        assertTrue(sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, region).isEmpty());
+    }
+
+    @Test
+    void sendMessageNamesTheFirstBodyCharacterOutsideTheAllowedSet() {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("body-first-character", null, region);
+        AwsException e = assertThrows(AwsException.class,
+                () -> sqsService.sendMessage(queue.getQueueUrl(), "a\u0002\u0001", null, region));
+        assertEquals(invalidBodyCharacter("2"), e.getMessage());
+    }
+
+    @Test
+    void sendMessageAcceptsEveryAllowedBodyCharacterRange() {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("body-allowed-characters", null, region);
+        String body = "\t\n\r \u007f\u0085\ud7ff\ue000\ufffd" + Character.toString(0x10000) + Character.toString(0x10FFFF);
+        sqsService.sendMessage(queue.getQueueUrl(), body, null, region);
+        assertEquals(body, sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, region).getFirst().getBody());
+    }
+
+    @Test
+    void sendMessageChecksTheSizeBeforeTheBodyCharacters() {
+        String region = "eu-west-1";
+        Queue queue = sqsService.createQueue("body-characters-size",
+                Map.of("MaximumMessageSize", "1024"), region);
+        AwsException e = assertThrows(AwsException.class,
+                () -> sqsService.sendMessage(queue.getQueueUrl(), "\u0001" + "b".repeat(2000), null, region));
+        assertEquals("One or more parameters are invalid. Reason: Message must be shorter than 1024 bytes.",
+                e.getMessage());
+    }
+
+    @Test
+    void sendMessageChecksTheBodyCharactersBeforeDelaySeconds() {
+        String region = "eu-west-1";
+        Queue standard = sqsService.createQueue("body-characters-delay", null, region);
+        AwsException e = assertThrows(AwsException.class,
+                () -> sqsService.sendMessage(standard.getQueueUrl(), "a\u0001", 1000, region));
+        assertEquals("InvalidMessageContents", e.getErrorCode());
+
+        Queue fifo = sqsService.createQueue("body-characters-delay.fifo", null, region);
+        e = assertThrows(AwsException.class,
+                () -> sqsService.sendMessage(fifo.getQueueUrl(), "a\u0001", 5, "g", "d", region));
+        assertEquals("InvalidMessageContents", e.getErrorCode());
     }
 
     @ParameterizedTest
@@ -2386,6 +2477,14 @@ class SqsServiceTest {
                 new RegionResolver("us-east-1", "000000000000"), false, null, clock);
     }
 
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static String redrivePolicy(String dlqArn) {
         return "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"1\"}";
     }
@@ -3089,6 +3188,91 @@ class SqsServiceTest {
                 "DeleteQueue must release a parked long poll promptly, not leave it to wait out its full WaitTimeSeconds");
         assertTrue(staleResult.get().isEmpty(),
                 "A long poll released by DeleteQueue must complete without messages");
+    }
+
+    @Test
+    void purgingAnAccountEndsTheLongPollsOnItsQueues() throws Exception {
+        String queueUrl = sqsService.createQueue("purged-longpoll", null, "us-east-1").getQueueUrl();
+
+        assertEquals(List.of(),
+                receiveAfterAction(queueUrl, "us-east-1", () -> sqsService.purgeAccount("000000000000")));
+    }
+
+    @Test
+    void purgingAnAccountDropsOnlyItsMessagesAndDeduplicationIds() {
+        String region = "us-east-1";
+        String queueUrl = sqsService.createQueue("purged.fifo", Map.of("FifoQueue", "true"), region).getQueueUrl();
+        sqsService.sendMessage(queueUrl, "first", 0, "group", "same-id", region);
+
+        sqsService.purgeAccount("111111111111");
+        sqsService.sendMessage(queueUrl, "duplicate", 0, "group", "same-id", region);
+        assertEquals(List.of("first"), bodies(sqsService.peekMessages(queueUrl, region)));
+        sqsService.purgeAccount("000000000000");
+
+        assertEquals(List.of(), sqsService.peekMessages(queueUrl, region));
+        sqsService.sendMessage(queueUrl, "second", 0, "group", "same-id", region);
+        assertEquals(List.of("second"), bodies(sqsService.peekMessages(queueUrl, region)));
+    }
+
+    @Test
+    void purgingAnAccountStopsOnlyItsMessageMoveTasks() {
+        String region = "us-east-1";
+        String dlqUrl = sqsService.createQueue("purged-dlq", null, region).getQueueUrl();
+        String dlqArn = queueArn("purged-dlq");
+        sqsService.createQueue("purged-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        String replayUrl = sqsService.createQueue("purged-replay", null, region).getQueueUrl();
+        for (int i = 0; i < 50; i++) {
+            sqsService.sendMessage(dlqUrl, "msg-" + i, 0, null, null, region);
+        }
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("purged-replay"), 1, region);
+        await().atMost(Duration.ofSeconds(5)).until(() -> !sqsService.peekMessages(replayUrl, region).isEmpty());
+
+        sqsService.purgeAccount("111111111111");
+        assertEquals("RUNNING", moveTaskStatus(dlqArn, taskHandle));
+        sqsService.purgeAccount("000000000000");
+        assertEquals(List.of(), sqsService.listMessageMoveTasks(dlqArn, region));
+    }
+
+    @Test
+    void purgingAnAccountWaitsForTheMessageBeingMoved() throws Exception {
+        String region = "us-east-1";
+        CountDownLatch delivering = new CountDownLatch(1);
+        CountDownLatch resumeDelivery = new CountDownLatch(1);
+        InMemoryStorage<String, List<Message>> messageStore = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, List<Message> value) {
+                // StartMessageMoveTask moves the first message itself, the background worker the second.
+                if (key.endsWith("/waited-replay") && value.size() == 2) {
+                    delivering.countDown();
+                    awaitLatch(resumeDelivery);
+                }
+                super.put(key, value);
+            }
+        };
+        SqsService service = new SqsService(new InMemoryStorage<>(), messageStore, null, 30, 1048576, BASE_URL,
+                new RegionResolver(region, "000000000000"), false, null, clock);
+        String dlqUrl = service.createQueue("waited-dlq", null, region).getQueueUrl();
+        String dlqArn = queueArn("waited-dlq");
+        service.createQueue("waited-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        String replayUrl = service.createQueue("waited-replay", null, region).getQueueUrl();
+        for (String body : List.of("moved", "moving", "waiting")) {
+            service.sendMessage(dlqUrl, body, 0, null, null, region);
+        }
+        service.startMessageMoveTask(dlqArn, queueArn("waited-replay"), 20, region);
+        assertTrue(delivering.await(5, TimeUnit.SECONDS));
+
+        Thread purge = Thread.ofPlatform().start(() -> service.purgeAccount("000000000000"));
+        try {
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    purge.getState() == Thread.State.BLOCKED || purge.getState() == Thread.State.TERMINATED);
+            assertEquals(Thread.State.BLOCKED, purge.getState(), "the purge must not finish during a move");
+        } finally {
+            resumeDelivery.countDown();
+        }
+        assertTrue(purge.join(Duration.ofSeconds(5)));
+
+        // The purge cancels the task before it waits, so no move is left to deliver once it returns.
+        assertEquals(List.of(), service.peekMessages(replayUrl, region));
     }
 
     @Test

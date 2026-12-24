@@ -64,7 +64,6 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             // delete the last rollback could not make.
             ReplacementCleanup.endRollbackRetry(r);
         }
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String explicitName = ctx.resolveOptional(props, "LogGroupName");
         boolean hasExplicitName = explicitName != null && !explicitName.isBlank();
         String priorPhysicalId = ctx.priorPhysicalId();
@@ -97,6 +96,8 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 // leave unset
             }
         }
+        String kmsKeyId = ctx.resolveOptionalWritten(props, "KmsKeyId");
+        boolean dropKmsKey = kmsKeyId == null && ctx.changes(r.getResourceType(), props).dropped().contains("KmsKeyId");
         Map<String, String> tags = new HashMap<>();
         JsonNode tagsNode = props != null ? ctx.engine().resolveNode(props.get("Tags")) : null;
         if (tagsNode != null && tagsNode.isArray()) {
@@ -118,9 +119,9 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         if (priorPhysicalId != null && priorPhysicalId.equals(name)
                 && logsService.logGroupExists(name, ctx.region())) {
             requireUnchangedClass(name, logGroupClass, ctx.region());
-            reconcileLogGroup(name, retentionInDays, tags, ctx.region());
+            reconcileLogGroup(name, retentionInDays, kmsKeyId, dropKmsKey, tags, ctx.region());
         } else {
-            logsService.createLogGroup(name, retentionInDays, tags, false, null, logGroupClass, ctx.region());
+            logsService.createLogGroup(name, retentionInDays, tags, false, kmsKeyId, logGroupClass, ctx.region());
         }
 
         // Ref returns the log group name; GetAtt Arn is arn:aws:logs:<region>:<account>:log-group:<name>:*
@@ -129,8 +130,6 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove("FlociLogGroupNameMode");
         r.getAttributes().put("Arn", AwsArnUtils.Arn
                 .of("logs", ctx.region(), ctx.accountId(), "log-group:" + name + ":*").toString());
-        // createLogGroup fails on an existing name, so a replacing update always created its group.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**
@@ -152,12 +151,17 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileLogGroup(String name, Integer retentionInDays, Map<String, String> tags,
-                                   String region) {
+    private void reconcileLogGroup(String name, Integer retentionInDays, String kmsKeyId,
+                                   boolean dropKmsKey, Map<String, String> tags, String region) {
         if (retentionInDays != null) {
             logsService.putRetentionPolicy(name, retentionInDays, region);
         } else {
             logsService.deleteRetentionPolicy(name, region);
+        }
+        if (kmsKeyId != null) {
+            logsService.associateKmsKey(name, kmsKeyId, region);
+        } else if (dropKmsKey) {
+            logsService.disassociateKmsKey(name, region);
         }
         Map<String, String> existingTags = logsService.listTagsLogGroup(name, region);
         List<String> tagsToRemove = existingTags.keySet().stream()

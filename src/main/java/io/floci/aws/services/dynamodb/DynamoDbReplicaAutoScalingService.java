@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.TreeSet;
-import java.util.regex.Pattern;
 
 /**
  * DescribeTableReplicaAutoScaling and UpdateTableReplicaAutoScaling. DynamoDB keeps no auto scaling
@@ -46,7 +45,6 @@ public class DynamoDbReplicaAutoScalingService {
     static final String WRITE_METRIC = "DynamoDBWriteCapacityUtilization";
 
     private static final String TARGET_TRACKING = "TargetTrackingScaling";
-    private static final Pattern NAME_CHARS = Pattern.compile("[a-zA-Z0-9_.-]+");
     private static final String SETTINGS_UPDATE = "provisionedWriteCapacityAutoScalingUpdate";
 
     private final DynamoDbService dynamoDbService;
@@ -71,6 +69,12 @@ public class DynamoDbReplicaAutoScalingService {
      * any is applied, so a refused request leaves the settings of every replica as they were.
      */
     public ObjectNode update(JsonNode request, String region) {
+        plan(request, region).run();
+        return response(table(request, region), region);
+    }
+
+    /** Checks an update and returns what applies it, for a caller with other changes to check first. */
+    Runnable plan(JsonNode request, String region) {
         List<String> violations = new ArrayList<>();
         sizeAtLeastOne(request, "GlobalSecondaryIndexUpdates", "globalSecondaryIndexUpdates", violations);
         sizeAtLeastOne(request, "ReplicaUpdates", "replicaUpdates", violations);
@@ -130,10 +134,7 @@ public class DynamoDbReplicaAutoScalingService {
         for (Change change : changes) {
             change.requireAcceptable();
         }
-        for (Change change : changes) {
-            apply(change);
-        }
-        return response(table, region);
+        return () -> changes.forEach(this::apply);
     }
 
     private TableDefinition table(JsonNode request, String region) {
@@ -271,7 +272,7 @@ public class DynamoDbReplicaAutoScalingService {
     }
 
     /** The settings of one scalable target, left out when nothing is registered for it. */
-    private void putSettings(ObjectNode parent, String member, String resourceId, String dimension, String region) {
+    void putSettings(ObjectNode parent, String member, String resourceId, String dimension, String region) {
         Optional<ScalableTarget> found = target(resourceId, dimension, region);
         if (found.isEmpty()) {
             return;
@@ -323,18 +324,11 @@ public class DynamoDbReplicaAutoScalingService {
         if (!node.isString()) {
             return;
         }
-        String name = node.asString();
-        if (!NAME_CHARS.matcher(name).matches()) {
-            violations.add(SmithyValidationErrors.pattern(path, name, "[a-zA-Z0-9_.-]+"));
-        }
-        String length = SmithyValidationErrors.lengthOutOfRange(path, name, 3, 255);
-        if (length != null) {
-            violations.add(length);
-        }
+        violations.addAll(DynamoDbTableNames.nameViolations(node.asString(), path));
     }
 
     /** The constraints the model puts on an AutoScalingSettingsUpdate. */
-    private static void settingsViolations(JsonNode update, String path, List<String> violations) {
+    static void settingsViolations(JsonNode update, String path, List<String> violations) {
         if (!update.isObject()) {
             return;
         }
@@ -386,15 +380,13 @@ public class DynamoDbReplicaAutoScalingService {
          * does not have yet needs both bounds, and a policy name must not be blank, which the model's pattern allows.
          */
         void requireAcceptable() {
-            if (existing == null && !update.path("MinimumUnits").isNumber()) {
-                throw new AwsException("ValidationException", "Minimum capacity must be specified", 400);
-            }
-            if (existing == null && !update.path("MaximumUnits").isNumber()) {
-                throw new AwsException("ValidationException", "Maximum capacity must be specified", 400);
+            if (existing == null) {
+                ApplicationAutoScalingService.requireCapacityBounds(units(update.path("MinimumUnits")),
+                        units(update.path("MaximumUnits")));
             }
             JsonNode policyName = update.path("ScalingPolicyUpdate").path("PolicyName");
-            if (policyName.isString() && policyName.asString().isBlank()) {
-                throw new AwsException("ValidationException", "PolicyName is required.", 400);
+            if (policyName.isString()) {
+                ApplicationAutoScalingService.requirePolicyName(policyName.asString());
             }
         }
     }

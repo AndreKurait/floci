@@ -1564,6 +1564,9 @@ class NativeDynamoDbJsonHandlerTest {
             {"KeySchema":[{"AttributeName":"","KeyType":"BOGUS"}]} | 2 validation errors detected: Value '' at 'keySchema.1.member.attributeName' failed to satisfy constraint: Member must have length greater than or equal to 1; Value 'BOGUS' at 'keySchema.1.member.keyType' failed to satisfy constraint: Member must satisfy enum value set: [HASH, RANGE]
             {"AttributeDefinitions":[{"AttributeName":"","AttributeType":"X"}]} | 2 validation errors detected: Value 'X' at 'attributeDefinitions.1.member.attributeType' failed to satisfy constraint: Member must satisfy enum value set: [B, N, S]; Value '' at 'attributeDefinitions.1.member.attributeName' failed to satisfy constraint: Member must have length greater than or equal to 1
             {"LocalSecondaryIndexes":[{"IndexName":"l1","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],"Projection":{},"ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":0}}]} | 1 validation error detected: Value 'l1' at 'localSecondaryIndexes.1.member.indexName' failed to satisfy constraint: Member must have length greater than or equal to 3
+            {"KeySchema":null} | 1 validation error detected: Value null at 'keySchema' failed to satisfy constraint: Member must not be null
+            {"AttributeDefinitions":null} | 1 validation error detected: Value null at 'attributeDefinitions' failed to satisfy constraint: Member must not be null
+            {"BillingMode":"BOGUS","KeySchema":null,"AttributeDefinitions":null,"ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":0},"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"BOGUS"}} | 4 validation errors detected: Value 'BOGUS' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]; Value '0' at 'provisionedThroughput.writeCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value '0' at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value 'BOGUS' at 'streamSpecification.streamViewType' failed to satisfy constraint: Member must satisfy enum value set: [OLD_IMAGE, KEYS_ONLY, NEW_AND_OLD_IMAGES, NEW_IMAGE]
             """)
     void createTableListsItsConstraintErrorsInOrder(String members, String message) {
         ObjectNode request = (ObjectNode) json("""
@@ -1573,6 +1576,111 @@ class NativeDynamoDbJsonHandlerTest {
         request.setAll((ObjectNode) json(members));
 
         assertEquals(message, expectValidationException("CreateTable", request).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"TableClass":"BOGUS"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"TableClass":""} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"TableClass":"standard"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"TableClass":"BOGUS","BillingMode":"BOGUS"} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"SSESpecification":{"Enabled":false,"SSEType":"KMS"}} | One or more parameter values were invalid: SSEType can not be specified if Enabled is false
+            {"SSESpecification":{"Enabled":false,"SSEType":"AES256","KMSMasterKeyId":"k"}} | One or more parameter values were invalid: SSEType can not be specified if Enabled is false
+            {"SSESpecification":{"Enabled":true,"SSEType":"AES256","KMSMasterKeyId":"k"}} | One or more parameter values were invalid: KMSMasterKeyId is only supported for KMS encryption type
+            {"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: SSEType AES256 is not supported
+            {"SSESpecification":{"SSEType":"AES256"}} | One or more parameter values were invalid: SSEType AES256 is not supported
+            {"SSESpecification":{"Enabled":false,"KMSMasterKeyId":"k"}} | One or more parameter values were invalid: KMSMasterKeyId can not be specified if Enabled is false
+            {"SSESpecification":{"Enabled":false,"SSEType":"BOGUS"}} | 1 validation error detected: Value 'BOGUS' at 'sSESpecification.sSEType' failed to satisfy constraint: Member must satisfy enum value set: [AES256, KMS]
+            {"BillingMode":"BOGUS","SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | 1 validation error detected: Value 'BOGUS' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]
+            """)
+    void createAndUpdateTableRefuseUnknownTableClassAndUnsupportedSse(String members, String message) {
+        assertCreateTableRefused(members, message);
+        assertUpdateTableRefusedBeforeTheTableLookup(members, message);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST
+            {"AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},{"AttributeName":"x","AttributeType":"S"}],"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: SSEType AES256 is not supported
+            """)
+    void createTableOrdersUnsupportedSseAmongItsOtherFaults(String members, String message) {
+        assertCreateTableRefused(members, message);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"BillingMode":"PAY_PER_REQUEST","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST
+            {"BillingMode":"PROVISIONED","SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | One or more parameter values were invalid: ProvisionedThroughput must be specified when BillingMode is PROVISIONED
+            """)
+    void updateTableOrdersUnsupportedSseAmongItsOtherFaults(String members, String message) {
+        assertUpdateTableRefusedBeforeTheTableLookup(members, message);
+    }
+
+    private void assertCreateTableRefused(String members, String message) {
+        ObjectNode request = (ObjectNode) json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """);
+        request.setAll((ObjectNode) json(members));
+
+        assertEquals(message, expectValidationException("CreateTable", request).getMessage());
+        assertTrue(service.findTable("Tbl", "eu-west-1").isEmpty());
+    }
+
+    private void assertUpdateTableRefusedBeforeTheTableLookup(String members, String message) {
+        ObjectNode request = (ObjectNode) json("{\"TableName\":\"Absent\"}");
+        request.setAll((ObjectNode) json(members));
+
+        assertEquals(message, expectValidationException("UpdateTable", request).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            null                          | STANDARD
+            "STANDARD"                    | STANDARD
+            "STANDARD_INFREQUENT_ACCESS"  | STANDARD_INFREQUENT_ACCESS
+            """)
+    void createAndUpdateTableAcceptNullAndKnownTableClasses(String tableClass, String stored) throws Exception {
+        ObjectNode create = (ObjectNode) json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """);
+        create.set("TableClass", json(tableClass));
+        ObjectNode update = (ObjectNode) json("{\"TableName\":\"Tbl\"}");
+        update.set("TableClass", json(tableClass));
+
+        assertEquals(stored, tableClassOf(handler.handle("CreateTable", create, "eu-west-1")));
+        assertEquals(stored, tableClassOf(handler.handle("UpdateTable", update, "eu-west-1")));
+    }
+
+    private String tableClassOf(Response response) {
+        return ((JsonNode) response.getEntity()).path("TableDescription").path("TableClassSummary")
+                .path("TableClass").asString();
+    }
+
+    // An UpdateTable index update checks its index name through the one check DynamoDbTableNames holds: the pattern
+    // first, then the length, at the member each update names. CreateTable and the restore overrides check theirs
+    // earlier, length first, as DynamoDB orders them there.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"Create":{"IndexName":"%s","KeySchema":[{"AttributeName":"g","KeyType":"HASH"}],"Projection":{}}} | create
+            {"Delete":{"IndexName":"%s"}}                                                                    | delete
+            {"Update":{"IndexName":"%s","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}} | update
+            """)
+    void indexUpdatesCheckTheirIndexNameAsTableNamesAre(String update, String member) {
+        for (String name : List.of("a!", "ab", "a b c")) {
+            ObjectNode request = (ObjectNode) json("{\"TableName\":\"Tbl\"}");
+            request.putArray("GlobalSecondaryIndexUpdates").add(json(update.formatted(name)));
+
+            List<String> violations = DynamoDbTableNames.nameViolations(name,
+                    "globalSecondaryIndexUpdates.1.member." + member + ".indexName");
+            assertEquals(SmithyValidationErrors.message(violations),
+                    expectValidationException("UpdateTable", request).getMessage());
+            if ("a!".equals(name)) {
+                assertTrue(violations.getFirst().contains("regular expression pattern"), "the pattern comes first");
+                assertTrue(violations.get(1).contains("length greater than or equal to 3"));
+            }
+        }
     }
 
     @Test
@@ -1625,6 +1733,67 @@ class NativeDynamoDbJsonHandlerTest {
                 """));
         assertEquals("One or more parameter values were invalid: Neither ReadCapacityUnits nor "
                 + "WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST", ex.getMessage());
+    }
+
+    @Test
+    void createTableReportsAMissingKeySchemaAlone() {
+        AwsException ex = expectValidationException("CreateTable", json("""
+                {"TableName":"Tbl"}
+                """));
+
+        assertEquals(SmithyValidationErrors.message(List.of(SmithyValidationErrors.notNull("keySchema"))), ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{}",
+            "{\"BillingMode\":null}",
+            "{\"BillingMode\":\"PROVISIONED\"}",
+            "{\"ProvisionedThroughput\":null}",
+            "{\"BillingMode\":null,\"ProvisionedThroughput\":null}",
+            "{\"OnDemandThroughput\":{\"MaxReadRequestUnits\":1,\"MaxWriteRequestUnits\":1}}",
+            "{\"AttributeDefinitions\":[{\"AttributeName\":\"pk\",\"AttributeType\":\"S\"},"
+                    + "{\"AttributeName\":\"unused\",\"AttributeType\":\"S\"}]}",
+            "{\"StreamSpecification\":{\"StreamEnabled\":false,\"StreamViewType\":\"KEYS_ONLY\"}}",
+            "{\"GlobalSecondaryIndexes\":[],\"LocalSecondaryIndexes\":[]}"
+    })
+    void createTableRequiresThroughputForAProvisionedTable(String members) {
+        ObjectNode request = (ObjectNode) json("""
+                {"TableName":"Tbl","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """);
+        request.setAll((ObjectNode) json(members));
+
+        assertEquals("One or more parameter values were invalid: ReadCapacityUnits and WriteCapacityUnits must both "
+                + "be specified when BillingMode is PROVISIONED",
+                expectValidationException("CreateTable", request).getMessage());
+        assertTrue(service.findTable("Tbl", "eu-west-1").isEmpty());
+    }
+
+    @Test
+    void createTableIgnoresANullThroughputOnDemand() throws Exception {
+        handler.handle("CreateTable", json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","ProvisionedThroughput":null,
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """), "eu-west-1");
+
+        assertEquals("PAY_PER_REQUEST", service.describeTable("Tbl", "eu-west-1").getBillingMode());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"BillingMode":"PROVISIONED"} | ProvisionedThroughput must be specified when BillingMode is PROVISIONED
+            {"BillingMode":"PROVISIONED","ProvisionedThroughput":null} | ProvisionedThroughput must be specified when BillingMode is PROVISIONED
+            {"BillingMode":"PROVISIONED","ReplicaUpdates":[{"Create":{"RegionName":"nowhere"}}]} | ProvisionedThroughput must be specified when BillingMode is PROVISIONED
+            {"BillingMode":"PAY_PER_REQUEST","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST
+            """)
+    void updateTableChecksThroughputAgainstBillingModeBeforeTheTable(String members, String problem) {
+        ObjectNode request = (ObjectNode) json("{\"TableName\":\"absent\"}");
+        request.setAll((ObjectNode) json(members));
+
+        assertEquals("One or more parameter values were invalid: " + problem,
+                expectValidationException("UpdateTable", request).getMessage());
     }
 
     @Test
@@ -1856,7 +2025,10 @@ class NativeDynamoDbJsonHandlerTest {
         AwsException ex = expectValidationException("UpdateTable", json("""
                 {
                     "TableName": "Users",
-                    "AttributeDefinitions": [{"AttributeName": "g3", "AttributeType": "S"}],
+                    "AttributeDefinitions": [
+                        {"AttributeName": "g3", "AttributeType": "S"},
+                        {"AttributeName": "g4", "AttributeType": "S"}
+                    ],
                     "GlobalSecondaryIndexUpdates": [{"Create": {
                         "IndexName": "gsiSharedPk",
                         "KeySchema": [
@@ -1867,7 +2039,88 @@ class NativeDynamoDbJsonHandlerTest {
                     }}]
                 }
                 """));
-        assertEquals("Attribute: userId is not defined in AttributeDefinitions", ex.getMessage());
+        assertEquals("One or more parameter values were invalid: Some index key attributes are not defined in "
+                + "AttributeDefinitions. Keys: [userId, g3], AttributeDefinitions: [g3, g4]", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '^', quoteCharacter = '`', textBlock = """
+            {"TableName":"absent","GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: AttributeDefinitions is not specified for index: gsi2
+            {"TableName":"absent","AttributeDefinitions":null,"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: AttributeDefinitions is not specified for index: gsi2
+            {"TableName":"absent","AttributeDefinitions":[],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Invalid KeySchema: Some index key attribute have no definition
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Invalid KeySchema: Some index key attribute have no definition
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Both the Hash Key and the Range Key element in the KeySchema have the same name
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"a","AttributeType":"N"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Attribute Name is duplicated: a
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"c","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Attribute Name is duplicated: c
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"d","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: Some index key attributes are not defined in AttributeDefinitions. Keys: [b, a], AttributeDefinitions: [d, c]
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"c","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: Some index key attributes are not defined in AttributeDefinitions. Keys: [a], AttributeDefinitions: [c]
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Invalid KeySchema: The first KeySchemaElement is not a HASH key type
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"INCLUDE"}}}]} ^ Invalid KeySchema: The first KeySchemaElement is not a HASH key type
+            {"TableName":"onDemand","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} ^ One or more parameter values were invalid: ProjectionType is INCLUDE, but NonKeyAttributes is not specified
+            {"TableName":"provisioned","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}}]} ^ One or more parameter values were invalid: ProjectionType is INCLUDE, but NonKeyAttributes is not specified
+            {"TableName":"onDemand","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} ^ Attempting to create an index which already exists
+            {"TableName":"provisioned","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Attempting to create an index which already exists
+            {"TableName":"onDemand","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} ^ One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified for index: gsi2 when BillingMode is PAY_PER_REQUEST
+            {"TableName":"provisioned","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: gsi2
+            {"TableName":"provisioned","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":null}}]} ^ One or more parameter values were invalid: Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: gsi2
+            """)
+    void updateTableChecksANewIndexInOrder(String request, String message) throws Exception {
+        createTableWithIndex("onDemand", """
+                "BillingMode": "PAY_PER_REQUEST"
+                """, "");
+        createTableWithIndex("provisioned", """
+                "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1}
+                """, """
+                , "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1}
+                """);
+
+        AwsException ex = expectValidationException("UpdateTable", json(request));
+
+        assertEquals(message, ex.getMessage());
+    }
+
+    @Test
+    void updateTableAcceptsAMultiAttributeIndexKeyAndAnUnusedDefinition() throws Exception {
+        createTableWithIndex("onDemand", """
+                "BillingMode": "PAY_PER_REQUEST"
+                """, "");
+
+        handler.handle("UpdateTable", json("""
+                {
+                    "TableName": "onDemand",
+                    "AttributeDefinitions": [
+                        {"AttributeName": "a", "AttributeType": "S"},
+                        {"AttributeName": "b", "AttributeType": "S"},
+                        {"AttributeName": "c", "AttributeType": "S"},
+                        {"AttributeName": "unused", "AttributeType": "S"}
+                    ],
+                    "GlobalSecondaryIndexUpdates": [{"Create": {
+                        "IndexName": "gsi2",
+                        "KeySchema": [
+                            {"AttributeName": "a", "KeyType": "HASH"},
+                            {"AttributeName": "b", "KeyType": "HASH"},
+                            {"AttributeName": "c", "KeyType": "RANGE"}
+                        ],
+                        "Projection": {"ProjectionType": "ALL"}
+                    }}]
+                }
+                """), "eu-west-1");
+
+        assertTrue(service.describeTable("onDemand", "eu-west-1").findGsi("gsi2").isPresent());
+    }
+
+    private void createTableWithIndex(String tableName, String billing, String indexThroughput) throws Exception {
+        handler.handle("CreateTable", json("""
+                {
+                    "TableName": "%s",
+                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                    "GlobalSecondaryIndexes": [{"IndexName": "gsi1",
+                        "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                        "Projection": {"ProjectionType": "ALL"}%s}],
+                    %s
+                }
+                """.formatted(tableName, indexThroughput, billing)), "eu-west-1");
     }
 
     private List<String> sortedAttributeNames(JsonNode tableDescription) {
@@ -2033,8 +2286,52 @@ class NativeDynamoDbJsonHandlerTest {
                     "ExpressionAttributeNames": {"#s": "status"}
                 }
                 """));
-        assertEquals("ExpressionAttributeNames can only be specified when using expressions: "
-                + "UpdateExpression is null, ConditionExpression is null", ex.getMessage());
+        assertEquals("1 validation error detected: ExpressionAttributeNames can only be specified when using "
+                + "expressions", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = =","ExpressionAttributeNames":{"n":"p"},"ExpressionAttributeValues":{"v":{"S":"x"}} | 1 validation error detected: ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{"v":{"S":"x"}} | 1 validation error detected: ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","ExpressionAttributeValues":{"v":{"S":"x"}},"ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","ExpressionAttributeValues":{"v":{"S":"x"}} | 1 validation error detected: ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = b","ExpressionAttributeNames":{} | 1 validation error detected: ExpressionAttributeNames must not be empty
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = b","ExpressionAttributeValues":{} | 1 validation error detected: ExpressionAttributeValues must not be empty
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","Expected":{"q":{"Exists":false}},"ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: Can not use both expression and non-expression parameters in the same request: Non-expression parameters: {Expected} Expression parameters: {UpdateExpression}
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{":v":{"S":"x"}},"ExpressionAttributeNames":{"#n":"p"} | 1 validation error detected: ExpressionAttributeNames can only be specified when using expressions
+            GetItem    | "Key":{"userId":{"S":"a"}},"ProjectionExpression":"a,,b","ExpressionAttributeNames":{"n":"p"} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            GetItem    | "Key":{"userId":{"S":"a"}},"ExpressionAttributeNames":{"#n":"p"} | ExpressionAttributeNames can only be specified when using expressions
+            Query      | "KeyConditionExpression":"a = =","ExpressionAttributeNames":{"n":"p"},"ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Query      | "KeyConditionExpression":"a = =","ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            Query      | "ConditionalOperator":"AND","ExpressionAttributeNames":{"n":"p"} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Query      | "ExpressionAttributeValues":{":v":{"S":"x"}} | ExpressionAttributeValues can only be specified when using expressions
+            Scan       | "FilterExpression":"a = =","ExpressionAttributeNames":{"n":"p"},"ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Scan       | "FilterExpression":"a = =","ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            Scan       | "ConditionalOperator":"AND","ExpressionAttributeNames":{"n":"p"} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Scan       | "ExpressionAttributeValues":{":v":{"S":"x"}} | ExpressionAttributeValues can only be specified when using expressions
+            """)
+    void checksThePlaceholdersBeforeTheExpressionAndTheTable(String action, String members, String message) {
+        AwsException e = expectValidationException(action, json("{\"TableName\":\"Missing\"," + members + "}"));
+
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            BatchGetItem       | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],"ProjectionExpression":"a,,b",NAMES}}}
+            BatchGetItem       | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],NAMES}}}
+            TransactGetItems   | {"TransactItems":[{"Get":{"TableName":"Users","Key":{"userId":{"S":"a"}},"ProjectionExpression":"a,,b",NAMES}},{"Get":{"TableName":"Users","Key":{"userId":{}}}}]}
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Users","Item":{"userId":{"S":"a"}},"ConditionExpression":"a = =",NAMES}}]}
+            TransactWriteItems | {"TransactItems":[{"Update":{"TableName":"Users","Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET",NAMES}}]}
+            """)
+    void checksThePlaceholdersOfEachBatchOrTransactionMember(String action, String request) {
+        createUsersTable("eu-west-1");
+        AwsException e = expectValidationException(action,
+                json(request.replace("NAMES", "\"ExpressionAttributeNames\":{\"n\":\"p\"}")));
+
+        assertEquals("ExpressionAttributeNames contains invalid key: Syntax error; key: \"n\"", e.getMessage());
     }
 
     @Test
@@ -2566,7 +2863,7 @@ class NativeDynamoDbJsonHandlerTest {
 
     // Defines each placeholder the expression uses: :v and :s a string, :n a number, :l a list,
     // :ss a string set and :m a map.
-    private ObjectNode valuesFor(String expression) {
+    private void addValuesFor(ObjectNode request, String expression) {
         ObjectNode values = mapper.createObjectNode();
         Matcher placeholder = Pattern.compile(":[a-z]+").matcher(expression);
         while (placeholder.find()) {
@@ -2579,7 +2876,9 @@ class NativeDynamoDbJsonHandlerTest {
                 default -> { }
             }
         }
-        return values;
+        if (!values.isEmpty()) {
+            request.set("ExpressionAttributeValues", values);
+        }
     }
 
     @Test
@@ -2657,7 +2956,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -2754,7 +3053,7 @@ class NativeDynamoDbJsonHandlerTest {
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
         if (expression.contains(":")) {
-            request.set("ExpressionAttributeValues", valuesFor(expression));
+            addValuesFor(request, expression);
         }
 
         AwsException ex = assertThrows(AwsException.class,
@@ -2835,7 +3134,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -2867,7 +3166,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -2883,7 +3182,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -2902,7 +3201,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode update = mapper.createObjectNode();
         update.set("Key", item("userId", "u1"));
         update.put("UpdateExpression", expression);
-        update.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(update, expression);
         ObjectNode request = transactWrite("Update", update);
         update.put("TableName", "Missing");
 
@@ -3033,7 +3332,7 @@ class NativeDynamoDbJsonHandlerTest {
     private ObjectNode overlapRequest(String expression) {
         ObjectNode request = updateUserRequest();
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
         Map<String, String> aliases = Map.of("#m", "parent", "#k", "child", "#d", "parent.child");
         ObjectNode names = mapper.createObjectNode();
         aliases.forEach((alias, name) -> {
@@ -3109,7 +3408,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode update = mapper.createObjectNode();
         update.set("Key", key);
         update.put("UpdateExpression", "SET parent = :m, parent.child = :v");
-        update.set("ExpressionAttributeValues", valuesFor("SET parent = :m, parent.child = :v"));
+        addValuesFor(update, "SET parent = :m, parent.child = :v");
 
         AwsException ex = expectValidationException("TransactWriteItems", transactWrite("Update", update));
         assertEquals(400, ex.getHttpStatus());

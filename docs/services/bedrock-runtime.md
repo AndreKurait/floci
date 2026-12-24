@@ -22,6 +22,7 @@ The Bedrock control plane (`aws bedrock ...`) is a separate service: foundation 
 | `ConverseStream` | `POST /model/{modelId}/converse-stream` | `stub`: emits a static assistant turn as `messageStart`/`contentBlockDelta`/`contentBlockStop`/`messageStop`/`metadata` events. `proxy`: forwards a streaming request to the configured OpenAI-compatible backend and translates each SSE chunk into a Bedrock event as it arrives. Text deltas reach the client incrementally, not all at once. Response body is `application/vnd.amazon.eventstream`-framed. If the upstream stream ends without a `finish_reason` or `"[DONE]"` (e.g. a dropped connection), the failure is reported as an in-band `modelStreamErrorException` event, since the HTTP 200 is already committed by the time streaming starts, matching real Bedrock's own behavior for a mid-stream failure. |
 | `CountTokens` | `POST /model/{modelId}/count-tokens` | Estimates `inputTokens` deterministically for either a `converse` (`messages`, optional `system`, `toolConfig`, `additionalModelRequestFields`) or base64-encoded `invokeModel` (`body`) input payload, without invoking a model backend. |
 | `InvokeModelWithResponseStream` | `POST /model/{modelId}/invoke-with-response-stream` | `stub` and `proxy`: return 501 `UnsupportedOperationException`. `cli`: translates Anthropic Claude Messages and OpenAI Chat Completions bodies to a ConverseStream call and streams the model's own events in `chunk` frames, see [InvokeModel with the cli backend](#invokemodel-with-the-cli-backend). |
+| `ApplyGuardrail` | `POST /guardrail/{guardrailIdentifier}/version/{guardrailVersion}/apply` | Checks text against a guardrail stored through [Bedrock](bedrock.md), see [ApplyGuardrail](#applyguardrail). Only custom words, regexes and the PII entities whose format is documented are evaluated. |
 
 `modelId` is URL-decoded by JAX-RS and echoed verbatim. Plain model ids (e.g. `anthropic.claude-3-haiku-20240307-v1:0`), inference-profile ids (e.g. `us.anthropic.claude-3-5-sonnet-20241022-v2:0`), and full ARNs containing slashes (e.g. `arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-3-5-sonnet-20241022-v2:0`) are all accepted.
 
@@ -29,7 +30,74 @@ Converse accepts `messages`, `system`, `inferenceConfig`, and `toolConfig` field
 
 Converse and ConverseStream check `toolConfig` and the tool history before any backend runs, and return `400 ValidationException` for: an empty `toolConfig.tools` list, two tools with the same name, a tool name outside `[a-zA-Z0-9_-]+` or longer than 64 characters, a `toolChoice` naming a tool that is not in `tools`, `toolUse` or `toolResult` blocks without `toolConfig`, and a message that does not answer every `toolUse` id of the previous message with a `toolResult`. Converse was measured against AWS for these checks; ConverseStream applies the same checks but was not measured. InvokeModel is not checked this way.
 
+Converse and ConverseStream return `additionalModelResponseFields` only as the request's `additionalModelResponseFieldPaths` asks, with any backend. Floci selects from the fields the backend reports; only the `cli` backend reports any (see [Protocol](#protocol-version-1)). Measured on AWS:
+
+- Without paths, or with `[]`, neither operation returns `additionalModelResponseFields`.
+- `Converse` returns each requested JSON pointer the answer has, under its parent objects (`/usage/output_tokens` comes back as `{"usage": {"output_tokens": 5}}`), and nothing else. A requested `/stop_sequence` the answer lacks is `null`. When no requested pointer is in the answer, the member is left out.
+- `ConverseStream` never returns `stop_sequence` in `messageStop`, even when requested; other requested pointers the answer has are returned there.
+- A path that is not a JSON pointer, such as `stop_sequence`, is refused on both operations with `400 ValidationException`, `The additionalModelResponseFieldPaths field contains an invalid JSON pointer at index N. Correct the JSON pointer at index N and try again.`, where `N` is the first such path's index, before any backend runs. A `~` that is not `~0` or `~1`, as in `/name~2` or `/name~`, does not make a path invalid.
+
+Floci's own choices: an empty path or a path that is not a string is refused with the same message (the API Reference says an empty pointer is refused, without the message); a guardrail's blocked answer carries no fields, since the model did not answer; an array index in a pointer comes back as an object key (`/choices/0/text` as `{"choices": {"0": {"text": ...}}}`); and of two overlapping pointers, such as `/usage` and `/usage/output_tokens`, the outer one returns its whole value. Floci never sees a model's raw response, so a pointer such as `/usage/output_tokens`, which AWS answers from it, is absent unless the backend reports it. The list's model limits (10 paths, 256 characters each) are not checked.
+
 With the `stub` and `proxy` backends, InvokeModel bodies are passed through as opaque bytes and not parsed. The `cli` backend parses them, see below.
+
+InvokeModel and InvokeModelWithResponseStream refuse an `X-Amzn-Bedrock-Trace` header outside `ENABLED`, `ENABLED_FULL` and `DISABLED` with `400 ValidationException` (`1 validation error detected: Value 'VERBOSE' at 'trace' failed to satisfy constraint: Member must satisfy enum value set: [ENABLED, ENABLED_FULL, DISABLED]`), before any stream opens. AWS was recorded doing this for InvokeModelWithResponseStream without a guardrail; InvokeModel takes the same input shape and follows it. Floci's own choices: the check runs before the guardrail and the backend, whatever the backend and the guardrail settings, and an empty header, which was not recorded, counts as absent. Only `trace` is checked against the model's InvokeModel shape: its other members were not recorded.
+
+## ApplyGuardrail
+
+`ApplyGuardrail` reads the guardrail's `DRAFT` or a published version from the Bedrock control plane, in the request's Region. It evaluates three policies:
+
+- Custom words match case-insensitively, only as whole words: a longer word that contains one does not match. A word disabled for the `source` (`inputEnabled` or `outputEnabled` false) is not evaluated, and one whose action for the `source` is `NONE` is reported without intervening.
+- Regexes match anywhere in the text. `BLOCK` intervenes, `ANONYMIZE` replaces each match with `{name}`, the regex's name, and `NONE` only reports. Overlapping matches are replaced by the earlier one's name.
+- PII entities whose format the [Bedrock user guide][pii-guide] or a standard it names pins, listed below, act like regexes: `ANONYMIZE` replaces each match with `{TYPE}`, such as `{EMAIL}`, and each match is reported in `piiEntities` with its `type`. Each entity follows its `inputAction` or `outputAction`, and `action` when that is unset. An entity with no `inputAction` whose `action` is `ANONYMIZE` is not evaluated on `INPUT`: the text passes and no PII units are billed. This was recorded for `EMAIL`; Floci applies it to every type.
+
+| PII type | Found when | Source of the format |
+|---|---|---|
+| `EMAIL` | An RFC 5322 dot-atom address whose domain has a dot and at most 127 labels, ending in letters or a punycode (`xn--`) label | [User guide][pii-guide], [RFC 5322][rfc5322] section 3.4.1, [RFC 1035][rfc1035] (a name of at most 255 octets) |
+| `IP_ADDRESS` | Four dotted octets from 0 to 255 | [User guide][pii-guide]: an IPv4 address |
+| `MAC_ADDRESS` | Six pairs of hex digits joined by `:` or by `-` | IEEE Std 802-2014 hexadecimal representation (`-`); `:` is Floci's addition, as the common form |
+| `URL` | `http://` or `https://` and an authority (optional `user[:password]@`, a host and an optional port), or `www.` and a host with a dot, without trailing punctuation; a host followed by `@`, or by `:` and something other than a port, is not found | [User guide][pii-guide] (`www.example.com`), [RFC 3986][rfc3986] |
+| `AWS_ACCESS_KEY` | `AKIA` or `ASIA` and 16 uppercase letters or digits | [IAM unique ID prefixes][iam-prefixes], the length of AWS's example key IDs |
+| `CREDIT_DEBIT_CARD_NUMBER` | 13 to 16 digits, unseparated or in groups of four (or 4-6-5) joined by a space or `-`, passing the Luhn check | [User guide][pii-guide] (13 to 16 digits), ISO/IEC 7812-1 (Luhn) |
+| `INTERNATIONAL_BANK_ACCOUNT_NUMBER` | A country code, two check digits and the account, 15 to 34 characters, unseparated or in groups of four, passing the mod-97 check; no per-country length check | [User guide][pii-guide], which points to [iban.com/structure][iban], ISO 13616-1 |
+| `US_BANK_ROUTING_NUMBER` | Nine digits passing the ABA check digit (weights 3, 7, 1) | [User guide][pii-guide] (nine digits), [ABA routing number check digit][aba] |
+| `US_SOCIAL_SECURITY_NUMBER` | Nine digits as `AAA-GG-SSSS`, or spaced | [User guide][pii-guide] |
+| `US_INDIVIDUAL_TAX_IDENTIFICATION_NUMBER` | Nine digits starting with 9 with a 7 or 8 fourth, unseparated or with a space or `-` after the third digit and after the fourth or fifth | [User guide][pii-guide] |
+| `CA_SOCIAL_INSURANCE_NUMBER` | Three groups of three digits joined by a space or `-` | [User guide][pii-guide] (`123-456-789`) |
+| `UK_NATIONAL_HEALTH_SERVICE_NUMBER` | Ten digits as `NNN NNN NNNN` | [User guide][pii-guide] (`485 777 3456`) |
+| `UK_NATIONAL_INSURANCE_NUMBER` | Two letters, six digits and a letter, unseparated or with a space or `-` after the letters and every two digits | [User guide][pii-guide] |
+| `VEHICLE_IDENTIFICATION_NUMBER` | 17 characters, digits or uppercase letters other than `I`, `O` and `Q` | [User guide][pii-guide], ISO 3779:2009 |
+
+[pii-guide]: https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-sensitive-filters.html
+[rfc5322]: https://www.rfc-editor.org/rfc/rfc5322#section-3.4.1
+[rfc3986]: https://www.rfc-editor.org/rfc/rfc3986
+[rfc1035]: https://www.rfc-editor.org/rfc/rfc1035#section-2.3.4
+[iam-prefixes]: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html#identifiers-prefixes
+[iban]: https://www.iban.com/structure
+[aba]: https://en.wikipedia.org/wiki/ABA_routing_transit_number#Check_digit
+
+Every other PII type needs context to be told apart from ordinary text and is not evaluated: `ADDRESS`, `AGE`, `NAME`, `PHONE`, `USERNAME`, `PASSWORD`, `DRIVER_ID`, `LICENSE_PLATE`, `CREDIT_DEBIT_CARD_CVV`, `CREDIT_DEBIT_CARD_EXPIRY`, `PIN`, `SWIFT_CODE` (an eight-letter uppercase word fits its format), `AWS_SECRET_KEY` (AWS documents no format), `US_BANK_ACCOUNT_NUMBER`, `US_PASSPORT_NUMBER`, `CA_HEALTH_NUMBER` and `UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER`. AWS detects PII with a model that reads context, so it may flag text these rules miss, and miss text they find.
+
+AWS was recorded only on an `EMAIL` entity anonymizing `OUTPUT` and passing `INPUT` unbilled, benign `OUTPUT` text billing one unit, a `US_SOCIAL_SECURITY_NUMBER` entity blocking with the configured message, and `piiEntities` answered as `[]` beside a regex match. Everything else here is Floci's choice:
+
+- The `INPUT` rule above for every type other than `EMAIL`, and an explicit `inputAction` `ANONYMIZE` masking `INPUT` and billing.
+- An entity disabled for the `source` (`inputEnabled` or `outputEnabled` false) bills nothing; an entity of a type Floci does not evaluate still bills but never intervenes.
+- An entity whose action is `NONE` reports each match with `detected` true; a hit of PII entities only answers `regexes` as `[]`.
+- Which separators each type accepts, and the case: an email address, a MAC address and a URL's host match in any case, a URL's `http`, `https` and `www.` only in lowercase, and the other types' letters only in uppercase. The user guide's NHS numbers of 11 to 17 digits, credit card numbers given by their last four digits, IPv6 addresses and URLs whose host is one are not found.
+- A regex match and a PII match that overlap are masked together by the earlier one, the regex's on the same start. `outputScope` `FULL` does not list undetected PII entities, since the model requires each entry's `match`. Within each text block, entities are reported in the order they are configured, each one's matches in text order.
+
+A `BLOCK` answers `blockedInputMessaging` or `blockedOutputsMessaging`, by `source`; otherwise an `ANONYMIZE` answers each text block masked. `outputScope` `FULL` also lists the words and regexes that were not found. Text qualified only as `grounding_source` or `query` is not evaluated. Usage counts one unit per started 1,000 evaluated characters for each policy the guardrail configures, for PII entities only when one is evaluated on the `source`, whether or not it matched (see above); regexes count as free sensitive information units, only when one matched. As AWS does, the response also carries `output`, a copy of `outputs`, and, when blocked, `blockedResponse` with the blocked message; neither is in the model, so SDKs ignore them.
+
+The request is checked against the constraints `tools/aws/regen_bedrock_runtime_shapes.py` generates from botocore's model, except the identifier and version in the path, which AWS judges by its own rules, the identifier first. Errors, as AWS answers them:
+
+- An identifier not shaped like the guardrail ids AWS mints (twelve lowercase letters or digits), or an ARN naming another Region: `400 ValidationException`, `Guardrail was enabled but input is in incorrect format.`
+- A version that is not a number, `DRAFT` or `ENFORCED`: `400 ValidationException`, `The provided request is not valid`.
+- A number with a leading zero, such as `0`: `400 ValidationException` naming the pattern.
+- A guardrail or version that does not exist, including an unpublished or deleted one: `400 ValidationException`, `The guardrail identifier or version provided in the request does not exist.`
+- An `OUTPUT` check against a guardrail with a contextual grounding policy, without a block qualified `grounding_source`: `400 ValidationException`, `The provided request does not contain the grounding source. Grounding source, query and content to guard are required for Guardrails contextual grounding policy evaluation.` Only a missing source is refused: AWS was recorded answering only that case.
+- A content block, or an image source, that sets no member or more than one (both are unions in the model): `400 ValidationException`, `The input fails to satisfy the constraints specified by Amazon Bedrock.`
+
+Denied topics, content filters, managed word lists, the PII types above that need context, contextual grounding and images are not evaluated: a guardrail configuring only those answers `NONE` (`actionReason` `No action.`), `outputScope` `FULL` lists each denied topic enabled for the `source` as not detected, even on text AWS would flag, and an image block is accepted but not checked. Each regex must finish within one second for the whole request, or the request fails with `500 InternalServerException`. PII entities, matched by Floci's own linear patterns, are not held to that budget.
 
 ## Configuration
 
@@ -47,6 +115,54 @@ With the `stub` and `proxy` backends, InvokeModel bodies are passed through as o
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS` | _(none)_ | Comma-separated arguments passed to the command. Escape a comma inside an argument as `\,`, or wrap complex arguments in a script. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_REQUEST_TIMEOUT_SECONDS` | `300` | How long one request may run, including any wait for a free slot, before Floci stops the command and returns `ModelTimeoutException`. Must be positive. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_MAX_CONCURRENCY` | `4` | How many commands may run at once. Further requests wait in arrival order. Must be positive. |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED` | `false` | Apply a Converse or ConverseStream request's `guardrailConfig`, see [Guardrails on Converse and ConverseStream](#guardrails-on-converse-and-conversestream), and the guardrail headers of InvokeModel and InvokeModelWithResponseStream, see [Guardrails on InvokeModel](#guardrails-on-invokemodel). Off, they are ignored. |
+
+## Guardrails on Converse and ConverseStream
+
+With `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED=true`, a Converse or ConverseStream request with a `guardrailConfig` is checked against its guardrail, before and after the model runs, with any backend. Off, the default, `guardrailConfig` is ignored.
+
+- A guardrail or version that does not exist is refused with `400 ValidationException`, `The guardrail identifier or version provided in the request does not exist.`, before the model runs.
+- The input is checked first. Once a message holds a `guardContent` text block, only those blocks are checked; otherwise the text of every message is. Tool results are not checked. The system prompt is checked only through its own `guardContent` blocks.
+- When the guardrail blocks the input, the model is not called. The answer is the guardrail's `blockedInputMessaging`, `stopReason` is `guardrail_intervened`, and the usage is zero.
+- When it masks the input, the model reads the masked text.
+- The model reads the request without `guardrailConfig`, and each `guardContent` text block as a plain text block, as on AWS, where the guardrail is applied around the model.
+- The model's text is checked next. When the guardrail blocks it, the whole answer, tool calls included, is replaced by `blockedOutputsMessaging`. When it masks it, each text block holds its masked text and the rest of the answer is the model's. Either way `stopReason` is `guardrail_intervened`.
+- With `trace` `enabled` or `enabled_full`, `trace.guardrail` holds `inputAssessment` and `outputAssessments` keyed by guardrail id.
+- ConverseStream holds the backend's events until the answer is checked. The trace is on the `metadata` event. A stream that fails sends only its exception.
+
+Recorded against AWS: a blocked input never reaches the model and is answered with `blockedInputMessaging` and zero usage; a blocked answer is `blockedOutputsMessaging` with the model's usage and its text in `trace.guardrail.modelOutput`; `stopReason` `guardrail_intervened` on both operations; `inputAssessment` in the trace; and the refusal of a missing or deleted guardrail. As the [Bedrock user guide](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-use-converse-api.html) describes: `guardContent` blocks narrowing the check, the system prompt checked only through its own `guardContent`, tool results not checked, and a masked answer reporting `guardrail_intervened`. Not recorded, so Floci's own choices:
+
+- A `guardrailConfig` without a string `guardrailIdentifier` or `guardrailVersion` is refused like a missing version; a misshapen identifier or version is refused as ApplyGuardrail refuses it.
+- A `guardContent` block without a string `text.text` is not a guarded block: the text of every message is checked.
+- The narrowing to `guardContent` applies to every policy; the user guide notes some policies, such as word filters, may still read other content.
+- A masked answer keeps its tool calls; a blocked answer drops them. A masked input keeps the model's `stopReason`.
+- `latencyMs` of a blocked input is 0, and `actionReason` in the trace.
+- `async` `streamProcessingMode` is answered like `sync`. A blocked stream answer is one text block at index 0; a masked one sends each text block's masked text as one delta, and its other events unchanged.
+- The input's `guardContent` blocks qualified `grounding_source` or `query` go with the output check, with those qualifiers only, also when they are qualified `guard_content` too. A guardrail with contextual grounding filters and no `grounding_source` block is refused before the model runs, with ApplyGuardrail's message. Contextual grounding is not scored, see [ApplyGuardrail](#applyguardrail).
+
+The account's enforced guardrails are not applied, on any operation.
+
+With IAM enforcement on, a request naming a guardrail also needs `bedrock:ApplyGuardrail` and `bedrock:GetGuardrail` on it, as the user guide's [inference prerequisites](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-prereq.html) say, whether or not the guardrail is applied, see [IAM](iam.md#amazon-bedrock-guardrails-applied-during-inference).
+
+## Guardrails on InvokeModel
+
+With `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED=true` and the `cli` backend, an InvokeModel or InvokeModelWithResponseStream request with an `X-Amzn-Bedrock-GuardrailIdentifier` header (the SDKs' `guardrailIdentifier`, with `guardrailVersion` and `trace`) is checked against that guardrail before and after the model runs, by the same checks as [Converse](#guardrails-on-converse-and-conversestream). An empty identifier names no guardrail. The `stub` and `proxy` backends ignore the headers: `proxy` refuses InvokeModel, and `stub` answers a fixed body. Off, the default, the headers are ignored and the body reaches the model unchanged.
+
+- Refusals come before the model runs or a stream opens, each a `400 ValidationException`, in this order: an identifier not shaped like a guardrail id or an ARN of the request's Region, with or without a version, `The provided guardrail identifier is invalid.`; no version, `Guardrail was enabled but input is in incorrect format.`; a `tagSuffix` that does not match `^[a-zA-Z0-9][a-zA-Z0-9-_]{0,18}[a-zA-Z0-9]$`, `tagSuffix is invalid. It must match the pattern ^[a-zA-Z0-9][a-zA-Z0-9-_]{0,18}[a-zA-Z0-9]$`; nested or unclosed tags of that suffix, `The provided request contains invalid guardrail input tags.`; a guardrail, ARN or version that does not exist, `DRAFT` of an unknown guardrail included, `The guardrail identifier or version provided in the request does not exist.`
+- The body field `amazon-bedrock-guardrailConfig` is optional, and the model reads the body without it.
+- Without a `tagSuffix` (no field, or `{}`), the whole prompt is checked and tags are ordinary text. With one, only the text inside `<amazon-bedrock-guardrails-guardContent_{suffix}>` tags of that suffix is checked on input, several tagged parts together, and the model reads that text without its tags. Text outside the tags is not checked on input, but the answer still is. Tags of another suffix stay in the prompt, unchecked, and do not make the whole prompt checked.
+- The response carries `amazon-bedrock-guardrailAction`, `INTERVENED` when the guardrail blocked or masked anything, otherwise `NONE`. With `trace` `ENABLED` or `ENABLED_FULL`, `amazon-bedrock-trace.guardrail` holds `input` keyed by guardrail id, `outputs` with one entry per output assessment, `actionReason`, and `modelOutput` when the answer was blocked. `DISABLED`, or no header, returns no trace; another value is refused before the guardrail runs, see [Supported Operations](#supported-operations).
+- A blocked input never reaches the model: the answer is `blockedInputMessaging`, with zero usage and an id of `bedrock-guardrails-` and eight hexadecimal digits. A blocked answer is `blockedOutputsMessaging`, with zero usage and such an id. A masked input reaches the model masked; a masked answer is masked in place.
+- InvokeModelWithResponseStream holds the answer until it is checked. The action and trace go on the last chunk (`message_stop` for Anthropic), next to `amazon-bedrock-invocationMetrics`. A blocked input is a short stream of the blocked message whose `message_start` has the guardrail's id and zero usage, and whose last chunk has no `amazon-bedrock-invocationMetrics`. After the stream starts, a failure is sent only as its exception, and a timeout stays `modelTimeoutException`.
+
+Measured on AWS with an Anthropic Messages body: the misshapen-identifier and missing-version refusals (from the AWS evaluation suite); the missing-guardrail refusal for an unknown id, ARN, `DRAFT` or version, with or without the body field, and on a stream before it opens; the `tagSuffix` refusal (a 21-character suffix) and acceptance of `a-b`; the nested and unclosed tag refusals; the body field being optional, absent or `{}`, with the whole prompt checked, and reaching the model unchanged when no header is sent; tags not counting without a `tagSuffix` (no field, or `{}`), and with `{}` not removed either; with one, only matching tags checked, together when there are two, and removed before the model; text outside the tags not checked on input while the answer is; tags of another suffix neither checked nor removed, with nothing checked; `amazon-bedrock-guardrailAction`, and the trace's `input` keyed by guardrail id, `outputs`, `actionReason`, and `modelOutput` when the answer was blocked; zero usage and a `bedrock-guardrails-` id when the guardrail blocks; and on a stream, the action and trace on `message_stop`, with `amazon-bedrock-invocationMetrics` there on an answered stream and not on a blocked input's. Not measured, so Floci's own choices:
+
+- Anthropic Messages and OpenAI Chat Completions bodies are checked through their Converse translation, so the system prompt is checked only inside tags and tool results are not checked, as on Converse. OpenAI bodies get the same response fields and ids.
+- With a `tagSuffix` and no tag of any suffix in the prompt, the whole prompt is checked. A closing tag with no opening tag is left as text. A `tagSuffix` that is not a string is refused with the `tagSuffix` message.
+- The refusals of the body come before the guardrail is looked up. A version that is not a number, `DRAFT` or `ENFORCED` is refused as ApplyGuardrail refuses it.
+- `actionReason` joins the reason of each check, once each, on separate lines. `modelOutput` holds the model's response body as JSON text; in a stream, the answer's text.
+- A guardrail's answer has stop reason `end_turn` (`stop` for OpenAI) and drops the model's tool calls. A masked answer keeps the model's stop reason, tool calls and usage. A blocked streamed answer keeps the model's id and usage.
+- `streamProcessingMode` `ASYNCHRONOUS` is answered like synchronous.
 
 ## Proxy Backend
 
@@ -115,7 +231,7 @@ Every request starts its own process. At most `FLOCI_SERVICES_BEDROCK_RUNTIME_CL
 }
 ```
 
-`operation` is `Converse` or `ConverseStream`. `modelId` is the id from the URL, unchanged. `request` is the caller's Converse body, unchanged; for `InvokeModel` and `InvokeModelWithResponseStream`, it is the Converse body Floci translated the caller's body into, and `operation` is `Converse` and `ConverseStream` respectively.
+`operation` is `Converse` or `ConverseStream`. `modelId` is the id from the URL, unchanged. `request` is the caller's Converse body, unchanged unless Floci applies a guardrail, see [Guardrails on Converse and ConverseStream](#guardrails-on-converse-and-conversestream); for `InvokeModel` and `InvokeModelWithResponseStream`, it is the Converse body Floci translated the caller's body into, and `operation` is `Converse` and `ConverseStream` respectively.
 
 When `modelId` is an application inference profile ARN, the request also carries `profileModelIds`: the id of each foundation model in the profile's `models`, in the same order, so the command can tell which model the profile stands for. A profile copied from a cross-Region system profile lists one model per Region, so the same id can appear more than once:
 
@@ -150,7 +266,7 @@ The command prints the same events for both operations. For `ConverseStream`, Fl
 - Reasoning uses `delta.reasoningContent` with `text`, `signature` or `redactedContent` (base64). For `Converse`, Floci joins the fragments of each field.
 - A missing `contentBlockIndex` means block 0.
 - No content event may follow `messageStop`; Floci treats one as a protocol error.
-- Other fields of `messageStop` and `metadata` are passed on: `messageStop.additionalModelResponseFields` and the `trace`, `performanceConfig` and `serviceTier` of `metadata`. `Converse` returns them at the top level of the response.
+- Other fields of `messageStop` and `metadata` are passed on: `messageStop.additionalModelResponseFields` and the `trace`, `performanceConfig` and `serviceTier` of `metadata`. `Converse` returns them at the top level of the response. `additionalModelResponseFields` is filtered by the request's `additionalModelResponseFieldPaths`, see [Supported Operations](#supported-operations); a command reports a matched stop sequence as `{"stop_sequence": "..."}` there.
 - `messageStop.stopReason` must be one of `end_turn`, `tool_use`, `max_tokens`, `stop_sequence`, `content_filtered`, `guardrail_intervened`, `malformed_model_output`, `malformed_tool_use` or `model_context_window_exceeded`.
 
 Floci fills in what a minimal command leaves out, so a single line such as `{"contentBlockDelta":{"delta":{"text":"hi"}}}` is a complete answer:
@@ -231,7 +347,11 @@ OpenAI Chat Completions bodies:
 - `model`, when present, must match the model ID in the path; `stream` must match the operation (`false` for `InvokeModel`, `true` for `InvokeModelWithResponseStream`) or be omitted, and `n` must be 1. `stream_options` only shapes the stream and does not reach the command. Every other field, such as `reasoning_effort`, goes unchanged to `additionalModelRequestFields`.
 - The response has one choice. Reasoning text comes first in `content`, inside `<reasoning>` tags, as Bedrock returns it. `finish_reason` is `tool_calls` for `tool_use`, `length` for `max_tokens` and `model_context_window_exceeded`, `content_filter` for `content_filtered` and `guardrail_intervened`, and `stop` otherwise.
 
-These return `400 ValidationException` before the command starts, for both operations: a body that is not exactly one JSON object (anything after the object counts), a model of another family, a missing or malformed field, a sampling parameter out of its range, empty content, document or audio input, server tools such as `bash_20241022`, `tool_choice` `none`, and `tool_choice` without at least one tool. An empty `tools` array without `tool_choice` is accepted and sends no tool configuration, since Converse needs at least one tool. The `X-Amzn-Bedrock-*` token count and latency response headers are not set.
+These return `400 ValidationException` before the command starts, for both operations: a body that is not exactly one JSON object (anything after the object counts), a model of another family, a missing or malformed field, a sampling parameter out of its range, empty content, document or audio input, server tools such as `bash_20241022`, `tool_choice` `none`, and `tool_choice` without at least one tool. An empty `tools` array without `tool_choice` is accepted and sends no tool configuration, since Converse needs at least one tool.
+
+The response carries the headers `X-Amzn-Bedrock-Input-Token-Count`, `X-Amzn-Bedrock-Output-Token-Count`, `X-Amzn-Bedrock-Cache-Read-Input-Token-Count` and `X-Amzn-Bedrock-Cache-Write-Input-Token-Count`, from the command's `metadata` usage (`inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheWriteInputTokens`; 0 when it reports none), and `X-Amzn-Bedrock-Invocation-Latency`, the latency Floci measured in milliseconds. The token counts and latency are the values the stream's `amazon-bedrock-invocationMetrics` reports. The `stub` backend sets them from its synthetic usage (10 input and 12 output tokens, no cache tokens, 1 ms), the values its Converse answer reports, for every model id. The `proxy` backend does not set them.
+
+A browser page on another origin can read these headers only if Floci exposes them: add `X-Amzn-Bedrock-Input-Token-Count,X-Amzn-Bedrock-Output-Token-Count,X-Amzn-Bedrock-Cache-Read-Input-Token-Count,X-Amzn-Bedrock-Cache-Write-Input-Token-Count,X-Amzn-Bedrock-Invocation-Latency` to `FLOCI_SECURITY_EXTRA_CORS_EXPOSE_HEADERS`, alongside any names already listed there (see [Environment Variables](../configuration/environment-variables.md)). Like every CORS header, it takes effect only for an origin in `FLOCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS`.
 
 #### Streaming with InvokeModelWithResponseStream
 
@@ -243,6 +363,22 @@ The response is an `application/vnd.amazon.eventstream` body with the header `X-
 The last event, `message_stop` or the last chunk, also carries `amazon-bedrock-invocationMetrics` with `inputTokenCount`, `outputTokenCount`, `invocationLatency` and `firstByteLatency` in milliseconds.
 
 As with `ConverseStream`, an error before the command's first content event is a regular HTTP error, and one after it is the stream exception from the table above, sent in place of a `chunk`. The one difference is a timeout after the first content event: this operation's `ResponseStream` has its own `modelTimeoutException` member, so Floci's request deadline and a `timeout` error from the command are sent as `modelTimeoutException`, where `ConverseStream` sends `modelStreamErrorException`.
+
+### Matching Bedrock's answers
+
+Floci does not act on `inferenceConfig` or `additionalModelRequestFields` itself. A Converse request's fields reach the command unchanged, and an InvokeModel body's fields reach it translated as described above. How close an answer comes to Bedrock's depends on the command. On Bedrock, measured with Claude models:
+
+| Request field | Bedrock's answer | What the command prints to match it |
+|---|---|---|
+| `inferenceConfig.maxTokens` | Stops after that many output tokens, with `stopReason` `max_tokens` and `outputTokens` equal to the limit. | `messageStop` with `max_tokens` once the limit is reached, and the usage. |
+| `inferenceConfig.stopSequences` | Ends the answer just before the earliest match, without the sequence, with `stopReason` `stop_sequence`. Of two sequences that match at the same position, the longer counts. InvokeModel reports the sequence in `stop_sequence`. Converse reports it in `additionalModelResponseFields.stop_sequence` when `additionalModelResponseFieldPaths` asks for `/stop_sequence`; ConverseStream never reports it. | The text up to the match, then `messageStop` with `stop_sequence` and the sequence in `additionalModelResponseFields.stop_sequence`. |
+| `inferenceConfig.temperature`, `inferenceConfig.topP`, `additionalModelRequestFields.top_k` | Sampling parameters of the model. | Floci cannot tell whether the command applied them. |
+
+Carrying the matched sequence in `additionalModelResponseFields.stop_sequence` is Floci's convention, since the command cannot tell Converse from InvokeModel. It becomes `stop_sequence` in an Anthropic Claude Messages response (`message_delta` when streaming). Converse returns it only when its `additionalModelResponseFieldPaths` asks for `/stop_sequence`; ConverseStream never does, see [Supported Operations](#supported-operations).
+
+Measured with Claude models, Bedrock refuses some values before the model runs, such as a `maxTokens` above the model's limit or a blank stop sequence. A command that checks them answers with a `validation` error carrying Bedrock's message (see [Protocol](#protocol-version-1)).
+
+Floci passes the command's `usage` on, filling in only the counters it leaves out, into Converse's `usage`, the `usage` of an InvokeModel response, and InvokeModel's token-count headers and `amazon-bedrock-invocationMetrics`. A command that sends its model more than the caller's request, such as its own instructions, reports more `inputTokens` than Bedrock would for the same request.
 
 ### Example: a minimal command
 
@@ -387,6 +523,22 @@ backend that accepts it. A backend rejection is returned as `ModelErrorException
 Malformed or unrecognized effort values produce a
 `400 ValidationException` before contacting the backend.
 
+### Prompt content through the proxy
+
+For `Converse` and `ConverseStream`, the proxy forwards `guardContent.text.text`
+as ordinary text in messages and system prompts, even without `guardrailConfig`.
+With a guardrail, the [input check](#guardrails-on-converse-and-conversestream) runs first. The proxy receives
+the masked text if the guardrail masks it. The proxy skips `cachePoint` markers
+in system prompts and messages. It forwards the surrounding text without
+requesting prompt caching.
+
+The proxy accepts text and guarded text in system prompts. Messages can also
+contain inline images, tool calls and tool results. If a block cannot be
+translated, such as a document, video or guarded image, Floci returns
+`400 ValidationException` before it contacts the model. This limit applies to
+the proxy. [Bedrock messages](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html)
+can include documents with user text.
+
 ### Inline images through the proxy
 
 Both `Converse` and `ConverseStream` forward inline `image` blocks as OpenAI
@@ -458,5 +610,5 @@ print(resp["output"]["message"]["content"][0]["text"])
 - `InvokeModelWithResponseStream` against the `stub` and `proxy` backends (returns 501 `UnsupportedOperationException`).
 - `ConverseStream` tool calls are still accumulated across chunks and emitted as a single complete `contentBlockDelta` once the stream ends, rather than as incremental argument fragments — SDKs consume both the same way, since they concatenate `delta.toolUse.input` across events for a given `contentBlockIndex` before parsing it as JSON.
 - Model customization on the Bedrock control plane (see [Bedrock](bedrock.md) for what the control plane covers).
-- Applying a guardrail to a request: `guardrailConfig` and the guardrail headers are not evaluated. Guardrails themselves are managed through [Bedrock](bedrock.md).
+- Applying the account's enforced guardrails during inference, and a guardrail on InvokeModel with the `stub` or `proxy` backend. Guardrails themselves are managed through [Bedrock](bedrock.md).
 - Bedrock Agents, Knowledge Bases, provisioned throughput.

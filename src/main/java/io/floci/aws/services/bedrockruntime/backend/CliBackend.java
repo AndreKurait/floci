@@ -12,7 +12,6 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -33,6 +32,8 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
 
 /**
  * Answers Converse, ConverseStream and InvokeModel by running a developer-configured local command
@@ -131,7 +132,7 @@ public class CliBackend implements BedrockBackend {
         return converse(modelId, profileModelIds(modelId), bedrockRequest);
     }
 
-    private ObjectNode converse(String modelId, List<String> profileModelIds, ObjectNode bedrockRequest) {
+    ObjectNode converse(String modelId, List<String> profileModelIds, ObjectNode bedrockRequest) {
         Run run = start(false, modelId, profileModelIds, bedrockRequest);
         try (CliProcess process = run.process()) {
             CliConverseAssembler assembler = new CliConverseAssembler(objectMapper);
@@ -166,22 +167,29 @@ public class CliBackend implements BedrockBackend {
      * (see {@link InvokeModelFormat}), so the command receives an ordinary {@code Converse} call and
      * the concurrency limit, timeout, cancellation and error mapping are those of Converse. The
      * command receives the model ID from the request path, also for an application inference
-     * profile, together with the profile's model ids. A body that cannot be translated, a model of
+     * profile, together with the profile's model ids. The token counts and latency of the Converse
+     * answer come back as the result's metrics. A body that cannot be translated, a model of
      * another family, or an unknown application inference profile fails with 400 before any command
      * starts.
      */
     @Override
-    public byte[] invokeModel(String modelId, byte[] body) {
-        ObjectNode request = InvokeModelFormat.readBody(objectMapper, body);
-        List<String> profileModelIds = profileModelIds(modelId);
-        InvokeModelFormat format = InvokeModelFormat.select(modelId, profileModelIds);
-        ObjectNode response = converse(modelId, profileModelIds,
-                format.toConverseRequest(objectMapper, modelId, request, false));
-        try {
-            return objectMapper.writeValueAsBytes(format.toInvokeModelResponse(objectMapper, modelId, response));
-        } catch (JacksonException e) {
-            throw new AwsException("InternalServerException", "Failed to serialize the InvokeModel response.", 500);
-        }
+    public InvokeModelResult invokeModel(String modelId, byte[] body) {
+        InvokeModelTranslation translation = translateInvokeModel(modelId, readInvokeModelBody(body), false);
+        ObjectNode response = translation.converse(translation.converseRequest());
+        return translation.result(translation.toBody(response), response);
+    }
+
+    /** Parses an InvokeModel body; anything but one JSON object is a 400 before any command starts. */
+    public ObjectNode readInvokeModelBody(byte[] body) {
+        return InvokeModelFormat.readBody(objectMapper, body);
+    }
+
+    /**
+     * Translates {@code body} for {@code modelId} as {@link #invokeModel} does, without starting a command: a body that
+     * cannot be translated, a model of another family, or an unknown application inference profile is a 400.
+     */
+    public InvokeModelTranslation translateInvokeModel(String modelId, ObjectNode body, boolean stream) {
+        return new InvokeModelTranslation(this, objectMapper, modelId, profileModelIds(modelId), body, stream);
     }
 
     /**
@@ -207,19 +215,14 @@ public class CliBackend implements BedrockBackend {
      */
     @Override
     public Consumer<OutputStream> invokeModelWithResponseStream(String modelId, byte[] body) {
-        ObjectNode request = InvokeModelFormat.readBody(objectMapper, body);
-        List<String> profileModelIds = profileModelIds(modelId);
-        InvokeModelFormat format = InvokeModelFormat.select(modelId, profileModelIds);
-        ObjectNode converseRequest = format.toConverseRequest(objectMapper, modelId, request, true);
-        return startStream(modelId, profileModelIds, converseRequest,
-                (output, startNanos) -> format.streamSink(objectMapper, modelId, request, output, startNanos));
+        return translateInvokeModel(modelId, readInvokeModelBody(body), true).stream();
     }
 
     /**
      * Starts a ConverseStream call and returns the consumer that writes its response through the sink
      * {@code sinks} opens on the response stream and the request's start time.
      */
-    private Consumer<OutputStream> startStream(String modelId, List<String> profileModelIds,
+    Consumer<OutputStream> startStream(String modelId, List<String> profileModelIds,
             ObjectNode bedrockRequest, BiFunction<OutputStream, Long, CliStreamWriter.Sink> sinks) {
         Run run = start(true, modelId, profileModelIds, bedrockRequest);
         CliProcess process = run.process();
@@ -351,8 +354,7 @@ public class CliBackend implements BedrockBackend {
 
     private Run start(boolean stream, String modelId, List<String> profileModelIds, ObjectNode bedrockRequest) {
         if (command.isEmpty()) {
-            throw new AwsException("ValidationException",
-                    "floci.services.bedrock-runtime.cli.command is required when backend=cli.", 400);
+            throw invalid("floci.services.bedrock-runtime.cli.command is required when backend=cli.");
         }
         String requestId = UUID.randomUUID().toString();
         byte[] stdin = CliProtocol.buildRequest(objectMapper, stream, requestId, modelId, profileModelIds,

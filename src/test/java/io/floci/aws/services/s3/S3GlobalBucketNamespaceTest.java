@@ -112,6 +112,13 @@ class S3GlobalBucketNamespaceTest {
         assertEquals(new S3AccessLogs.Log(ACCOUNT_A, "eu-west-1", "logged-source",
                 new S3AccessLogTarget("logged-target", "p/", S3AccessLogTarget.KeyFormat.SIMPLE)), log);
         assertFalse(service.ownsBucket("logged-target"));
+        service.createBucket("other-source", "eu-west-1");
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.putBucketLogging("other-source", "<BucketLoggingStatus><LoggingEnabled>"
+                        + "<TargetBucket>logged-target</TargetBucket><TargetPrefix/>"
+                        + "</LoggingEnabled></BucketLoggingStatus>"));
+        assertEquals("InvalidTargetBucketForLogging", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
     }
 
     private Instance<RequestContext> mutableContext() {
@@ -279,6 +286,37 @@ class S3GlobalBucketNamespaceTest {
         assertObjectOwner(service, "owner-copy-mpu-bucket", "source.txt", ACCOUNT_B);
         assertObjectOwner(service, "owner-copy-mpu-bucket", "copy.txt", ACCOUNT_B);
         assertObjectOwner(service, "owner-copy-mpu-bucket", "multipart.txt", ACCOUNT_B);
+    }
+
+    /**
+     * A WRITE grant on a bucket lets another account delete an object it owns there, and no other: the S3 user guide's
+     * ACL overview allows "the bucket and object owners of existing objects" their deletions, which the DeleteObject
+     * page says always need {@code s3:DeleteObject}. It gives no version deletion, and an account the bucket no longer
+     * grants WRITE deletes nothing, even an object it owns.
+     */
+    @Test
+    void aWriteGrantLetsAnotherAccountDeleteOnlyAnObjectItOwns() {
+        S3Service service = globalOwnerService();
+        String bucket = "owner-delete-bucket";
+        String grantee = "id=\"" + AwsCanonicalUserId.forAccount(ACCOUNT_B) + "\"";
+        String delete = S3ObjectActions.forOperation("DeleteObject");
+        caller.set(ACCOUNT_A);
+        createBucketWithOwnership(service, bucket, "ObjectWriter");
+        putOwnedObject(service, bucket, "owners.txt", null);
+        service.putBucketAcl(bucket, null, null, null, grantee, null, null, null);
+        caller.set(ACCOUNT_B);
+        putOwnedObject(service, bucket, "writers.txt", null);
+        caller.set(ACCOUNT_A);
+
+        assertTrue(service.aclGrantsAccount(bucket, "writers.txt", null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, "owners.txt", null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, "missing.txt", null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, null, null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, "writers.txt", "v1",
+                S3ObjectActions.forVersion(delete, "v1"), ACCOUNT_B));
+
+        service.putBucketAcl(bucket, null, null, grantee, null, null, null, null);
+        assertFalse(service.aclGrantsAccount(bucket, "writers.txt", null, delete, ACCOUNT_B));
     }
 
     private S3Service globalOwnerService() {
@@ -480,7 +518,8 @@ class S3GlobalBucketNamespaceTest {
         globalNs.createBucket("central-logs-bucket", "us-east-1");
 
         caller.set(DEFAULT_ACCT);
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
+                + "\"Action\":\"s3:DeleteBucket\",\"Resource\":\"arn:aws:s3:::central-logs-bucket\"}]}";
         assertDoesNotThrow(() -> globalNs.putBucketPolicy("central-logs-bucket", policy));
         assertEquals(policy, globalNs.getBucketPolicy("central-logs-bucket"));
 
