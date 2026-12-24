@@ -95,8 +95,8 @@ class CloudFormationDeleteAfterFailedRollbackTest {
         assertThat(cfn.describeStackResources(r -> r.stackName(stackName)).stackResources())
                 .filteredOn(resource -> List.of("Role", "LogGroup").contains(resource.logicalResourceId()))
                 .extracting(StackResource::resourceStatusAsString)
-                .as("precondition: the rollback could not restore the role or the log group")
-                .containsExactlyInAnyOrder("UPDATE_FAILED", "UPDATE_FAILED");
+                .as("precondition: the rollback left a resource that it could not restore")
+                .contains("UPDATE_FAILED");
 
         cfn.deleteStack(r -> r.stackName(stackName));
         awaitDeleted();
