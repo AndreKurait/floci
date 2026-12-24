@@ -162,7 +162,7 @@ final class DerivedSigningKeyCallerAuthenticator {
         }
         List<IssuedSessionVerifier.Snapshot> found = sessions.current(accessKeyId);
         return found.size() != 1 ? Optional.empty() : Optional.of(found.getFirst())
-                .filter(session -> !session.policyPresent() && sameText(session.token(), token))
+                .filter(session -> !session.policyPresent() && sessions.carries(token, session))
                 .filter(session -> settings.callerRoles().stream()
                         .anyMatch(role -> role.matcher(session.roleArn()).matches()))
                 .map(IssuedSessionVerifier.Snapshot::secret);

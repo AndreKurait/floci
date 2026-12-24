@@ -41,6 +41,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -54,11 +55,20 @@ import static org.mockito.Mockito.when;
 
 /** Uses real IMDS issuance and the SDK signer, with global signature validation disabled. */
 @QuarkusTest
-@TestProfile(IamEnforcementProfile.class)
+@TestProfile(CodeDeployDefaultAgentAuthenticationIntegrationTest.Profile.class)
 class CodeDeployDefaultAgentAuthenticationIntegrationTest {
     private static final String ACCOUNT = "246813579012";
     private static final String DEFAULT_SERVICE = "codedeploy-commands";
     private static final String DEFAULT_TARGET = "CodeDeployCommandService_v20141006.";
+
+    public static class Profile extends IamEnforcementProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            Map<String, String> overrides = new HashMap<>(super.getConfigOverrides());
+            overrides.put("floci.auth.session-token-delimiters", ":,");
+            return overrides;
+        }
+    }
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -129,6 +139,16 @@ class CodeDeployDefaultAgentAuthenticationIntegrationTest {
         work("us-west-2", other);
         assertStatus(400, signed(agent.credentials(), "us-west-2", DEFAULT_SERVICE,
                 DEFAULT_TARGET + "PollHostCommand", Map.of("HostIdentifier", other), Clock.systemUTC()));
+    }
+
+    @Test
+    void anInstanceKeepsItsIdentityWithAnAdditionBehindItsToken() throws Exception {
+        Agent agent = agent("us-east-1");
+        work(agent.region(), agent.host());
+        AwsSessionCredentials issued = agent.credentials();
+        assertStatus(200, signed(AwsSessionCredentials.create(issued.accessKeyId(), issued.secretAccessKey(),
+                        issued.sessionToken() + ":extra"), agent.region(), DEFAULT_SERVICE, DEFAULT_TARGET + "PollHostCommand",
+                Map.of("HostIdentifier", agent.host()), Clock.systemUTC()));
     }
 
     @ParameterizedTest

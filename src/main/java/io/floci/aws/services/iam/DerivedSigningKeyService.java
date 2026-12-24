@@ -9,7 +9,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -72,9 +71,7 @@ final class DerivedSigningKeyService {
             throw new Refused(Refusal.CREDENTIAL_REFUSED);
         }
         IssuedSessionVerifier.Snapshot session = initial.getFirst();
-        if (!MessageDigest.isEqual(session.token().getBytes(StandardCharsets.UTF_8),
-                request.get("sessionToken").getBytes(StandardCharsets.UTF_8))
-                || !session.expiry().isAfter(now)) {
+        if (!verifier.carries(request.get("sessionToken"), session) || !session.expiry().isAfter(now)) {
             throw new Refused(Refusal.CREDENTIAL_REFUSED);
         }
         byte[] key;

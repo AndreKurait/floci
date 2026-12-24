@@ -12,7 +12,6 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
@@ -123,8 +122,8 @@ public class IssuedSessionVerifier {
                 || USER_KEY.matcher(accessKeyId).matches();
     }
 
-    static Instant verifyProof(Snapshot session, Map<String, String> request, Clock clock,
-                               long maxAgeSeconds, long futureSkewSeconds) {
+    Instant verifyProof(Snapshot session, Map<String, String> request, Clock clock,
+                        long maxAgeSeconds, long futureSkewSeconds) {
         return verifyProof(session, request, clock, maxAgeSeconds, futureSkewSeconds, false);
     }
 
@@ -133,13 +132,13 @@ public class IssuedSessionVerifier {
      * ({@code AWS4-ECDSA-P256-SHA256}) string to sign is verified with the ECDSA key pair derived from the
      * session's secret and access key, as AWS verifies a SigV4A request; its scope carries no region.
      */
-    static Instant verifyProof(Snapshot session, Map<String, String> request, Clock clock,
-                               long maxAgeSeconds, long futureSkewSeconds, boolean allowSigV4a) {
+    private Instant verifyProof(Snapshot session, Map<String, String> request, Clock clock,
+                                long maxAgeSeconds, long futureSkewSeconds, boolean allowSigV4a) {
         String text = request.get("stringToSign");
         boolean sigV4a = allowSigV4a && text != null && text.startsWith(SigV4aSignature.ALGORITHM + "\n");
         String[] scope = sigV4a ? validateSigV4aStringToSign(text, clock, maxAgeSeconds, futureSkewSeconds)
                 : validateStringToSign(text, clock, maxAgeSeconds, futureSkewSeconds);
-        require(constantEquals(session.token(), request.get("sessionToken")));
+        require(carries(request.get("sessionToken"), session));
         if (sigV4a) {
             boolean valid;
             try {
@@ -372,9 +371,9 @@ public class IssuedSessionVerifier {
         return value != null && !value.isEmpty();
     }
 
-    private static boolean constantEquals(String expected, String actual) {
-        return actual != null && MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
-                actual.getBytes(StandardCharsets.UTF_8));
+    /** Whether the token that a request carries is this session's. */
+    boolean carries(String token, Snapshot session) {
+        return iam.isSessionToken(session.token(), token);
     }
 
     private static void require(boolean condition) {

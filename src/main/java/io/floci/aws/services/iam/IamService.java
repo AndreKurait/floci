@@ -601,6 +601,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private final boolean seedDeployerPrincipal;
     private final String seededDeployerAccessKeyId;
     private IamBootstrapPrincipals bootstrapPrincipals;
+    /** {@code floci.auth.session-token-delimiters}, none for a service built by hand. */
+    private String sessionTokenDelimiters = "";
     private final String seededAccountAlias;
     /**
      * The UUID {@code floci.services.iam.outbound-federation-issuer-id} fixes the default account's
@@ -746,6 +748,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             clock,
             servicePrincipalKeys
         );
+        sessionTokenDelimiters = config.auth().sessionTokenDelimiters().orElse("");
         config.services().iam().serviceLinkedRolesFile().ifPresent(ServiceLinkedRoles::extendFrom);
         config.services().iam().bootstrapPrincipalsFile().ifPresent(file -> {
             if (!config.services().iam().enabled() || !config.services().iam().enforcementEnabled()
@@ -7305,13 +7308,26 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return session.getExpiration() != null && !session.getExpiration().isAfter(now);
     }
 
-    private static boolean hasMatchingSessionToken(SessionCredential session, String sessionToken) {
-        if (sessionToken == null || session.getSessionToken() == null) {
-            return false;
+    private boolean hasMatchingSessionToken(SessionCredential session, String sessionToken) {
+        return isSessionToken(session.getSessionToken(), sessionToken);
+    }
+
+    /** Whether a request carries the token that was issued. A key that has none takes no addition either. */
+    boolean isSessionToken(String issued, String carried) {
+        return issued != null && carried != null && MessageDigest.isEqual(issued.getBytes(StandardCharsets.UTF_8),
+                (issued.isEmpty() ? carried : withoutAddition(carried)).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * The token that a request carries, up to the first of {@code floci.auth.session-token-delimiters}. It is still
+     * what a caller sent and proves nothing by itself: {@link #isSessionToken} says whether it was issued.
+     */
+    public String withoutAddition(String carried) {
+        int end = 0;
+        while (carried != null && end < carried.length() && sessionTokenDelimiters.indexOf(carried.charAt(end)) < 0) {
+            end++;
         }
-        return MessageDigest.isEqual(
-                session.getSessionToken().getBytes(StandardCharsets.UTF_8),
-                sessionToken.getBytes(StandardCharsets.UTF_8));
+        return carried == null ? null : carried.substring(0, end);
     }
 
     public Optional<AccessKey> findAccessKey(String accessKeyId) {

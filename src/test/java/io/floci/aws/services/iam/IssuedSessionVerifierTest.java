@@ -712,7 +712,7 @@ class IssuedSessionVerifierTest {
     void theLambdaIdentityProofStaysSigV4Only() {
         Map<String, String> request = sigV4aProof("20261008/es/aws4_request", "dummy-secret");
         IssuedSessionVerifier.Snapshot session = verifier.current(KEY).getFirst();
-        assertThrows(IllegalArgumentException.class, () -> IssuedSessionVerifier.verifyProof(
+        assertThrows(IllegalArgumentException.class, () -> verifier.verifyProof(
                 session, request, Clock.fixed(NOW, ZoneOffset.UTC), 900, 300));
     }
 

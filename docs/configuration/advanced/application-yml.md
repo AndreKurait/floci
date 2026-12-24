@@ -116,6 +116,7 @@ floci:
 
   auth:
     validate-signatures: false               # Set to true to verify SigV4 signatures for every service (S3: header, presigned URL, presigned POST; others: header)
+    # session-token-delimiters: ":,"         # Characters that end a session token in a request (default: none)
     presign-secret: local-emulator-secret    # HMAC secret for S3 pre-signed URL verification
 
   tls:
