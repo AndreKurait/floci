@@ -419,7 +419,8 @@ worker of its own on EMR Serverless (see **Executors** below).
   which replace the application's whole `spark-defaults` classification. From `emr-spark-8.1.0` the
   two are merged by property instead, the run's winning. `s3://` and `s3a://` paths reach Floci's S3 through S3A, on releases before 7.10.0
   too, where `s3://` would otherwise be EMRFS; the entry point and its files can be read from there.
-  The Glue Data Catalog client is pointed at Floci's Glue, with the run's account as its
+  The Glue Data Catalog client is pointed at Floci's Glue as `glue.<region>.` and Floci's own name, since it signs for
+  the Region in that name (for `us-east-1` where Floci's DNS server does not run), with the run's account as its
   `hive.metastore.glue.catalogid` (from `emr-7.10.0` the client would otherwise ask STS for it), which a
   `spark.hadoop.hive.metastore.glue.catalogid` in the `spark-defaults` replaces.
 * **Driver environment and archives**: a `spark.emr-serverless.driverEnv.<KEY>` property, from the

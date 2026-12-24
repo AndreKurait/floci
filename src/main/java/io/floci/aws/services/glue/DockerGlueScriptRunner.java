@@ -198,7 +198,8 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                     .withEnv(awsEnv.sdkBaselineEnv(run.region(), Optional.empty(), credentials, run.accountId(),
                             LaunchedContainerAwsEnv.Launch.of("Glue")))
                     .withEntrypoint(List.of(SPARK_SUBMIT))
-                    .withCmd(commandLine(scriptPath, awsEnv.flociEndpoint(), run.region(), run.accountId(),
+                    .withCmd(commandLine(scriptPath, awsEnv.flociEndpoint(),
+                            awsEnv.flociEndpoint("glue", run.region()), run.region(), run.accountId(),
                             run.arguments()))
                     .withDockerNetwork(Optional.ofNullable(network))
                     .withHostDockerInternalOnLinux()
@@ -315,10 +316,11 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
 
     /**
      * What follows {@code spark-submit}: Floci's settings for the script's own S3 and Glue Data Catalog access,
-     * the script, and its arguments.
+     * the script, and its arguments. The Data Catalog's client, given an endpoint, signs for the Region in its name,
+     * whatever {@code aws.region} says, so it gets one of its own, {@code catalogEndpoint}.
      */
-    static List<String> commandLine(String scriptPath, String flociEndpoint, String region, String accountId,
-                                    List<String> arguments) {
+    static List<String> commandLine(String scriptPath, String flociEndpoint, String catalogEndpoint, String region,
+                                    String accountId, List<String> arguments) {
         List<String> command = new ArrayList<>();
         // The s3 scheme a Glue script reads is served by S3A too, and aws.glue.endpoint routes Glue Catalog calls.
         for (String setting : List.of(
@@ -333,7 +335,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                         + "com.amazonaws.auth.EnvironmentVariableCredentialsProvider",
                 "spark.hadoop.fs.s3.impl=org.apache.hadoop.fs.s3a.S3AFileSystem",
                 "spark.hadoop.fs.AbstractFileSystem.s3.impl=org.apache.hadoop.fs.s3a.S3A",
-                "spark.hadoop.aws.glue.endpoint=" + flociEndpoint,
+                "spark.hadoop.aws.glue.endpoint=" + catalogEndpoint,
                 "spark.hadoop.hive.metastore.glue.catalogid=" + accountId,
                 "spark.hadoop.aws.region=" + region)) {
             command.add("--conf");
