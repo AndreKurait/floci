@@ -82,6 +82,9 @@ public final class CfnHandlerWork {
                 handlers.requireChange(type, List.of(Work.DELETE), null, UnaryOperator.identity(),
                         ctx.priorPhysicalId(), resource.getAttributes(), ctx.region());
             }
+            if (ctx.isUpdate() && !stub && !changes.requiresReplacement()) {
+                resource.getAttributes().put(WORK_ATTR, Work.CREATE.name());
+            }
             return true;
         }
         List<Work> works = updateWorks(type, changes, ctx);

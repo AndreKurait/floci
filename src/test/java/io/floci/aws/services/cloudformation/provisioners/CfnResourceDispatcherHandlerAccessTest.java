@@ -98,6 +98,8 @@ class CfnResourceDispatcherHandlerAccessTest {
         StackResource finished = again(allowed(CREATE), half);
         assertAllowed(finished);
         assertEquals(List.of("provision one"), done);
+        assertThrows(AwsException.class, () -> rollback(allowed(UPDATE, TAG, DELETE), finished));
+        rollback(allowed(CREATE), finished);
         assertAllowed(again(allowed("sts:GetCallerIdentity"), finished));
         assertEquals(List.of("provision one"), done);
     }
