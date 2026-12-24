@@ -6334,13 +6334,15 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = measured_resources(operation, types, formats, resources)
     resources = without_passed_roles(resources, operation)
     required = required_types(upstream["action"], types)
-    resources = with_required_made(resources, operation, required)
+    resources = with_required_made(resources, operation,
+                                   required - given_by_arn(models, operation.split(":", 1)[1], required))
     resources = with_used(resources, scenario_types(upstream["action"], types)
                           | defined_types(models, operation.split(":", 1)[1], types, resources))
     resources = with_batched(resources, operation, upstream["action"], types, formats, models)
     resources = with_every_one(resources, types, formats)
     resources = with_every_required(resources, operation, formats, required,
-                                    account_members(models, operation.split(":", 1)[1]))
+                                    account_members(models, operation.split(":", 1)[1]),
+                                    uri_labels(models, operation.split(":", 1)[1]))
     resources = with_single_values(resources, formats, single_values(models))
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
     # instance's volumes whatever snapshot a mapping names.
@@ -6451,18 +6453,27 @@ def lists_every(name: str, kind: str) -> bool:
 
 
 def with_every_required(resources: list[dict], operation: str, formats: dict[str, str], required: set[str],
-                        accounts: list[str]) -> list[dict]:
+                        accounts: list[str], labels: list[str]) -> list[dict]:
     """The resources, or, for a request naming none that lists what the account has (`lists_every`), every one of each
     type the vendored Service Authorization Reference marks its action as requiring (`required_types`), in the account
     the request names. The reference: "If you specify a resource-level permission ARN in a statement using this action,
     then it must be of this type", so such a grant covers the list too, and AWS refuses Budgets' DescribeBudgets on
     `budget/*`. A type it lists without the asterisk is not one a list is checked on: AWS's refusals of CloudWatch's
     ListMetrics, with its `dataset`, name no resource, and SES checks a ListRecommendations naming no `identity` on
-    `*`."""
+    `*`.
+
+    A type whose one variable is the reference's `ResourceId` placeholder is found by its service by the labels of a
+    request's path (`with_documented`), so a list whose path has labels beside the account lists what is under them:
+    QuickSight's ListUsers, of `/accounts/{AwsAccountId}/namespaces/{Namespace}/users`, lists the users of the
+    namespace, its permission resource being `user/default/*` in the operation's own documentation (botocore 1.12.60)."""
     name = operation.split(":", 1)[1]
     if resources or not required <= set(formats) or not all(lists_every(name, kind) for kind in required):
         return resources
-    return with_account([{"type": kind, "fill": {}} for kind in sorted(required)], formats, accounts)
+    under = labels if set(labels) - set(accounts) else []
+    return with_account([{"type": kind, "fill": {}, **({"find": under} if under and own == ["ResourceId"] else {})}
+                         for kind in sorted(required)
+                         for own in [[v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]]],
+                        formats, accounts)
 
 
 # A member documented with the one value it takes: Marketplace Catalog's `Catalog`, "The catalog related to the request.
@@ -7321,6 +7332,27 @@ def scenario_types(action: str, types: list[str]) -> set[str]:
         raise ValueError(f"{action}: a scenario of the Service Authorization Reference requires "
                          f"{sorted(required - set(types))}, which the Service Reference does not give it")
     return required
+
+
+def given_by_arn(models: dict[str, dict], operation: str, kinds: set[str]) -> set[str]:
+    """Those of the types whose ARN a member named after the type gives at any depth of the operation's request: a
+    create is of those and does not make them. QuickSight's CreateTopic is of the datasets its `Topic.DataSets[]` name
+    by their `DatasetArn`."""
+    names: set[str] = set()
+    for model in models.values():
+        spec, shapes = model["operations"].get(operation), model["shapes"]
+        left, seen = [spec["input"]["shape"]] if spec is not None and "input" in spec else [], set()
+        while left:
+            shape = left.pop()
+            if shape in seen:
+                continue
+            seen.add(shape)
+            members = shapes[shape].get("members", {})
+            names |= {name for name in members if name.lower().endswith("arn")}
+            left += [member["shape"] for member in members.values()]
+            left += [shapes[shape][key]["shape"] for key in ("member", "value") if key in shapes[shape]]
+    named = {stem(name) for name in names}
+    return {kind for kind in kinds if stem(kind) in named}
 
 
 def with_required_made(resources: list[dict], operation: str, required: set[str]) -> list[dict]:

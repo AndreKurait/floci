@@ -370,12 +370,14 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         return "quicksight";
     }
 
+    /** A user or a group by its account, namespace and name, or every one of a namespace by the first two. */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        if ((QuickSightResourceType.USER.stem().equals(type) || QuickSightResourceType.GROUP.stem().equals(type)) && names.size() == 3) {
+        if ((QuickSightResourceType.USER.stem().equals(type) || QuickSightResourceType.GROUP.stem().equals(type))
+                && (names.size() == 2 || names.size() == 3)) {
             return Optional.of(regions.buildArn("quicksight", region, names.getFirst(),
                     (QuickSightResourceType.USER.stem().equals(type) ? QuickSightResourceType.USER : QuickSightResourceType.GROUP)
-                            .resource(names.get(1) + "/" + names.get(2))));
+                            .resource(names.get(1) + "/" + (names.size() == 2 ? "*" : names.get(2)))));
         }
         return Optional.empty();
     }

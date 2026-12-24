@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -168,6 +169,43 @@ class QuickSightIamEnforcementIntegrationTest {
         }
     }
 
+    /** A list of a namespace's users or groups is checked on every one of that namespace, one of dashboards on all. */
+    @Test
+    void aListIsCheckedOnEveryResourceOfTheTypeItLists() {
+        String name = "qs-lists-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth(ACCOUNT, "iam"), name);
+        try (QuickSightClient user = AwsTestClients.create(QuickSightClient.builder(), credentials.accessKeyId(), credentials.secretAccessKey(), REGION)) {
+            String principal = "arn:aws:quicksight:eu-west-2:" + ACCOUNT + ":user/default/" + name;
+            policy(name, "quicksight:RegisterUser", principal);
+            user.registerUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName(name)
+                    .email("lists@example.com").identityType("QUICKSIGHT").userRole("READER"));
+            cleanup.register(() -> rootDeleteUser(name));
+            Map<String, Executable> lists = Map.of(
+                    "ListUsers user/default/", () -> user.listUsers(request -> request.awsAccountId(ACCOUNT).namespace("default")),
+                    "ListGroups group/default/", () -> user.listGroups(request -> request.awsAccountId(ACCOUNT).namespace("default")),
+                    "SearchDashboards dashboard/", () -> user.searchDashboards(request -> request.awsAccountId(ACCOUNT)
+                            .filters(filter -> filter.name("QUICKSIGHT_USER").operator("StringEquals")
+                                    .value(principal))));
+            lists.forEach((list, request) -> {
+                String action = "quicksight:" + list.split(" ")[0];
+                String every = "arn:aws:quicksight:eu-west-2:" + ACCOUNT + ":" + list.split(" ")[1] + "*";
+                policy(name, action, every);
+                assertDoesNotThrow(request, list);
+                if (every.contains("/default/")) {
+                    policy(name, action, every.replace("/default/", "/other/"));
+                    assertThrows(AccessDeniedException.class, request, list);
+                }
+                policy(name, action, every.replace("*", "one"));
+                assertThrows(AccessDeniedException.class, request, list);
+                EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, "iam"), name, "p", """
+                        {"Version":"2012-10-17","Statement":[
+                          {"Effect":"Allow","Action":"quicksight:*","Resource":"*"},
+                          {"Effect":"Deny","Action":"%s","Resource":"%s"}]}""".formatted(action, every));
+                assertThrows(AccessDeniedException.class, request, list);
+            });
+        }
+    }
+
     @Test
     void creatingADataSetChecksEveryPhysicalTablesDataSource() {
         String name = "qs-tables-" + UUID.randomUUID();
@@ -241,6 +279,12 @@ class QuickSightIamEnforcementIntegrationTest {
             assertEquals(401, denied.statusCode());
             assertThrows(ResourceNotFoundException.class,
                     () -> root.describeDataSet(request -> request.awsAccountId(ACCOUNT).dataSetId(name + "-denied")));
+        }
+    }
+
+    private void rootDeleteUser(String name) {
+        try (QuickSightClient root = AwsTestClients.create(QuickSightClient.builder(), ACCOUNT, REGION)) {
+            root.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName(name));
         }
     }
 

@@ -4,7 +4,8 @@
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_budgets.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_codepipeline.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html",
-      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsidentitystore.html"
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsidentitystore.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_quicksight.html"
     ],
     "fetcher": "tools/aws/fetch_required_resource_types.py",
     "retrieved": "2026-12-24",
@@ -2802,6 +2803,873 @@
         "UpdateUser": [
           "Identitystore*",
           "User*"
+        ]
+      },
+      "scenarios": {}
+    },
+    "quicksight": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_quicksight.html",
+      "actions": {
+        "BatchCreateTopicReviewedAnswer": [
+          "topic*"
+        ],
+        "BatchDeleteKnowledgeBase": [
+          "knowledgeBase*"
+        ],
+        "BatchDeletePolicyAssignmentByPolicy": [
+          "custompermissions*",
+          "limitsProfile*"
+        ],
+        "BatchDeleteTopicReviewedAnswer": [
+          "topic*"
+        ],
+        "BatchDescribeUserLimits": [
+          "limitsProfile*"
+        ],
+        "BatchPutPolicyAssignmentByPolicy": [
+          "custompermissions*",
+          "limitsProfile*"
+        ],
+        "CancelIngestion": [
+          "ingestion*"
+        ],
+        "CreateAccountCustomization": [],
+        "CreateAccountSubscription": [],
+        "CreateActionConnector": [
+          "actionconnector*"
+        ],
+        "CreateAgent": [
+          "agent*"
+        ],
+        "CreateAnalysis": [
+          "analysis*"
+        ],
+        "CreateApprovalPolicy": [
+          "approvalPolicy*"
+        ],
+        "CreateBrand": [
+          "brand*"
+        ],
+        "CreateCustomPermissions": [
+          "custompermissions*"
+        ],
+        "CreateDashboard": [
+          "dashboard*"
+        ],
+        "CreateDataSet": [
+          "datasource*"
+        ],
+        "CreateDataSource": [],
+        "CreateDlpSetting": [
+          "dlpSetting*"
+        ],
+        "CreateFlow": [
+          "flow*"
+        ],
+        "CreateFolder": [
+          "folder*"
+        ],
+        "CreateFolderMembership": [
+          "analysis",
+          "dashboard",
+          "dataset",
+          "folder*"
+        ],
+        "CreateGroup": [
+          "group*"
+        ],
+        "CreateGroupMembership": [
+          "group*"
+        ],
+        "CreateIAMPolicyAssignment": [
+          "assignment*"
+        ],
+        "CreateIngestion": [
+          "ingestion*"
+        ],
+        "CreateKnowledgeBase": [
+          "datasource*",
+          "knowledgeBase*"
+        ],
+        "CreateKnowledgeBaseRefreshSchedule": [
+          "knowledgeBase*"
+        ],
+        "CreateLimitsProfile": [
+          "limitsProfile*"
+        ],
+        "CreateNamespace": [
+          "namespace*"
+        ],
+        "CreateOAuthClientApplication": [],
+        "CreateRefreshSchedule": [
+          "refreshschedule*"
+        ],
+        "CreateRoleMembership": [],
+        "CreateSpace": [
+          "space*"
+        ],
+        "CreateTemplate": [
+          "template*"
+        ],
+        "CreateTemplateAlias": [
+          "template*"
+        ],
+        "CreateTheme": [
+          "theme*"
+        ],
+        "CreateThemeAlias": [
+          "theme*"
+        ],
+        "CreateTopic": [
+          "dataset*"
+        ],
+        "CreateTopicRefreshSchedule": [
+          "topic*"
+        ],
+        "CreateVPCConnection": [],
+        "DeleteAccountCustomPermission": [],
+        "DeleteAccountCustomization": [
+          "customization*"
+        ],
+        "DeleteAccountSubscription": [
+          "account*"
+        ],
+        "DeleteActionConnector": [
+          "actionconnector*"
+        ],
+        "DeleteAgent": [
+          "agent*"
+        ],
+        "DeleteAnalysis": [
+          "analysis*"
+        ],
+        "DeleteApp": [
+          "app*"
+        ],
+        "DeleteApprovalPolicy": [
+          "approvalPolicy*"
+        ],
+        "DeleteBrand": [
+          "brand*"
+        ],
+        "DeleteBrandAssignment": [],
+        "DeleteCustomPermissions": [],
+        "DeleteDashboard": [
+          "dashboard*"
+        ],
+        "DeleteDataSet": [
+          "dataset*"
+        ],
+        "DeleteDataSetRefreshProperties": [
+          "dataset*"
+        ],
+        "DeleteDataSource": [
+          "datasource*"
+        ],
+        "DeleteDefaultQBusinessApplication": [],
+        "DeleteDlpSetting": [
+          "dlpSetting*"
+        ],
+        "DeleteFlow": [
+          "flow*"
+        ],
+        "DeleteFolder": [
+          "folder*"
+        ],
+        "DeleteFolderMembership": [
+          "analysis",
+          "dashboard",
+          "dataset",
+          "folder*"
+        ],
+        "DeleteGroup": [
+          "group*"
+        ],
+        "DeleteGroupMembership": [
+          "group*"
+        ],
+        "DeleteIAMPolicyAssignment": [
+          "assignment*"
+        ],
+        "DeleteIdentityPropagationConfig": [],
+        "DeleteKnowledgeBase": [
+          "knowledgeBase*"
+        ],
+        "DeleteKnowledgeBaseRefreshSchedule": [
+          "knowledgeBase*"
+        ],
+        "DeleteLimitsProfile": [
+          "limitsProfile*"
+        ],
+        "DeleteNamespace": [
+          "namespace*"
+        ],
+        "DeleteOAuthClientApplication": [
+          "oauthClientApplication*"
+        ],
+        "DeletePolicyAssignment": [
+          "custompermissions*",
+          "limitsProfile*"
+        ],
+        "DeleteRefreshSchedule": [
+          "refreshschedule*"
+        ],
+        "DeleteRoleCustomPermission": [],
+        "DeleteRoleMembership": [],
+        "DeleteSpace": [
+          "space*"
+        ],
+        "DeleteTemplate": [
+          "template*"
+        ],
+        "DeleteTemplateAlias": [
+          "template*"
+        ],
+        "DeleteTheme": [
+          "theme*"
+        ],
+        "DeleteThemeAlias": [
+          "theme*"
+        ],
+        "DeleteTopic": [
+          "topic*"
+        ],
+        "DeleteTopicRefreshSchedule": [
+          "topic*"
+        ],
+        "DeleteUser": [
+          "user*"
+        ],
+        "DeleteUserByPrincipalId": [
+          "user*"
+        ],
+        "DeleteUserCustomPermission": [
+          "user*"
+        ],
+        "DeleteVPCConnection": [
+          "vpcconnection*"
+        ],
+        "DescribeAccountCustomPermission": [],
+        "DescribeAccountCustomization": [
+          "customization*"
+        ],
+        "DescribeAccountSettings": [],
+        "DescribeAccountSubscription": [
+          "account*"
+        ],
+        "DescribeActionConnector": [
+          "actionconnector*"
+        ],
+        "DescribeActionConnectorPermissions": [
+          "actionconnector*"
+        ],
+        "DescribeAgent": [
+          "agent*"
+        ],
+        "DescribeAgentPermissions": [
+          "agent*"
+        ],
+        "DescribeAnalysis": [
+          "analysis*"
+        ],
+        "DescribeAnalysisPermissions": [
+          "analysis*"
+        ],
+        "DescribeApp": [
+          "app*"
+        ],
+        "DescribeAppPermissions": [
+          "app*"
+        ],
+        "DescribeApprovalPolicy": [
+          "approvalPolicy*"
+        ],
+        "DescribeAssetBundleExportJob": [
+          "assetBundleExportJob*"
+        ],
+        "DescribeAssetBundleImportJob": [
+          "assetBundleImportJob*"
+        ],
+        "DescribeAutomationJob": [
+          "automationJob*"
+        ],
+        "DescribeBrand": [
+          "brand*"
+        ],
+        "DescribeBrandAssignment": [],
+        "DescribeBrandPublishedVersion": [
+          "brand*"
+        ],
+        "DescribeCustomPermissions": [
+          "custompermissions*"
+        ],
+        "DescribeDashboard": [
+          "dashboard*"
+        ],
+        "DescribeDashboardPermissions": [
+          "dashboard*"
+        ],
+        "DescribeDashboardSnapshotJob": [
+          "dashboardSnapshotJob*"
+        ],
+        "DescribeDashboardSnapshotJobResult": [
+          "dashboardSnapshotJob*"
+        ],
+        "DescribeDashboardsQAConfiguration": [],
+        "DescribeDataSet": [
+          "dataset*"
+        ],
+        "DescribeDataSetPermissions": [
+          "dataset*"
+        ],
+        "DescribeDataSetRefreshProperties": [
+          "dataset*"
+        ],
+        "DescribeDataSource": [
+          "datasource*"
+        ],
+        "DescribeDataSourcePermissions": [
+          "datasource*"
+        ],
+        "DescribeDefaultQBusinessApplication": [],
+        "DescribeDlpSetting": [
+          "dlpSetting*"
+        ],
+        "DescribeFlow": [
+          "flow*"
+        ],
+        "DescribeFolder": [
+          "folder*"
+        ],
+        "DescribeFolderPermissions": [
+          "folder*"
+        ],
+        "DescribeFolderResolvedPermissions": [
+          "folder*"
+        ],
+        "DescribeGroup": [
+          "group*"
+        ],
+        "DescribeGroupMembership": [
+          "group*"
+        ],
+        "DescribeIAMPolicyAssignment": [
+          "assignment*"
+        ],
+        "DescribeIngestion": [
+          "ingestion*"
+        ],
+        "DescribeIpRestriction": [],
+        "DescribeKeyRegistration": [],
+        "DescribeKnowledgeBase": [
+          "knowledgeBase*"
+        ],
+        "DescribeKnowledgeBasePermissions": [
+          "knowledgeBase*"
+        ],
+        "DescribeKnowledgeBaseRefreshSchedule": [
+          "knowledgeBase*"
+        ],
+        "DescribeLimitsProfile": [
+          "limitsProfile*"
+        ],
+        "DescribeNamespace": [
+          "namespace*"
+        ],
+        "DescribeOAuthClientApplication": [
+          "oauthClientApplication*"
+        ],
+        "DescribeQPersonalizationConfiguration": [],
+        "DescribeQuickSightQSearchConfiguration": [],
+        "DescribeRefreshSchedule": [
+          "refreshschedule*"
+        ],
+        "DescribeResourcePermissions": [],
+        "DescribeRoleCustomPermission": [],
+        "DescribeSelfUpgradeConfiguration": [],
+        "DescribeSpace": [
+          "space*"
+        ],
+        "DescribeSpacePermissions": [
+          "space*"
+        ],
+        "DescribeTemplate": [
+          "template*"
+        ],
+        "DescribeTemplateAlias": [
+          "template*"
+        ],
+        "DescribeTemplatePermissions": [
+          "template*"
+        ],
+        "DescribeTheme": [
+          "theme*"
+        ],
+        "DescribeThemeAlias": [
+          "theme*"
+        ],
+        "DescribeThemePermissions": [
+          "theme*"
+        ],
+        "DescribeTopic": [
+          "topic*"
+        ],
+        "DescribeTopicPermissions": [
+          "topic*"
+        ],
+        "DescribeTopicRefresh": [
+          "topic*"
+        ],
+        "DescribeTopicRefreshSchedule": [
+          "topic*"
+        ],
+        "DescribeUser": [
+          "user*"
+        ],
+        "DescribeVPCConnection": [
+          "vpcconnection*"
+        ],
+        "GenerateEmbedUrlForAnonymousUser": [
+          "dashboard",
+          "namespace*",
+          "theme",
+          "topic"
+        ],
+        "GenerateEmbedUrlForRegisteredUser": [
+          "user*"
+        ],
+        "GenerateEmbedUrlForRegisteredUserWithIdentity": [],
+        "GetDashboardEmbedUrl": [
+          "dashboard*"
+        ],
+        "GetFlowMetadata": [
+          "flow*"
+        ],
+        "GetFlowPermissions": [
+          "flow*"
+        ],
+        "GetIdentityContext": [
+          "user*"
+        ],
+        "GetPolicyAssignment": [
+          "custompermissions*",
+          "limitsProfile*"
+        ],
+        "GetSessionEmbedUrl": [],
+        "ListActionConnectors": [],
+        "ListAgents": [
+          "agent*"
+        ],
+        "ListAnalyses": [
+          "analysis*"
+        ],
+        "ListApprovalPolicies": [
+          "approvalPolicy*"
+        ],
+        "ListApps": [
+          "app*"
+        ],
+        "ListAssetBundleExportJobs": [
+          "assetBundleExportJob*"
+        ],
+        "ListAssetBundleImportJobs": [
+          "assetBundleImportJob*"
+        ],
+        "ListBrands": [],
+        "ListCustomPermissions": [],
+        "ListDashboardVersions": [
+          "dashboard*"
+        ],
+        "ListDashboards": [
+          "dashboard*"
+        ],
+        "ListDataSets": [],
+        "ListDataSources": [],
+        "ListDlpSettings": [
+          "dlpSetting*"
+        ],
+        "ListFlows": [],
+        "ListFolderMembers": [
+          "folder*"
+        ],
+        "ListFolders": [
+          "folder*"
+        ],
+        "ListFoldersForResource": [
+          "analysis",
+          "dashboard",
+          "dataset",
+          "datasource",
+          "topic"
+        ],
+        "ListGroupMemberships": [
+          "group*"
+        ],
+        "ListGroups": [
+          "group*"
+        ],
+        "ListIAMPolicyAssignments": [
+          "assignment*"
+        ],
+        "ListIAMPolicyAssignmentsForUser": [
+          "assignment*"
+        ],
+        "ListIdentityPropagationConfigs": [],
+        "ListIngestions": [],
+        "ListKnowledgeBaseRefreshSchedules": [
+          "knowledgeBase*"
+        ],
+        "ListKnowledgeBases": [],
+        "ListLimitsProfiles": [
+          "limitsProfile*"
+        ],
+        "ListNamespaces": [],
+        "ListOAuthClientApplications": [],
+        "ListPrincipalsForPolicy": [
+          "custompermissions*",
+          "limitsProfile*"
+        ],
+        "ListRefreshSchedules": [],
+        "ListRoleMemberships": [],
+        "ListSelfUpgrades": [
+          "user*"
+        ],
+        "ListSpaceResources": [
+          "space*"
+        ],
+        "ListSpaces": [],
+        "ListTagsForResource": [
+          "accessControlApplication",
+          "actionconnector",
+          "analysis",
+          "app",
+          "brand",
+          "customization",
+          "custompermissions",
+          "dashboard",
+          "dataset",
+          "datasource",
+          "dlpSetting",
+          "emailCustomizationTemplate",
+          "flow",
+          "folder",
+          "inboundConnector",
+          "knowledgeBase",
+          "namespace",
+          "oauthClientApplication",
+          "template",
+          "theme",
+          "topic",
+          "user",
+          "vpcconnection"
+        ],
+        "ListTemplateAliases": [
+          "template*"
+        ],
+        "ListTemplateVersions": [
+          "template*"
+        ],
+        "ListTemplates": [
+          "template*"
+        ],
+        "ListThemeAliases": [
+          "theme*"
+        ],
+        "ListThemeVersions": [
+          "theme*"
+        ],
+        "ListThemes": [
+          "theme*"
+        ],
+        "ListTopicRefreshSchedules": [],
+        "ListTopicReviewedAnswers": [],
+        "ListTopics": [],
+        "ListUserGroups": [
+          "user*"
+        ],
+        "ListUsers": [
+          "user*"
+        ],
+        "ListVPCConnections": [],
+        "PredictQAResults": [
+          "dashboard",
+          "topic"
+        ],
+        "PutDataSetRefreshProperties": [
+          "dataset*"
+        ],
+        "PutPolicyAssignment": [
+          "custompermissions*",
+          "limitsProfile*"
+        ],
+        "RegisterUser": [
+          "user*"
+        ],
+        "RestoreAnalysis": [
+          "analysis*"
+        ],
+        "SearchActionConnectors": [
+          "actionconnector*"
+        ],
+        "SearchAgents": [
+          "agent*"
+        ],
+        "SearchAnalyses": [
+          "analysis*"
+        ],
+        "SearchApps": [
+          "app*"
+        ],
+        "SearchDashboards": [
+          "dashboard*"
+        ],
+        "SearchDataSets": [
+          "dataset*"
+        ],
+        "SearchDataSources": [
+          "datasource*"
+        ],
+        "SearchFlows": [],
+        "SearchFolders": [
+          "folder*"
+        ],
+        "SearchGroups": [
+          "group*"
+        ],
+        "SearchKnowledgeBases": [],
+        "SearchSpaces": [],
+        "SearchTopics": [
+          "topic*"
+        ],
+        "StartAssetBundleExportJob": [
+          "assetBundleExportJob*"
+        ],
+        "StartAssetBundleImportJob": [
+          "assetBundleImportJob*"
+        ],
+        "StartAutomationJob": [
+          "automation*"
+        ],
+        "StartDashboardSnapshotJob": [
+          "dashboardSnapshotJob*"
+        ],
+        "StartDashboardSnapshotJobSchedule": [],
+        "TagResource": [
+          "accessControlApplication",
+          "actionconnector",
+          "analysis",
+          "app",
+          "brand",
+          "customization",
+          "custompermissions",
+          "dashboard",
+          "dataset",
+          "datasource",
+          "dlpSetting",
+          "emailCustomizationTemplate",
+          "flow",
+          "folder",
+          "inboundConnector",
+          "ingestion",
+          "knowledgeBase",
+          "namespace",
+          "oauthClientApplication",
+          "template",
+          "theme",
+          "topic",
+          "user",
+          "vpcconnection"
+        ],
+        "UntagResource": [
+          "accessControlApplication",
+          "actionconnector",
+          "analysis",
+          "app",
+          "brand",
+          "customization",
+          "custompermissions",
+          "dashboard",
+          "dataset",
+          "datasource",
+          "dlpSetting",
+          "emailCustomizationTemplate",
+          "flow",
+          "folder",
+          "inboundConnector",
+          "ingestion",
+          "knowledgeBase",
+          "namespace",
+          "oauthClientApplication",
+          "template",
+          "theme",
+          "topic",
+          "user",
+          "vpcconnection"
+        ],
+        "UpdateAccountCustomPermission": [],
+        "UpdateAccountCustomization": [
+          "customization*"
+        ],
+        "UpdateAccountSettings": [],
+        "UpdateActionConnector": [
+          "actionconnector*"
+        ],
+        "UpdateActionConnectorPermissions": [
+          "actionconnector*"
+        ],
+        "UpdateAgent": [
+          "agent*"
+        ],
+        "UpdateAgentPermissions": [
+          "agent*"
+        ],
+        "UpdateAnalysis": [
+          "analysis*"
+        ],
+        "UpdateAnalysisPermissions": [
+          "analysis*"
+        ],
+        "UpdateAppPermissions": [
+          "app*"
+        ],
+        "UpdateApplicationWithTokenExchangeGrant": [],
+        "UpdateApprovalPolicy": [
+          "approvalPolicy*"
+        ],
+        "UpdateBrand": [
+          "brand*"
+        ],
+        "UpdateBrandAssignment": [],
+        "UpdateBrandPublishedVersion": [
+          "brand*"
+        ],
+        "UpdateCustomPermissions": [
+          "custompermissions*"
+        ],
+        "UpdateDashboard": [
+          "dashboard*"
+        ],
+        "UpdateDashboardLinks": [
+          "dashboard*"
+        ],
+        "UpdateDashboardPermissions": [
+          "dashboard*"
+        ],
+        "UpdateDashboardPublishedVersion": [
+          "dashboard*"
+        ],
+        "UpdateDashboardsQAConfiguration": [],
+        "UpdateDataSet": [
+          "dataset*",
+          "datasource"
+        ],
+        "UpdateDataSetPermissions": [
+          "dataset*"
+        ],
+        "UpdateDataSource": [
+          "datasource*"
+        ],
+        "UpdateDataSourcePermissions": [
+          "datasource*"
+        ],
+        "UpdateDefaultQBusinessApplication": [],
+        "UpdateDlpSetting": [
+          "dlpSetting*"
+        ],
+        "UpdateFlow": [
+          "flow*"
+        ],
+        "UpdateFlowPermissions": [
+          "flow*"
+        ],
+        "UpdateFolder": [
+          "folder*"
+        ],
+        "UpdateFolderPermissions": [
+          "folder*"
+        ],
+        "UpdateGroup": [
+          "group*"
+        ],
+        "UpdateIAMPolicyAssignment": [
+          "assignment*"
+        ],
+        "UpdateIdentityPropagationConfig": [],
+        "UpdateIpRestriction": [],
+        "UpdateKeyRegistration": [],
+        "UpdateKnowledgeBase": [
+          "knowledgeBase*"
+        ],
+        "UpdateKnowledgeBasePermissions": [
+          "knowledgeBase*"
+        ],
+        "UpdateKnowledgeBaseRefreshSchedule": [
+          "knowledgeBase*"
+        ],
+        "UpdateLimitsProfile": [
+          "limitsProfile*"
+        ],
+        "UpdateOAuthClientApplication": [
+          "oauthClientApplication*"
+        ],
+        "UpdatePublicSharingSettings": [],
+        "UpdateQPersonalizationConfiguration": [],
+        "UpdateQuickSightQSearchConfiguration": [],
+        "UpdateRefreshSchedule": [
+          "refreshschedule*"
+        ],
+        "UpdateResourcePermissions": [],
+        "UpdateRoleCustomPermission": [],
+        "UpdateSPICECapacityConfiguration": [],
+        "UpdateSelfUpgrade": [
+          "user*"
+        ],
+        "UpdateSelfUpgradeConfiguration": [],
+        "UpdateSpace": [
+          "space*"
+        ],
+        "UpdateSpacePermissions": [
+          "space*"
+        ],
+        "UpdateSpaceResources": [
+          "space*"
+        ],
+        "UpdateTemplate": [
+          "template*"
+        ],
+        "UpdateTemplateAlias": [
+          "template*"
+        ],
+        "UpdateTemplatePermissions": [
+          "template*"
+        ],
+        "UpdateTheme": [
+          "theme*"
+        ],
+        "UpdateThemeAlias": [
+          "theme*"
+        ],
+        "UpdateThemePermissions": [
+          "theme*"
+        ],
+        "UpdateTopic": [
+          "dataset",
+          "topic*"
+        ],
+        "UpdateTopicPermissions": [
+          "topic*"
+        ],
+        "UpdateTopicRefreshSchedule": [
+          "topic*"
+        ],
+        "UpdateUser": [
+          "user*"
+        ],
+        "UpdateUserCustomPermission": [
+          "user*"
+        ],
+        "UpdateVPCConnection": [
+          "vpcconnection*"
         ]
       },
       "scenarios": {}

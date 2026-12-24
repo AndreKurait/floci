@@ -44,6 +44,7 @@ PAGES = {
     "codepipeline": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_codepipeline.html",
     "ec2": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html",
     "identitystore": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsidentitystore.html",
+    "quicksight": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_quicksight.html",
 }
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/required-resource-types.json"

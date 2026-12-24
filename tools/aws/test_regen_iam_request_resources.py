@@ -10525,7 +10525,7 @@ def test_a_list_of_what_an_account_has_acts_on_every_one_of_the_type_its_action_
     every = [{"type": "budget", "fill": {}, "account": "AccountId"}]
 
     def listed(operation: str, required: str = "budget", resources=()) -> list[dict]:
-        return r.with_every_required(list(resources), operation, formats, {required}, ["AccountId"])
+        return r.with_every_required(list(resources), operation, formats, {required}, ["AccountId"], ["AccountId"])
 
     assert listed("budgets:DescribeBudgets") == listed("budgets:DescribeBudgetNotificationsForAccount") == every
     assert listed("svc:ListAllPoliciesV2", "policy") == [dict(every[0], type="policy")]
@@ -10533,7 +10533,22 @@ def test_a_list_of_what_an_account_has_acts_on_every_one_of_the_type_its_action_
     assert listed("budgets:ListBudgetGroups") == listed("budgets:UpdateBudget") == []
     named = [{"type": "budget", "fill": {"BudgetName": "BudgetName"}}]
     assert listed("budgets:DescribeBudgets", resources=named) == named
-    assert r.with_every_required([], "budgets:DescribeBudgets", formats, set(), ["AccountId"]) == []
+    assert r.with_every_required([], "budgets:DescribeBudgets", formats, set(), ["AccountId"], []) == []
+
+
+def test_a_list_under_the_labels_of_its_path_acts_on_every_one_they_name():
+    formats = {"user": "arn:${Partition}:quicksight:${Region}:${Account}:user/${ResourceId}",
+               "job": "arn:${Partition}:svc:${Region}:${Account}:job/${JobName}"}
+
+    def listed(operation: str, kind: str, labels: list[str]) -> list[dict]:
+        return r.with_every_required([], operation, formats, {kind}, ["AwsAccountId"], labels)
+
+    every = {"type": "user", "fill": {}, "account": "AwsAccountId"}
+    assert listed("quicksight:ListUsers", "user", ["AwsAccountId", "Namespace"]) == [
+        {**every, "find": ["AwsAccountId", "Namespace"]}]
+    assert listed("quicksight:ListUsers", "user", ["AwsAccountId"]) == [every]
+    # A type named by a variable of its own is not found by the labels of a path.
+    assert listed("svc:ListJobs", "job", ["AwsAccountId", "Queue"]) == [dict(every, type="job")]
 
 
 def test_the_vendored_table_checks_a_list_on_every_resource_its_action_requires():
@@ -10544,11 +10559,29 @@ def test_the_vendored_table_checks_a_list_on_every_resource_its_action_requires(
 
     for operation, kind in (("budgets:DescribeBudgets", "budget"),
                             ("budgets:DescribeBudgetNotificationsForAccount", "budget"),
-                            ("codepipeline:ListWebhooks", "webhook")):
+                            ("codepipeline:ListWebhooks", "webhook"), ("quicksight:ListUsers", "user"),
+                            ("quicksight:ListGroups", "group"), ("quicksight:SearchDashboards", "dashboard")):
         assert acts_on(operation) == [(kind, {})], operation
-    # The reference lists this type too, and does not require it.
-    for operation in ("cloudwatch:ListMetrics", "cloudwatch:GetMetricData"):
+    # A namespace's users and groups, the namespace being in the path.
+    assert {operation: [row.get("find") for row in table[f"quicksight:{operation}"]["resources"]]
+            for operation in ("ListUsers", "ListGroups", "SearchGroups", "SearchDashboards")} == {
+        "ListUsers": [["AwsAccountId", "Namespace"]], "ListGroups": [["AwsAccountId", "Namespace"]],
+        "SearchGroups": [["AwsAccountId", "Namespace"]], "SearchDashboards": [None]}
+    # The reference lists these types too, and does not require them; a user's groups are no list of the users.
+    for operation in ("cloudwatch:ListMetrics", "cloudwatch:GetMetricData", "quicksight:ListUserGroups"):
         assert acts_on(operation) == [], operation
+
+
+def test_a_create_is_of_what_its_request_names_by_an_arn_and_does_not_make_it():
+    def shape(**members: str) -> dict:
+        return {"type": "structure", "members": {name: {"shape": given} for name, given in members.items()}}
+
+    models = {"svc": {"operations": {"CreateTopic": {"input": {"shape": "Request"}}}, "shapes": {
+        "Request": shape(TopicId="Text", Topic="Topic"), "Topic": shape(DataSets="DataSets"),
+        "DataSets": {"type": "list", "member": {"shape": "DataSet"}},
+        "DataSet": shape(DatasetArn="Text", Joined="DataSets"), "Text": {"type": "string"}}}}
+    assert r.given_by_arn(models, "CreateTopic", {"dataset", "topic"}) == {"dataset"}
+    assert r.given_by_arn(models, "UpdateTopic", {"dataset"}) == set()
 
 
 def test_a_variable_no_member_fills_takes_the_one_value_its_thing_is_documented_with():
