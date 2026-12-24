@@ -32,8 +32,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * An entry saved before stores kept accounts apart sits under a bare key. The service gives it to the account its ARN
- * names (a grant's is its key's) and to no other, and to the default account when the ARN names no usable account or
- * the value holds none, as a key's last use does.
+ * names and to no other, and to the default account when the ARN names no usable account or the value holds none, as a
+ * key's last use does. Grants were first saved after stores kept accounts apart, so none sits under a bare key.
  */
 class KmsLegacyOwnerTest {
 
@@ -46,15 +46,13 @@ class KmsLegacyOwnerTest {
     private final AtomicReference<String> caller = new AtomicReference<>(DEFAULT_ACCOUNT);
     private final InMemoryStorage<String, KmsKey> rawKeys = new InMemoryStorage<>();
     private final InMemoryStorage<String, KmsAlias> rawAliases = new InMemoryStorage<>();
-    private final InMemoryStorage<String, KmsGrant> rawGrants = new InMemoryStorage<>();
     private final InMemoryStorage<String, KmsKeyLastUse> rawUses = new InMemoryStorage<>();
     private final Instance<RequestContext> requests = requestsFrom(caller);
     private final AccountAwareStorageBackend<KmsKey> keys =
             new AccountAwareStorageBackend<>(rawKeys, requests, DEFAULT_ACCOUNT);
     private final AccountAwareStorageBackend<KmsAlias> aliases =
             new AccountAwareStorageBackend<>(rawAliases, requests, DEFAULT_ACCOUNT);
-    private final AccountAwareStorageBackend<KmsGrant> grants =
-            new AccountAwareStorageBackend<>(rawGrants, requests, DEFAULT_ACCOUNT);
+    private final AccountAwareStorageBackend<KmsGrant> grants = AccountAwareStorageBackend.inMemory(DEFAULT_ACCOUNT);
     private final AccountAwareStorageBackend<KmsKeyLastUse> uses =
             new AccountAwareStorageBackend<>(rawUses, requests, DEFAULT_ACCOUNT);
 
@@ -62,8 +60,6 @@ class KmsLegacyOwnerTest {
     private final String keyKey = REGION + "::" + key.getKeyId();
     private final KmsAlias alias = new KmsAlias("alias/legacy", arnIn(OWNER, "alias/legacy"), key.getKeyId());
     private final String aliasKey = REGION + "::alias/legacy";
-    private final KmsGrant grant = grantOn(key);
-    private final String grantKey = REGION + "::" + grant.getGrantId();
 
     @SuppressWarnings("unchecked")
     private static Instance<RequestContext> requestsFrom(AtomicReference<String> account) {
@@ -83,14 +79,6 @@ class KmsLegacyOwnerTest {
                 AccountAwareStorageBackend.inMemory(account), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, account));
         return scratch.createKey("saved before accounts", REGION);
-    }
-
-    private static KmsGrant grantOn(KmsKey key) {
-        KmsGrant grant = new KmsGrant();
-        grant.setGrantId("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
-        grant.setKeyId(key.getKeyId());
-        grant.setKeyArn(key.getArn());
-        return grant;
     }
 
     private KmsService start() {
@@ -135,16 +123,6 @@ class KmsLegacyOwnerTest {
         assertEquals(Set.of(OWNER), accountsFinding(aliases, aliasKey, OTHERS_FIRST));
     }
 
-    @Test
-    void aLegacyGrantGoesToTheAccountOfItsKeyAtStartAndToNoOtherAccount() {
-        rawGrants.put(grantKey, grant);
-
-        start();
-
-        assertEquals(Set.of(OWNER + "/" + grantKey), rawGrants.keys());
-        assertEquals(Set.of(OWNER), accountsFinding(grants, grantKey, OTHERS_FIRST));
-    }
-
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = {"", "not-an-arn", "arn:aws:kms:us-east-1::key/x", "arn:aws:kms:us-east-1:12345:key/x",
@@ -167,19 +145,15 @@ class KmsLegacyOwnerTest {
     }
 
     @Test
-    void aLegacyAliasAndGrantWithoutAUsableAccountAreTheDefaultAccounts() {
+    void aLegacyAliasWithoutAUsableAccountIsTheDefaultAccounts() {
         alias.setAliasArn(null);
-        grant.setKeyArn("arn:aws:kms:us-east-1::key/x");
         rawAliases.put(aliasKey, alias);
-        rawGrants.put(grantKey, grant);
 
         start();
 
         assertAll(
                 () -> assertEquals(Set.of(DEFAULT_ACCOUNT + "/" + aliasKey), rawAliases.keys()),
-                () -> assertEquals(Set.of(DEFAULT_ACCOUNT + "/" + grantKey), rawGrants.keys()),
-                () -> assertEquals(Set.of(DEFAULT_ACCOUNT), accountsFinding(aliases, aliasKey, OTHERS_FIRST)),
-                () -> assertEquals(Set.of(DEFAULT_ACCOUNT), accountsFinding(grants, grantKey, OTHERS_FIRST)));
+                () -> assertEquals(Set.of(DEFAULT_ACCOUNT), accountsFinding(aliases, aliasKey, OTHERS_FIRST)));
     }
 
     @Test
@@ -231,11 +205,6 @@ class KmsLegacyOwnerTest {
     void whereTheOwnerAlreadyHoldsTheAliasKeyItsAliasStaysTheOldOneIsDroppedAndOneWarningSaysSo() {
         theOwnersEntryStaysAndTheOldOneGoes(rawAliases, aliasKey, alias,
                 new KmsAlias("alias/legacy", alias.getAliasArn(), key.getKeyId()));
-    }
-
-    @Test
-    void whereTheOwnerAlreadyHoldsTheGrantKeyItsGrantStaysTheOldOneIsDroppedAndOneWarningSaysSo() {
-        theOwnersEntryStaysAndTheOldOneGoes(rawGrants, grantKey, grant, grantOn(key));
     }
 
     @Test

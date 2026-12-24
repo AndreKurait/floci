@@ -201,23 +201,20 @@ public class KmsService implements ResourceProvider {
         this.keyTypes = new KmsKeyTypes(secureRandom);
         this.blockAwsManagedKeyGrants = blockAwsManagedKeyGrants;
         this.principalExists = principalExists;
-        registerLegacyOwners(keyStore, aliasStore, grantStore);
+        registerLegacyOwners(keyStore, aliasStore);
     }
 
     /**
      * Tells each store whose entries carry an ARN which account owns an entry saved before accounts: the account its
-     * ARN names (a grant's is its key's). A key's last use holds no ARN, so every one of those is the default
-     * account's.
+     * ARN names. A key's last use holds no ARN, so every one of those is the default account's. Grants were first
+     * saved after accounts kept their own, so none is without one.
      */
     private static void registerLegacyOwners(StorageBackend<String, KmsKey> keyStore,
-                                             StorageBackend<String, KmsAlias> aliasStore,
-                                             StorageBackend<String, KmsGrant> grantStore) {
+                                             StorageBackend<String, KmsAlias> aliasStore) {
         AccountAwareStorageBackend.registerLegacyOwner(keyStore,
                 key -> AwsArnUtils.accountOrDefault(key.getArn(), null));
         AccountAwareStorageBackend.registerLegacyOwner(aliasStore,
                 alias -> AwsArnUtils.accountOrDefault(alias.getAliasArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(grantStore,
-                grant -> AwsArnUtils.accountOrDefault(grant.getKeyArn(), null));
     }
 
     /**
