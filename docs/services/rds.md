@@ -240,6 +240,8 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 
 DB subnet group names are stored in lower case, as on AWS: Create and Describe report the lower-case name and any case finds the group. A group persisted before this by an older build under a mixed-case name keeps working and is renamed to lower case, with its tags, the first time it is looked up, listed or tagged.
 
+A DB instance, cluster, snapshot or parameter group name keeps its letter case in Floci, in its ARN too, while AWS stores it ["as a lowercase string"](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_CreateDBInstance.html). An action finds the resource of exactly the name it gives. `DescribeDBInstances` and `DescribeDBClusters` find one in any letter case, since the parameter ["isn't case-sensitive"](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DescribeDBInstances.html): the one of that name, else the one in lower case, else another. IAM policies are checked against the ARN of the resource found.
+
 `CreateDBInstance` stores `StorageEncrypted`, `KmsKeyId`, `BackupRetentionPeriod`,
 `PreferredBackupWindow`, `PreferredMaintenanceWindow` and `CopyTagsToSnapshot`, and
 `DescribeDBInstances` returns them; `ModifyDBInstance` changes the backup settings and

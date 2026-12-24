@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
@@ -20,7 +21,7 @@ class RdsStoredResourceArnsTest {
         DocDbService docdb = mock(DocDbService.class);
         NeptuneService neptune = mock(NeptuneService.class);
         RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, docdb, neptune,
-                mock(RdsExportTaskService.class));
+                mock(RdsExportTaskService.class), mock(RegionResolver.class));
         when(rds.storedTags(arn)).thenReturn(Map.of("Owner", "rds"));
         when(docdb.storedResourceTags(arn)).thenReturn(Optional.of(Map.of()));
         assertEquals(Map.of(), lookup.storedTags(arn));

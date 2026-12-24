@@ -3939,16 +3939,25 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /** Stored tags are read by exact ARN, without resource creation or legacy-record migration. */
     public Map<String, String> storedTags(String resourceArn) {
+        TagHandle handle = storedTagHandle(resourceArn);
+        return handle == null ? Map.of() : new LinkedHashMap<>(handle.tags());
+    }
+
+    /** Whether a resource is stored under exactly {@code resourceArn}, read as {@link #storedTags} reads it. */
+    public boolean holds(String resourceArn) {
+        return storedTagHandle(resourceArn) != null;
+    }
+
+    private TagHandle storedTagHandle(String resourceArn) {
         if (!AwsArnUtils.isArnFor(resourceArn, "rds")) {
-            return Map.of();
+            return null;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
         if (!regionResolver.inRegionPartition(arn)
                 || arn.resource().indexOf(':') < 0) {
-            return Map.of();
+            return null;
         }
-        TagHandle handle = resolveTagHandle(resourceArn, arn.region(), true);
-        return handle == null ? Map.of() : new LinkedHashMap<>(handle.tags());
+        return resolveTagHandle(resourceArn, arn.region(), true);
     }
 
     /**
@@ -4244,6 +4253,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         boolean globalCluster = arn.resource().startsWith(RdsResourceType.GLOBAL_CLUSTER.prefix());
         if (globalCluster && !arn.region().isEmpty()) {
+            if (storedOnly) {
+                return null;
+            }
             // A global cluster's ARN names no Region; one that names one names no RDS resource (measured in
             // us-east-1).
             throw new AwsException("InvalidParameterValue",
@@ -4886,14 +4898,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public Collection<DbInstance> listDbInstances(String filterId, String region) {
         String accountId = currentAccountId();
         String effectiveRegion = effectiveRegion(region);
+        if (!isBlank(filterId)) {
+            return describedInstance(filterId, accountId, effectiveRegion)
+                    .map(instance -> findInstanceForScope(
+                            accountId, effectiveRegion, instance.getDbInstanceIdentifier()))
+                    .map(List::of).orElseGet(List::of);
+        }
         Map<String, DbInstance> unique = new LinkedHashMap<>();
         for (DbInstance instance : instances.scan(k -> true)) {
-            boolean matchesFilter = filterId == null || filterId.isBlank()
-                    || (AwsArnUtils.isArn(filterId)
-                    ? filterId.equals(instance.getDbInstanceArn())
-                    : instance.getDbInstanceIdentifier().equalsIgnoreCase(filterId));
-            if (matchesFilter
-                    && hasRdsResourceIdentity(
+            if (hasRdsResourceIdentity(
                     instance.getDbInstanceArn(), accountId, effectiveRegion, RdsResourceType.DB_INSTANCE.kind(),
                     instance.getDbInstanceIdentifier())) {
                 DbInstance canonical = findInstanceForScope(
@@ -4904,6 +4917,52 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
         }
         return unique.values();
+    }
+
+    private Optional<DbInstance> describedInstance(String given, String accountId, String region) {
+        return named(given, RdsResourceType.DB_INSTANCE, instances.scan(k -> true), DbInstance::getDbInstanceIdentifier,
+                DbInstance::getDbInstanceArn, accountId, region);
+    }
+
+    private Optional<DbCluster> describedCluster(String given, String accountId, String region) {
+        return named(given, RdsResourceType.DB_CLUSTER, clusters.scan(k -> true), DbCluster::getDbClusterIdentifier,
+                DbCluster::getDbClusterArn, accountId, region);
+    }
+
+    /**
+     * The ARN of the caller's DB instance or cluster a describe finds by the name {@code arn} ends in, read without
+     * migrating a record; empty when there is none.
+     */
+    public Optional<String> describedArn(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "rds")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String name = parsed.resource().substring(parsed.resource().indexOf(':') + 1);
+        return switch (RdsResourceType.forKind(parsed.resourceType())) {
+            case DB_INSTANCE -> describedInstance(name, parsed.accountId(), parsed.region())
+                    .map(DbInstance::getDbInstanceArn);
+            case DB_CLUSTER -> describedCluster(name, parsed.accountId(), parsed.region())
+                    .map(DbCluster::getDbClusterArn);
+            case null, default -> Optional.empty();
+        };
+    }
+
+    /**
+     * The record a describe finds by its ARN, or by its name in any letter case ("This parameter isn't
+     * case-sensitive"): the record of exactly that name, else the one in lower case, as AWS stores names, else the
+     * first of the others.
+     */
+    private <T> Optional<T> named(String given, RdsResourceType type, Collection<T> records, Function<T, String> nameOf,
+                                  Function<T, String> arnOf, String accountId, String region) {
+        return records.stream()
+                .filter(value -> AwsArnUtils.isArn(given) ? given.equals(arnOf.apply(value))
+                        : given.equalsIgnoreCase(nameOf.apply(value)))
+                .filter(value -> hasRdsResourceIdentity(
+                        arnOf.apply(value), accountId, region, type.kind(), nameOf.apply(value)))
+                .min(Comparator.comparing((T value) -> !given.equals(nameOf.apply(value)))
+                        .thenComparing(value -> !given.toLowerCase(Locale.ROOT).equals(nameOf.apply(value)))
+                        .thenComparing(nameOf));
     }
 
     /**
@@ -7726,14 +7785,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public Collection<DbCluster> listDbClusters(String filterId, String region) {
         String accountId = currentAccountId();
         String effectiveRegion = effectiveRegion(region);
+        if (!isBlank(filterId)) {
+            return describedCluster(filterId, accountId, effectiveRegion)
+                    .map(cluster -> findClusterForScope(
+                            accountId, effectiveRegion, cluster.getDbClusterIdentifier()))
+                    .map(List::of).orElseGet(List::of);
+        }
         Map<String, DbCluster> unique = new LinkedHashMap<>();
         for (DbCluster cluster : clusters.scan(k -> true)) {
-            boolean matchesFilter = filterId == null || filterId.isBlank()
-                    || (AwsArnUtils.isArn(filterId)
-                    ? filterId.equals(cluster.getDbClusterArn())
-                    : cluster.getDbClusterIdentifier().equalsIgnoreCase(filterId));
-            if (matchesFilter
-                    && hasRdsResourceIdentity(
+            if (hasRdsResourceIdentity(
                     cluster.getDbClusterArn(), accountId, effectiveRegion, RdsResourceType.DB_CLUSTER.kind(),
                     cluster.getDbClusterIdentifier())) {
                 DbCluster canonical = findClusterForScope(

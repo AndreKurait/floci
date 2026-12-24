@@ -1,5 +1,7 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.neptune.NeptuneService;
@@ -21,14 +23,16 @@ public class RdsStoredResourceArns implements StoredResourceArns {
     private final DocDbService documentDb;
     private final NeptuneService neptune;
     private final RdsExportTaskService exports;
+    private final RegionResolver regionResolver;
 
     @Inject
     public RdsStoredResourceArns(RdsService rds, DocDbService documentDb, NeptuneService neptune,
-                                 RdsExportTaskService exports) {
+                                 RdsExportTaskService exports, RegionResolver regionResolver) {
         this.rds = rds;
         this.documentDb = documentDb;
         this.neptune = neptune;
         this.exports = exports;
+        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -56,6 +60,36 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         // The DB instances a cluster holds, as DeleteDBCluster's response describes it.
         List<String> held = members.contains(CLUSTER_MEMBERS) ? rds.storedClusterMembers(arn) : List.of();
         return held.isEmpty() ? Map.of() : Map.of(CLUSTER_MEMBERS, held);
+    }
+
+    /** Whether RDS or DocumentDB holds the resource; unknown for any other ARN, which may name a Neptune record. */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        return documentDb.storedResourceTags(arn).isPresent() || rds.holds(arn) ? Optional.of(true) : Optional.empty();
+    }
+
+    /**
+     * The DB instance or cluster a describe finds by a name in another letter case than it is stored in: RDS's, as the
+     * request goes to Neptune only for the exact name. Any other call acts on the resource of exactly the name, or
+     * makes one under it.
+     */
+    @Override
+    public Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
+        RdsResourceType named = RdsResourceType.forKind(type);
+        if (!operation.startsWith("rds:Describe")
+                || named != RdsResourceType.DB_INSTANCE && named != RdsResourceType.DB_CLUSTER) {
+            return Optional.empty();
+        }
+        String arn = regionResolver.buildArn("rds", region, named.resource(name));
+        return holds(arn).isPresent() || heldByNeptune(arn) ? Optional.empty() : rds.describedArn(arn);
+    }
+
+    private boolean heldByNeptune(String arn) {
+        String resource = AwsArnUtils.resourceIfArnFor(arn, "rds").orElse("");
+        String cluster = RdsResourceType.DB_CLUSTER.prefix();
+        String instance = RdsResourceType.DB_INSTANCE.prefix();
+        return resource.startsWith(cluster) && neptune.hasCluster(resource.substring(cluster.length()))
+                || resource.startsWith(instance) && neptune.hasInstance(resource.substring(instance.length()));
     }
 
     @Override

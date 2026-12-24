@@ -2347,7 +2347,8 @@ public final class RequestResources {
      * instead, read as {@link #asVariable} reads it, and one filling a variable its format takes without one leading
      * {@code /} ({@code withoutLeadingSlash}) is read without it, as an SSM service setting's {@code /ssm/x} is
      * {@code servicesetting/ssm/x}. A name filling a variable its service stores in lower case ({@code lowercased}) fills
-     * it so, an RDS {@code PROD} as {@code prod}, as the resource is stored; an ARN a request gives keeps its
+     * it so, an RDS {@code PROD} as {@code prod}, unless {@code stored} holds the resource under the name as given
+     * ({@link #inStoredCase}); an ARN a request gives keeps its
      * spelling, so one for the name as an older build stored it still names that. A value rendered past a type's format, when its service checks
      * the type without a qualifier, is cut where the format ends, as an ARN given is. A variable no member fills
      * takes the value the resource gives it {@code fixed}. A type
@@ -2381,7 +2382,8 @@ public final class RequestResources {
                             : format != null && format.withoutLeadingSlash().contains(variable.getKey())
                             ? withoutLeadingSlash(value)
                             : format != null && format.lowercased().contains(variable.getKey())
-                            && !AwsArnUtils.isArn(value) ? value.toLowerCase(Locale.ROOT)
+                            && !AwsArnUtils.isArn(value) ? inStoredCase(format, variable.getKey(), value, partition,
+                                    region, account, stored)
                             : withoutTypePath(value, resource.types().getFirst()))
                     // A variable named Encoded and the shape its member holds is in the ARN as its service encodes it.
                     .map(value -> !variable.getKey().startsWith(ENCODED) ? value
@@ -2477,6 +2479,17 @@ public final class RequestResources {
                         resource.inItsAccount(), partition, region, accountId, stored);
             }
         }
+    }
+
+    /**
+     * A name filling a variable whose service stores names in lower case: in lower case, unless {@code stored} holds a
+     * resource under the name as given, which is then the one the operation acts on.
+     */
+    private static String inStoredCase(RequestResourceMembers.ArnFormat format, String variable, String name,
+                                       String partition, String region, String account, StoredResourceArns stored) {
+        String lowerCase = name.toLowerCase(Locale.ROOT);
+        return lowerCase.equals(name) || stored == null || !stored.holds(render(format.format(),
+                Map.of(variable, name), partition, region, account)).orElse(false) ? lowerCase : name;
     }
 
     /**

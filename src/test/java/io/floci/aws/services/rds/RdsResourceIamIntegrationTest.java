@@ -613,6 +613,75 @@ class RdsResourceIamIntegrationTest {
         return request.when().post("/").then();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"db", "cluster", "docdb", "pg", "cluster-pg", "snapshot"})
+    void aNameWithCapitalsIsCheckedAsTheResourceStoredUnderIt(String type) {
+        String name = "Iam-Stored-" + UUID.randomUUID().toString().substring(0, 8);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            if ("snapshot".equals(type)) {
+                create(root, "db", name, "us-east-1", "team-a");
+                deleteAfterwards(client -> delete(client, "db", name));
+            }
+            String arn = create(root, type, name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, type, name));
+            // The same name in lower case is another resource, which the Deny does not cover.
+            String other = name.toLowerCase(Locale.ROOT);
+            if ("snapshot".equals(type)) {
+                create(root, "db", other, "us-east-1", "team-a");
+                deleteAfterwards(client -> delete(client, "db", other));
+            }
+            create(root, type, other, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, type, other));
+            try (RdsClient limited = deniedOn(arn)) {
+                denied(() -> modify(limited, type, name, "us-east-1"));
+                denied(() -> delete(limited, type, name));
+                modify(limited, type, other, "us-east-1");
+            }
+        }
+    }
+
+    @Test
+    void aDescribeInAnotherLetterCaseIsCheckedAsTheResourceItFinds() {
+        String name = "Iam-Describe-" + UUID.randomUUID().toString().substring(0, 8);
+        String lowerCase = name.toLowerCase(Locale.ROOT);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            String instance = create(root, "db", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "db", name));
+            String cluster = create(root, "cluster", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "cluster", name));
+            try (RdsClient limited = deniedOn(instance, cluster)) {
+                for (String given : List.of(name, lowerCase, name.toUpperCase(Locale.ROOT))) {
+                    assertEquals(instance, instanceFound(root, given));
+                    assertEquals(cluster, clusterFound(root, given));
+                    denied(() -> instanceFound(limited, given));
+                    denied(() -> clusterFound(limited, given));
+                }
+            }
+            // A create of the name in lower case makes another resource, and is checked as that one.
+            try (RdsClient limited = deniedOn(instance.replace(name, lowerCase), cluster.replace(name, lowerCase))) {
+                denied(() -> create(limited, "db", lowerCase, "us-east-1", "team-a"));
+                denied(() -> create(limited, "cluster", lowerCase, "us-east-1", "team-a"));
+            }
+            String lowerInstance = create(root, "db", lowerCase, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "db", lowerCase));
+            assertEquals(instance, instanceFound(root, name));
+            assertEquals(lowerInstance, instanceFound(root, name.toUpperCase(Locale.ROOT)));
+            try (RdsClient limited = deniedOn(lowerInstance)) {
+                assertEquals(instance, instanceFound(limited, name));
+                denied(() -> instanceFound(limited, name.toUpperCase(Locale.ROOT)));
+            }
+        }
+    }
+
+    private static String instanceFound(RdsClient client, String identifier) {
+        return client.describeDBInstances(r -> r.dbInstanceIdentifier(identifier)).dbInstances().getFirst()
+                .dbInstanceArn();
+    }
+
+    private static String clusterFound(RdsClient client, String identifier) {
+        return client.describeDBClusters(r -> r.dbClusterIdentifier(identifier)).dbClusters().getFirst().dbClusterArn();
+    }
+
     private static String create(RdsClient client, String type, String name, String region, String owner) {
         Tag tag = tag("Owner", owner);
         return switch (type) {
@@ -631,6 +700,10 @@ class RdsResourceIamIntegrationTest {
                     .masterUserPassword("Password12345").tags(tag)).dbInstance().dbInstanceArn();
             case "cluster" -> client.createDBCluster(r -> r.dbClusterIdentifier(name).engine("aurora-postgresql")
                     .masterUsername("admin").masterUserPassword("Password12345").tags(tag)).dbCluster().dbClusterArn();
+            case "docdb" -> client.createDBCluster(r -> r.dbClusterIdentifier(name).engine("docdb")
+                    .masterUsername("admin").masterUserPassword("Password12345").tags(tag)).dbCluster().dbClusterArn();
+            case "snapshot" -> client.createDBSnapshot(r -> r.dbSnapshotIdentifier(name).dbInstanceIdentifier(name)
+                    .tags(tag)).dbSnapshot().dbSnapshotArn();
             default -> throw new IllegalArgumentException(type);
         };
     }
@@ -645,7 +718,9 @@ class RdsResourceIamIntegrationTest {
             case "subgrp" -> client.modifyDBSubnetGroup(r -> r.dbSubnetGroupName(name).dbSubnetGroupDescription("updated")
                     .subnetIds(Ec2Service.defaultSubnetId(region, "a", "000000000000"), Ec2Service.defaultSubnetId(region, "b", "000000000000")));
             case "db" -> client.modifyDBInstance(r -> r.dbInstanceIdentifier(name).backupRetentionPeriod(2));
-            case "cluster" -> client.modifyDBCluster(r -> r.dbClusterIdentifier(name).backupRetentionPeriod(2));
+            case "snapshot" -> client.modifyDBSnapshotAttribute(r -> r.dbSnapshotIdentifier(name)
+                    .attributeName("restore").valuesToAdd("111122223333"));
+            case "cluster", "docdb" -> client.modifyDBCluster(r -> r.dbClusterIdentifier(name).backupRetentionPeriod(2));
             default -> throw new IllegalArgumentException(type);
         }
     }
@@ -656,7 +731,8 @@ class RdsResourceIamIntegrationTest {
             case "cluster-pg" -> client.deleteDBClusterParameterGroup(r -> r.dbClusterParameterGroupName(name));
             case "subgrp" -> client.deleteDBSubnetGroup(r -> r.dbSubnetGroupName(name));
             case "db" -> client.deleteDBInstance(r -> r.dbInstanceIdentifier(name).skipFinalSnapshot(true));
-            case "cluster" -> client.deleteDBCluster(r -> r.dbClusterIdentifier(name).skipFinalSnapshot(true));
+            case "snapshot" -> client.deleteDBSnapshot(r -> r.dbSnapshotIdentifier(name));
+            case "cluster", "docdb" -> client.deleteDBCluster(r -> r.dbClusterIdentifier(name).skipFinalSnapshot(true));
             default -> throw new IllegalArgumentException(type);
         }
     }
