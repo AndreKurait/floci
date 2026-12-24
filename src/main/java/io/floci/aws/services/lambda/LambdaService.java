@@ -2494,7 +2494,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         KafkaEventSourceConfig kafkaConfig = KafkaEventSourceSettings.created(request, eventSourceArn);
         KafkaEventSourceSettings.requireProvisionedForSchemas(kafkaConfig, provisionedPollers);
         KafkaEventSourceSettings.requireSupportedInMode(request, kafkaConfig);
-        Map<String, String> documentDb = EventSourceMappingSettings.documentDb(request, eventSourceArn);
+        Map<String, String> documentDb = EventSourceMappingSettings.createdDocumentDb(request, eventSourceArn);
         List<String> queues = EventSourceMappingSettings.queues(request, eventSourceArn);
 
         Boolean bisectBatchOnFunctionError = request.get("BisectBatchOnFunctionError") instanceof Boolean b

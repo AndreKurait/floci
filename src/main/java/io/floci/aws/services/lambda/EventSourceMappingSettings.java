@@ -156,6 +156,15 @@ final class EventSourceMappingSettings {
         return documentDb;
     }
 
+    /** {@link #documentDb} of a create request, which has to name the database of a DocumentDB mapping. */
+    static Map<String, String> createdDocumentDb(Map<String, Object> request, String eventSourceArn) {
+        Map<String, String> documentDb = documentDb(request, eventSourceArn);
+        if (isDocumentDb(eventSourceArn) && (documentDb == null || !documentDb.containsKey("DatabaseName"))) {
+            throw invalid("Invalid parameters: documentDBEventSourceConfig, databaseName");
+        }
+        return documentDb;
+    }
+
     private static void putName(Map<String, String> documentDb, Map<String, Object> config, String member,
                                 String field, int maxLength, Pattern pattern) {
         String name = text(config, member, DOCUMENT_DB + "." + member);

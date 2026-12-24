@@ -159,6 +159,17 @@ class EventSourceMappingLookupRoleIntegrationTest {
         }
     }
 
+    @Test
+    void aMissingDatabaseIsRefusedBeforeTheRoleIsAskedAbout() {
+        InvalidParameterValueException refused = assertThrows(InvalidParameterValueException.class,
+                () -> map(r -> r.eventSourceArn(Source.DOCUMENTS.in(ACCOUNT))
+                        .startingPosition(EventSourcePosition.LATEST)
+                        .sourceAccessConfigurations(s -> s.type(SourceAccessType.BASIC_AUTH).uri(secret))));
+
+        assertEquals("Invalid parameters: documentDBEventSourceConfig, databaseName",
+                refused.awsErrorDetails().errorMessage());
+    }
+
     /** A secret's own policy decides with the role's, in another account too, and whichever way the mapping names it. */
     @Test
     void theSecretOfADocumentDbClusterIsCheckedAsTheRoleWouldReadIt() {

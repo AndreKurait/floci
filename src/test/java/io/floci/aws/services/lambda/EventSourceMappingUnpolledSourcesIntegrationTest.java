@@ -10,6 +10,8 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 
@@ -22,6 +24,7 @@ import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
@@ -192,6 +195,21 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
             .body("BatchSize", equalTo(5))
             .body("DocumentDBEventSourceConfig",
                     equalTo(Map.of("DatabaseName", "shop", "FullDocument", "UpdateLookup")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", ", \"DocumentDBEventSourceConfig\": {}",
+            ", \"DocumentDBEventSourceConfig\": {\"CollectionName\": \"orders\"}"})
+    void aDocumentDbClusterIsMappedOnlyWithADatabase(String config) {
+        create("\"EventSourceArn\": \"arn:aws:rds:" + REGION + ":" + ACCOUNT + ":cluster:docs\", "
+                + "\"StartingPosition\": \"LATEST\"" + config)
+            .statusCode(400)
+            .header("x-amzn-errortype", startsWith("InvalidParameterValueException"))
+            .body("message", equalTo("Invalid parameters: documentDBEventSourceConfig, databaseName"));
+
+        request().when().get(MAPPINGS + "?FunctionName=" + functionName).then()
+            .statusCode(200)
+            .body("EventSourceMappings", empty());
     }
 
     // ─────────── Amazon MQ ───────────

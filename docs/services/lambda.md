@@ -2401,7 +2401,10 @@ An [Amazon DocumentDB](https://docs.aws.amazon.com/lambda/latest/dg/with-documen
 ARN of a cluster (`arn:aws:rds:<region>:<account>:cluster:<name>`) as `EventSourceArn`, which Floci
 does not look up, and may have `SourceAccessConfigurations`. `DocumentDBEventSourceConfig` holds the
 `DatabaseName`, the `CollectionName` and `FullDocument`, `UpdateLookup` or `Default`, the value a
-response gives when it was left out. An update replaces the three as a whole, so one without a
+response gives when it was left out. A mapping without a `DatabaseName` is not created: it is rejected with
+`Invalid parameters: documentDBEventSourceConfig, databaseName`,
+[before the role is checked](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/lambda/check_docdb_esm_without_database_name_rejected_before_any_access_check.py).
+An update replaces the three as a whole, so one without a
 `CollectionName` goes back to all collections. AWS's pages do not say how an update treats a
 member it leaves out.
 
