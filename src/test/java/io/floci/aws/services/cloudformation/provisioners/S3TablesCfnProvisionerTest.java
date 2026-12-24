@@ -206,6 +206,9 @@ class S3TablesCfnProvisionerTest {
         verify(service, never()).deleteTableBucketEncryption(anyString(), anyString());
         verify(service, never()).tagResource(anyString(), anyMap(), anyString());
         verify(service, never()).untagResource(anyString(), anyList(), anyString());
+        verify(service, never()).putTableBucketStorageClass(anyString(), any(), anyString());
+        verify(service, never()).putTableBucketMetricsConfiguration(anyString(), anyString());
+        verify(service, never()).deleteTableBucketMetricsConfiguration(anyString(), anyString());
 
         StackResource allowed = provisionAs(prior, properties, priorProperties,
                 Stream.concat(Stream.of(action), Stream.of(others)).toArray(String[]::new));
@@ -242,6 +245,157 @@ class S3TablesCfnProvisionerTest {
         verify(service).deleteTableBucketEncryption(BUCKET_ARN, REGION);
         verify(service).tagResource(BUCKET_ARN, Map.of("stack", "v1"), REGION);
         assertFalse(resource.getAttributes().containsKey(S3TablesCfnProvisioner.SNAPSHOT_ATTR));
+    }
+
+    private static final String STORAGE_CLASS_ONLY =
+            "{\"TableBucketName\":\"analytics\",\"StorageClassConfiguration\":{\"StorageClass\":\"INTELLIGENT_TIERING\"}}";
+    private static final String METRICS_ONLY =
+            "{\"TableBucketName\":\"analytics\",\"MetricsConfiguration\":{\"Status\":\"Enabled\"}}";
+    private static final String PLAIN = "{\"TableBucketName\":\"analytics\"}";
+
+    // Catches: a StorageClassConfiguration or MetricsConfiguration that create accepts and drops.
+    @Test
+    void bucketCreatePassesTheStorageClassAndEnablesMetrics() throws Exception {
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+                .thenReturn(bucket("analytics", null, Map.of()));
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json("""
+                {"TableBucketName":"analytics",
+                 "StorageClassConfiguration":{"StorageClass":"INTELLIGENT_TIERING"},
+                 "MetricsConfiguration":{"Status":"Enabled"}}"""), context(null));
+
+        verify(service).createTableBucket("analytics", null, Map.of("storageClass", "INTELLIGENT_TIERING"),
+                Map.of(), REGION);
+        verify(service).putTableBucketMetricsConfiguration(BUCKET_ARN, REGION);
+    }
+
+    // Catches: a Disabled Status that turns metrics on, and an unknown Status that is taken for Enabled.
+    @Test
+    void bucketCreateWithMetricsDisabledEnablesNothingAndAnUnknownStatusIsRefused() throws Exception {
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+                .thenReturn(bucket("analytics", null, Map.of()));
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json(
+                "{\"TableBucketName\":\"analytics\",\"MetricsConfiguration\":{\"Status\":\"Disabled\"}}"),
+                context(null));
+        verify(service, never()).putTableBucketMetricsConfiguration(anyString(), anyString());
+        clearInvocations(service);
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("TableBucket"),
+                ProvisionContexts.json(
+                        "{\"TableBucketName\":\"analytics\",\"MetricsConfiguration\":{\"Status\":\"Paused\"}}"),
+                context(null)));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        verifyNoInteractions(service);
+    }
+
+    // Catches: an update that skips the storage class or metrics change, or writes it twice.
+    @Test
+    void bucketUpdateDrivesTheStorageClassAndMetricsToTheTemplate() throws Exception {
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(bucket("analytics", null, Map.of()));
+        when(service.getTableBucketStorageClass(BUCKET_ARN, REGION)).thenReturn(Map.of("storageClass", "STANDARD"));
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json("""
+                {"TableBucketName":"analytics",
+                 "StorageClassConfiguration":{"StorageClass":"INTELLIGENT_TIERING"},
+                 "MetricsConfiguration":{"Status":"Enabled"}}"""),
+                ProvisionContexts.update(REGION, "000000000000", "MyStack", BUCKET_ARN, PLAIN));
+
+        verify(service).putTableBucketStorageClass(BUCKET_ARN, Map.of("storageClass", "INTELLIGENT_TIERING"), REGION);
+        verify(service).putTableBucketMetricsConfiguration(BUCKET_ARN, REGION);
+    }
+
+    // Catches: a removed MetricsConfiguration that leaves metrics on, and a removed StorageClassConfiguration
+    // that writes a class: the API has no call that clears one.
+    @Test
+    void bucketUpdateThatDropsMetricsDeletesThemAndLeavesTheStorageClass() throws Exception {
+        when(service.getTableBucket(BUCKET_ARN, REGION))
+                .thenReturn(bucket("analytics", null, Map.of()).withMetricsConfigurationEnabled(true));
+        when(service.getTableBucketStorageClass(BUCKET_ARN, REGION))
+                .thenReturn(Map.of("storageClass", "INTELLIGENT_TIERING"));
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json(PLAIN),
+                ProvisionContexts.update(REGION, "000000000000", "MyStack", BUCKET_ARN, """
+                        {"TableBucketName":"analytics",
+                         "StorageClassConfiguration":{"StorageClass":"INTELLIGENT_TIERING"},
+                         "MetricsConfiguration":{"Status":"Enabled"}}"""));
+
+        verify(service).deleteTableBucketMetricsConfiguration(BUCKET_ARN, REGION);
+        verify(service, never()).putTableBucketStorageClass(anyString(), any(), anyString());
+    }
+
+    // Catches: a write of a setting that already holds the template's value.
+    @Test
+    void bucketUpdateLeavesAStorageClassAndMetricsItDoesNotChange() throws Exception {
+        when(service.getTableBucket(BUCKET_ARN, REGION))
+                .thenReturn(bucket("analytics", null, Map.of()).withMetricsConfigurationEnabled(true));
+        when(service.getTableBucketStorageClass(BUCKET_ARN, REGION))
+                .thenReturn(Map.of("storageClass", "INTELLIGENT_TIERING"));
+        String both = """
+                {"TableBucketName":"analytics",
+                 "StorageClassConfiguration":{"StorageClass":"INTELLIGENT_TIERING"},
+                 "MetricsConfiguration":{"Status":"Enabled"}}""";
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json(both),
+                ProvisionContexts.update(REGION, "000000000000", "MyStack", BUCKET_ARN, both));
+
+        verify(service, never()).putTableBucketStorageClass(anyString(), any(), anyString());
+        verify(service, never()).putTableBucketMetricsConfiguration(anyString(), anyString());
+        verify(service, never()).deleteTableBucketMetricsConfiguration(anyString(), anyString());
+    }
+
+    // Catches: a rollback that leaves the storage class or metrics the failed update set.
+    @Test
+    void bucketRollbackRestoresTheStorageClassAndMetricsTheUpdateStartedFrom() throws Exception {
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(bucket("analytics", null, Map.of()));
+        // The class is read to decide the update, to snapshot it, then by the rollback.
+        when(service.getTableBucketStorageClass(BUCKET_ARN, REGION)).thenReturn(Map.of("storageClass", "STANDARD"),
+                Map.of("storageClass", "STANDARD"), Map.of("storageClass", "INTELLIGENT_TIERING"));
+        StackResource resource = resource("TableBucket");
+        provisioner.provision(resource, ProvisionContexts.json("""
+                {"TableBucketName":"analytics",
+                 "StorageClassConfiguration":{"StorageClass":"INTELLIGENT_TIERING"},
+                 "MetricsConfiguration":{"Status":"Enabled"}}"""), context(BUCKET_ARN));
+        when(service.getTableBucket(BUCKET_ARN, REGION))
+                .thenReturn(bucket("analytics", null, Map.of()).withMetricsConfigurationEnabled(true));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(service).putTableBucketStorageClass(BUCKET_ARN, Map.of("storageClass", "STANDARD"), REGION);
+        verify(service).deleteTableBucketMetricsConfiguration(BUCKET_ARN, REGION);
+    }
+
+    // Catches: a role that may create or tag a bucket changing its storage class or metrics.
+    @Test
+    void aBucketsStorageClassAndMetricsNeedTheirOwnActions() throws Exception {
+        TableBucket stored = bucket("analytics", null, Map.of());
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(stored);
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION))).thenReturn(stored);
+        String others = "s3tables:PutTableBucketLogging";
+
+        assertNeeds("s3tables:PutTableBucketStorageClass", BUCKET_ARN, STORAGE_CLASS_ONLY, PLAIN, others);
+        assertNeeds("s3tables:PutTableBucketMetricsConfiguration", BUCKET_ARN, METRICS_ONLY, PLAIN, others);
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(stored.withMetricsConfigurationEnabled(true));
+        // The stack's own check wants either action for a changed property, so a role with the other one passes it.
+        clearInvocations(service);
+        StackResource refusedDrop = provisionAs(BUCKET_ARN, PLAIN, METRICS_ONLY,
+                "s3tables:PutTableBucketMetricsConfiguration");
+        assertEquals("CREATE_FAILED", refusedDrop.getStatus());
+        assertTrue(refusedDrop.getStatusReason().contains(
+                "not authorized to perform: s3tables:DeleteTableBucketMetricsConfiguration"),
+                refusedDrop.getStatusReason());
+        verify(service, never()).deleteTableBucketMetricsConfiguration(anyString(), anyString());
+        assertEquals("CREATE_COMPLETE", provisionAs(BUCKET_ARN, PLAIN, METRICS_ONLY,
+                "s3tables:DeleteTableBucketMetricsConfiguration").getStatus());
+
+        clearInvocations(service);
+        StackResource refused = provisionAs(null, METRICS_ONLY, null, "s3tables:CreateTableBucket");
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertTrue(refused.getStatusReason().contains(
+                "not authorized to perform: s3tables:PutTableBucketMetricsConfiguration"), refused.getStatusReason());
+        verify(service, never()).putTableBucketMetricsConfiguration(anyString(), anyString());
+        assertEquals("CREATE_COMPLETE", provisionAs(null, METRICS_ONLY, null, "s3tables:CreateTableBucket",
+                "s3tables:PutTableBucketMetricsConfiguration").getStatus());
     }
 
     @Test
@@ -347,6 +501,26 @@ class S3TablesCfnProvisionerTest {
         verify(service).deleteTableBucket(BUCKET_ARN, REGION);
         assertEquals(stubId, resource.getPhysicalId());
         assertEquals(Map.of("Arn", "arn:aws:stub:::Resource"), resource.getAttributes());
+    }
+
+    // Catches: a bucket left behind when its metrics fail after an update created it from a stub.
+    @Test
+    void rollbackDeletesABucketCreatedFromAStubWhoseMetricsFailed() throws Exception {
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+                .thenReturn(bucket("analytics", null, Map.of()));
+        doThrow(new AwsException("InternalServerErrorException", "no metrics", 500))
+                .when(service).putTableBucketMetricsConfiguration(BUCKET_ARN, REGION);
+        String stubId = "Resource-0123abcd";
+        StackResource resource = resource("TableBucket");
+        resource.setPhysicalId(stubId);
+        resource.getAttributes().put("Arn", "arn:aws:stub:::Resource");
+        assertThrows(AwsException.class, () -> provisioner.provision(resource, ProvisionContexts.json(METRICS_ONLY),
+                context(stubId)));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(service).deleteTableBucket(BUCKET_ARN, REGION);
+        assertEquals(stubId, resource.getPhysicalId());
     }
 
     @Test

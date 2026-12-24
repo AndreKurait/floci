@@ -145,6 +145,67 @@ class S3TablesCfnIntegrationTest {
         }
     }
 
+    private static final String SETTINGS_TEMPLATE = """
+        {
+          "Resources": {
+            "TableBucket": {
+              "Type": "AWS::S3Tables::TableBucket",
+              "Properties": {
+                "TableBucketName": "%s"%s
+              }
+            }%s
+          },
+          "Outputs": {"BucketArn": {"Value": {"Fn::GetAtt": ["TableBucket", "TableBucketARN"]}}}
+        }
+        """;
+    private static final String TIERED_AND_METERED = """
+        ,
+                "StorageClassConfiguration": {"StorageClass": "INTELLIGENT_TIERING"},
+                "MetricsConfiguration": {"Status": "Enabled"}""";
+    private static final String STANDARD_AND_UNMETERED = """
+        ,
+                "StorageClassConfiguration": {"StorageClass": "STANDARD"},
+                "MetricsConfiguration": {"Status": "Disabled"}""";
+
+    // Catches: a StorageClassConfiguration or MetricsConfiguration that the stack accepts and the bucket never gets.
+    @Test
+    void aBucketsStorageClassAndMetricsAreAppliedUpdatedRestoredAndDropped() {
+        String name = "s3tables-cfn-set-" + System.nanoTime();
+        try {
+            CfnRequests.deploy("CreateStack", name, SETTINGS_TEMPLATE.formatted(name, TIERED_AND_METERED, ""),
+                    CFN_AUTH, "CREATE_COMPLETE");
+            String arn = CfnRequests.output(CfnRequests.describe(name, CFN_AUTH), "BucketArn");
+            get("/buckets/", arn, "/storage-class").statusCode(200)
+                    .body("storageClassConfiguration.storageClass", equalTo("INTELLIGENT_TIERING"));
+            get("/buckets/", arn, "/metrics").statusCode(200);
+
+            CfnRequests.deploy("UpdateStack", name,
+                    SETTINGS_TEMPLATE.formatted(name, STANDARD_AND_UNMETERED, FAILING_NAMESPACE),
+                    CFN_AUTH, "UPDATE_ROLLBACK_COMPLETE");
+            get("/buckets/", arn, "/storage-class").statusCode(200)
+                    .body("storageClassConfiguration.storageClass", equalTo("INTELLIGENT_TIERING"));
+            get("/buckets/", arn, "/metrics").statusCode(200);
+
+            CfnRequests.deploy("UpdateStack", name, SETTINGS_TEMPLATE.formatted(name, STANDARD_AND_UNMETERED, ""),
+                    CFN_AUTH, "UPDATE_COMPLETE");
+            get("/buckets/", arn, "/storage-class").statusCode(200)
+                    .body("storageClassConfiguration.storageClass", equalTo("STANDARD"));
+            get("/buckets/", arn, "/metrics").statusCode(404);
+
+            CfnRequests.deploy("UpdateStack", name, SETTINGS_TEMPLATE.formatted(name, TIERED_AND_METERED, ""),
+                    CFN_AUTH, "UPDATE_COMPLETE");
+            get("/buckets/", arn, "/metrics").statusCode(200);
+
+            CfnRequests.deploy("UpdateStack", name, SETTINGS_TEMPLATE.formatted(name, "", ""),
+                    CFN_AUTH, "UPDATE_COMPLETE");
+            get("/buckets/", arn, "/metrics").statusCode(404);
+            get("/buckets/", arn, "/storage-class").statusCode(200)
+                    .body("storageClassConfiguration.storageClass", equalTo("INTELLIGENT_TIERING"));
+        } finally {
+            deleteStack(name);
+        }
+    }
+
     private static void namespaces(String arn) {
         get("/namespaces/", arn, "").statusCode(200)
                 .body("namespaces.namespace.flatten()", containsInAnyOrder("raw", "analytics"));

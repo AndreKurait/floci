@@ -25,12 +25,14 @@ import java.util.Set;
  * <p>A table bucket's {@code Ref} and {@code Fn::GetAtt TableBucketARN} are its ARN. A namespace has
  * no attribute, and its {@code Ref} is the schema's composite primary identifier, the bucket ARN and
  * the namespace name joined by {@code |}. Both types are createOnly in every property that names
- * them, so a changed name is refused as a replacement. A table bucket's tags and encryption
- * configuration update in place and are restored when the update rolls back.
+ * them, so a changed name is refused as a replacement. A table bucket's tags, encryption
+ * configuration, storage class and metrics configuration update in place and are restored when the
+ * update rolls back. A StorageClassConfiguration that an update removes leaves the class as it was, as
+ * the API has no call that clears it; a MetricsConfiguration that an update removes, or whose Status is
+ * Disabled, deletes the bucket's metrics configuration.
  *
- * <p>UnreferencedFileRemoval, MetricsConfiguration, StorageClassConfiguration,
- * ReplicationConfiguration and LoggingConfiguration are accepted without effect: the API has
- * counterparts for some of them, but the provisioner does not wire them through yet.
+ * <p>UnreferencedFileRemoval, ReplicationConfiguration and LoggingConfiguration are accepted without
+ * effect: the API has counterparts for some of them, but the provisioner does not wire them through yet.
  */
 @ApplicationScoped
 public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
@@ -68,23 +70,34 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         String name = required(ctx.resolveOptional(props, "TableBucketName"), "TableBucketName", BUCKET_TYPE);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Map<String, String> encryption = encryption(props, ctx);
+        Map<String, String> storageClass = storageClass(props, ctx);
+        boolean metrics = metricsEnabled(props, ctx);
 
         boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
         if (ctx.isUpdate() && !stub) {
-            updateBucketInPlace(r, props, ctx, name, tags, encryption);
+            updateBucketInPlace(r, props, ctx, name, tags, encryption, storageClass, metrics);
             return;
         }
         ObjectNode request = MAPPER.createObjectNode().put("name", name);
         if (encryption != null) {
             request.set("encryptionConfiguration", MAPPER.valueToTree(encryption));
         }
+        if (storageClass != null) {
+            request.set("storageClassConfiguration", MAPPER.valueToTree(storageClass));
+        }
         if (!tags.isEmpty()) {
             request.set("tags", MAPPER.valueToTree(tags));
         }
         ctx.requireCall(r, "s3tables:CreateTableBucket", request);
-        recordBucket(r, service.createTableBucket(name, encryption, null, tags, ctx.region()));
+        TableBucket created = service.createTableBucket(name, encryption, storageClass, tags, ctx.region());
+        recordBucket(r, created);
         if (stub) {
             recordCreatedFromStub(r, ctx);
+        }
+        if (metrics) {
+            ctx.requireCall(r, "s3tables:PutTableBucketMetricsConfiguration",
+                    MAPPER.createObjectNode().put("tableBucketARN", created.getArn()));
+            service.putTableBucketMetricsConfiguration(created.getArn(), ctx.region());
         }
     }
 
@@ -94,11 +107,17 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
      * that the update leaves as it was, or that neither template declares, is not written.
      */
     private void updateBucketInPlace(StackResource r, JsonNode props, ProvisionContext ctx, String name,
-                                     Map<String, String> tags, Map<String, String> encryption) {
+                                     Map<String, String> tags, Map<String, String> encryption,
+                                     Map<String, String> storageClass, boolean metrics) {
         TableBucket bucket = service.getTableBucket(ctx.priorPhysicalId(), ctx.region());
         if (!bucket.getName().equals(name)) {
             throw replacementNotSupported("TableBucketName");
         }
+        boolean reclasses = storageClass != null && !ctx.leaves(BUCKET_TYPE, props, "StorageClassConfiguration")
+                && !storageClass.equals(service.getTableBucketStorageClass(bucket.getArn(), ctx.region()));
+        boolean remeters = (props.has("MetricsConfiguration") || ctx.previouslyDeclared("MetricsConfiguration"))
+                && !ctx.leaves(BUCKET_TYPE, props, "MetricsConfiguration")
+                && bucket.isMetricsConfigurationEnabled() != metrics;
         boolean encrypts = (encryption != null || ctx.previouslyDeclared("EncryptionConfiguration"))
                 && !ctx.leaves(BUCKET_TYPE, props, "EncryptionConfiguration");
         boolean retags = (props.has("Tags") || ctx.previouslyDeclared("Tags"))
@@ -108,6 +127,17 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         }
         if (retags) {
             requireTags(r, bucket, tags, ctx);
+        }
+        if (reclasses) {
+            ctx.requireCall(r, "s3tables:PutTableBucketStorageClass", MAPPER.createObjectNode()
+                    .put("tableBucketARN", bucket.getArn())
+                    .set("storageClassConfiguration", MAPPER.valueToTree(storageClass)));
+        }
+        if (remeters) {
+            ctx.requireCall(r, metrics
+                            ? "s3tables:PutTableBucketMetricsConfiguration"
+                            : "s3tables:DeleteTableBucketMetricsConfiguration",
+                    MAPPER.createObjectNode().put("tableBucketARN", bucket.getArn()));
         }
         recordBucket(r, bucket);
         ObjectNode snapshot = snapshot(bucket, ctx.region());
@@ -119,7 +149,74 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             if (retags) {
                 reconcileTags(bucket.getArn(), tags, ctx.region());
             }
+            if (reclasses) {
+                service.putTableBucketStorageClass(bucket.getArn(), storageClass, ctx.region());
+            }
+            if (remeters) {
+                reconcileMetrics(bucket.getArn(), metrics, ctx.region());
+            }
         });
+    }
+
+    /**
+     * The API's {@code storageClassConfiguration} for the template's {@code StorageClassConfiguration},
+     * or null when the template has none or names no StorageClass. The service validates the class.
+     */
+    private static Map<String, String> storageClass(JsonNode props, ProvisionContext ctx) {
+        if (!props.has("StorageClassConfiguration")) {
+            return null;
+        }
+        JsonNode config = ctx.engine().resolveNode(props.get("StorageClassConfiguration"));
+        if (!config.isObject()) {
+            return null;
+        }
+        String storageClass = ctx.resolveOptional(config, "StorageClass");
+        if (storageClass == null || storageClass.isEmpty()) {
+            return null;
+        }
+        return new LinkedHashMap<>(Map.of("storageClass", storageClass));
+    }
+
+    /**
+     * Whether the template's {@code MetricsConfiguration} turns the bucket's metrics on: its Status is
+     * Enabled. A template without the property, or with Status Disabled or no Status, has them off. Any
+     * other Status is refused, as AWS lists Enabled and Disabled only.
+     */
+    private static boolean metricsEnabled(JsonNode props, ProvisionContext ctx) {
+        if (!props.has("MetricsConfiguration")) {
+            return false;
+        }
+        JsonNode config = ctx.engine().resolveNode(props.get("MetricsConfiguration"));
+        if (!config.isObject()) {
+            return false;
+        }
+        String status = ctx.resolveOptional(config, "Status");
+        if (status == null || status.isEmpty() || "Disabled".equals(status)) {
+            return false;
+        }
+        if (!"Enabled".equals(status)) {
+            throw new AwsException("ValidationError",
+                    "MetricsConfiguration Status must be Enabled or Disabled, but was " + status + ".", 400);
+        }
+        return true;
+    }
+
+    private void reconcileMetrics(String arn, boolean desired, String region) {
+        if (service.getTableBucket(arn, region).isMetricsConfigurationEnabled() == desired) {
+            return;
+        }
+        if (desired) {
+            service.putTableBucketMetricsConfiguration(arn, region);
+        } else {
+            service.deleteTableBucketMetricsConfiguration(arn, region);
+        }
+    }
+
+    private void reconcileStorageClass(String arn, Map<String, String> desired, String region) {
+        if (desired == null || desired.equals(service.getTableBucketStorageClass(arn, region))) {
+            return;
+        }
+        service.putTableBucketStorageClass(arn, desired, region);
     }
 
     /** Asks for the request {@link #reconcileEncryption} then makes. */
@@ -230,12 +327,14 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         return bucket.getTags() == null ? Map.of() : new LinkedHashMap<>(bucket.getTags());
     }
 
-    private static ObjectNode snapshot(TableBucket bucket, String region) {
+    private ObjectNode snapshot(TableBucket bucket, String region) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("arn", bucket.getArn());
         snapshot.put("region", region);
         snapshot.set("tags", MAPPER.valueToTree(tagsOf(bucket)));
         snapshot.set("encryption", MAPPER.valueToTree(bucket.getEncryptionConfiguration()));
+        snapshot.set("storageClass", MAPPER.valueToTree(service.getTableBucketStorageClass(bucket.getArn(), region)));
+        snapshot.put("metrics", bucket.isMetricsConfigurationEnabled());
         return snapshot;
     }
 
@@ -245,6 +344,10 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         reconcileEncryption(arn, stringMap(snapshot.path("encryption")), region);
         Map<String, String> tags = stringMap(snapshot.path("tags"));
         reconcileTags(arn, tags == null ? Map.of() : tags, region);
+        reconcileStorageClass(arn, stringMap(snapshot.path("storageClass")), region);
+        if (snapshot.has("metrics")) {
+            reconcileMetrics(arn, snapshot.path("metrics").asBoolean(false), region);
+        }
     }
 
     private static Map<String, String> stringMap(JsonNode node) {
