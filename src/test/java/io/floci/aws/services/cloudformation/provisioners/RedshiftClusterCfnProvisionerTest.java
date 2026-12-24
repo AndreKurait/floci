@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -28,6 +29,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -980,6 +983,49 @@ class RedshiftClusterCfnProvisionerTest {
 
         verify(service, never()).createSnapshot(anyString(), anyString());
         verify(service).deleteCluster("old-name");
+    }
+
+    /** An update of {@code old-name} into {@code new-name} by a caller whose policy allows {@code actions} alone. */
+    private StackResource replaceAs(RedshiftService service, String updateReplacePolicy, String... actions) {
+        String policy = """
+                {"Statement": {"Effect": "Allow", "Resource": "*", "Action": [%s]}}""".formatted(
+                Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(",")));
+        CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
+                new CloudFormationResourceRegistry(List.of(provisioner(service))), mock(CfnDynamicReferences.class),
+                null, CfnResourceAccesses.enforcing(policy));
+        return dispatcher.provision("W", "AWS::Redshift::Cluster", json(REPLACEMENT_CLUSTER),
+                CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "test-stack", MAPPER,
+                        value -> value),
+                "us-east-1", "000000000000", "test-stack", "old-name", Map.of(), event -> { },
+                json(REPLACEMENT_CLUSTER.replace("new-name", "old-name")), null, null, null, null, null,
+                updateReplacePolicy);
+    }
+
+    private static void assertRefusedFor(StackResource resource, String action) {
+        assertEquals("CREATE_FAILED", resource.getStatus());
+        assertEquals("AccessDenied", resource.getErrorCode());
+        assertTrue(resource.getStatusReason().contains(action), resource.getStatusReason());
+    }
+
+    @Test
+    void aReplacedClusterIsRefusedBeforeItIsMadeWhenNobodyMayDeleteOrSnapshotItsPredecessor() {
+        RedshiftService service = serviceReplacing();
+
+        StackResource noDelete = replaceAs(service, "Delete", "redshift:CreateCluster");
+        assertRefusedFor(noDelete, "redshift:DeleteCluster");
+
+        StackResource noSnapshot = replaceAs(service, "Snapshot", "redshift:CreateCluster", "redshift:DeleteCluster");
+        assertRefusedFor(noSnapshot, "redshift:CreateClusterSnapshot");
+
+        verify(service, never()).createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList());
+
+        StackResource retained = replaceAs(service, "Retain", "redshift:CreateCluster");
+        assertEquals("CREATE_COMPLETE", retained.getStatus(), retained.getStatusReason());
+        StackResource allowed = replaceAs(service, "Snapshot",
+                "redshift:CreateCluster", "redshift:DeleteCluster", "redshift:CreateClusterSnapshot");
+        assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
+        verify(service, never()).createSnapshot(anyString(), anyString());
+        verify(service, never()).deleteCluster(anyString());
     }
 
     @Test
