@@ -92,17 +92,20 @@ class CloudFrontTenantIamIntegrationTest {
     void aTenantIsCheckedOnItsArnByItsIdNameArnOrDomain() {
         DistributionTenant mine = own.distributionTenant();
         DistributionTenant theirs = other.distributionTenant();
-        allow("GetDistributionTenant*\",\"cloudfront:GetManagedCertificateDetails", mine.arn());
+        allow("GetDistributionTenant*\",\"cloudfront:GetManagedCertificateDetails"
+                + "\",\"cloudfront:VerifyDnsConfiguration", mine.arn());
 
         for (String identifier : List.of(mine.id(), mine.name(), mine.arn())) {
             assertEquals(mine.id(), caller.getDistributionTenant(r -> r.identifier(identifier)).distributionTenant().id());
             caller.getManagedCertificateDetails(r -> r.identifier(identifier));
+            caller.verifyDnsConfiguration(r -> r.identifier(identifier));
         }
         assertEquals(mine.id(), caller.getDistributionTenantByDomain(r -> r.domain(mine.name() + ".EXAMPLE.com"))
                 .distributionTenant().id());
         for (String identifier : List.of(theirs.id(), theirs.name(), theirs.arn())) {
             assertDenied(() -> caller.getDistributionTenant(r -> r.identifier(identifier)));
             assertDenied(() -> caller.getManagedCertificateDetails(r -> r.identifier(identifier)));
+            assertDenied(() -> caller.verifyDnsConfiguration(r -> r.identifier(identifier)));
         }
         assertDenied(() -> caller.getDistributionTenantByDomain(r -> r.domain(theirs.name() + ".example.com")));
     }
