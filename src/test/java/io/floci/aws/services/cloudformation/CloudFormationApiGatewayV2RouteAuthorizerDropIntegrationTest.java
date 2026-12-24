@@ -4,6 +4,7 @@ import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -414,6 +415,33 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
         assertEquals("JWT", restored.getAuthorizationType());
         assertNull(restored.getAuthorizerId());
         assertEquals(stored.getRouteId(), restored.getRouteId());
+    }
+
+    /**
+     * A route outside the stack that names the stack's authorizer makes DeleteStack fail on the authorizer, as
+     * DeleteAuthorizer refuses it: the stack reports DELETE_FAILED with the route that uses it, and a second
+     * DeleteStack ends the stack.
+     */
+    @Test
+    void aStackDeleteFailsOnAnAuthorizerThatARouteOutsideTheStackUses() {
+        String stackName = "authorizer-in-use-stack";
+        stackAction("CreateStack", stackName, template("", ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        Stack created = stack(cloudFormationService, stackName);
+        String apiId = created.getResources().get("HttpApi").getPhysicalId();
+        String authorizerId = created.getResources().get("Authorizer").getPhysicalId();
+        apiGatewayV2Service.createRoute(REGION, apiId, Map.of("routeKey", "GET /outside",
+                "authorizationType", "CUSTOM", "authorizerId", authorizerId));
+
+        stackAction("DeleteStack", stackName, null);
+        CfnStackWaits.awaitStatus(stackName, "DELETE_FAILED");
+
+        StackResource failed = stack(cloudFormationService, stackName).getResources().get("Authorizer");
+        assertEquals("DELETE_FAILED", failed.getStatus());
+        assertEquals("Cannot delete authorizer 'auth', is referenced in route: GET /outside", failed.getStatusReason());
+
+        stackAction("DeleteStack", stackName, null);
+        CfnStackWaits.awaitStackDeleted(stackName);
     }
 
     private ValidatableResponse getRouteResponse(Stack stack) {
