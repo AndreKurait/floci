@@ -11,10 +11,13 @@ import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Field;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -148,6 +151,24 @@ class FlociDuckManagerTest {
                 mock(ContainerDetector.class), config);
 
         SharedDaemon.assertRefusesToStart(docker, "floci-aws-duck", manager::ensureReady);
+    }
+
+    // Catches: the first start after an update failing until the user removes the floci-duck the version before left.
+    @ParameterizedTest
+    @ValueSource(strings = {"floci-aws-duck", "floci-duck"})
+    void aStartReplacesTheContainerFromBeforeOwnerLabels(String name) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().duck().url()).thenReturn(Optional.empty());
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        DockerClient docker = SharedDaemon.holding(name, Map.of(ContainerStorageHelper.SERVICE_LABEL, "duck"));
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        when(builder.newContainer(any())).thenThrow(new IllegalStateException("the name is free"));
+        FlociDuckManager manager = new FlociDuckManager(builder, SharedDaemon.lifecycleOn(docker),
+                mock(ContainerDetector.class), config);
+
+        assertThrows(IllegalStateException.class, manager::ensureReady);
+
+        verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
     }
 
     /** The container holds no S3 credential of its own; each request names the one its S3 calls sign with. */

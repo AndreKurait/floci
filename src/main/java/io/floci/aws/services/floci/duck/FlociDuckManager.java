@@ -168,7 +168,7 @@ public class FlociDuckManager implements ContainerTeardown {
         LOG.infov("Starting floci-duck container using image {0}", image);
 
         String containerName = ContainerStorageHelper.dockerName(config, CONTAINER_NAME);
-        ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, containerName, true);
+        ContainerStorageHelper.removeStaleDatalessContainerStrict(config, lifecycleManager, containerName);
 
         ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                 .withName(containerName)

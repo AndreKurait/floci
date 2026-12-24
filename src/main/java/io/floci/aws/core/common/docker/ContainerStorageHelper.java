@@ -432,6 +432,18 @@ public final class ContainerStorageHelper {
     }
 
     /**
+     * As {@link #removeStaleContainerStrict} for a container that has no data to lose, with its anonymous volumes: one
+     * from before owner labels, which names no Floci, goes under the current name too, as it does under the legacy one.
+     */
+    public static void removeStaleDatalessContainerStrict(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String containerName) {
+        Stream.of(containerName, legacyDockerName(config, containerName)).distinct()
+                .forEach(name -> removeStaleNameStrict(config, lifecycleManager, name, false, true));
+    }
+
+    /**
      * {@link #removeStaleContainerStrict} for one exact name that has no legacy spelling, such as a capacity backup:
      * the current-name rule applies, and nothing is removed for its name alone.
      */
