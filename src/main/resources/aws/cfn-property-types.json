@@ -156,6 +156,7 @@
     "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
     "AWS::MSK::BatchScramSecret": "AWS::MSK::BatchScramSecret",
     "AWS::MSK::Cluster": "AWS::MSK::Cluster",
+    "AWS::MSK::ClusterPolicy": "AWS::MSK::ClusterPolicy",
     "AWS::MSK::Configuration": "AWS::MSK::Configuration",
     "AWS::MSK::ServerlessCluster": "AWS::MSK::ServerlessCluster",
     "AWS::MWAA::Environment": "AWS::MWAA::Environment",
@@ -17457,6 +17458,26 @@
       "members": {
         "Enabled": "Boolean"
       }
+    },
+    "AWS::MSK::ClusterPolicy": {
+      "type": "structure",
+      "members": {
+        "Policy": "Json",
+        "ClusterArn": "AWS::MSK::ClusterPolicy.ClusterArn",
+        "CurrentVersion": "AWS::MSK::ClusterPolicy.CurrentVersion"
+      },
+      "required": [
+        "Policy",
+        "ClusterArn"
+      ]
+    },
+    "AWS::MSK::ClusterPolicy.ClusterArn": {
+      "type": "string",
+      "pattern": "^arn:[\\w-]+:kafka:[\\w-]+:\\d+:cluster.*\\Z"
+    },
+    "AWS::MSK::ClusterPolicy.CurrentVersion": {
+      "type": "string",
+      "pattern": "^(K)([a-zA-Z0-9]+)\\Z"
     },
     "AWS::MSK::Configuration": {
       "type": "structure",

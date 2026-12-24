@@ -371,6 +371,7 @@ AWS::Logs::ResourcePolicy		PolicyDocument,PolicyName
 AWS::Logs::SubscriptionFilter		ApplyOnTransformedLogs,DestinationArn,Distribution,EmitSystemFields,FieldSelectionCriteria,FilterName,FilterPattern,LogGroupName,RoleArn	iam:PassRole
 AWS::MSK::BatchScramSecret		ClusterArn,SecretArnList
 AWS::MSK::Cluster	Arn,CurrentVersion	BrokerNodeGroupInfo,ClientAuthentication,ClusterName,ConfigurationInfo,EncryptionInfo,EnhancedMonitoring,KafkaVersion,LoggingInfo,NumberOfBrokerNodes,OpenMonitoring,Rebalancing,StorageMode,Tags,ZookeeperAccess
+AWS::MSK::ClusterPolicy	CurrentVersion	ClusterArn,Policy
 AWS::MSK::Configuration	Arn	Description,KafkaVersionsList,LatestRevision,Name,ServerProperties
 AWS::MSK::ServerlessCluster	Arn	ClientAuthentication,ClusterName,Tags,VpcConfigs
 AWS::MWAA::Environment	Arn,CeleryExecutorQueue,DatabaseVpcEndpointService,WebserverUrl,WebserverVpcEndpointService	AirflowConfigurationOptions,AirflowVersion,DagS3Path,EndpointManagement,EnvironmentClass,ExecutionRoleArn,IdentityCenterConfiguration,KmsKey,LoggingConfiguration,MaxWebservers,MaxWorkers,MinWebservers,MinWorkers,Name,NetworkConfiguration,PluginsS3ObjectVersion,PluginsS3Path,RequirementsS3ObjectVersion,RequirementsS3Path,Schedulers,SourceBucketArn,StartupScriptS3ObjectVersion,StartupScriptS3Path,Tags,Teams,WebserverAccessMode,WeeklyMaintenanceWindowStart,WorkerReplacementStrategy	iam:PassRole

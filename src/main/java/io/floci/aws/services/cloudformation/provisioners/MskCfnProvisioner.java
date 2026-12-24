@@ -27,8 +27,8 @@ import java.util.Set;
 import java.util.function.BiFunction;
 
 /**
- * Provisions Amazon MSK clusters, configurations and the SCRAM secrets of a cluster. A cluster is there once it is
- * {@code ACTIVE}, after its create and after every change of its settings, which its broker restarts for
+ * Provisions Amazon MSK clusters, configurations and the policy and SCRAM secrets of a cluster. A cluster is there once
+ * it is {@code ACTIVE}, after its create and after every change of its settings, which its broker restarts for
  * ({@link MskService#changeSettings}).
  */
 @ApplicationScoped
@@ -38,6 +38,7 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String SERVERLESS_CLUSTER = "AWS::MSK::ServerlessCluster";
     private static final String CONFIGURATION = "AWS::MSK::Configuration";
     private static final String SCRAM_SECRETS = "AWS::MSK::BatchScramSecret";
+    private static final String CLUSTER_POLICY = "AWS::MSK::ClusterPolicy";
 
     private static final String ASSOCIATE = "kafka:BatchAssociateScramSecret";
     private static final String DISASSOCIATE = "kafka:BatchDisassociateScramSecret";
@@ -61,7 +62,7 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(CLUSTER, SERVERLESS_CLUSTER, CONFIGURATION, SCRAM_SECRETS);
+        return Set.of(CLUSTER, SERVERLESS_CLUSTER, CONFIGURATION, SCRAM_SECRETS, CLUSTER_POLICY);
     }
 
     /** A secret the cluster has already needs no permission, and only the cluster says which it has. */
@@ -85,6 +86,7 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
             case SERVERLESS_CLUSTER -> serverlessCluster(r, values, tags, creates);
             case CONFIGURATION -> configuration(r, values, creates, ctx);
             case SCRAM_SECRETS -> scramSecrets(r, values, creates, ctx);
+            case CLUSTER_POLICY -> clusterPolicy(r, values, creates, ctx);
             default -> throw new IllegalArgumentException("Unhandled resource type " + r.getResourceType());
         }
         settle(r, tags, digest);
@@ -214,6 +216,19 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
         }
     }
 
+    /** A policy the cluster has already, which the template did not give it, is not replaced. */
+    private void clusterPolicy(StackResource r, JsonNode values, boolean creates, ProvisionContext ctx) {
+        String cluster = text(values, "ClusterArn");
+        String policy = values.path("Policy").toString();
+        if (creates) {
+            msk.putClusterPolicy(cluster, null, policy);
+            r.setPhysicalId(cluster);
+        } else {
+            change(r, null, Map.of(), ctx, () -> msk.replaceClusterPolicy(cluster, policy));
+        }
+        r.getAttributes().put("CurrentVersion", msk.getClusterPolicy(cluster).getCurrentVersion());
+    }
+
     /** The cluster may be any of the account, so its secrets need the permission of the direct call. */
     private static void requireSecrets(StackResource r, String operation, String cluster, List<String> secrets,
                                        ProvisionContext ctx) {
@@ -274,6 +289,7 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
         return switch (resourceType) {
             case CLUSTER -> ClusterSettings.of(msk.describeCluster(physicalId));
             case CONFIGURATION -> msk.describeConfiguration(physicalId);
+            case CLUSTER_POLICY -> msk.getClusterPolicy(physicalId);
             default -> scramSecrets.associatedSecrets(physicalId);
         };
     }
@@ -283,6 +299,7 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
         switch (resourceType) {
             case CLUSTER -> converge(physicalId, MAPPER.convertValue(held, ClusterSettings.class));
             case CONFIGURATION -> msk.restoreConfiguration(MAPPER.convertValue(held, MskConfiguration.class));
+            case CLUSTER_POLICY -> msk.replaceClusterPolicy(physicalId, text(held, "policy"));
             default -> {
                 List<String> before = held.valueStream().map(JsonNode::stringValue).toList();
                 List<String> now = scramSecrets.associatedSecrets(physicalId);
@@ -321,6 +338,8 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
             if (SCRAM_SECRETS.equals(resourceType)) {
                 requireSecrets(DISASSOCIATE, physicalId, scramSecrets.associatedSecrets(physicalId), region);
                 secretsBecome(physicalId, List.of());
+            } else if (CLUSTER_POLICY.equals(resourceType)) {
+                msk.deleteClusterPolicy(physicalId);
             } else {
                 msk.deleteCluster(physicalId);
             }

@@ -372,6 +372,7 @@ AWS::Logs::ResourcePolicy	engine
 AWS::Logs::SubscriptionFilter	inline:Provision deletes the old filter before creating its replacement, even with Retain.
 AWS::MSK::BatchScramSecret	engine
 AWS::MSK::Cluster	engine
+AWS::MSK::ClusterPolicy	engine
 AWS::MSK::Configuration	engine
 AWS::MSK::ServerlessCluster	engine
 AWS::MWAA::Environment	engine

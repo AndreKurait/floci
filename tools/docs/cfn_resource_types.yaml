@@ -293,6 +293,7 @@ notes:
   AWS::MemoryDB::SubnetGroup: '`Ref` returns the name; `SupportedNetworkTypes` is not returned'
   AWS::MemoryDB::User: '`Ref` returns the name; an update applies a changed access string to open connections, and a dropped `AccessString` or `AuthenticationMode` stays'
   AWS::MSK::Cluster: 'the stack waits until the cluster is `ACTIVE`; a change of a setting restarts its broker, which keeps its topics; an update leaves what the template drops'
+  AWS::MSK::ClusterPolicy: '`Ref` returns the cluster''s ARN; fails for a cluster that has a policy'
   AWS::MSK::Configuration: 'other `ServerProperties` or another `Description` is another revision'
   AWS::MSK::ServerlessCluster: 'the stack waits until the cluster is `ACTIVE`'
   AWS::AccessAnalyzer::Analyzer: '`Ref` returns the ARN; a Region has one analyzer of an `ACCOUNT` type, so a second one fails; an update leaves a configuration that the template drops'

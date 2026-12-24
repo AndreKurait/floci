@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
-/** The MSK clusters, configuration and SCRAM secrets of a stack. */
+/** The MSK clusters, configuration, cluster policy and SCRAM secrets of a stack. */
 @QuarkusTest
 class CloudFormationMskIntegrationTest {
 
@@ -100,11 +100,7 @@ class CloudFormationMskIntegrationTest {
 
     @Test
     void aServerlessClusterIsMadeAndATakenNameFailsTheStack() {
-        String template = """
-                {"Resources": {"Cluster": {"Type": "AWS::MSK::ServerlessCluster", "Properties": {
-                  "ClusterName": "%s", "VpcConfigs": [{"SubnetIds": ["subnet-aaa", "subnet-bbb"]}],
-                  "ClientAuthentication": {"Sasl": {"Iam": {"Enabled": true}}}, "Tags": {"stage": "one"}}}},
-                 "Outputs": {"Cluster": {"Value": {"Fn::GetAtt": ["Cluster", "Arn"]}}}}""".formatted(stack.name());
+        String template = serverless(stack.name());
         String cluster = output(stack.create(template), "Cluster");
         JsonPath info = given().get("/api/v2/clusters/{arn}", cluster).then().statusCode(200).extract().jsonPath();
         assertEquals("SERVERLESS", info.getString("clusterInfo.clusterType"));
@@ -117,6 +113,59 @@ class CloudFormationMskIntegrationTest {
         CfnStackWaits.createStack(stacks, stack.name() + "-second", template, "ROLLBACK_COMPLETE");
         CfnStackWaits.deleteStack(stacks, stack.name() + "-second");
         given().get("/api/v2/clusters/{arn}", cluster).then().statusCode(200);
+    }
+
+    @Test
+    void aClustersPolicyChangesInPlaceAndGoesWithTheResource() {
+        String cluster = output(stack.create(serverless(stack.name())), "Cluster");
+        CloudFormationClient stacks = stack.client(CloudFormationClient.builder());
+        String name = stack.name() + "-policy";
+        Stack created = CfnStackWaits.createStack(stacks, name, clusterPolicy(cluster, "one", ""), "CREATE_COMPLETE");
+        assertEquals(cluster, output(created, "Policy"));
+        assertEquals(policy(cluster).getString("currentVersion"), output(created, "Version"));
+        assertEquals("one", statement(cluster));
+
+        String fails = CfnStackWaits.failingResourceAfter("Policy");
+        CfnStackWaits.updateStack(stacks, name, clusterPolicy(cluster, "two", fails), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("one", statement(cluster));
+        Stack updated = CfnStackWaits.updateStack(stacks, name, clusterPolicy(cluster, "two", ""), "UPDATE_COMPLETE");
+        assertEquals("two", statement(cluster));
+        assertEquals(policy(cluster).getString("currentVersion"), output(updated, "Version"));
+
+        String second = stack.name() + "-second";
+        CfnStackWaits.createStack(stacks, second, clusterPolicy(cluster, "three", ""), "ROLLBACK_COMPLETE");
+        CfnStackWaits.deleteStack(stacks, second);
+        assertEquals("two", statement(cluster));
+
+        CfnStackWaits.deleteStack(stacks, name);
+        given().get("/v1/clusters/{arn}/policy", cluster).then().statusCode(404);
+    }
+
+    private static JsonPath policy(String cluster) {
+        return given().get("/v1/clusters/{arn}/policy", cluster).then().statusCode(200).extract().jsonPath();
+    }
+
+    /** The Sid of the statement of the cluster's policy. */
+    private static String statement(String cluster) {
+        return JsonPath.from(policy(cluster).getString("policy")).getString("Statement[0].Sid");
+    }
+
+    private static String clusterPolicy(String cluster, String sid, String more) {
+        return """
+                {"Resources": {"Policy": {"Type": "AWS::MSK::ClusterPolicy", "Properties": {"ClusterArn": "%s",
+                  "Policy": {"Version": "2012-10-17", "Statement": [{"Sid": "%s", "Effect": "Allow",
+                    "Principal": {"AWS": "111122223333"}, "Action": "kafka:DescribeCluster", "Resource": "*"}]}}}%s},
+                 "Outputs": {"Policy": {"Value": {"Ref": "Policy"}},
+                   "Version": {"Value": {"Fn::GetAtt": ["Policy", "CurrentVersion"]}}}}"""
+                .formatted(cluster, sid, more);
+    }
+
+    private static String serverless(String name) {
+        return """
+                {"Resources": {"Cluster": {"Type": "AWS::MSK::ServerlessCluster", "Properties": {
+                  "ClusterName": "%s", "VpcConfigs": [{"SubnetIds": ["subnet-aaa", "subnet-bbb"]}],
+                  "ClientAuthentication": {"Sasl": {"Iam": {"Enabled": true}}}, "Tags": {"stage": "one"}}}},
+                 "Outputs": {"Cluster": {"Value": {"Fn::GetAtt": ["Cluster", "Arn"]}}}}""".formatted(name);
     }
 
     private static String template(String name, String stage, String more) {

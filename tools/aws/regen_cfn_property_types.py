@@ -205,6 +205,7 @@ RESOURCE_TYPES = [
     'AWS::Lambda::ResourcePolicy',
     'AWS::MSK::BatchScramSecret',
     'AWS::MSK::Cluster',
+    'AWS::MSK::ClusterPolicy',
     'AWS::MSK::Configuration',
     'AWS::MSK::ServerlessCluster',
     'AWS::MWAA::Environment',

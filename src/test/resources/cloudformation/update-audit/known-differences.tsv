@@ -58,6 +58,7 @@ ManagedPolicy	both	iam-policies.versions	an update makes a new version
 MskCluster	ba	msk-clusters.currentBrokerSoftwareInfo.configurationArn	open: no AWS page says what dropping it does
 MskCluster	ba	msk-clusters.openMonitoring	open: no AWS page says what dropping it does
 MskCluster	ba	msk-clusters.rebalancing	open: no AWS page says what dropping it does
+MskClusterPolicy	both	msk-cluster-policies.currentVersion	every put gives the policy another version
 MskConfiguration	both	msk-configurations.description	an update describes the new revision, not the configuration
 Pipe	ba	pipes	open: no AWS page says what dropping it does
 PrefixList	both	ec2-managed-prefix-lists	an update makes new versions

@@ -1693,6 +1693,9 @@
     "EncryptionInfo/EncryptionAtRest",
     "EncryptionInfo/EncryptionInTransit/InCluster"
   ],
+  "AWS::MSK::ClusterPolicy": [
+    "ClusterArn"
+  ],
   "AWS::MSK::Configuration": [
     "KafkaVersionsList",
     "Name"

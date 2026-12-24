@@ -841,6 +841,13 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
         return policyStorage.get(clusterArn);
     }
 
+    /** Puts {@code policy} on a cluster in the place of the one it has, whatever its version. */
+    public void replaceClusterPolicy(String clusterArn, String policy) {
+        synchronized (clusterLocks.lockFor(clusterArn)) {
+            putClusterPolicy(clusterArn, getClusterPolicy(clusterArn).getCurrentVersion(), policy);
+        }
+    }
+
     /** DeleteClusterPolicy: removes the cluster's policy, or a NotFoundException when it has none. */
     public void deleteClusterPolicy(String clusterArn) {
         synchronized (clusterLocks.lockFor(clusterArn)) {

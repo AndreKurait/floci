@@ -21179,6 +21179,40 @@
         ]
       }
     },
+    "AWS::MSK::ClusterPolicy": {
+      "identifier": [
+        "ClusterArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "kafka:PutClusterPolicy",
+            "call": "kafka:PutClusterPolicy",
+            "members": {
+              "ClusterArn": "ClusterArn"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "kafka:PutClusterPolicy",
+            "call": "kafka:PutClusterPolicy",
+            "members": {
+              "ClusterArn": "ClusterArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "kafka:DeleteClusterPolicy",
+            "call": "kafka:DeleteClusterPolicy",
+            "members": {
+              "ClusterArn": "ClusterArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::MSK::Configuration": {
       "identifier": [
         "Arn"

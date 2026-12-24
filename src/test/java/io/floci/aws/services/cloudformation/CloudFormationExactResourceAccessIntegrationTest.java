@@ -16,7 +16,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 
@@ -79,6 +81,18 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
                     "\"Workspace\":\"" + arn + "\",\"Alias\":\"latency\",\"Configuration\":{\"RandomCutForest\":"
                             + "{\"Query\":\"up\"}}"));
         }
+    }
+
+    @Test
+    void thePolicyOfAClusterNeedsTheRightOnThatCluster() {
+        String arn = given().header("Authorization", auth(account, "kafka")).contentType("application/json").body("""
+                {"clusterName": "%s", "serverless": {"vpcConfigs": [{"subnetIds": ["subnet-aaa", "subnet-bbb"]}],
+                  "clientAuthentication": {"sasl": {"iam": {"enabled": true}}}}}""".formatted(suffix))
+                .post("/api/v2/clusters").then().statusCode(200).extract().jsonPath().getString("clusterArn");
+        assertMadeOnlyOn("kafka:PutClusterPolicy", arn, resource("AWS::MSK::ClusterPolicy", """
+                "ClusterArn": "%s", "Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                  "Principal": {"AWS": "111122223333"}, "Action": "kafka:DescribeCluster", "Resource": "*"}]}"""
+                .formatted(arn)));
     }
 
     private void assertMadeOnlyOn(String action, String arn, String template) {

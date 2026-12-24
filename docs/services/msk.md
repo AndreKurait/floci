@@ -403,14 +403,16 @@ same node exporter.
 
 ## CloudFormation
 
-A stack makes `AWS::MSK::Cluster`, `ServerlessCluster`, `Configuration` and `BatchScramSecret`, and is complete once its
-clusters are `ACTIVE`. A cluster changes in place, which the API cannot do yet: its broker stops, gets the new settings
-and starts again with its topics, so it never takes a client by rules the cluster no longer has. The settings the
+A stack makes `AWS::MSK::Cluster`, `ServerlessCluster`, `Configuration`, `ClusterPolicy` and `BatchScramSecret`, and is
+complete once its clusters are `ACTIVE`. A cluster changes in place, which the API cannot do yet: its broker stops, gets
+the new settings and starts again with its topics, so it never takes a client by rules the cluster no longer has. The settings the
 template drops stay. `ServerProperties` is the text of the properties, and another text is another revision.
 `BatchScramSecret` adds the secrets in its list to those the cluster has, and a changed list becomes all the cluster
 has. Its delete takes every secret off the cluster, while a rollback puts back those the cluster had. With IAM enforcement
 on, the stack's role, or who runs the stack operation, needs `kafka:BatchAssociateScramSecret` and
 `kafka:BatchDisassociateScramSecret` for the secrets it adds and takes away, in a rollback too, as in the direct calls.
+A `ClusterPolicy` is refused for a cluster that has a policy, and its delete takes the policy off. It needs
+`kafka:PutClusterPolicy` and `kafka:DeleteClusterPolicy` on the cluster.
 The keys a cluster names are not checked, as in `CreateCluster`. The other `AWS::MSK` types do nothing yet.
 
 ## Examples
