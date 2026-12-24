@@ -7944,6 +7944,32 @@ def test_an_iterator_another_operation_answers_names_the_types_of_its_action_thr
     assert r.with_answered_iterator([], "svc:GetRecords", ["stream"], {"svc": streams}) == []
 
 
+def test_an_id_a_start_answers_names_the_types_of_the_action_through_the_service():
+    # CloudWatch Logs' GetQueryResults sends the `queryId` its StartQuery answers.
+    logs = {"metadata": {"apiVersion": "2014-03-28", "protocol": "json"}, "shapes": {
+        "QueryId": {"type": "string"}, "String": {"type": "string"},
+        "StartIn": {"type": "structure", "members": {"logGroupName": {"shape": "String"}}},
+        "StartOut": {"type": "structure", "members": {"queryId": {"shape": "QueryId"}}},
+        "ResultsIn": {"type": "structure", "required": ["queryId"], "members": {
+            "queryId": {"shape": "QueryId"}, "roleArn": {"shape": "String"}}}},
+        "operations": {"StartQuery": {"input": {"shape": "StartIn"}, "output": {"shape": "StartOut"}},
+                       "GetQueryResults": {"input": {"shape": "ResultsIn"}}}}
+    results = "logs:GetQueryResults"
+    through = {"types": ["log-group"], "through": "queryId"}
+    assert r.with_answered_id([], results, ["log-group"], {"logs": logs}) == [through]
+    # An ARN the request may leave out is read beside it; a resource read from a member it always gives stays alone.
+    by_arn = {"types": ["log-group"], "arn": "roleArn"}
+    assert r.with_answered_id([by_arn], results, ["log-group"], {"logs": logs}) == [by_arn, through]
+    by_name = [{"type": "log-group", "fill": {"LogGroupName": "logGroupName"}}]
+    assert r.with_answered_id(by_name, results, ["log-group"], {"logs": logs}) == by_name
+    # An action acting on no type names none, and a service that does not say what its ids name is not asked.
+    assert r.with_answered_id([], results, [], {"logs": logs}) == []
+    assert r.with_answered_id([], "other:GetQueryResults", ["log-group"], {"other": logs}) == []
+    # An id only a read answers is not one a call made.
+    logs["operations"]["DescribeQueries"] = logs["operations"].pop("StartQuery")
+    assert r.with_answered_id([], results, ["log-group"], {"logs": logs}) == []
+
+
 def test_a_task_token_a_poll_answers_names_the_types_of_the_action_through_the_service():
     # Simple Workflow's RespondDecisionTaskCompleted sends the `taskToken` of the task PollForDecisionTask gave.
     workflow = {"metadata": {"apiVersion": "2012-01-25", "protocol": "json"}, "shapes": {

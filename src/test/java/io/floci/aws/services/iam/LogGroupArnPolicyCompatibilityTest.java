@@ -19,7 +19,8 @@ class LogGroupArnPolicyCompatibilityTest {
     private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
     @ParameterizedTest
-    @ValueSource(strings = {"CreateLogGroup", "DeleteLogGroup", "PutRetentionPolicy", "DeleteRetentionPolicy", "TagLogGroup"})
+    @ValueSource(strings = {"CreateLogGroup", "DeleteLogGroup", "PutRetentionPolicy", "DeleteRetentionPolicy",
+            "TagLogGroup", "DescribeLogStreams", "FilterLogEvents", "GetQueryResults", "StartQuery"})
     void documentedGroupArnsAndLegacySuffixesSelectTheSameGroup(String operation) {
         String action = "logs:" + operation;
         for (String location : List.of("aws:logs:us-east-1", "aws-cn:logs:cn-north-1", "aws-us-gov:logs:us-gov-west-1")) {
@@ -38,7 +39,8 @@ class LogGroupArnPolicyCompatibilityTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"CreateLogGroup", "DeleteLogGroup", "PutRetentionPolicy", "DeleteRetentionPolicy", "TagLogGroup"})
+    @ValueSource(strings = {"CreateLogGroup", "DeleteLogGroup", "PutRetentionPolicy", "DeleteRetentionPolicy",
+            "TagLogGroup", "DescribeLogStreams", "FilterLogEvents", "GetQueryResults", "StartQuery"})
     void explicitDenyWinsEvenWhenItsArnUsesTheOtherForm(String operation) {
         String action = "logs:" + operation;
         for (String denySuffix : List.of("", ":*")) {

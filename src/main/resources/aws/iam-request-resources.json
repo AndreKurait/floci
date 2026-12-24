@@ -7096,7 +7096,7 @@
     "logs:GetLogObject": {"action": "logs:GetLogObject", "types": [], "resources": []},
     "logs:GetLogRecord": {"action": "logs:GetLogRecord", "types": ["log-group"], "resources": []},
     "logs:GetLookupTable": {"action": "logs:GetLookupTable", "types": ["lookup-table"], "resources": [{"types": ["lookup-table"], "arn": "lookupTableArn", "apis": ["json/2014-03-28"]}]},
-    "logs:GetQueryResults": {"action": "logs:GetQueryResults", "types": ["log-group"], "resources": []},
+    "logs:GetQueryResults": {"action": "logs:GetQueryResults", "types": ["log-group"], "resources": [{"types": ["log-group"], "through": "queryId", "apis": ["json/2014-03-28"]}]},
     "logs:GetScheduledQuery": {"action": "logs:GetScheduledQuery", "types": ["scheduled-query"], "resources": [{"type": "scheduled-query", "fill": {"ScheduledQueryId": "identifier"}, "apis": ["json/2014-03-28"]}]},
     "logs:GetScheduledQueryHistory": {"action": "logs:GetScheduledQueryHistory", "types": ["scheduled-query"], "resources": [{"type": "scheduled-query", "fill": {"ScheduledQueryId": "identifier"}, "apis": ["json/2014-03-28"]}]},
     "logs:GetStorageTierPolicy": {"action": "logs:GetStorageTierPolicy", "types": [], "resources": []},

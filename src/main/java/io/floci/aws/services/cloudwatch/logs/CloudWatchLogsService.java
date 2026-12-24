@@ -1474,6 +1474,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
      * matches, so its {@code recordsMatched} is always zero.
      */
     private static final class QueryRecord {
+        private final List<String> logGroupNames;
         private List<LinkedHashMap<String, String>> rows;
         private final long recordsScanned;
         private final long recordsMatched;
@@ -1481,13 +1482,14 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         private final String failureReason;
         private boolean cancelled;
 
-        QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned, long recordsMatched,
-                    long completeAtMs) {
-            this(rows, recordsScanned, recordsMatched, completeAtMs, null);
+        QueryRecord(List<String> logGroupNames, List<LinkedHashMap<String, String>> rows, long recordsScanned,
+                    long recordsMatched, long completeAtMs) {
+            this(logGroupNames, rows, recordsScanned, recordsMatched, completeAtMs, null);
         }
 
-        private QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned, long recordsMatched,
-                            long completeAtMs, String failureReason) {
+        private QueryRecord(List<String> logGroupNames, List<LinkedHashMap<String, String>> rows, long recordsScanned,
+                            long recordsMatched, long completeAtMs, String failureReason) {
+            this.logGroupNames = logGroupNames;
             this.rows = rows;
             this.recordsScanned = recordsScanned;
             this.recordsMatched = recordsMatched;
@@ -1496,8 +1498,9 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         }
 
         /** A query whose string could not be fully evaluated: it never produces rows and ends up {@code Failed}. */
-        static QueryRecord failed(long recordsScanned, long completeAtMs, String failureReason) {
-            return new QueryRecord(List.of(), recordsScanned, 0, completeAtMs, failureReason);
+        static QueryRecord failed(List<String> logGroupNames, long recordsScanned, long completeAtMs,
+                                  String failureReason) {
+            return new QueryRecord(logGroupNames, List.of(), recordsScanned, 0, completeAtMs, failureReason);
         }
 
         private InsightsQueryStatus status(long nowMs) {
@@ -1595,7 +1598,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
             // "successful" empty or partial result set: fail it, so the caller can tell the
             // difference between "the filter matched nothing" and "the filter was never applied".
             startedQueries(region).put(queryId, QueryRecord.failed(
-                    gathered.size(), completeAtMs, parsedQuery.getUnsupportedReason()));
+                    distinctGroups, gathered.size(), completeAtMs, parsedQuery.getUnsupportedReason()));
             LOG.warnv("Logs Insights query {0} will fail: {1}", queryId, parsedQuery.getUnsupportedReason());
             return queryId;
         }
@@ -1605,7 +1608,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         List<LinkedHashMap<String, String>> rows = evaluation.rows();
 
         startedQueries(region).put(queryId, new QueryRecord(
-                rows, gathered.size(), evaluation.recordsMatched(), completeAtMs));
+                distinctGroups, rows, gathered.size(), evaluation.recordsMatched(), completeAtMs));
         LOG.infov("Logs Insights query {0}: scanned {1} event(s) across {2} group(s) -> {3} row(s)",
                 queryId, gathered.size(), distinctGroups.size(), rows.size());
         return queryId;
@@ -1635,13 +1638,22 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
      * unknown one, and a lookup never creates the account's entry for the Region.
      */
     private QueryRecord requireQuery(String queryId, String region) {
+        return startedQuery(queryId, region).orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                "The specified query does not exist.", 400));
+    }
+
+    private Optional<QueryRecord> startedQuery(String queryId, String region) {
         Map<String, QueryRecord> started = insightsQueries.get(new QueryScope(indexAccount(null), region));
-        QueryRecord rec = started == null ? null : started.get(queryId);
-        if (rec == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "The specified query does not exist.", 400);
-        }
-        return rec;
+        return started == null ? Optional.empty() : Optional.ofNullable(started.get(queryId));
+    }
+
+    /**
+     * The ARNs of the log groups the query of this id reads, which the calling account started in {@code region}, a
+     * group deleted since included; none for an id {@link #getQueryResults} refuses.
+     */
+    List<String> queriedLogGroupArns(String queryId, String region) {
+        return startedQuery(queryId, region).map(query -> query.logGroupNames).orElse(List.of()).stream()
+                .map(name -> buildArn(name, region)).toList();
     }
 
     /**

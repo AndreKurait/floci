@@ -571,6 +571,12 @@ The bare-colon spelling is a client-compatibility tolerance: the
 [AWS reference](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_StartQuery.html#CWL-StartQuery-request-logGroupIdentifiers)
 documents the canonical ARN, not that spelling. This tolerance does not change other APIs' ARN handling.
 
+With IAM enforcement on, `GetQueryResults` is authorized on each log group the query reads, as the Service
+Authorization Reference lists `log-group` for it, one deleted since included. A policy may write a log group's ARN with
+or without the trailing `:*`, as for every CloudWatch Logs action but `TagResource`, `UntagResource`,
+`ListTagsForResource`, `CreateLogStream` and `DeleteLogStream`. `StopQuery` has no resource type and is authorized
+on `*`.
+
 `StartQuery` / `GetQueryResults` / `StopQuery` run a **subset** of the Logs Insights
 query language. As on AWS, `StartQuery` rejects a `queryString` longer than 10,000 characters
 with `InvalidParameterException`. Supported commands:

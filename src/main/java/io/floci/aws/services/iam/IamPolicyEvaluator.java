@@ -2110,17 +2110,23 @@ public class IamPolicyEvaluator {
     }
 
     /**
-     * Group-management policies accept both documented bare group ARNs and legacy :* ARNs.
+     * A log group's ARN in a policy may end in :* or not. The CloudWatch Logs API reference says of the ARN that does,
+     * "Use this version to refer to the ARN in IAM policies when specifying permissions for most API actions", the
+     * exceptions being TagResource, UntagResource and ListTagsForResource, and its user guide writes the ARN without it.
      * Match them inside each statement so explicit denies, NotResource and caller ceilings
      * retain their normal precedence. Stream actions and the three ARN tag APIs stay distinct.
      */
     private static String logGroupResourceAlias(String action, String resource) {
-        if (action == null || !switch (action) {
-            case "logs:createloggroup", "logs:deleteloggroup", "logs:putretentionpolicy",
-                    "logs:deleteretentionpolicy", "logs:tagloggroup", "logs:createexporttask" -> true;
-            default -> false;
-        } || !AwsArnUtils.isArnFor(resource, "logs")) {
+        if (action == null || !action.startsWith("logs:") || !AwsArnUtils.isArnFor(resource, "logs")) {
             return null;
+        }
+        switch (action) {
+            case "logs:tagresource", "logs:untagresource", "logs:listtagsforresource", "logs:createlogstream",
+                    "logs:deletelogstream" -> {
+                return null;
+            }
+            default -> {
+            }
         }
         String target = AwsArnUtils.parse(resource).resource();
         if (!target.startsWith(CloudWatchLogsResourceType.LOG_GROUP.prefix())) {

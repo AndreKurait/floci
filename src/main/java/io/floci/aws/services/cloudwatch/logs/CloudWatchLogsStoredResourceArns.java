@@ -12,8 +12,8 @@ import java.util.Optional;
 
 /**
  * What IAM asks CloudWatch Logs of the resources a request names: the caller's delivery of the id it was created
- * with, the delivery destinations the deliveries from a delivery source send to, and the tags of a log group,
- * a destination, a delivery source, a delivery destination or a delivery.
+ * with, the delivery destinations the deliveries from a delivery source send to, the log groups a query reads, and the
+ * tags of a log group, a destination, a delivery source, a delivery destination or a delivery.
  */
 @ApplicationScoped
 public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
@@ -52,10 +52,17 @@ public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
         }
     }
 
-    /** The delivery destinations the caller's deliveries from the delivery source a {@code name} names send to. */
+    /**
+     * The delivery destinations the caller's deliveries from the delivery source a {@code name} names send to, or the
+     * log groups the caller's query a {@code queryId} names reads.
+     */
     @Override
     public List<String> through(String member, String value, String region) {
-        return "name".equals(member) ? deliveries.destinationArnsFrom(value, region) : List.of();
+        return switch (member) {
+            case "name" -> deliveries.destinationArnsFrom(value, region);
+            case "queryId" -> logs.queriedLogGroupArns(value, region);
+            default -> List.of();
+        };
     }
 
     /**

@@ -4584,6 +4584,28 @@ def with_answered_iterator(resources: list[dict], operation: str, types: list[st
                           lambda member: member.endswith("Iterator") or member == "taskToken")
 
 
+# The namespaces whose services say which of their resources what an id they answered names acts on, so an operation
+# sending that id alone is read through it (`with_answered_id`).
+ANSWERED_ID_NAMESPACES = {"logs"}
+
+
+def with_answered_id(resources: list[dict], operation: str, types: list[str],
+                     models: dict[str, dict]) -> list[dict]:
+    """The resources and, for an operation whose request names the types its action acts on by no member but an ARN it
+    may leave out, those types named through the one id it requires, which a create or a start of its service answers
+    at the top of its response under the same name and shape: the reader asks the service for the resources what that
+    call made or started acts on. CloudWatch Logs' `GetQueryResults` sends the `queryId` its `StartQuery` answers, for
+    the log groups the query reads."""
+    optional = optional_members(models, operation.split(":", 1)[1])
+    if namespace_of(operation) not in ANSWERED_ID_NAMESPACES \
+            or any(resource.get("arn") not in optional for resource in resources):
+        return resources
+    return resources + _with_answered([], operation, types, models,
+                                      lambda other, answer, member: answer == member
+                                      and CREATING_RE.match(other) is not None,
+                                      lambda member: kind_of(member) == "id")
+
+
 def with_answered_record(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
                          models: dict[str, dict]) -> list[dict]:
     """The resources and, for an operation named after the record it answers with (`DeleteDBInstanceAutomatedBackup`),
@@ -6186,6 +6208,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = with_recorded_mints(resources, operation)
         resources = with_answered_token(resources, operation, types, models)
         resources = with_answered_iterator(resources, operation, types, models)
+        resources = with_answered_id(resources, operation, types, models)
         resources = with_answered_record(resources, operation, types, formats, models)
         required = required_types(upstream["action"], types)
         name = operation.split(":", 1)[1]
