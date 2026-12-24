@@ -188,6 +188,47 @@ class PostgresToRedshiftChangesTest {
     }
 
     @Test
+    void aResumedRunWithoutACheckpointStartsAtItsPosition() throws Exception {
+        slot = new String[] {"pgoutput", "0/1000"};
+        run.resumed = true;
+        run.cdcStartPosition = "0/2000";
+
+        open();
+
+        assertTrue(sql.stream().anyMatch(statement ->
+                statement.contains("pg_replication_slot_advance") && statement.contains("0/2000")), sql.toString());
+        assertFalse(ran("pg_create_logical_replication_slot"));
+        assertFalse(ran("pg_drop_replication_slot"));
+    }
+
+    @Test
+    void aResumedRunNeverMovesTheSlotPastItsCheckpointOrBack() throws Exception {
+        run.resumed = true;
+        run.cdcStartPosition = "0/2000";
+        slot = new String[] {"pgoutput", "0/3000"};
+        open();
+
+        run.recoveryCheckpoint = "0/1000";
+        slot = new String[] {"pgoutput", "0/1000"};
+        open();
+
+        assertFalse(ran("pg_replication_slot_advance"), sql.toString());
+        assertFalse(ran("pg_create_logical_replication_slot"));
+        assertFalse(ran("pg_drop_replication_slot"));
+    }
+
+    @Test
+    void aResumedRunWhosePositionLostItsSlotFailsRatherThanStartingAtTheEndOfTheLog() {
+        run.resumed = true;
+        run.cdcStartPosition = "0/2000";
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, this::open);
+
+        assertTrue(failure.getMessage().contains("CdcStartPosition"), failure.getMessage());
+        assertFalse(ran("pg_create_logical_replication_slot"));
+    }
+
+    @Test
     void aSourceThatDoesNotDecodeLogicallyFails() {
         walLevel = "replica";
 

@@ -355,7 +355,8 @@ target replicates the changes made to the source, after the full load for `full-
   source, so a stopped task holds no change committed after its stop position.
 - A NULL value is replicated as NULL whatever `EmptyAsNull` is set to.
 - The task records `RecoveryCheckpoint` as soon as it creates its slot. A restarted task without one creates the
-  slot; with one, a missing slot fails the task.
+  slot; with one, or with a `CdcStartPosition`, a missing slot fails the task. A restarted task that had not moved
+  its slot to its `CdcStartPosition` yet moves it there.
 - Each batch records, in the same Redshift transaction as its changes, the position its changes end at in an
   `awsdms_txn_state` control table. It lives in `ControlTablesSettings.ControlSchema`, which is created when missing,
   or in `public` when none is set. Its columns are Floci's own (`task_arn`, `checkpoint`), not those AWS DMS writes
@@ -434,6 +435,10 @@ load for `full-load-and-cdc`:
 - `RecoveryCheckpoint` is stored as `<file>:<position>`. When resuming a task or starting from a
   `CdcStartPosition` whose binary log file has been purged from the source, the task fails with
   `Stop Reason FATAL_ERROR`; start it again with `reload-target`.
+- After a restart of Floci, a `running` task resumes from its `RecoveryCheckpoint`, or from its
+  `CdcStartPosition` when it has no checkpoint yet. A `CdcStartPosition` that is a timestamp keeps
+  skipping the transactions committed before it. A task with neither replicates from the source's
+  current position on.
 - Invisible columns and columns removed by transformation rules are mapped by physical
   `ORDINAL_POSITION` so row events stay aligned. `ENUM` and `SET` values are decoded from
   `COLUMN_TYPE`.
@@ -507,7 +512,8 @@ both the PostgreSQL and the MySQL and MariaDB sources:
   A PostgreSQL source fails the task when it is given, while a MySQL or MariaDB source scans from
   its earliest retained binary log file and skips earlier commits. `CdcStartPosition` and
   `CdcStopPosition` are stored by create, modify and start, and a start overrides what the task was
-  created with.
+  created with: a start with `CdcStartTime` removes the stored `CdcStartPosition`. A task a restart of
+  Floci interrupts before its first `RecoveryCheckpoint` resumes without its `CdcStartTime`.
 - **Not implemented:** `TestConnection`, `DescribeConnections`, `MoveReplicationTask`,
   `DescribeEndpointTypes`, `DescribeOrderableReplicationInstances`, event subscriptions and the
   `WithoutSettings` flag of `DescribeReplicationTasks`.

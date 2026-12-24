@@ -1230,6 +1230,60 @@ class DmsTaskRunnerTest {
     }
 
     @Test
+    void restartReplicatesTheChangesFromTheStoredStartPosition() {
+        String task = createTask("changes-restart-position", "cdc", sourceArn);
+        service.startReplicationTask(arnRequest(task).put("StartReplicationTaskType", "start-replication")
+                .put("CdcStartPosition", "0/16B0000"), REGION);
+        queued.clear();
+
+        restart();
+        changes = run -> feedOf(run, List.of(ChangeStep.STOPPED_AT_SERVER_TIME), feedRun -> { });
+        service.resumeInterruptedTasks();
+        runQueued();
+
+        assertEquals(List.of("open resumed=true position=0/16B0000 stop=null", "applyNext", "close"), events);
+        assertEquals("0/16B0000", task(task).path("CdcStartPosition").asString());
+    }
+
+    @Test
+    void aReloadThatStartsARunOfItsOwnKeepsTheStoredStartPosition() {
+        String task = createTask("changes-reload-position", "cdc", sourceArn);
+        service.startReplicationTask(arnRequest(task).put("StartReplicationTaskType", "start-replication")
+                .put("CdcStartPosition", "0/16B0000"), REGION);
+        runQueued();
+        events.clear();
+
+        changes = run -> feedOf(run, List.of(ChangeStep.STOPPED_AT_SERVER_TIME), feedRun -> { });
+        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+        runQueued();
+
+        assertEquals("open resumed=true position=0/16B0000 stop=null", events.getFirst());
+    }
+
+    @Test
+    void aStartTimeTakesThePlaceOfTheStoredStartPosition() {
+        String task = createTask("changes-restart-time", "cdc", sourceArn);
+        service.startReplicationTask(arnRequest(task).put("StartReplicationTaskType", "start-replication")
+                .put("CdcStartPosition", "0/16B0000"), REGION);
+        changes = run -> feedOf(run, List.of(ChangeStep.STOPPED_AT_SERVER_TIME), feedRun -> { });
+        runQueued();
+        events.clear();
+        List<Double> startTimes = new ArrayList<>();
+        changes = run -> {
+            startTimes.add(run.cdcStartTime());
+            return feedOf(run, List.of(ChangeStep.STOPPED_AT_SERVER_TIME), feedRun -> { });
+        };
+
+        service.startReplicationTask(arnRequest(task).put("StartReplicationTaskType", "start-replication")
+                .put("CdcStartTime", 1_767_261_600), REGION);
+        runQueued();
+
+        assertEquals("open resumed=false position=null stop=null", events.getFirst());
+        assertEquals(List.of(1_767_261_600.0), startTimes);
+        assertTrue(task(task).path("CdcStartPosition").isMissingNode(), task(task).toString());
+    }
+
+    @Test
     void restartReloadsAnInterruptedFullLoadBeforeItReplicatesChanges() {
         String task = createTask("changes-restart-load", "full-load-and-cdc", sourceArn);
         changes = run -> feedOf(run, List.of(), feedRun -> { });

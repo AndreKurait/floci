@@ -189,11 +189,17 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
             if (PostgresChangeSource.isBefore(state.confirmedLsn(), start)) {
                 PostgresChangeSource.advanceSlot(connection, slot, start);
             }
-        } else if (run.resumed() && (existing.isPresent() || run.recoveryCheckpoint() != null)) {
+        } else if (run.resumed() && (existing.isPresent() || run.recoveryCheckpoint() != null || start != null)) {
             SlotState state = existing.orElseThrow(() -> new IllegalStateException("The replication slot " + slot
-                    + " is gone from the source, so the task cannot resume from its checkpoint. Start it with"
-                    + " reload-target."));
+                    + " is gone from the source, so the task cannot resume from its "
+                    + (run.recoveryCheckpoint() != null ? "checkpoint" : "CdcStartPosition")
+                    + ". Start it with reload-target."));
             requirePgOutput(slot, state);
+            if (start != null && run.recoveryCheckpoint() == null
+                    && PostgresChangeSource.isBefore(state.confirmedLsn(), start)) {
+                // The run that was interrupted had not moved the slot to the position yet.
+                PostgresChangeSource.advanceSlot(connection, slot, start);
+            }
         } else {
             if (existing.isPresent() && custom) {
                 requirePgOutput(slot, existing.get());

@@ -458,6 +458,10 @@ public class DmsService implements Resettable, AccountPurgeable {
         putText(attributes, request, "CdcStopPosition");
         Double cdcStartTime = request.hasNonNull("CdcStartTime") && request.get("CdcStartTime").isNumber()
                 ? request.get("CdcStartTime").asDouble() : null;
+        if (cdcStartTime != null) {
+            // The time takes the place of a position the task had, which a later resume would start at instead.
+            attributes.remove("CdcStartPosition");
+        }
 
         Optional<DmsMigrationWorker> worker = workerFor(attributes, region);
         if (worker.isEmpty()) {
@@ -879,11 +883,14 @@ public class DmsService implements Resettable, AccountPurgeable {
         return reloading;
     }
 
-    /** Runs a task a restart interrupted, or tables of it a reload asked for, as the run it carries on from. */
+    /**
+     * Runs a task a restart interrupted, or tables of it a reload asked for, as the run it carries on from. A task
+     * that has no {@code RecoveryCheckpoint} yet replicates changes from the {@code CdcStartPosition} it was given.
+     */
     private void submitRun(String key, String region, DmsResource task, DmsMigrationWorker worker,
                            List<ObjectNode> previousTables, Set<TableName> reloadTables, boolean fullLoadDone) {
-        taskRunner.submit(submission(key, region, task, previousTables, reloadTables, true, fullLoadDone, null, null),
-                worker, journal);
+        taskRunner.submit(submission(key, region, task, previousTables, reloadTables, true, fullLoadDone,
+                        member(task, "CdcStartPosition"), null), worker, journal);
     }
 
     private DmsTaskRunner.Submission submission(String key, String region, DmsResource task,
