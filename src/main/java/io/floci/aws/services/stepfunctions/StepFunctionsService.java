@@ -12,6 +12,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestClient;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -75,6 +76,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
@@ -2234,6 +2236,7 @@ public class StepFunctionsService
         }
         EncryptionKey.of(activity.getEncryptionConfiguration(), activityArn).ifPresent(keyCheck);
         long deadline = nanoTime.getAsLong() + ACTIVITY_TASK_POLL_NANOS;
+        BooleanSupplier clientGone = RequestClient.gone();
         try {
             while (true) {
                 long remaining = deadline - nanoTime.getAsLong();
@@ -2242,6 +2245,11 @@ public class StepFunctionsService
                 }
                 ActivityTask task = waits.poll(queue, remaining);
                 if (task == null) {
+                    return null;
+                }
+                if (clientGone.getAsBoolean()) {
+                    // For a worker that is still there, whose poll may wait already.
+                    queue.add(task);
                     return null;
                 }
                 synchronized (this) {
