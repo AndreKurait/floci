@@ -200,6 +200,51 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertAllowed(update(allowed(describe), rules(one, two), rules(two, described)));
     }
 
+    /** A target that is dropped is taken away, and one with another role is given again. */
+    @Test
+    void anEntryOfAListNeedsTheActionForWhatBecomesOfIt() {
+        type = "AWS::Events::Rule";
+        String queue = targets("queue", "a");
+        String give = "events:PutTargets";
+        String take = "events:RemoveTargets";
+
+        assertRefused(update(allowed("events:PutRule", take), targets(), queue), give);
+        assertRefused(update(allowed("events:PutRule", take), queue, targets("queue", "b")), give);
+        assertRefused(update(allowed("events:PutRule", give), queue, targets()), take);
+        assertRefused(update(allowed(give), queue, targets("topic", "a")), take);
+        assertEquals(List.of(), done);
+
+        assertAllowed(update(allowed(give), targets(), queue));
+        assertAllowed(update(allowed(give), queue, targets("queue", "b")));
+        assertAllowed(update(allowed(take), queue, targets()));
+        assertAllowed(update(allowed(give, take), queue, targets("topic", "a")));
+    }
+
+    private static String targets(String... idAndRole) {
+        return "{\"Name\": \"one\", \"Targets\": [" + (idAndRole.length == 0 ? "" : "{\"Id\": \"" + idAndRole[0]
+                + "\", \"RoleArn\": \"" + idAndRole[1] + "\"}") + "]}";
+    }
+
+    /** Whoever gave a property may take it back, and nobody else. */
+    @Test
+    void undoingAPropertyNeedsAnActionThatGivesOrTakesIt() {
+        type = "AWS::Lambda::Function";
+        String limited = "{\"FunctionName\": \"one\", \"ReservedConcurrentExecutions\": 5}";
+        String free = "{\"FunctionName\": \"one\"}";
+        String limit = "lambda:PutFunctionConcurrency";
+        String unlimit = "lambda:DeleteFunctionConcurrency";
+
+        assertRefused(update(allowed("lambda:UpdateFunctionCode", unlimit), free, limited), limit);
+        StackResource set = update(allowed(limit), free, limited);
+        assertAllowed(set);
+        assertThrows(AwsException.class, () -> rollback(allowed("lambda:UpdateFunctionCode"), set));
+        rollback(allowed(limit), set);
+
+        StackResource unset = update(allowed(unlimit), limited, free);
+        assertAllowed(unset);
+        rollback(allowed(unlimit), unset);
+    }
+
     private static String rules(String... entries) {
         return "{\"Name\": \"one\", \"SecurityGroupIngress\": [" + String.join(",", entries) + "]}";
     }

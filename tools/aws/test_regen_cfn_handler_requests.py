@@ -480,9 +480,9 @@ def test_an_action_that_only_hands_something_on_changes_nothing():
     assert unasked == {f"{THING} update": "its handler lists no action that changes something"}
 
 
-def writes(updates, properties, members=None, **options):
+def writes(updates, properties, members=None, part="writes", **options):
     """The actions of an update that write each of the properties, for those AWS says it of."""
-    found, _ = needs({"update": [f"test:{name}" for name in updates]}, properties=properties, part="writes",
+    found, _ = needs({"update": [f"test:{name}" for name in updates]}, properties=properties, part=part,
                      members={f"test:{name}": {member: [] for member in given} if isinstance(given, tuple) else given
                               for name, given in (members or {}).items()}, **options)
     return {each: [action.split(":")[1] for action, written in found.items() if each in written]
@@ -508,11 +508,53 @@ def test_names_are_the_same_whatever_form_they_have_or_however_they_name_a_thing
         "StoreConfiguration": ["UpdateThing"], "VPCGroups": ["UpdateThing"]}
 
 
-def test_what_turns_a_property_on_or_off_writes_it():
-    assert writes(["UpdateThing", "EnableDoor", "DisableDoor"], ("EnableDoor",), {"UpdateThing": ("EnableDoor",)}) == {
-        "EnableDoor": ["UpdateThing", "EnableDoor", "DisableDoor"]}
+def test_what_turns_a_property_on_writes_it_and_what_turns_it_off_takes_it_away():
+    door = ["UpdateThing", "EnableDoor", "DisableDoor"], ("EnableDoor",), {"UpdateThing": ("EnableDoor",)}
+    assert writes(*door) == {"EnableDoor": ["UpdateThing", "EnableDoor"]}
+    assert writes(*door, part="takes") == {"EnableDoor": ["DisableDoor"]}
     assert writes(["UpdateThing", "AssociateProfile", "ReplaceProfileAssociation"], ("Profile",)) == {
         "Profile": ["AssociateProfile", "ReplaceProfileAssociation"]}
+
+
+def test_an_entry_of_a_list_is_dropped_by_what_takes_one_away_where_nothing_puts_the_list():
+    boxes = ["UpdateThing", "AttachBoxes", "DetachBoxes"], ("Boxes",)
+    assert writes(*boxes) == {"Boxes": ["AttachBoxes"]}
+    assert writes(*boxes, part="drops") == {"Boxes": ["DetachBoxes"]}
+    assert writes(*boxes, part="takes") == {}
+
+
+def test_what_joins_something_writes_what_its_request_has_and_its_opposite_takes_that_away():
+    owners = (["UpdateThing", "AddKeeperToThing", "RemoveKeeperFromThing"], ("Owners",),
+              {"AddKeeperToThing": ("Owners",)})
+    assert writes(*owners) == {"Owners": ["AddKeeperToThing"]}
+    assert writes(*owners, part="drops") == {"Owners": ["RemoveKeeperFromThing"]}
+
+
+def test_what_is_turned_off_by_its_own_name_is_given_by_either_action(monkeypatch):
+    doors = ("test:EnableDoor", "test:DisableDoor")
+    monkeypatch.setattr(r, "PAGES", {(THING, "update"): {"writes": {"DisableDoors": doors}}})
+
+    assert writes(["EnableDoor", "DisableDoor"], ("DisableDoors",)) == {"DisableDoors": ["EnableDoor", "DisableDoor"]}
+
+
+def test_a_request_may_take_the_entries_of_a_list_it_adds_or_removes():
+    assert writes(["UpdateThing", "PutOther"], ("BoxIds",), {"UpdateThing": ("AddBoxIds", "RemoveBoxIds")}) == {
+        "BoxIds": ["UpdateThing"]}
+
+
+def created(actions, properties, members, **options):
+    """The actions a create needs for each of the properties beside its own."""
+    found, _ = needs({"create": [f"test:{name}" for name in actions]}, properties=properties, part="creating",
+                     members={f"test:{name}": {member: [] for member in given} for name, given in members.items()},
+                     **options)
+    return {each: [need["action"].split(":")[1] for need in needed] for each, needed in found.items()}
+
+
+def test_a_create_needs_the_action_of_a_property_its_request_does_not_take():
+    made = ["CreateThing", "PutThingLabel", "PutThingRule", "DeleteThingRule"], ("Size", "Label", "Rule", "Colour")
+    assert created(*made, {"CreateThing": ("Size", "Label")}) == {"Rule": ["PutThingRule"]}
+    # What nobody says the request takes is no reason to need more.
+    assert created(*made, {}) == {}
 
 
 def test_an_action_that_does_something_else_with_a_member_does_not_say_who_writes_it():
@@ -541,8 +583,9 @@ def test_a_page_says_who_writes_a_property_and_which_is_left_open(monkeypatch):
     monkeypatch.setattr(r, "PAGES", {(THING, "update"): {"writes": {"Enabled": ("test:Start", "test:Stop"),
                                                                    "Size": ()}}})
 
-    assert writes(["UpdateThing", "Start", "Stop"], ("Enabled", "Size"), {"UpdateThing": ("Size",)}) == {
-        "Enabled": ["Start", "Stop"]}
+    enabled = ["UpdateThing", "Start", "Stop"], ("Enabled", "Size"), {"UpdateThing": ("Size",)}
+    assert writes(*enabled) == {"Enabled": ["Start"]}
+    assert writes(*enabled, part="drops") == {"Enabled": ["Stop"]}
 
 
 def test_a_property_with_an_action_of_its_own_and_an_update_of_one_action_say_nothing_more():
@@ -563,6 +606,29 @@ def test_check_fails_on_a_changed_table(tmp_path):
 
 def test_the_vendored_table_is_what_its_sources_give():
     assert r.main(["--check"]) == 0
+
+
+@pytest.mark.parametrize("resource_type, name, given, taken", [
+    ("AWS::KMS::Key", "Enabled", {"kms:EnableKey"}, {"kms:DisableKey"}),
+    ("AWS::RAM::ResourceShare", "Principals", {"ram:AssociateResourceShare"}, {"ram:DisassociateResourceShare"}),
+    ("AWS::SNS::Topic", "Subscription", {"sns:Subscribe"}, {"sns:Unsubscribe"}),
+    ("AWS::Lambda::Function", "Code", {"lambda:UpdateFunctionCode"}, set()),
+    ("AWS::Lambda::Function", "ReservedConcurrentExecutions", {"lambda:PutFunctionConcurrency"},
+     {"lambda:DeleteFunctionConcurrency"}),
+    ("AWS::Logs::LogGroup", "RetentionInDays", {"logs:PutRetentionPolicy"}, {"logs:DeleteRetentionPolicy"}),
+    ("AWS::SSO::PermissionSet", "ManagedPolicies", {"sso:AttachManagedPolicyToPermissionSet"},
+     {"sso:DetachManagedPolicyFromPermissionSet"}),
+    ("AWS::CloudFormation::StackSet", "TemplateBody", {"cloudformation:UpdateStackSet"}, set()),
+    ("AWS::CloudFormation::StackSet", "StackInstancesGroup",
+     {"cloudformation:CreateStackInstances", "cloudformation:UpdateStackInstances"},
+     {"cloudformation:DeleteStackInstances"}),
+])
+def test_what_gives_a_property_in_the_vendored_table_is_not_what_takes_it_away(resource_type, name, given, taken):
+    kinds = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"][resource_type]
+
+    assert {action for action, written in kinds["writes"].items() if name in written} == given
+    assert {action for kind in ("takes", "drops") for action, written in kinds.get(kind, {}).items()
+            if name in written} == taken
 
 
 def test_every_type_that_can_be_made_or_deleted_needs_something_or_says_why_not():

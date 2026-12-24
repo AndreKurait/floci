@@ -642,7 +642,10 @@ are all it may need, more than one request takes, so Floci asks for less:
 | Work | What it needs |
 |---|---|
 | Create, or an update that replaces the resource | the action that makes the resource, such as `wafv2:CreateWebACL`, and where the template gives it tags one that tags it, such as `wafv2:TagResource` |
+| Create with a property that the create request of the service does not take, such as `Targets` of an EventBridge rule | an action that writes the property besides, such as `events:PutTargets` |
 | Update of a property | an action that writes that property, such as `lambda:UpdateFunctionCode` for the `Code` of a function; where AWS does not say which does, at least one of those that the update handler may change the resource with |
+| Update that takes a property away | that action or the one that takes it away, such as `logs:DeleteRetentionPolicy` for the `RetentionInDays` of a log group |
+| Update that switches a property off or drops an entry of a list | the action that does, such as `kms:DisableKey` or `sns:Unsubscribe`, unless one that writes the property puts the list as a whole |
 | Property that says who may use the resource, such as `KeyPolicy` of a key, `RepositoryPolicyText` of a repository or `PublicAccessBlockConfiguration` of a bucket | on a create or an update, its own action besides, such as `ecr:SetRepositoryPolicy`; taking it away, that one or the one that deletes it, and taking entries of a list away, such as rules of a security group, the one that takes one away |
 | Update that adds a tag or changes one | at least one of the tagging actions of the schema that give tags |
 | Update that only takes tags away | at least one of all its tagging actions |
@@ -655,6 +658,12 @@ are all it may need, more than one request takes, so Floci asks for less:
   the property. The [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)
   says it where the two are named apart: `UserGroupIds` of a replication group needs
   `elasticache:ModifyReplicationGroup`. Each changed property is asked for, and one that did not change needs nothing.
+- An action that only takes something away gives nothing: `events:RemoveTargets` does not allow a new target. An entry of
+  a list with the name, ID or ARN of a former one is given again and not dropped. Where the entries have none of these,
+  a changed one needs only the action that gives it.
+- A create asks for the action of such a property where the template gives it a list or a structure. A single value, such
+  as `RetentionInDays` of a log group, and a structure of switches alone, such as `BackupPolicy` of a file system, may be
+  what the resource has anyway, and AWS does not say whether the handler makes a request for it then.
 - An action is a property's own where the Service Reference says that it manages permissions and it is named after the
   property. [`CreateKey`](https://docs.aws.amazon.com/kms/latest/APIReference/API_CreateKey.html) takes the key policy
   itself, so creating a key needs no other, and

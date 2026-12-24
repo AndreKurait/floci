@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
+import io.floci.aws.services.cloudformation.CfnPropertyValues;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -106,8 +107,9 @@ public final class CfnHandlerWork {
         }
         handlers.requireGrants(type, grants, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
-        handlers.requireWritten(type, written, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
-                resource.getAttributes(), ctx.region());
+        handlers.requireWritten(type, written.stream().collect(Collectors.toMap(UnaryOperator.identity(), property ->
+                        written(changes.byName().get(property), changes.written().contains(property), ctx))),
+                properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(), resource.getAttributes(), ctx.region());
         handlers.requireChange(type, works, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
         remember(resource, GRANTS_ATTR, grants.keySet());
@@ -116,6 +118,16 @@ public final class CfnHandlerWork {
         remember(resource, WORK_ATTR, works.stream().map(work -> work == Work.TAG ? Work.UNTAG : work)
                 .map(Work::name).toList());
         return true;
+    }
+
+    /**
+     * What is done to a property that says nothing of who may use the resource.
+     *
+     * @param changed whether its value changed, and is not only written again
+     */
+    private static List<Grant> written(PropertyChange change, boolean changed, ProvisionContext ctx) {
+        return CfnPropertyValues.change(changed ? value(change.prior(), ctx.priorEngine()) : null,
+                value(change.current(), ctx.engine()));
     }
 
     private static void remember(StackResource resource, String attribute, Collection<String> needed) {
@@ -292,20 +304,24 @@ public final class CfnHandlerWork {
         }
         String written = resource.getAttributes().get(WRITTEN_ATTR);
         if (written != null) {
-            handlers.requireWritten(resource.getResourceType(), List.of(written.split(",")), null,
-                    UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(), region);
+            handlers.requireWritten(resource.getResourceType(), taken(written), null, UnaryOperator.identity(),
+                    resource.getPhysicalId(), resource.getAttributes(), region);
         }
         String grants = resource.getAttributes().get(GRANTS_ATTR);
         if (grants != null) {
-            // Undoing one given takes it away or gives the former one, so what allowed the update allows either.
-            handlers.requireGrants(resource.getResourceType(), Arrays.stream(grants.split(",")).collect(
-                    Collectors.toMap(UnaryOperator.identity(), property -> List.of(Grant.TAKE))), null,
-                    UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(), region);
+            handlers.requireGrants(resource.getResourceType(), taken(grants), null, UnaryOperator.identity(),
+                    resource.getPhysicalId(), resource.getAttributes(), region);
         }
         for (JsonNode call : calls(resource)) {
             access.require(JsonNodes.asText(call.path("operation")), call.path("body"), region);
         }
         return true;
+    }
+
+    /** Undoing one given takes it away or gives the former one, so what allowed the update allows either. */
+    private static Map<String, List<Grant>> taken(String properties) {
+        return Arrays.stream(properties.split(",")).collect(
+                Collectors.toMap(UnaryOperator.identity(), property -> List.of(Grant.TAKE)));
     }
 
     private static ArrayNode calls(StackResource resource) {

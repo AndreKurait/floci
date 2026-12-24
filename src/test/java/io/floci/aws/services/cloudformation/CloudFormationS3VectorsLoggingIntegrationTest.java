@@ -51,16 +51,17 @@ class CloudFormationS3VectorsLoggingIntegrationTest extends CloudFormationEnforc
 
     @Test
     void aCallerThatMayNotReadTheTargetsSettingsGetsNoVectorBucket() {
-        Map<String, String> caller = caller(STACKS_ONLY, allow("s3vectors:CreateVectorBucket", "s3:ListBucket",
-                "s3:GetBucketLocation", "s3:GetEncryptionConfiguration"));
+        Map<String, String> caller = caller(STACKS_ONLY, allow("s3vectors:CreateVectorBucket",
+                "s3vectors:PutVectorBucketLogging", "s3:ListBucket", "s3:GetBucketLocation",
+                "s3:GetEncryptionConfiguration"));
 
         assertCreateRefused(caller, template(logging("first/"), ""), "s3:GetBucketObjectLockConfiguration", target);
 
         logged().statusCode(404);
         deleteStack(root);
-        deploy("CreateStack", caller(STACKS_ONLY, allow("s3vectors:CreateVectorBucket", "s3:ListBucket",
-                        "s3:GetBucketLocation", "s3:GetEncryptionConfiguration",
-                        "s3:GetBucketObjectLockConfiguration")),
+        deploy("CreateStack", caller(STACKS_ONLY, allow("s3vectors:CreateVectorBucket",
+                        "s3vectors:PutVectorBucketLogging", "s3:ListBucket", "s3:GetBucketLocation",
+                        "s3:GetEncryptionConfiguration", "s3:GetBucketObjectLockConfiguration")),
                 template(logging("first/"), ""), "CREATE_COMPLETE");
     }
 

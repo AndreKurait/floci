@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.HandlerRequest;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
@@ -125,18 +126,29 @@ class CfnHandlerRequestsTest {
 
     @Test
     void aChangeOfAPropertyNeedsTheActionsThatWriteItOrAnyOfTheUpdateWhereAwsSaysNone() {
-        assertEquals(List.of("lambda:UpdateFunctionCode"), writing("AWS::Lambda::Function", "Code"));
-        assertEquals(List.of("lambda:UpdateFunctionConfiguration"), writing("AWS::Lambda::Function", "Role"));
-        assertEquals(List.of("kms:DisableKey", "kms:EnableKey"), writing("AWS::KMS::Key", "Enabled"));
+        assertEquals(List.of("lambda:UpdateFunctionCode"), writing("AWS::Lambda::Function", "Code", Grant.GIVE));
+        assertEquals(List.of("lambda:UpdateFunctionConfiguration"),
+                writing("AWS::Lambda::Function", "Role", Grant.TAKE));
+        assertEquals(List.of("kms:EnableKey"), writing("AWS::KMS::Key", "Enabled", Grant.GIVE));
+        assertEquals(List.of("kms:EnableKey", "kms:DisableKey"), writing("AWS::KMS::Key", "Enabled", Grant.TAKE));
+        assertEquals(List.of("kms:DisableKey"), writing("AWS::KMS::Key", "Enabled", Grant.DROP));
+        String instances = "StackInstancesGroup";
+        String stackSet = "AWS::CloudFormation::StackSet";
+        assertEquals(List.of("cloudformation:CreateStackInstances", "cloudformation:UpdateStackInstances"),
+                writing(stackSet, instances, Grant.GIVE));
+        assertTrue(writing(stackSet, instances, Grant.DROP).contains("cloudformation:DeleteStackInstances"));
         List<String> any = CfnHandlerRequests.needs("AWS::GuardDuty::Member", Work.UPDATE).stream().map(Need::action)
                 .toList();
         assertTrue(any.size() > 1);
-        assertEquals(any, writing("AWS::GuardDuty::Member", "Status"));
-        assertEquals(List.of(), writing("Custom::Thing", "Name"));
+        for (Grant grant : List.of(Grant.GIVE, Grant.TAKE, Grant.DROP)) {
+            assertEquals(any, writing("AWS::GuardDuty::Member", "Status", grant));
+        }
+        assertEquals(List.of(), writing("Custom::Thing", "Name", Grant.GIVE));
+        assertEquals(Map.of(), CfnHandlerRequests.creating("Custom::Thing"));
     }
 
-    private static List<String> writing(String resourceType, String property) {
-        return CfnHandlerRequests.writing(resourceType, property).stream().map(Need::action).toList();
+    private static List<String> writing(String resourceType, String property, Grant grant) {
+        return CfnHandlerRequests.writing(resourceType, property, grant).stream().map(Need::action).toList();
     }
 
     @Test

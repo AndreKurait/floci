@@ -83,6 +83,15 @@ for a DBCluster. Beside a known one, an update also counts whose name goes on af
 A property no action is known to write is in none, and any one of the update's actions will do for it, as nothing that
 AWS allows may be refused.
 
+An action that only takes something away (DisableKey, beside EnableKey) gives the property no value, so it is not among
+those that write it but in `takes` or `drops`, in the same form. An update that takes the property away needs any one of
+all. One that drops an entry of a list needs one of the `drops`, as giving another leaves that entry, or where another
+action puts the list as a whole, and the taking one is in `takes`, any one of all.
+
+`creating` are the properties the request of a create does not take, though it has members for others, with the action
+its handler lists that is named after each, as `needs` has them: ECR's CreateRepository takes no lifecycle policy, so a
+repository with one needs PutLifecyclePolicy too.
+
 `granting` are the properties that say who may use the resource, where any one of an update's actions is not as good as
 another. Such a property needs the action the Service Reference says manages permissions and that is named after it, or
 after the type and it (PutBackupVaultAccessPolicy, of a BackupVault's AccessPolicy), or that an AWS page gives it
@@ -171,9 +180,17 @@ GIVING, TAKING = ("Put", "Set", "Update", "Modify", "Configure", "Apply"), ("Del
 FORMS = ("document", "text", "configuration")
 # What the names of a property and of the member that writes it may end with for their form, as S3DestinationUpdate does
 # for an S3DestinationConfiguration, or for how they name a thing, as VpcSecurityGroupIds does for VPCSecurityGroups.
-KINDS, NAMING = (*FORMS, "config", "info", "input", "update"), ("arn", "id")
+KINDS, NAMING = (*FORMS, "config", "info", "input", "update", "specification", "enabled"), ("arn", "id")
 # What the name of a call starts with that starts or ends something of its own, whose request says how.
 OF_ITS_OWN = ("Create", "Start", "Enable", "Delete", "Remove", "Disable", "Stop")
+# What the name of an action starts with that gives a resource something, and that of the one which takes it away again.
+OPPOSITES = {"Associate": "Disassociate", "BatchAssociate": "BatchDisassociate", "Attach": "Detach",
+             "Assign": "Unassign", "Add": "Remove", "Register": "Deregister", "Enable": "Disable",
+             "Monitor": "Unmonitor", "Put": "Delete"}
+# What the name of an action starts with that writes what its request has beside the resource.
+WRITING = (*OPPOSITES, "Increase", "Decrease")
+# What the name of an action starts with that only takes away, where another writes the same property.
+LOSING = (*dict.fromkeys((*TAKING, *VERBS[DELETE], *OPPOSITES.values(), "Reset")),)
 # What everything has, whatever it is.
 BARE = ("arn", "id", "name")
 # What joins two things, which a type names by the noun and an action by the verb.
@@ -443,6 +460,10 @@ COPIES = ("redshift:EnableSnapshotCopy", "redshift:DisableSnapshotCopy")
 WAREHOUSE = {"LoggingProperties": ("redshift:EnableLogging", "redshift:DisableLogging"),
              "RotateEncryptionKey": ("redshift:RotateEncryptionKey",),
              "DestinationRegion": COPIES, "SnapshotCopyGrantName": COPIES}
+# "create stack instances for the specified accounts, within the specified regions", "delete stack instances",
+# "update the parameter values for stack instances".
+STACK_INSTANCES = {"StackInstancesGroup": tuple(
+    f"cloudformation:{verb}StackInstances" for verb in ("Create", "Update", "Delete"))}
 # "modify settings for a cluster", "modify the settings for a replication group".
 CACHE_SETTINGS = by("elasticache:ModifyCacheCluster", "VpcSecurityGroupIds", "TransitEncryptionEnabled",
                     "PreferredAvailabilityZone", "PreferredAvailabilityZones")
@@ -468,7 +489,8 @@ PAGES = {
         "page": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAcl.html",
         "own": {"AccessControl": ("s3:PutBucketAcl",)},
         "writes": by("s3:PutBucketObjectLockConfiguration", "ObjectLockEnabled")},
-    ("AWS::Redshift::Cluster", CREATE): NAMESPACE_POLICY,
+    ("AWS::Redshift::Cluster", CREATE): NAMESPACE_POLICY | {"own": NAMESPACE_POLICY["own"] | {
+        "LoggingProperties": ("redshift:EnableLogging",)}},
     ("AWS::Redshift::Cluster", UPDATE): NAMESPACE_POLICY | {"writes": WAREHOUSE},
     ("AWS::RedshiftServerless::Namespace", CREATE): NAMESPACE_POLICY,
     ("AWS::RedshiftServerless::Namespace", UPDATE): NAMESPACE_POLICY,
@@ -489,7 +511,7 @@ PAGES = {
     ("AWS::EC2::NetworkInterface", UPDATE): INTERFACE_ATTRIBUTES | {"writes": INTERFACE_ADDRESSES},
     ("AWS::EC2::Subnet", CREATE): SUBNET_ATTRIBUTES,
     ("AWS::EC2::Subnet", UPDATE): SUBNET_ATTRIBUTES | {"writes": SUBNET_PARTS},
-    ("AWS::EC2::SecurityGroup", CREATE): {"page": GROUP_RULES, "own": INBOUND},
+    ("AWS::EC2::SecurityGroup", CREATE): {"page": GROUP_RULES, "own": INBOUND, "covers": ("SecurityGroupEgress",)},
     ("AWS::EC2::SecurityGroup", UPDATE): {"page": GROUP_RULES, "own": INBOUND | OUTBOUND},
     # "modify a VPC attachment on a transit gateway".
     ("AWS::EC2::TransitGatewayAttachment", UPDATE): reference(
@@ -605,7 +627,15 @@ PAGES = {
     ("AWS::RDS::EventSubscription", UPDATE): reference("rds", {"SourceIds": EVENT_SOURCES}),
     ("AWS::KMS::Key", UPDATE): KEY,
     ("AWS::KMS::ReplicaKey", UPDATE): reference("kms", KEY_STATE),
+    ("AWS::SNS::Topic", CREATE): reference("sns", Subscription=("sns:Subscribe",)),
     ("AWS::SNS::Topic", UPDATE): TOPIC,
+    ("AWS::CloudFormation::StackSet", CREATE): reference(
+        "cloudformation", StackInstancesGroup=("cloudformation:CreateStackInstances",)),
+    ("AWS::CloudFormation::StackSet", UPDATE): reference("cloudformation", STACK_INSTANCES),
+    # "Force the update if any Pod on the existing node group can't be drained": it changes nothing of its own.
+    ("AWS::EKS::Nodegroup", UPDATE): {
+        "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
+                "aws-resource-eks-nodegroup.html", "writes": {"ForceUpdateEnabled": ()}},
     ("AWS::Cognito::UserPool", UPDATE): USER_POOL,
     ("AWS::SecretsManager::Secret", UPDATE): SECRET,
     ("AWS::ApplicationAutoScaling::ScalableTarget", UPDATE): SCALABLE_TARGET,
@@ -726,8 +756,19 @@ def nouns(resource_type: str) -> set[str]:
     return {singular(name), singular(service + name)}
 
 
+def parts(action: str, other: str) -> bool:
+    """Whether the action takes away what the other gives the resource, by their names:
+    RemoveSourceIdentifierFromSubscription, for AddSourceIdentifierToSubscription."""
+    name, joins = action.split(":")[1], other.split(":")[1]
+    return any(joins.startswith(verb) and name.startswith(opposite)
+               and name.removeprefix(opposite).replace("From", "") == joins.removeprefix(verb).replace("To", "")
+               for verb, opposite in OPPOSITES.items())
+
+
 def singular(name: str) -> str:
-    return name.lower().removesuffix("s")
+    """The name of one of what the name says there are several of."""
+    name = re.sub("(?<=x|s)es$", "", name.lower().removesuffix("ies") + "y" * name.lower().endswith("ies"))
+    return name if name.endswith("ss") else name.removesuffix("s")
 
 
 class Api:
@@ -880,33 +921,54 @@ class Needs:
                                              if self.does(resource_type, call, operation) & nouns(resource_type)]
         return any(name.split(":")[1].startswith(MAKERS[operation]) for name in calls or [action])
 
-    def written(self, resource_type: str, granting: dict[str, dict]) -> dict[str, list[str]]:
-        """The properties each of an update's actions writes, those with an action of their own (`granting`) aside."""
+    def written(self, resource_type: str, granting: dict[str, dict]) -> dict[str, dict[str, list[str]]]:
+        """The properties each of an update's actions writes, those with an action of their own (`granting`) aside, by
+        what it does to them (`kind`)."""
         actions = self.needed(resource_type, UPDATE) if UPDATE in self.permissions[resource_type]["handlers"] else []
         if len(actions) < 2:
             return {}
         said = PAGES.get((resource_type, UPDATE), {}).get("writes", {})
         told = {action: {each for each in self.properties[resource_type] if self.tells(resource_type, action, each)}
                 for action in actions}
+        entry = self.permissions[resource_type]
+        aside = {*entry["identifier"], entry.get("tagging", {}).get("property", "").removeprefix("/properties/"),
+                 *(each for each, needs in granting.items() if {"give", "take"} & needs.keys())}
         known = {each: said[each] if each in said else self.writers(resource_type, each, told)
-                 for each in self.properties[resource_type] if not {"give", "take"} & granting.get(each, {}).keys()
-                 and each not in self.permissions[resource_type]["identifier"]}
-        return {action: found for action in actions if (found := [each for each in known if action in known[each]])}
+                 for each in self.properties[resource_type] if each not in aside}
+        found: dict[str, dict[str, list[str]]] = {}
+        for action in actions:
+            for each in known:
+                if action in known[each]:
+                    found.setdefault(self.kind(resource_type, action, each, known[each]), {}).setdefault(
+                        action, []).append(each)
+        return found
+
+    def kind(self, resource_type: str, action: str, property_name: str, writers: list[str]) -> str:
+        """Whether the action gives the property a value (`writes`) or only takes away (`takes`), and as the only one
+        that takes an entry of a list away (`drops`), where none of the `writers` puts the list as a whole."""
+        losing = [each for each in writers if each.split(":")[1].startswith(LOSING)]
+        if action not in losing or len(losing) == len(writers) or property_name.startswith(LOSING):
+            return "writes"
+        whole = any(self.updates(name) and not self.named_after(resource_type, name, property_name)
+                    for each in writers if each not in losing for name in self.names(resource_type, each))
+        return "takes" if whole else "drops"
 
     def writers(self, resource_type: str, property_name: str, told: dict[str, set[str]]) -> list[str]:
         """Those of an update's actions that write the property, or none where nothing says so."""
         if not any(property_name in properties and self.sure(resource_type, action, property_name)
                    for action, properties in told.items()):
             return []
-        return [action for action, properties in told.items() if property_name in properties or not properties and any(
+        found = [action for action, properties in told.items() if property_name in properties or not properties and any(
             self.updates(name)
             and without_type(resource_type, without_verb(name)).startswith(self.said(resource_type, property_name))
             for name in self.names(resource_type, action))]
+        return [action for action in told if action in found or any(parts(action, other) for other in found)]
 
     def sure(self, resource_type: str, action: str, property_name: str) -> bool:
         """Whether an action that tells of the property writes it, and does not only take one: PromoteReadReplica has
         the `BackupRetentionPeriod` that the replica gets."""
-        return any(self.updates(name) or self.named_after(resource_type, name, property_name)
+        return any(self.updates(name) or name.startswith(WRITING)
+                   or self.named_after(resource_type, name, property_name)
                    for name in self.names(resource_type, action))
 
     def tells(self, resource_type: str, action: str, property_name: str) -> bool:
@@ -920,7 +982,7 @@ class Needs:
         """Whether the call is named after the property, or after what it turns on: EnableHttpEndpoint is written by the
         call of its name and by DisableHttpEndpoint."""
         return any(self.same(resource_type, without_verb(name), each)
-                   or one(without_type(resource_type, without_verb(name))) == one(each)
+                   or singular(without_type(resource_type, without_verb(name))) == singular(each)
                    for each in {property_name, property_name.removeprefix("Enable")} - {""})
 
     def has_member(self, resource_type: str, call: str, property_name: str) -> bool:
@@ -929,12 +991,14 @@ class Needs:
         inside = [each for member, held in members.items() if singular(member) in {*nouns(resource_type), "option"}
                   for each in held]
         return any(self.same(resource_type, member, property_name)
-                   or one(entries(member) or member) == one(property_name) for member in (*members, *inside))
+                   or singular(entries(member) or member) == singular(property_name) for member in (*members, *inside))
 
     def same(self, resource_type: str, name: str, other: str) -> bool:
-        """Whether both names say the same but for their form, or for how they name it."""
+        """Whether both names say the same but for their form, or for how they name it. A document is one, and not the
+        several that a name says there are: `Policies` is none of a PolicyDocument."""
+        several = {each.lower() != singular(each) for each in (name, other)}
         return any(self.said(resource_type, name, ends) == self.said(resource_type, other, ends)
-                   for ends in (KINDS, NAMING))
+                   for ends in ((KINDS, NAMING) if len(several) == 1 else (NAMING,)))
 
     @staticmethod
     def said(resource_type: str, name: str, ends: Collection[str] = KINDS) -> str:
@@ -1000,6 +1064,31 @@ class Needs:
                 for needs in found.values():
                     if "give" in needs:
                         needs.setdefault("take", needs["give"])
+        return found
+
+    def creating(self, resource_type: str, granting: dict[str, dict]) -> dict[str, list[dict]]:
+        """The needs of a create with a property that its own request does not take, by the actions named after it."""
+        if CREATE not in self.permissions[resource_type]["handlers"] or self.api(resource_type):
+            return {}
+        needed = self.needed(resource_type, CREATE)
+        made = [call for action in needed for call in self.calls_of(resource_type, action) or [action]]
+        if not any(self.members(call) for call in made):
+            return {}
+        aside = {*self.permissions[resource_type]["identifier"],
+                 *PAGES.get((resource_type, CREATE), {}).get("covers", ()),
+                 *(each for each, needs in granting.items() if CREATE in needs)}
+        found: dict[str, list[dict]] = {}
+        for each in self.properties[resource_type]:
+            if each in aside or any(self.has_member(resource_type, call, each) for call in made):
+                continue
+            for action in self.writing(resource_type, CREATE):
+                call = next((call for call in self.calls_of(resource_type, action) or [action]
+                             if not (name := call.split(":")[1]).startswith(LOSING)
+                             and self.named_after(resource_type, name, each)), None)
+                if call and action not in needed:
+                    found.setdefault(each, []).append({
+                        **self.request(resource_type, CREATE, action, call),
+                        **({"apart": True} if self.apart(resource_type, call) else {})})
         return found
 
     def apart(self, resource_type: str, call: str) -> bool:
@@ -1138,12 +1227,6 @@ def entries(member: str) -> str:
     return change and (change[1] or change[2]) or ""
 
 
-def one(name: str) -> str:
-    """The name of one of what the name says there are several of."""
-    name = re.sub("(?<=x|s)es$", "", name.lower().removesuffix("ies") + "y" * name.lower().endswith("ies"))
-    return name if name.endswith("ss") else name.removesuffix("s")
-
-
 def passes(action: str) -> bool:
     """Whether the action is there for what a request hands on, as iam:PassRole is, and changes nothing itself."""
     return action.split(":")[1].startswith("Pass")
@@ -1228,10 +1311,12 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             entry["needs"] = found
             granting = needs.granting(resource_type)
             written = needs.written(resource_type, granting)
-            if written:
-                entry["writes"] = written
+            entry |= written
             if granting:
                 entry["granting"] = granting
+            creating = needs.creating(resource_type, granting)
+            if creating:
+                entry["creating"] = creating
     return {
         "_source": {
             "generator": "tools/aws/regen_cfn_handler_requests.py",

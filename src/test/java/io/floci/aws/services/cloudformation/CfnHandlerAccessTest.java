@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,6 +22,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -334,23 +336,81 @@ class CfnHandlerAccessTest {
                     + " cloudformation:DeleteStackInstances",
             "AWS::Transfer::User, Role, transfer:UpdateUser, transfer:ImportSshPublicKey",
             "AWS::CloudTrail::Trail, S3BucketName, cloudtrail:UpdateTrail, cloudtrail:StopLogging",
-            "AWS::KMS::Key, Enabled, kms:DisableKey, kms:PutKeyPolicy",
+            "AWS::KMS::Key, Enabled, kms:EnableKey, kms:DisableKey",
+            "AWS::SNS::Topic, Subscription, sns:Subscribe, sns:Unsubscribe",
+            "AWS::Events::Rule, Targets, events:PutTargets, events:RemoveTargets",
+            "AWS::Logs::DeliveryDestination, DeliveryDestinationPolicy, logs:PutDeliveryDestinationPolicy,"
+                    + " logs:DeleteDeliveryDestinationPolicy",
+            "AWS::EC2::Instance, IamInstanceProfile, ec2:AssociateIamInstanceProfile,"
+                    + " ec2:DisassociateIamInstanceProfile",
+            "AWS::RDS::DBCluster, EnableInternetAccessGateway, rds:EnableInternetAccessGateway,"
+                    + " rds:DisableInternetAccessGateway",
             "AWS::ElasticLoadBalancingV2::LoadBalancer, SecurityGroups, elasticloadbalancing:SetSecurityGroups,"
                     + " elasticloadbalancing:SetIpAddressType",
             "AWS::RDS::DBInstance, VPCSecurityGroups, rds:ModifyDBInstance, rds:RebootDBInstance",
             "AWS::KinesisFirehose::DeliveryStream, S3DestinationConfiguration, firehose:UpdateDestination,"
                     + " firehose:StopDeliveryStreamEncryption"})
     void aChangedPropertyNeedsAnActionThatWritesIt(String type, String property, String needed, String other) {
-        assertDoesNotThrow(() -> write(needed, type, property));
-        AwsException refused = assertRefused(() -> write(other, type, property));
+        assertDoesNotThrow(() -> write(needed, type, Grant.GIVE, property));
+        AwsException refused = assertRefused(() -> write(other, type, Grant.GIVE, property));
         assertTrue(refused.getMessage().contains(needed), refused.getMessage());
-        assertDoesNotThrow(() -> write(other, type, "NamedInNoTable"));
-        assertRefused(() -> write(other, type, "NamedInNoTable", property));
+        assertDoesNotThrow(() -> write(other, type, Grant.GIVE, "NamedInNoTable"));
+        assertRefused(() -> write(other, type, Grant.GIVE, "NamedInNoTable", property));
     }
 
-    private static void write(String action, String type, String... properties) {
+    /** What gives a property does not take an entry of it away; where AWS leaves open which does, either will do. */
+    @ParameterizedTest
+    @CsvSource({
+            "AWS::SNS::Topic, Subscription, sns:Subscribe, sns:Unsubscribe, false",
+            "AWS::KMS::Key, Enabled, kms:EnableKey, kms:DisableKey, false",
+            "AWS::Lambda::Function, ReservedConcurrentExecutions, lambda:PutFunctionConcurrency,"
+                    + " lambda:DeleteFunctionConcurrency, true",
+            "AWS::Logs::LogGroup, RetentionInDays, logs:PutRetentionPolicy, logs:DeleteRetentionPolicy, true"})
+    void aPropertyIsTakenAwayByTheActionThatDoes(String type, String property, String giving, String taking,
+                                                 boolean either) {
+        assertRefused(() -> write(taking, type, Grant.GIVE, property));
+        for (Grant grant : List.of(Grant.TAKE, Grant.DROP)) {
+            assertDoesNotThrow(() -> write(taking, type, grant, property));
+        }
+        assertDoesNotThrow(() -> write(giving, type, Grant.TAKE, property));
+        if (either) {
+            assertDoesNotThrow(() -> write(giving, type, Grant.DROP, property));
+        } else {
+            assertRefused(() -> write(giving, type, Grant.DROP, property));
+        }
+    }
+
+    private static void write(String action, String type, Grant grant, String... properties) {
         new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statement("Allow", action)))).requireWritten(type,
-                List.of(properties), null, UnaryOperator.identity(), "a", Map.of(), REGION);
+                Arrays.stream(properties).collect(Collectors.toMap(UnaryOperator.identity(),
+                        property -> List.of(grant))), null, UnaryOperator.identity(), "a", Map.of(), REGION);
+    }
+
+    /** The request that makes the resource does not take each of its properties. */
+    @Test
+    void aCreateNeedsTheActionOfWhatItsOwnRequestDoesNotTake() {
+        String type = "AWS::Logs::DeliveryDestination";
+        String destination = "{\"Name\": \"n\", \"DeliveryDestinationPolicy\": {%s}}";
+        String shared = destination.formatted("\"DeliveryDestinationPolicy\": {\"Statement\": []}");
+        String create = statement("Allow", "logs:PutDeliveryDestination");
+        String share = "logs:PutDeliveryDestinationPolicy";
+
+        assertTrue(assertRefused(() -> create(create, type, shared)).getMessage().contains(share));
+        assertDoesNotThrow(() -> create(create + "," + statement("Allow", share), type, shared));
+        assertDoesNotThrow(() -> create(create, type, destination.formatted("")));
+
+        String rule = "{\"Name\": \"n\", \"Targets\": [{\"Id\": \"a\", \"Arn\": \"b\"}]}";
+        assertTrue(assertRefused(() -> create(statement("Allow", "events:PutRule"), "AWS::Events::Rule", rule))
+                .getMessage().contains("events:PutTargets"));
+    }
+
+    /** What the resource may be made with anyway does not say whether the handler makes a request for it. */
+    @Test
+    void aCreateDoesNotAskForAValueTheResourceMayHaveAnyway() {
+        assertDoesNotThrow(() -> create(statement("Allow", "elasticfilesystem:CreateFileSystem"),
+                "AWS::EFS::FileSystem", "{\"BackupPolicy\": {\"Status\": \"ENABLED\"}}"));
+        assertDoesNotThrow(() -> create(statement("Allow", "logs:CreateLogGroup"), "AWS::Logs::LogGroup",
+                "{\"BearerTokenAuthenticationEnabled\": false}"));
     }
 
     /** What says who may use the resource takes its own action when it is made too, unless the create gives it. */

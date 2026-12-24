@@ -19,6 +19,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * The requests each resource handler makes to the service behind its resource, for CloudFormation and for Cloud
@@ -45,9 +46,9 @@ public final class CfnHandlerRequests {
     public enum Work { CREATE, UPDATE, DELETE, TAG, UNTAG }
 
     /**
-     * What a handler does with a property that says who may use the resource, which takes an action of its own:
-     * {@link #CREATE} makes the resource with it, {@link #GIVE} gives the resource one and {@link #TAKE} takes it away,
-     * and {@link #DROP} takes away entries of one that is a list.
+     * What a handler does with a property that takes an action of its own: {@link #CREATE} makes the resource with it,
+     * {@link #GIVE} gives the resource one and {@link #TAKE} takes it away, and {@link #DROP} takes away entries of one
+     * that is a list.
      */
     public enum Grant { CREATE, GIVE, TAKE, DROP }
 
@@ -86,8 +87,24 @@ public final class CfnHandlerRequests {
     }
 
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
-                                Map<Work, List<Need>> needs, Map<String, List<Need>> writing,
+                                Map<Work, List<Need>> needs, Writers writers, Map<String, List<Need>> creating,
                                 Map<String, Map<Grant, List<Need>>> granting) {
+    }
+
+    /** The needs of an update that write each property, that take it away and that drop an entry of it. */
+    private record Writers(Map<String, List<Need>> writes, Map<String, List<Need>> takes,
+                           Map<String, List<Need>> drops) {
+
+        List<Need> of(String property, Grant grant) {
+            List<Need> writing = writes.getOrDefault(property, List.of());
+            List<Need> dropping = drops.getOrDefault(property, List.of());
+            if (grant == Grant.GIVE || writing.isEmpty()) {
+                return writing;
+            }
+            return grant == Grant.DROP && !dropping.isEmpty() ? dropping
+                    : Stream.of(writing, takes.getOrDefault(property, List.of()), dropping).flatMap(List::stream)
+                            .toList();
+        }
     }
 
     private static final class Holder {
@@ -113,14 +130,28 @@ public final class CfnHandlerRequests {
     }
 
     /**
-     * What changing {@code property} of a resource of {@code resourceType} needs: one of the actions that write it, as
-     * any other the handler may need for an update leaves it as it is. Where AWS does not say which do, what
-     * {@link #needs} gives for {@link Work#UPDATE}, so that nothing is refused that AWS may allow.
+     * What {@code grant} of {@code property} of a resource of {@code resourceType} needs in an update: one of the
+     * actions that write it, as any other the handler may need for an update leaves it as it is. What only takes
+     * something away gives nothing, and what gives another entry of a list leaves the one that is dropped. Where AWS
+     * does not say which action writes it, what {@link #needs} gives for {@link Work#UPDATE}, so that nothing is
+     * refused that AWS may allow.
      */
-    static List<Need> writing(String resourceType, String property) {
+    static List<Need> writing(String resourceType, String property, Grant grant) {
         ResourceType type = Holder.TYPES.get(resourceType);
-        return type == null ? List.of()
-                : type.writing().getOrDefault(property, type.needs().getOrDefault(Work.UPDATE, List.of()));
+        if (type == null) {
+            return List.of();
+        }
+        List<Need> writing = type.writers().of(property, grant);
+        return writing.isEmpty() ? type.needs().getOrDefault(Work.UPDATE, List.of()) : writing;
+    }
+
+    /**
+     * What a create with each property needs that the request of its own does not take, one action or at least one of
+     * several.
+     */
+    static Map<String, List<Need>> creating(String resourceType) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        return type == null ? Map.of() : type.creating();
     }
 
     /**
@@ -296,10 +327,16 @@ public final class CfnHandlerRequests {
             for (Map.Entry<String, JsonNode> property : entry.path("granting").properties()) {
                 granting.put(property.getKey(), needs(Grant.class, type.getKey(), property.getValue()));
             }
+            Map<String, List<Need>> creating = new TreeMap<>();
+            for (Map.Entry<String, JsonNode> property : entry.path("creating").properties()) {
+                creating.put(property.getKey(), needs(type.getKey(), property.getValue()));
+            }
             Map<Work, List<Need>> byWork = needs(Work.class, type.getKey(), needs);
+            List<Need> update = byWork.getOrDefault(Work.UPDATE, List.of());
             found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork,
-                    writing(type.getKey(), entry.path("writes"), byWork.getOrDefault(Work.UPDATE, List.of())),
-                    granting));
+                    new Writers(writing(type.getKey(), entry.path("writes"), update),
+                            writing(type.getKey(), entry.path("takes"), update),
+                            writing(type.getKey(), entry.path("drops"), update)), creating, granting));
         }
         return Map.copyOf(found);
     }
