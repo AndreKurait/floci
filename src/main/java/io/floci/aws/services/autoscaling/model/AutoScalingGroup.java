@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -34,7 +35,8 @@ public class AutoScalingGroup {
     private List<String> targetGroupARNs = new ArrayList<>();
     private String healthCheckType = "EC2";
     private int healthCheckGracePeriod = 0;
-    private List<AsgInstance> instances = new ArrayList<>();
+    /** Changed with the group's lock held, but described and measured without it. */
+    private List<AsgInstance> instances = new CopyOnWriteArrayList<>();
     private List<String> terminationPolicies = new ArrayList<>();
     private volatile SuspensionState suspensionState = new SuspensionState(List.of(), Map.of());
     // AttachTrafficSources (the modern elbv2/vpc-lattice ASG-to-load-balancer wiring API,
@@ -129,7 +131,7 @@ public class AutoScalingGroup {
     public void setHealthCheckGracePeriod(int v) { this.healthCheckGracePeriod = v; }
 
     public List<AsgInstance> getInstances() { return instances; }
-    public void setInstances(List<AsgInstance> v) { this.instances = v; }
+    public void setInstances(List<AsgInstance> v) { this.instances = v == null ? null : new CopyOnWriteArrayList<>(v); }
 
     public List<String> getTerminationPolicies() { return terminationPolicies; }
     public void setTerminationPolicies(List<String> v) { this.terminationPolicies = v; }

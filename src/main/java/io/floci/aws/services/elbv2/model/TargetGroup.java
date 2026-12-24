@@ -29,7 +29,8 @@ public class TargetGroup {
     private String healthCheckPath;
     private String matcher;
     private String grpcMatcher;
-    private List<String> loadBalancerArns = new ArrayList<>();
+    /** Each connection and health check reads it while listeners and rules come and go. */
+    private List<String> loadBalancerArns = new CopyOnWriteArrayList<>();
     private String targetType;
     private String ipAddressType;
     private Integer targetControlPort;
@@ -89,7 +90,9 @@ public class TargetGroup {
     public void setGrpcMatcher(String grpcMatcher) { this.grpcMatcher = grpcMatcher; }
 
     public List<String> getLoadBalancerArns() { return loadBalancerArns; }
-    public void setLoadBalancerArns(List<String> loadBalancerArns) { this.loadBalancerArns = loadBalancerArns; }
+    public void setLoadBalancerArns(List<String> loadBalancerArns) {
+        this.loadBalancerArns = loadBalancerArns == null ? null : new CopyOnWriteArrayList<>(loadBalancerArns);
+    }
 
     public String getTargetType() { return targetType; }
     public void setTargetType(String targetType) { this.targetType = targetType; }
