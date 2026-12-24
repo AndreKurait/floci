@@ -519,10 +519,30 @@ public class RamService implements StoredResourceArns {
             share = share.withName(name);
         }
         if (allowExternalPrincipals != null) {
-            requireAllowed(share.getPrincipals(), allowExternalPrincipals, callerAccountId);
+            // Only turning it off asks: a share that has it off already can still be changed after one of its accounts
+            // left the organization, which gives that account nothing.
+            requireAllowed(share.getPrincipals(), allowExternalPrincipals || !share.isAllowExternalPrincipals(),
+                    callerAccountId);
             share = share.withAllowExternalPrincipals(allowExternalPrincipals);
         }
         return putForOwner(share);
+    }
+
+    /**
+     * Puts a share back as it was before a change that is undone: its name, setting, principals and resources at once.
+     * Nothing is refused, as the share had all of it, and each use still asks for the organization. An account that
+     * comes back is invited again as {@link #associateResourceShare} does, unless the share isn't open to it.
+     */
+    public synchronized ResourceShare restoreResourceShare(String resourceShareArn, String name,
+                                                           boolean allowExternalPrincipals, List<String> principals,
+                                                           List<String> resourceArns, String callerAccountId,
+                                                           String region) {
+        ResourceShare share = requireOwnedShare(resourceShareArn, callerAccountId, region);
+        ResourceShare stored = putForOwner(share.withName(name).withAllowExternalPrincipals(allowExternalPrincipals)
+                .withPrincipalsAndResources(List.copyOf(principals), List.copyOf(resourceArns)));
+        inviteAccountPrincipals(stored, withoutAll(principals, share.getPrincipals()).stream()
+                .filter(principal -> allowExternalPrincipals || isInOrganizationOf(callerAccountId, principal)).toList());
+        return stored;
     }
 
     /**
@@ -561,7 +581,8 @@ public class RamService implements StoredResourceArns {
         // would also leave an invitation on record for a principal the stored share lost.
         synchronized (this) {
             ResourceShare share = requireOwnedShare(resourceShareArn, callerAccountId, region);
-            requireAllowed(principals, share.isAllowExternalPrincipals(), callerAccountId);
+            requireAllowed(withoutAll(principals, share.getPrincipals()), share.isAllowExternalPrincipals(),
+                    callerAccountId);
             ResourceShare updated = share.withPrincipalsAndResources(
                     mergeDistinct(share.getPrincipals(), principals),
                     mergeDistinct(share.getResourceArns(), resourceArns));

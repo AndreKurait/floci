@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
@@ -7,8 +8,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.organizations.OrganizationsClient;
 import software.amazon.awssdk.services.ram.RamClient;
+import software.amazon.awssdk.services.ram.model.Principal;
 import software.amazon.awssdk.services.ram.model.ResourceOwner;
 import software.amazon.awssdk.services.ram.model.ResourceShare;
 import software.amazon.awssdk.services.ram.model.ResourceShareAssociation;
@@ -22,6 +27,7 @@ import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** {@code AWS::RAM::ResourceShare} and the associations of a resource and of a principal with it. */
@@ -96,6 +102,41 @@ class CloudFormationRamIntegrationTest {
         assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString("already exists"));
         assertEquals(Set.of("111111111111"), associated(share, ResourceShareAssociationType.PRINCIPAL));
         ram.deleteResourceShare(r -> r.resourceShareArn(share));
+    }
+
+    // Catches: a stack stuck, or left with the setting it failed to change to, by an account that left the organization.
+    @Test
+    void aShareWithAnAccountThatLeftTheOrganizationIsPutBack() {
+        String owner = "481516234201";
+        try (OrganizationsClient organizations =
+                        AwsTestClients.create(OrganizationsClient.builder(), owner, Region.US_EAST_1);
+                CloudFormationClient stacks =
+                        AwsTestClients.create(CloudFormationClient.builder(), owner, Region.US_EAST_1);
+                RamClient shares = AwsTestClients.create(RamClient.builder(), owner, Region.US_EAST_1)) {
+            organizations.createOrganization(r -> r.featureSet("ALL"));
+            String member = organizations.createAccount(r -> r.accountName("member").email("member@example.com"))
+                    .createAccountStatus().accountId();
+            String template = """
+                    {"Resources": {"Share": {"Type": "AWS::RAM::ResourceShare", "Properties": {"Name": "%s",
+                      "AllowExternalPrincipals": false, "Principals": ["%s"]}}}}""".formatted(stack.name(), member);
+            CfnStackWaits.createStack(stacks, stack.name(), template, "CREATE_COMPLETE");
+            organizations.removeAccountFromOrganization(r -> r.accountId(member));
+
+            String fails = CfnStackWaits.failingResourceAfter("Share");
+            for (String changed : List.of(template.replace("false", "true"),
+                    template.replace("false, \"Principals\": [\"" + member + "\"]", "true"))) {
+                CfnStackWaits.updateStack(stacks, stack.name(), changed.replace("}}}}", "}}" + fails + "}}"),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                ResourceShare share = shares.getResourceShares(r -> r.resourceOwner(ResourceOwner.SELF)
+                        .name(stack.name())).resourceShares().getFirst();
+                assertFalse(share.allowExternalPrincipals());
+                assertEquals(List.of(member), shares.listPrincipals(r -> r.resourceOwner(ResourceOwner.SELF)
+                        .resourceShareArns(share.resourceShareArn())).principals().stream().map(Principal::id).toList());
+            }
+            CfnStackWaits.updateStack(stacks, stack.name(), template.replace("\"Name\": \"", "\"Name\": \"new-"),
+                    "UPDATE_COMPLETE");
+            CfnStackWaits.deleteStack(stacks, stack.name());
+        }
     }
 
     /** Floci has no permissions of an account, so a share that needs one would allow more than its template says. */

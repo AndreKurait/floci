@@ -220,6 +220,51 @@ class RamServiceTest {
         assertUse(true);
     }
 
+    // Catches: a share that can't be changed, or put back by a stack, for as long as it lists an account that left the
+    // organization, and one that lets that account in again, or anybody new, by such a change.
+    @Test
+    void aShareWithAnAccountThatLeftTheOrganizationIsStillChangedAndPutBack() {
+        String share = service.createResourceShare("internal", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1",
+                OWNER).getResourceShareArn();
+        service.acceptResourceShareInvitation(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(),
+                "us-east-1").getFirst().resourceShareInvitationArn(), ACCEPTER, "us-east-1");
+        elsewhere.putAll(Map.of(ACCEPTER, "o-other1", OUTSIDER, "o-other1"));
+
+        service.updateResourceShare(share, "renamed", false, OWNER, "us-east-1");
+        service.associateResourceShare(share, List.of(TGW_ARN), List.of(ACCEPTER), OWNER, "us-east-1");
+        assertNotInOrganization(OUTSIDER, () -> service.associateResourceShare(share, List.of(),
+                List.of(ACCEPTER, OUTSIDER), OWNER, "us-east-1"));
+        assertEquals("renamed", held(share).getName());
+        assertUse(false);
+
+        service.updateResourceShare(share, null, true, OWNER, "us-east-1");
+        assertUse(true);
+        assertNotInOrganization(ACCEPTER, () -> service.updateResourceShare(share, null, false, OWNER, "us-east-1"));
+        service.disassociateResourceShare(share, List.of(), List.of(ACCEPTER), OWNER, "us-east-1");
+
+        service.restoreResourceShare(share, "internal", false, List.of(ACCEPTER, OUTSIDER), List.of(TGW_ARN), OWNER,
+                "us-east-1");
+
+        assertEquals("internal", held(share).getName());
+        assertFalse(held(share).isAllowExternalPrincipals());
+        assertEquals(List.of(ACCEPTER, OUTSIDER), held(share).getPrincipals());
+        assertEquals(List.of(TGW_ARN), held(share).getResourceArns());
+        assertUse(false);
+        assertTrue(service.getResourceShareInvitations(OUTSIDER, List.of(), List.of(), "us-east-1").isEmpty());
+    }
+
+    @Test
+    void anAccountThatComesBackWithARestoredShareIsInvited() {
+        String share = service.createResourceShare("internal", List.of(), List.of(TGW_ARN), false, "us-east-1", OWNER)
+                .getResourceShareArn();
+
+        service.restoreResourceShare(share, "internal", false, List.of(ACCEPTER), List.of(TGW_ARN), OWNER, "us-east-1");
+
+        assertEquals(1, service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1").size());
+        assertUnknownResource(() -> service.restoreResourceShare(share, "internal", true, List.of(ACCEPTER),
+                List.of(TGW_ARN), ACCEPTER, "us-east-1"));
+    }
+
     private void assertUse(boolean expected) {
         assertEquals(expected, service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
         assertEquals(expected, service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));

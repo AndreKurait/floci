@@ -234,12 +234,9 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
-        ResourceShare now = find(physicalId, region);
-        List<String> principals = listed(held, "principals");
-        List<String> resources = listed(held, "resourceArns");
-        become(physicalId, text(held, "name"), flag(held, "allowExternalPrincipals"),
-                without(now.getPrincipals(), principals), principals,
-                without(now.getResourceArns(), resources), resources, region);
+        ram.restoreResourceShare(physicalId, text(held, "name"),
+                Boolean.TRUE.equals(flag(held, "allowExternalPrincipals")),
+                listed(held, "principals"), listed(held, "resourceArns"), account(), region);
     }
 
     @Override

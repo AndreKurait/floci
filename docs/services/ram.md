@@ -112,7 +112,8 @@ A stack makes [`AWS::RAM::ResourceShare`](https://docs.aws.amazon.com/AWSCloudFo
   [allow sharing with anyone](https://docs.aws.amazon.com/ram/latest/userguide/getting-started-terms-and-concepts.html)
   for one. An account outside the organization neither sees the share nor uses its resources, also when it left the
   organization later or the share was stored by a Floci version that didn't check its principals; turn
-  `allowExternalPrincipals` on to share with it.
+  `allowExternalPrincipals` on to share with it. A share that still lists such an account can be changed otherwise, and
+  a stack puts it back as it was when an update fails.
 - Mutations are owner-only: a caller that is not the share's owning account gets
   `UnknownResourceException`, the same error an unknown ARN gets, since AWS resolves a share
   ARN within the caller's own account. Visibility above is unaffected.
