@@ -135,8 +135,23 @@ public final class RequestBodyReader {
                         || "x-amz-cbor-1.1".equalsIgnoreCase(mediaType.getSubtype()));
     }
 
-    static JsonNode readTree(byte[] body, MediaType mediaType, ObjectMapper json) throws IOException {
-        return (isCbor(mediaType) ? CBOR_MAPPER : json).readTree(body);
+    /**
+     * The JSON or CBOR document a body holds. An operation whose route takes any content type reads its body as JSON
+     * whatever the type says, so a body said to be CBOR that is no CBOR map or list, which no JSON text reads as, is
+     * read as JSON too: the members a request is decided on are then those its operation acts on.
+     */
+    public static JsonNode readTree(byte[] body, MediaType mediaType, ObjectMapper json) throws IOException {
+        if (isCbor(mediaType)) {
+            try {
+                JsonNode document = CBOR_MAPPER.readTree(body);
+                if (document.isContainer()) {
+                    return document;
+                }
+            } catch (JacksonException e) {
+                LOG.debugv(e, "Request body is no CBOR document, so it is read as JSON");
+            }
+        }
+        return json.readTree(body);
     }
 
     private static Charset resolveCharset(MediaType mt) {

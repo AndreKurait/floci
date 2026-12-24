@@ -1565,6 +1565,20 @@ class PassedRolesTest {
         }
     }
 
+    /** A REST-JSON operation that takes any content type reads the body as JSON whatever the type says. */
+    @Test
+    void aJsonBodySaidToBeCborPassesTheRoleItsOperationReads() {
+        String environment = "{\"serviceRole\":\"" + ROLES + "batch\"}";
+        for (String body : List.of(environment, " " + environment, "\n" + environment)) {
+            for (String mediaType : List.of("application/json", "application/cbor", "application/x-amz-cbor-1.1")) {
+                assertEquals(List.of(passed("batch", "batch.amazonaws.com")),
+                        PassedRoles.of("batch:CreateComputeEnvironment",
+                                request(mediaType, body.getBytes(StandardCharsets.UTF_8)), LOOKUPS), mediaType);
+            }
+        }
+        assertNull(PassedRoles.jsonBody(request("application/cbor", "no document".getBytes(StandardCharsets.UTF_8))));
+    }
+
     @Test
     void absentContentTypeStillReadsJsonBody() throws Exception {
         String body = "{\"Status\":\"SUCCESS\"}";

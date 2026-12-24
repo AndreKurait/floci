@@ -18,6 +18,8 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -333,6 +335,26 @@ class IamPassRoleEnforcementIntegrationTest {
         denied(user.rest("backup").body(job).put("/backup-jobs").then());
         user.policy(start + "," + passRole(role, "backup.amazonaws.com"));
         user.rest("backup").body(job).put("/backup-jobs").then().statusCode(200);
+    }
+
+    /** Batch reads a body as JSON whatever its content type says, so the role it passes is read the same way. */
+    @ParameterizedTest
+    @ValueSource(strings = {"application/json", "text/plain", "application/cbor", "application/x-amz-cbor-1.1"})
+    void aBatchComputeEnvironmentNeedsPassRoleWhateverContentTypeItIsSentAs(String contentType) {
+        String role = role("batch-typed");
+        User user = user("passrole-batch-typed");
+        String name = "passrole-batch-typed-" + suffix();
+        byte[] body = "{\"computeEnvironmentName\":\"%s\",\"type\":\"UNMANAGED\",\"serviceRole\":\"%s\"}"
+                .formatted(name, role).getBytes(StandardCharsets.UTF_8);
+        String create = allow("batch:CreateComputeEnvironment", "*");
+
+        user.policy(create);
+        denied(user.rest("batch").contentType(contentType).body(body).post("/v1/createcomputeenvironment").then());
+        user.policy(create + "," + passRole(role, "batch.amazonaws.com"));
+        user.rest("batch").contentType(contentType).body(body).post("/v1/createcomputeenvironment").then()
+                .statusCode(200);
+        cleanup.register(() -> admin("batch").contentType("application/json")
+                .body("{\"computeEnvironment\":\"" + name + "\"}").post("/v1/deletecomputeenvironment"));
     }
 
     @Test

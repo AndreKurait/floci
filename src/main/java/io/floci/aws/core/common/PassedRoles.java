@@ -5,10 +5,10 @@ import io.floci.aws.services.apigateway.ExecuteApiResourceType;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.iam.RequestBodyReader;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
-import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -16,6 +16,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -168,8 +169,6 @@ final class PassedRoles {
      */
     private static final ObjectReader WHOLE_JSON = MAPPER.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    /** Reads the CBOR bodies the RPC v2 path carries, which name the role in the same member JSON does. */
-    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     /** The body a request sends, kept by {@link #sentJsonBody}. */
     private static final String SENT_JSON_BODY = "floci.sentJsonBody";
     /** The fields of an OpenAPI Path Item that hold its Operation objects, one for each HTTP method. */
@@ -1352,9 +1351,8 @@ final class PassedRoles {
                     && encoding != null && AwsJsonCborController.isGZipped(List.of(encoding))) {
                 body = AwsJsonCborController.decodeBody(body);
             }
-            MediaType mediaType = ResteasyRequests.mediaType(ctx);
-            return (ResteasyRequests.isCbor(mediaType) ? CBOR_MAPPER : MAPPER).readTree(body);
-        } catch (JacksonException | AwsException e) {
+            return RequestBodyReader.readTree(body, ResteasyRequests.mediaType(ctx), MAPPER);
+        } catch (IOException | JacksonException | AwsException e) {
             // The operation refuses a body it cannot decompress or parse itself; nothing here names a role.
             LOG.debugv(e, "Request body cannot be read, so it passes no role");
             return null;
