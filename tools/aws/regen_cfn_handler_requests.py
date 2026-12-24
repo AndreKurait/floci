@@ -1440,10 +1440,12 @@ class Needs:
                 members.setdefault("ResourceArn", own)
         # What a request names the resource through, the `ResourceId` of a TagOptionAssociation or the `NamedQueryId` of
         # a query in a workgroup, is the property of that name, or the `Id` of a type whose name ends as the member's:
-        # `AssociationId` of a SubnetRouteTableAssociation.
+        # `AssociationId` of a SubnetRouteTableAssociation. A field of a structure is the property of its own name: the
+        # `InstanceGroups[].InstanceGroupId` of ModifyInstanceGroups.
         reaching = {each["through"] for each in self.requests[call]["resources"] if "through" in each}
         given = {name.lower(): name for name in (properties if operation == CREATE else identifier)}
-        members |= {member: given[member.lower()] for member in sorted(reaching) if member.lower() in given}
+        members |= {member: given[named.lower()] for member in sorted(reaching)
+                    if (named := member.split(".")[-1]).lower() in given}
         if operation != CREATE and identifier == ["Id"]:
             members |= {member: "Id" for member in sorted(reaching) if member.endswith("Id") and any(
                 noun.endswith(member.removesuffix("Id").lower()) for noun in nouns(resource_type))}

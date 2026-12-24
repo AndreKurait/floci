@@ -15817,7 +15817,10 @@
         "update": [
           {
             "action": "elasticmapreduce:ModifyInstanceGroups",
-            "call": "elasticmapreduce:ModifyInstanceGroups"
+            "call": "elasticmapreduce:ModifyInstanceGroups",
+            "members": {
+              "InstanceGroups[].InstanceGroupId": "InstanceGroupId"
+            }
           },
           {
             "action": "elasticmapreduce:PutAutoScalingPolicy",
@@ -15831,7 +15834,10 @@
         "delete": [
           {
             "action": "elasticmapreduce:ModifyInstanceGroups",
-            "call": "elasticmapreduce:ModifyInstanceGroups"
+            "call": "elasticmapreduce:ModifyInstanceGroups",
+            "members": {
+              "InstanceGroups[].InstanceGroupId": "InstanceGroupId"
+            }
           }
         ]
       },

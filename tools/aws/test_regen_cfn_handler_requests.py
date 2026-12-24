@@ -558,6 +558,16 @@ def test_the_id_of_a_type_named_as_a_member_ends_is_what_its_requests_reach_the_
     assert member("AWS::EC2::VPCCidrBlock") == {"AssociationId": "Id"}
 
 
+def test_what_a_field_of_a_structure_reaches_the_resource_through_is_the_property_of_its_name():
+    reached = [{"types": ["thing"], "through": "Parts[].PartId"}]
+    needed, _ = needs({"update": ["test:ModifyThing"]}, operations={"test:ModifyThing": reached},
+                      identifier=("PartId",))
+    assert needed["update"][0]["members"] == {"Parts[].PartId": "PartId"}
+    needed, _ = needs({"update": ["test:ModifyThing"]}, operations={"test:ModifyThing": reached}, identifier=("Id",),
+                      properties=("PartId", "Parts"))
+    assert "members" not in needed["update"][0]
+
+
 def test_a_member_an_arn_is_at_any_depth_of_is_given_whole():
     assert r.named_by({"types": ["ipset"], "arn": "Rules[].**.ARN"}) == {"Rules[]": "Rules[]"}
     assert r.giving({"Rules[]": "Rules[]"}, ["Name", "Rules"], False) == {"Rules[]": "Rules"}

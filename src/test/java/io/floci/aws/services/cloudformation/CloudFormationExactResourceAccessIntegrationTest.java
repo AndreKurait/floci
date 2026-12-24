@@ -138,6 +138,38 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
                 statement("Allow", "elasticfilesystem:DeleteFileSystem", files)));
     }
 
+    /** A request names an instance group by its own id, and is checked on the cluster that the group is in. */
+    @Test
+    void anInstanceGroupIsResizedAndDeletedOnlyByWhoMayDoItToItsCluster() {
+        String modify = "elasticmapreduce:ModifyInstanceGroups";
+        deploy("CreateStack", root, instanceGroup(1), "CREATE_COMPLETE");
+        String cluster = outputs().get("Cluster");
+        String other = statement("Allow", modify, cluster + "-other");
+        deploy("UpdateStack", caller(STACKS_ONLY, other), instanceGroup(2), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + modify + " on resource: " + cluster));
+        String own = statement("Allow", modify, cluster);
+        deploy("UpdateStack", caller(STACKS_ONLY, own), instanceGroup(2), "UPDATE_COMPLETE");
+        String terminate = statement("Allow", "elasticmapreduce:TerminateJobFlows", cluster);
+        assertDeleteRefused(modify, cluster, other + "," + terminate);
+        deleteStack(caller(STACKS_ONLY, own, terminate));
+    }
+
+    private String instanceGroup(int count) {
+        return """
+                {"Resources": {
+                  "Cluster": {"Type": "AWS::EMR::Cluster", "Properties": {"Name": "groups",
+                    "ReleaseLabel": "emr-7.5.0", "JobFlowRole": "EMR_EC2_DefaultRole", "ServiceRole": "EMR_DefaultRole",
+                    "Instances": {"KeepJobFlowAliveWhenNoSteps": true,
+                      "MasterInstanceGroup": {"InstanceCount": 1, "InstanceType": "m5.xlarge"},
+                      "CoreInstanceGroup": {"InstanceCount": 1, "InstanceType": "m5.xlarge"}}}},
+                  "Group": {"Type": "AWS::EMR::InstanceGroupConfig", "Properties": {"JobFlowId": {"Ref": "Cluster"},
+                    "InstanceRole": "TASK", "InstanceType": "m5.xlarge", "InstanceCount": %d}}},
+                 "Outputs": {"Cluster": {"Value":
+                   {"Fn::Sub": "arn:aws:elasticmapreduce:us-east-1:%s:cluster/${Cluster}"}}}}"""
+                .formatted(count, account);
+    }
+
     private String catalog(String action, String body, String id) {
         return ServiceCatalogRequests.call(action, account, "us-east-1", body).statusCode(200).extract().path(id);
     }
