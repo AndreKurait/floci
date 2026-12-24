@@ -27,9 +27,11 @@ import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
 import io.floci.aws.core.common.tls.SniKeyManager;
+import io.floci.aws.services.ec2.CallerRelay;
 import io.floci.aws.services.ec2.Ec2InstancePorts;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager.CallerTarget;
 import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.elbv2.ElbV2VpcNetworkManager.BackendProxy;
 import io.floci.aws.services.elbv2.PathPatternRegexValues.Compiled;
@@ -1800,6 +1802,49 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 : Future.succeededFuture(target);
     }
 
+    /**
+     * A silent close leaves the client with only an end of stream, so the cause is named here, at warning once per
+     * listener, target and path in each window and at debug in between.
+     */
+    private void targetConnectFailed(String listenerArn, String host, int port, String path, Throwable failure) {
+        RepeatedWarnings.Decision decision = targetConnectFailures.record(
+                new TargetConnectFailure(listenerArn, host, port, path));
+        if (!decision.warn()) {
+            LOG.debugv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}",
+                    listenerArn, host, String.valueOf(port), path, failure.toString());
+        } else {
+            LOG.warnv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}{5}",
+                    listenerArn, host, String.valueOf(port), path, failure.toString(), decision.more());
+        }
+    }
+
+    /** The start of each target's relay for callers' addresses that is under way, by the namespace it starts in. */
+    private final Map<String, Future<Void>> callerRelayStarts = new ConcurrentHashMap<>();
+
+    /**
+     * A connection to the relay that opens another one to the target with its caller's address ({@link CallerRelay}). It
+     * is started when nothing answers: for the first caller of a target, and after a restart of the target's namespace.
+     */
+    private Future<NetSocket> connectForCaller(CallerTarget target) {
+        String host = target.namespace().transportAddress();
+        return tcpClient.connect(CallerRelay.PORT, host).recover(refused -> startCallerRelay(target.namespace())
+                .compose(started -> tcpClient.connect(CallerRelay.PORT, host)));
+    }
+
+    private Future<Void> startCallerRelay(SecurityGroupFirewallManager.Namespace namespace) {
+        Future<Void> start = callerRelayStarts.computeIfAbsent(namespace.helperId(), helper -> vertx.executeBlocking(() -> {
+            vpcNetworks.startCallerRelay(namespace);
+            return null;
+        }, false));
+        return start.onComplete(done -> callerRelayStarts.remove(namespace.helperId(), start));
+    }
+
+    /** What the relay reads first, and then what the target does: {@code header}, unless that is null. */
+    private static byte[] opening(SocketAddress caller, String host, int port, CallerTarget target, byte[] header) {
+        byte[] line = CallerRelay.opening(caller.hostAddress(), caller.port(), host, port, target.admitsNode());
+        return header == null ? line : Buffer.buffer(line).appendBytes(header).getBytes();
+    }
+
     private void relayTcpConnection(NetSocket socket, RoutedListener listener, ListenerBinding binding) {
         RequestScopes.runAs(AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
                 () -> dispatchTcpConnection(socket, listener, binding));
@@ -1857,6 +1902,15 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         boolean encryptsAgain = socket.isSsl() && "TLS".equalsIgnoreCase(tg.getProtocol());
         byte[] header = ElbV2ProxyProtocol.enabled(tg)
                 ? ElbV2ProxyProtocol.header(socket.remoteAddress(), socket.localAddress()) : null;
+        SocketAddress caller = socket.remoteAddress();
+        Optional<CallerTarget> kept = !nativeNode ? Optional.empty() : vpcNetworks.callerTarget(
+                binding.loadBalancerArn(), tg, caller.hostAddress(), socket.localAddress().hostAddress(), host, port);
+        if (kept.isPresent() && !kept.get().reachable()) {
+            LOG.debugv("The security groups of load balancer {0} let it connect to no target at {1}:{2}",
+                    binding.loadBalancerArn(), host, String.valueOf(port));
+            socket.close();
+            return;
+        }
         NetClient upstreamClient = nativeNode ? vertx.createNetClient(new NetClientOptions()
                 .setConnectTimeout(5000).setTcpKeepAlive(true).setProxyOptions(proxy.vertxProxy())) : tcpClient;
         AtomicBoolean disconnected = new AtomicBoolean();
@@ -1866,13 +1920,23 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 upstreamClient.close();
             }
         });
-        vertx.executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
+        Supplier<Future<NetSocket>> fromNode = () -> vertx.executeBlocking(
+                        () -> ElbV2TargetResolver.resolveCheckedAddress(host))
                 .compose(address -> disconnected.get() ? Future.<NetSocket>failedFuture("Client disconnected")
                         : upstreamClient.connect(encryptsAgain && header == null
                                 ? new ConnectOptions().setHost(address).setPort(port).setSsl(true).setSslOptions(targetTls())
                                 : new ConnectOptions().setHost(address).setPort(port)))
                 .compose(upstream -> header == null ? Future.succeededFuture(upstream)
-                        : introduced(upstream, header, encryptsAgain))
+                        : introduced(upstream, header, encryptsAgain));
+        kept.map(protectedTarget -> connectForCaller(protectedTarget)
+                        .compose(relay -> introduced(relay, opening(caller, host, port, protectedTarget, header),
+                                encryptsAgain))
+                        .recover(failure -> {
+                            // The target then sees the load balancer's address, which is better than no connection.
+                            targetConnectFailed(listener.arn(), host, port, "caller's address", failure);
+                            return fromNode.get();
+                        }))
+                .orElseGet(fromNode)
                 .onSuccess(upstream -> {
                     if (disconnected.get()) {
                         upstream.close();
@@ -1891,18 +1955,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                         LOG.debugv("ELBv2 listener {0}: the client left before its target connection to {1}:{2} was made",
                                 listener.arn(), host, String.valueOf(port));
                     } else {
-                        // A silent close leaves the client with only an end of stream, so the cause is named here,
-                        // at warning once per listener, target and path in each window and at debug in between.
-                        String path = nativeNode ? "namespace proxy" : "direct";
-                        RepeatedWarnings.Decision decision = targetConnectFailures.record(
-                                new TargetConnectFailure(listener.arn(), host, port, path));
-                        if (!decision.warn()) {
-                            LOG.debugv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}",
-                                    listener.arn(), host, String.valueOf(port), path, err.toString());
-                        } else {
-                            LOG.warnv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}{5}",
-                                    listener.arn(), host, String.valueOf(port), path, err.toString(), decision.more());
-                        }
+                        targetConnectFailed(listener.arn(), host, port, nativeNode ? "namespace proxy" : "direct", err);
                     }
                     socket.close();
                 });

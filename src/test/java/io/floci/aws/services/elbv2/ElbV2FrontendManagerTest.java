@@ -55,6 +55,24 @@ class ElbV2FrontendManagerTest {
         assertTrue(manager.addresses(balancer, owner).isEmpty());
     }
 
+    /** The nodes of the load balancer itself keep their callers' addresses, an endpoint of PrivateLink never does. */
+    @Test
+    void anAddressBelongsToTheNetworkLoadBalancersOwnNodeOrToNone() {
+        prepare("internal", "network");
+        String arn = balancer.getLoadBalancerArn();
+        NetworkInterface endpoint = new NetworkInterface();
+        endpoint.setNetworkInterfaceId("eni-endpoint");
+        endpoint.setPrivateIpAddress("10.0.1.11");
+        manager.preparePrivateLink("222222222222", REGION, "vpc-consumer", arn, endpoint,
+                new ElbV2VpcNetworkManager.Attachment("eni-endpoint", "endpoint-helper", "172.16.0.11", "172.16.0.2"));
+
+        assertEquals(Optional.of("eni-owned"), manager.nodeAt(arn, "10.0.1.10"));
+        assertEquals(Optional.empty(), manager.nodeAt(arn, "10.0.1.11"));
+        assertEquals(Optional.empty(), manager.nodeAt(arn + "2", "10.0.1.10"));
+        manager.retire(List.of("eni-owned"));
+        assertEquals(Optional.empty(), manager.nodeAt(arn, "10.0.1.10"));
+    }
+
     /**
      * On shutdown VPC routing drains first and refuses new listener publications, and the helper goes with its
      * listeners: the frontend is withdrawn without a command in it.

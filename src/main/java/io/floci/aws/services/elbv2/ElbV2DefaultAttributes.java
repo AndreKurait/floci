@@ -23,7 +23,8 @@ final class ElbV2DefaultAttributes {
 
     /** Target group protocols that belong to an Application Load Balancer. */
     private static final Set<String> APPLICATION_PROTOCOLS = Set.of("HTTP", "HTTPS");
-    /** Network Load Balancer target-group protocols that carry {@code preserve_client_ip.enabled}. */
+    static final String PRESERVE_CLIENT_IP = "preserve_client_ip.enabled";
+    /** Network Load Balancer target-group protocols that carry {@link #PRESERVE_CLIENT_IP}. */
     private static final Set<String> CLIENT_IP_PROTOCOLS = Set.of("TCP", "TLS", "UDP", "TCP_UDP");
 
     private ElbV2DefaultAttributes() {}
@@ -97,10 +98,15 @@ final class ElbV2DefaultAttributes {
                 // targets over TCP or TLS and on otherwise (it cannot be turned off for UDP or TCP_UDP).
                 boolean ipOverTcp = "ip".equalsIgnoreCase(tg.getTargetType())
                         && ("TCP".equals(protocol) || "TLS".equals(protocol));
-                defaults.put("preserve_client_ip.enabled", ipOverTcp ? "false" : "true");
+                defaults.put(PRESERVE_CLIENT_IP, ipOverTcp ? "false" : "true");
             }
         }
         return defaults;
+    }
+
+    /** Whether the group's targets see the address of the client whose connection a Network Load Balancer hands on. */
+    static boolean preservesClientAddress(TargetGroup tg) {
+        return Boolean.parseBoolean(merge(forTargetGroup(tg), tg.getAttributes()).get(PRESERVE_CLIENT_IP));
     }
 
     /**

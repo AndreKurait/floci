@@ -532,7 +532,9 @@ public final class SecurityGroupNftCompiler {
                     .append("add rule inet floci_sg egress meta l4proto tcp"
                             + " ct original ip6 daddr fd00:ec2::254 ct original proto-dst 80 drop\n");
         }
-        rules.append("add rule inet floci_sg ingress iifname lo accept\n")
+        // What a load balancer hands on for a caller arrives there too, and is the caller's, not the namespace's own.
+        rules.append("add rule inet floci_sg ingress iifname lo meta mark != ").append(CallerRelay.DECIDED)
+                .append(" accept\n")
                 .append("add rule inet floci_sg egress oifname lo accept\n")
                 .append("add rule inet floci_sg ingress ct state established,related accept\n")
                 .append("add rule inet floci_sg egress ct state established,related accept\n");
