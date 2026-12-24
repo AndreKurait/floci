@@ -446,6 +446,7 @@ class CfnHandlerAccessTest {
             | transit-gateway-attachment/a-1
             VPCPeeringConnection | CREATE | CreateVpcPeeringConnection | | {"VpcId": "vpc-1"} | vpc/vpc-1
             VPCPeeringConnection | DELETE | DeleteVpcPeeringConnection | pcx-1 | {} | vpc-peering-connection/pcx-1
+            KeyPair | DELETE | DeleteKeyPair | deploy | {} | key-pair/deploy
             """)
     void anEc2TypeNeedsTheActionOfTheDirectRequestOnItsResource(String type, Work work, String action, String id,
                                                                 String properties, String resource) {

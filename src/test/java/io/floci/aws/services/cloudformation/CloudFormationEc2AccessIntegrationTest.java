@@ -137,23 +137,38 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         String vpc = ec2.createVpc(request -> request.cidrBlock("10.8.0.0/16")).vpc().vpcId();
         String subnet = subnet(vpc, "10.8.1.0/24", "us-east-1a");
         String table = ec2.createRouteTable(request -> request.vpcId(vpc)).routeTable().routeTableId();
-        assertDeletedOnlyByWhoMay("ec2:DisassociateRouteTable", "route-table/" + table,
-                resource("AWS::EC2::SubnetRouteTableAssociation",
-                        "\"RouteTableId\":\"" + table + "\",\"SubnetId\":\"" + subnet + "\""));
-        assertDeletedOnlyByWhoMay("ec2:DisassociateVpcCidrBlock", "vpc/" + vpc, resource("AWS::EC2::VPCCidrBlock",
-                "\"VpcId\":\"" + vpc + "\",\"CidrBlock\":\"10.9.0.0/16\""));
+        assertDeletedOnlyByWhoMay("ec2:DisassociateRouteTable", resource("AWS::EC2::SubnetRouteTableAssociation",
+                "\"RouteTableId\":\"" + table + "\",\"SubnetId\":\"" + subnet + "\""), "route-table/" + table,
+                "subnet/" + subnet);
+        assertDeletedOnlyByWhoMay("ec2:DisassociateVpcCidrBlock", resource("AWS::EC2::VPCCidrBlock",
+                "\"VpcId\":\"" + vpc + "\",\"CidrBlock\":\"10.9.0.0/16\""), "vpc/" + vpc);
         String address = ec2.allocateAddress(request -> request.domain("vpc")).allocationId();
         String card = ec2.createNetworkInterface(request -> request.subnetId(subnet)).networkInterface()
                 .networkInterfaceId();
-        assertDeletedOnlyByWhoMay("ec2:DisassociateAddress", "elastic-ip/" + address,
-                resource("AWS::EC2::EIPAssociation",
-                        "\"AllocationId\":\"" + address + "\",\"NetworkInterfaceId\":\"" + card + "\""));
+        assertDeletedOnlyByWhoMay("ec2:DisassociateAddress", resource("AWS::EC2::EIPAssociation",
+                "\"AllocationId\":\"" + address + "\",\"NetworkInterfaceId\":\"" + card + "\""),
+                "elastic-ip/" + address, "network-interface/" + card);
     }
 
-    private void assertDeletedOnlyByWhoMay(String action, String resource, String template) {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            "deploy" | deploy
+            {"Fn::Sub": "${AWS::StackName}-key"} | %s-key
+            """)
+    void aKeyPairIsDeletedOnlyByWhoMayDoItToThatOne(String name, String named) {
+        assertDeletedOnlyByWhoMay("ec2:DeleteKeyPair", resource("AWS::EC2::KeyPair", "\"KeyName\":" + name),
+                "key-pair/" + named.formatted(stack));
+    }
+
+    /** A Deny on any one of the resources holds the stack's delete, and an Allow on them alone is enough for it. */
+    private void assertDeletedOnlyByWhoMay(String action, String template, String... resources) {
         deploy("CreateStack", root, template, "CREATE_COMPLETE");
-        assertDeleteRefused(action, allow(action), statement("Deny", action, arn(resource)));
-        deleteStack(caller(STACKS_ONLY, allow(action)));
+        for (String resource : resources) {
+            assertDeleteRefused(action, allow(action), statement("Deny", action, arn(resource)));
+            assertThat(stackEvents(), containsString("on resource: " + arn(resource)));
+        }
+        deleteStack(deployer(Stream.of(resources).map(resource -> statement("Allow", action, arn(resource)))
+                .toArray(String[]::new)));
     }
 
     @ParameterizedTest
