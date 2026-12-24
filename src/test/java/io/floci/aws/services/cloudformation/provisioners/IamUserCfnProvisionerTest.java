@@ -1163,6 +1163,20 @@ class IamUserCfnProvisionerTest {
     void aLaterRetryTakesTheBoundaryTheUpdateAddedOffOnceTheRemovalWorks() {
         // Catches: a retry that no longer knows the update added a boundary once the first attempt failed.
         StackResource r = updatedUserThatGotABoundary();
+        failTheDetachOfTheNewPolicyOnceThenLetItWork(r);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
+        order.verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
+    }
+
+    /**
+     * Rolls the user back once with the detach of {@code NEW_POLICY} failing, then forgets those calls, leaves the
+     * user with only that policy still attached and lets the detach work, ready for the retry.
+     */
+    private void failTheDetachOfTheNewPolicyOnceThenLetItWork(StackResource r) {
         IamUser existing = iam.getUser("my-user");
         doThrow(new AwsException("ServiceFailure", "detach failed", 500))
                 .when(iam).detachUserPolicy("my-user", NEW_POLICY);
@@ -1170,12 +1184,6 @@ class IamUserCfnProvisionerTest {
         clearInvocations(iam);
         doNothing().when(iam).detachUserPolicy("my-user", NEW_POLICY);
         leave(existing, List.of(), List.of(NEW_POLICY), Map.of(), Map.of());
-
-        assertTrue(provisioner.rollbackUpdate(r));
-
-        InOrder order = inOrder(iam);
-        order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
-        order.verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
     }
 
     /** An adopted user at {@code /} whose mocked path and ARN follow the path the update writes. */
@@ -1347,13 +1355,7 @@ class IamUserCfnProvisionerTest {
         // Catches: a retry that puts the boundary or the old groups and policies back before the policy the
         // update attached is off, or that repeats a removal that already worked.
         StackResource r = updatedUserThatHeldABoundary();
-        IamUser existing = iam.getUser("my-user");
-        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
-                .when(iam).detachUserPolicy("my-user", NEW_POLICY);
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
-        clearInvocations(iam);
-        doNothing().when(iam).detachUserPolicy("my-user", NEW_POLICY);
-        leave(existing, List.of(), List.of(NEW_POLICY), Map.of(), Map.of());
+        failTheDetachOfTheNewPolicyOnceThenLetItWork(r);
 
         assertTrue(provisioner.rollbackUpdate(r));
 

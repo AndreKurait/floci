@@ -296,13 +296,22 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         } catch (RuntimeException failure) {
+            // A role keeps its failed update, so the stack rollback runs right after this and takes off
+            // what the update added by the names tracked here. The sets are only written once an update
+            // succeeds, so a policy this attempt added that cannot be taken off below would be missing
+            // from them and that rollback would count it as gone. Record it with the previous names.
+            if (!createdRole) {
+                CfnTrackedSets.write(r, INLINE_NAMES_ATTR, union(previousInlineNames, inlineWrittenByThisAttempt));
+                CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, union(previousManagedArns, canonicalPolicyArns));
+            }
             // A failed update is taken apart in three stages, each only if the one before it worked.
             // What the update added comes off first. Then what the role had before decides who may
-            // assume it and what caps it: its trust policy and a boundary it held come back, or a
-            // boundary the update added goes. Only then do the old policies go back. The role never
-            // holds a policy the update added under the trust policy or boundary it had before the
-            // update: if a removal fails, the update's trust policy and boundary stay in place and
-            // nothing is put back. The trust policy is ID-verified, same as the primary write above:
+            // assume it and what caps it, one step after the other: a boundary it held, then its trust
+            // policy, then a boundary the update added goes. Only then do the old policies go back. The
+            // role never holds a policy the update added under the trust policy or boundary it had
+            // before the update, and never a trust policy or boundary of the update next to one of the
+            // old: if a removal or a step fails, what is left of the update stays in place and nothing
+            // later is put back. The trust policy is ID-verified, same as the primary write above:
             // if the role was deleted and recreated under this name in between, this must not write
             // the restored document onto the replacement.
             boolean removalsDone = true;
@@ -327,18 +336,17 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
             boolean capBack = false;
             if (removalsDone) {
-                boolean trustBack = documentToRestore == null || CfnRollback.attemptIamCleanup(failure,
-                        "restore prior trust policy on role " + resolvedRoleName,
-                        () -> iam.restoreAssumeRolePolicy(resolvedRoleName, documentToRestore, roleIdToRestore));
                 boolean boundaryBack = !boundaryChangedByThisAttempt || boundaryToRestore == null
                         || CfnRollback.attemptIamCleanup(failure,
                                 "restore prior permissions boundary on role " + resolvedRoleName,
                                 () -> applyPermissionsBoundary(resolvedRoleName, boundaryToRestore, roleIdToRestore));
-                boolean addedBoundaryOff = !boundaryChangedByThisAttempt || boundaryToRestore != null
+                boolean trustBack = boundaryBack && (documentToRestore == null || CfnRollback.attemptIamCleanup(
+                        failure, "restore prior trust policy on role " + resolvedRoleName,
+                        () -> iam.restoreAssumeRolePolicy(resolvedRoleName, documentToRestore, roleIdToRestore)));
+                capBack = trustBack && (!boundaryChangedByThisAttempt || boundaryToRestore != null
                         || CfnRollback.attemptIamCleanup(failure,
                                 "remove the permissions boundary the update added to role " + resolvedRoleName,
-                                () -> applyPermissionsBoundary(resolvedRoleName, null, roleIdToRestore));
-                capBack = trustBack && boundaryBack && addedBoundaryOff;
+                                () -> applyPermissionsBoundary(resolvedRoleName, null, roleIdToRestore)));
             }
             boolean cleanupSucceeded = removalsDone && capBack;
 
@@ -518,11 +526,13 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
      * <p>Three stages, each only if the one before it worked, so the role never holds a policy the
      * update added under the trust policy or boundary it had before the update. What the update added
      * comes off first: the inline policies it wrote or rewrote and the managed policies it attached.
-     * Then the trust policy and a boundary the role had come back, or a boundary the update added
-     * goes. Only then the policies the update took away or rewrote return. Only the names the stack
-     * tracked are taken off, and only the names it tracked before the update are put back, which
-     * leaves a policy somebody else attached, or took off during the update, alone. A role deleted
-     * and recreated under its name since the update is not touched at all.
+     * Then the role's own configuration comes back one step after the other, so it never ends in a mix
+     * of the update's and its own: a boundary the role had, then its trust policy, then a boundary the
+     * update added goes. Only then the policies the update took away or rewrote return. Only the names
+     * the stack tracked are taken off, which after a failed update include what that attempt added, and
+     * only the names it tracked before the update are put back, which leaves a policy somebody else
+     * attached, or took off during the update, alone. A role deleted and recreated under its name since
+     * the update is not touched at all.
      */
     private boolean restoreConfiguration(StackResource resource, JsonNode snapshot, String roleName, String roleId,
                                          IllegalStateException failure) {
@@ -545,23 +555,22 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 () -> detachManagedPolicies(resource, before.path("managed"), roleName, heldManaged));
         boolean capBack = false;
         if (removalsDone) {
-            boolean trustBack = CfnRollback.attemptIamCleanup(failure,
-                    "restore the trust policy of role " + roleName, () -> {
-                        if (trust != null && !trust.equals(current.getAssumeRolePolicyDocument())) {
-                            iam.restoreAssumeRolePolicy(roleName, trust, roleId);
-                        }
-                    });
             boolean boundaryBack = boundary == null || CfnRollback.attemptIamCleanup(failure,
                     "restore the permissions boundary of role " + roleName, () -> {
                         if (!boundary.equals(current.getPermissionsBoundaryArn())) {
                             applyPermissionsBoundary(roleName, boundary, roleId);
                         }
                     });
-            boolean addedBoundaryOff = boundary != null || current.getPermissionsBoundaryArn() == null
+            boolean trustBack = boundaryBack && CfnRollback.attemptIamCleanup(failure,
+                    "restore the trust policy of role " + roleName, () -> {
+                        if (trust != null && !trust.equals(current.getAssumeRolePolicyDocument())) {
+                            iam.restoreAssumeRolePolicy(roleName, trust, roleId);
+                        }
+                    });
+            capBack = trustBack && (boundary != null || current.getPermissionsBoundaryArn() == null
                     || CfnRollback.attemptIamCleanup(failure,
                             "remove the permissions boundary the update added to role " + roleName,
-                            () -> applyPermissionsBoundary(roleName, null, roleId));
-            capBack = trustBack && boundaryBack && addedBoundaryOff;
+                            () -> applyPermissionsBoundary(roleName, null, roleId)));
         }
         boolean restored = removalsDone && capBack;
         if (capBack) {
@@ -646,6 +655,12 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     private static JsonNode trackedNames(StackResource resource, String attribute) {
         return MAPPER.valueToTree(new TreeSet<>(CfnTrackedSets.read(resource, attribute)));
+    }
+
+    private static Set<String> union(Collection<String> first, Collection<String> second) {
+        Set<String> union = new LinkedHashSet<>(first);
+        union.addAll(second);
+        return union;
     }
 
     private static Set<String> names(JsonNode array) {
