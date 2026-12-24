@@ -33,8 +33,8 @@ class S3CreateBucketUnknownRegionTest {
     }
 
     @Test
-    void theConstraintFeedsTheBucketRegionAsBefore() {
+    void theConstraintNamesTheBucketsRegionAndTheLegacyEuNamesEuWest1() {
         assertEquals("eu-west-1", S3Controller.bucketRegionForCreate("eu-west-1", "us-east-1"));
-        assertEquals("EU", S3Controller.bucketRegionForCreate("EU", "us-east-1"));
+        assertEquals("eu-west-1", S3Controller.bucketRegionForCreate("EU", "us-east-1"));
     }
 }
