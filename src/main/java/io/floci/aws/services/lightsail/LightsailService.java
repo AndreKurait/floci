@@ -33,6 +33,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class LightsailService implements ResourceProvider {
@@ -45,6 +48,13 @@ public class LightsailService implements ResourceProvider {
     private static final Set<String> RESOURCE_TYPES =
             Set.of(RESOURCE_INSTANCE, RESOURCE_DISK, RESOURCE_STATIC_IP, RESOURCE_KEY_PAIR);
 
+    /** How many addresses of a block are given out, from the 20th on. */
+    private static final int ADDRESSES = 200;
+
+    /**
+     * An instance or static IP is changed only under this service's lock, so an address no other has is still free when
+     * the one it is chosen for is stored.
+     */
     private final StorageBackend<String, ObjectNode> resourceStore;
     private final StorageBackend<String, ObjectNode> operationStore;
     private final ObjectMapper mapper;
@@ -60,7 +70,7 @@ public class LightsailService implements ResourceProvider {
         this.regionResolver = regionResolver;
     }
 
-    public ObjectNode createInstances(String region, JsonNode request) {
+    public synchronized ObjectNode createInstances(String region, JsonNode request) {
         requireArray(request, "instanceNames");
         requireText(request, "availabilityZone");
         String blueprintId = requireText(request, "blueprintId");
@@ -79,8 +89,8 @@ public class LightsailService implements ResourceProvider {
             instance.put("bundleId", bundleId);
             instance.set("addOns", mapper.createArrayNode());
             instance.put("isStaticIp", false);
-            instance.put("privateIpAddress", privateIpFor(name));
-            instance.put("publicIpAddress", publicIpFor(name));
+            instance.put("privateIpAddress", freeAddress(region, name, "10.0.0.", "10.0."));
+            instance.put("publicIpAddress", freePublicAddress(region, name));
             instance.set("ipv6Addresses", mapper.createArrayNode());
             instance.put("ipAddressType", JsonNodes.asText(request.path("ipAddressType"), "ipv4"));
             instance.set("hardware", hardware(bundleId));
@@ -115,7 +125,7 @@ public class LightsailService implements ResourceProvider {
         return mapper.createObjectNode().set("instance", requireResource(region, RESOURCE_INSTANCE, name));
     }
 
-    public ObjectNode deleteInstance(String region, String name) {
+    public synchronized ObjectNode deleteInstance(String region, String name) {
         requireResource(region, RESOURCE_INSTANCE, name);
         resourceStore.delete(resourceKey(region, RESOURCE_INSTANCE, name));
         detachStaticIpsFrom(name);
@@ -123,21 +133,21 @@ public class LightsailService implements ResourceProvider {
         return operations(region, RESOURCE_INSTANCE, name, "DeleteInstance");
     }
 
-    public ObjectNode startInstance(String region, String name) {
+    public synchronized ObjectNode startInstance(String region, String name) {
         ObjectNode instance = requireResource(region, RESOURCE_INSTANCE, name);
         instance.set("state", instanceState("running"));
         resourceStore.put(resourceKey(region, RESOURCE_INSTANCE, name), instance);
         return operations(region, RESOURCE_INSTANCE, name, "StartInstance");
     }
 
-    public ObjectNode stopInstance(String region, String name) {
+    public synchronized ObjectNode stopInstance(String region, String name) {
         ObjectNode instance = requireResource(region, RESOURCE_INSTANCE, name);
         instance.set("state", instanceState("stopped"));
         resourceStore.put(resourceKey(region, RESOURCE_INSTANCE, name), instance);
         return operations(region, RESOURCE_INSTANCE, name, "StopInstance");
     }
 
-    public ObjectNode rebootInstance(String region, String name) {
+    public synchronized ObjectNode rebootInstance(String region, String name) {
         ObjectNode instance = requireResource(region, RESOURCE_INSTANCE, name);
         instance.set("state", instanceState("running"));
         resourceStore.put(resourceKey(region, RESOURCE_INSTANCE, name), instance);
@@ -161,7 +171,7 @@ public class LightsailService implements ResourceProvider {
         return response;
     }
 
-    public ObjectNode putInstancePorts(String region, String name, JsonNode request, boolean merge) {
+    public synchronized ObjectNode putInstancePorts(String region, String name, JsonNode request, boolean merge) {
         ObjectNode instance = requireResource(region, RESOURCE_INSTANCE, name);
         ArrayNode ports = mapper.createArrayNode();
         if (merge) {
@@ -183,7 +193,7 @@ public class LightsailService implements ResourceProvider {
                 merge ? "OpenInstancePublicPorts" : "PutInstancePublicPorts"));
     }
 
-    public ObjectNode closeInstancePorts(String region, String name, JsonNode request) {
+    public synchronized ObjectNode closeInstancePorts(String region, String name, JsonNode request) {
         ObjectNode instance = requireResource(region, RESOURCE_INSTANCE, name);
         JsonNode target = request.path("portInfo");
         if (target.isMissingNode()) {
@@ -280,11 +290,11 @@ public class LightsailService implements ResourceProvider {
         return operations(region, RESOURCE_DISK, name, "DeleteDisk");
     }
 
-    public ObjectNode allocateStaticIp(String region, String name) {
+    public synchronized ObjectNode allocateStaticIp(String region, String name) {
         requireName(name, "staticIpName");
         ensureNotExists(region, RESOURCE_STATIC_IP, name);
         ObjectNode ip = baseResource(region, AvailabilityZones.first(region), LightsailResourceType.STATIC_IP, name);
-        ip.put("ipAddress", publicIpFor(name));
+        ip.put("ipAddress", freePublicAddress(region, name));
         ip.put("isAttached", false);
         resourceStore.put(resourceKey(region, RESOURCE_STATIC_IP, name), ip);
         return operations(region, RESOURCE_STATIC_IP, name, "AllocateStaticIp");
@@ -301,7 +311,7 @@ public class LightsailService implements ResourceProvider {
         return mapper.createObjectNode().set("staticIp", requireResource(region, RESOURCE_STATIC_IP, name));
     }
 
-    public ObjectNode attachStaticIp(String region, JsonNode request) {
+    public synchronized ObjectNode attachStaticIp(String region, JsonNode request) {
         String staticIpName = requireText(request, "staticIpName");
         String instanceName = requireText(request, "instanceName");
         ObjectNode ip = requireResource(region, RESOURCE_STATIC_IP, staticIpName);
@@ -321,32 +331,18 @@ public class LightsailService implements ResourceProvider {
         return operations(region, RESOURCE_STATIC_IP, staticIpName, "AttachStaticIp");
     }
 
-    public ObjectNode detachStaticIp(String region, String name) {
+    public synchronized ObjectNode detachStaticIp(String region, String name) {
         ObjectNode ip = requireResource(region, RESOURCE_STATIC_IP, name);
-        String instanceName = JsonNodes.asText(ip.path("attachedTo"), null);
-        if (instanceName != null) {
-            resourceStore.get(resourceKey(region, RESOURCE_INSTANCE, instanceName)).ifPresent(instance -> {
-                instance.put("isStaticIp", false);
-                instance.put("publicIpAddress", publicIpFor(instanceName));
-                resourceStore.put(resourceKey(region, RESOURCE_INSTANCE, instanceName), instance);
-            });
-        }
+        takeFromItsInstance(region, ip);
         ip.remove("attachedTo");
         ip.put("isAttached", false);
         resourceStore.put(resourceKey(region, RESOURCE_STATIC_IP, name), ip);
         return operations(region, RESOURCE_STATIC_IP, name, "DetachStaticIp");
     }
 
-    public ObjectNode releaseStaticIp(String region, String name) {
+    public synchronized ObjectNode releaseStaticIp(String region, String name) {
         ObjectNode ip = requireResource(region, RESOURCE_STATIC_IP, name);
-        String instanceName = JsonNodes.asText(ip.path("attachedTo"), null);
-        if (instanceName != null) {
-            resourceStore.get(resourceKey(region, RESOURCE_INSTANCE, instanceName)).ifPresent(instance -> {
-                instance.put("isStaticIp", false);
-                instance.put("publicIpAddress", publicIpFor(instanceName));
-                resourceStore.put(resourceKey(region, RESOURCE_INSTANCE, instanceName), instance);
-            });
-        }
+        takeFromItsInstance(region, ip);
         resourceStore.delete(resourceKey(region, RESOURCE_STATIC_IP, name));
         return operations(region, RESOURCE_STATIC_IP, name, "ReleaseStaticIp");
     }
@@ -447,7 +443,7 @@ public class LightsailService implements ResourceProvider {
         return response;
     }
 
-    public ObjectNode tagResource(String region, JsonNode request) {
+    public synchronized ObjectNode tagResource(String region, JsonNode request) {
         String name = textOrNull(request, "resourceName");
         String arn = textOrNull(request, "resourceArn");
         ObjectNode resource = requireAnyResource(region, name, arn);
@@ -456,7 +452,7 @@ public class LightsailService implements ResourceProvider {
         return operations(region, JsonNodes.asText(resource.path("resourceType")), JsonNodes.asText(resource.path("name")), "TagResource");
     }
 
-    public ObjectNode untagResource(String region, JsonNode request) {
+    public synchronized ObjectNode untagResource(String region, JsonNode request) {
         String name = textOrNull(request, "resourceName");
         String arn = textOrNull(request, "resourceArn");
         ObjectNode resource = requireAnyResource(region, name, arn);
@@ -934,14 +930,41 @@ public class LightsailService implements ResourceProvider {
         return region + ":" + operationId;
     }
 
-    private static String privateIpFor(String name) {
-        int value = Math.floorMod(name.hashCode(), 200) + 20;
-        return "10.0.0." + value;
+    /** Gives the instance {@code ip} is attached to, if any, another address in its place. */
+    private void takeFromItsInstance(String region, ObjectNode ip) {
+        String name = JsonNodes.asText(ip.path("attachedTo"), null);
+        if (name != null) {
+            resourceStore.get(resourceKey(region, RESOURCE_INSTANCE, name)).ifPresent(instance -> {
+                instance.put("isStaticIp", false);
+                instance.put("publicIpAddress", freePublicAddress(region, name));
+                resourceStore.put(resourceKey(region, RESOURCE_INSTANCE, name), instance);
+            });
+        }
     }
 
-    private static String publicIpFor(String name) {
-        int value = Math.floorMod(name.hashCode(), 200) + 20;
-        return "203.0.113." + value;
+    /**
+     * An address of 203.0.113.0/24, RFC 5737's documentation range, or, once those are held, of 100.64.0.0/10, RFC
+     * 6598's shared address space: neither is anyone's on the internet.
+     */
+    private String freePublicAddress(String region, String name) {
+        return freeAddress(region, name, "203.0.113.", "100.64.");
+    }
+
+    /**
+     * The first address no instance or static IP of the account has in the Region, from the place {@code name} has in
+     * the block {@code first} on and then in the blocks of {@code more}.
+     */
+    private String freeAddress(String region, String name, String first, String more) {
+        Set<String> held = resourceStore.scan(key -> key.startsWith(resourceKeyPrefix(region, RESOURCE_INSTANCE))
+                        || key.startsWith(resourceKeyPrefix(region, RESOURCE_STATIC_IP))).stream()
+                .flatMap(resource -> Stream.of("privateIpAddress", "publicIpAddress", "ipAddress").map(resource::path))
+                .map(address -> JsonNodes.asText(address, "")).collect(Collectors.toSet());
+        int place = Math.floorMod(name.hashCode(), ADDRESSES);
+        return IntStream.range(0, 256 * ADDRESSES)
+                .mapToObj(next -> (next < ADDRESSES ? first : more + next / ADDRESSES + ".")
+                        + ((place + next) % ADDRESSES + 20))
+                .filter(address -> !held.contains(address)).findFirst()
+                .orElseThrow(() -> new IllegalStateException("No address is free in " + region));
     }
 
     private static String blueprintName(String blueprintId) {
