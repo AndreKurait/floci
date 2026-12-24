@@ -22,6 +22,7 @@ import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
 import io.floci.aws.testing.TestImages;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -95,6 +96,9 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
 
     @Inject
     ContainerBuilder containerBuilder;
+
+    @Inject
+    ContainerDetector containerDetector;
 
     @Inject
     DockerClient dockerClient;
@@ -989,6 +993,74 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         ContainerExec.Result checkSize = execIn(helperName, "stat -c %s /volumes/" + volume.getVolumeId() + ".raw");
         assertEquals(0, checkSize.exitCode());
         assertEquals("2147483648", checkSize.stdout().trim());
+    }
+
+    /**
+     * A killed Floci detaches nothing, and removing its containers and its storage deletes the volumes' files while
+     * loop devices are bound to them. The next Floci releases those devices and no others: one whose file is there
+     * stays, one of somebody else's deleted file too, and one still open goes when it is closed.
+     */
+    @Test
+    void theNextFlociReleasesTheLoopDevicesOfVolumesDeletedUnderAKilledOne() {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        Instance instance = createRunningTestInstance(suffix);
+        String guest = instance.getDockerContainerId();
+        String helper = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
+        String deleted = attachedVolume(instance, "/dev/xvdf");
+        String open = attachedVolume(instance, "/dev/xvdg");
+        String kept = attachedVolume(instance, "/dev/xvdh");
+        String deletedLoop = loopOf(helper, deleted);
+        String openLoop = loopOf(helper, open);
+        String keptLoop = loopOf(helper, kept);
+        String reader = execIn(guest, "sleep 180 </dev/xvdg >/dev/null 2>&1 & echo $!").stdout().trim();
+        assertTrue(reader.matches("[0-9]+"), reader);
+        String foreignLoop = execIn(helper, "file=/volumes/foreign.img; truncate -s 1M $file; "
+                + "loop=$(losetup -f | cut -d' ' -f1); [ -b $loop ] || mknod $loop b 7 ${loop#/dev/loop}; "
+                + "losetup $loop $file && rm $file && echo $loop").stdout().trim();
+        assertTrue(foreignLoop.matches("/dev/loop[0-9]+"), foreignLoop);
+        try {
+            assertEquals(0, execIn(helper, "rm /volumes/" + deleted + ".raw /volumes/" + open + ".raw").exitCode());
+            dockerClient.removeContainerCmd(helper).withForce(true).exec();
+
+            new Ec2VolumeBlockDeviceManager(dockerClient, containerBuilder, lifecycleManager, containerDetector, config)
+                    .prepareHelper();
+
+            assertAll(
+                    () -> assertFalse(isBound(helper, deletedLoop), "nothing uses the deleted volume's device"),
+                    () -> assertTrue(isBound(helper, keptLoop), "its file is there"),
+                    () -> assertTrue(isBound(helper, foreignLoop), "its deleted file was not a volume's"),
+                    () -> assertTrue(isBound(helper, openLoop), "the instance still reads it"));
+            assertEquals(0, execIn(guest, "kill " + reader).exitCode());
+            await().atMost(Duration.ofSeconds(10)).until(() -> !isBound(helper, openLoop));
+        } finally {
+            for (String loop : List.of(deletedLoop, openLoop, foreignLoop)) {
+                execIn(helper, "losetup -d " + loop);
+            }
+        }
+        // In its own order, a deletion leaves no device either.
+        ec2Service.detachVolume("us-east-1", kept, instance.getInstanceId(), "/dev/xvdh", false);
+        ec2Service.deleteVolume("us-east-1", kept);
+        volumesToClean.remove(kept);
+        assertFalse(isBound(helper, keptLoop));
+    }
+
+    private String attachedVolume(Instance instance, String device) {
+        String volumeId = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null, null)
+                .getVolumeId();
+        volumesToClean.add(volumeId);
+        ec2Service.attachVolume("us-east-1", volumeId, instance.getInstanceId(), device);
+        return volumeId;
+    }
+
+    private String loopOf(String helper, String volumeId) {
+        String loop = execIn(helper, "losetup -j /volumes/" + volumeId + ".raw | cut -d: -f1").stdout().trim();
+        assertTrue(loop.matches("/dev/loop[0-9]+"), loop);
+        return loop;
+    }
+
+    private boolean isBound(String helper, String loop) {
+        String device = loop.substring("/dev/".length());
+        return execIn(helper, "test -e /sys/block/" + device + "/loop/backing_file").exitCode() == 0;
     }
 
     @Test

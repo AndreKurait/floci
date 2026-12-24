@@ -1374,10 +1374,44 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             ContainerSpec spec = builder.build();
             // Docker may name its image by id. Taken for a leftover, it would be removed under the volumes it prepares.
             checkedHelperId = lifecycleManager.createAndStart(spec).containerId();
+            releaseDevicesOfDeletedVolumes(checkedHelperId);
             return checkedHelperId;
         } catch (Exception e) {
             LOG.warnv("Failed to create and start EC2 volume helper container {0}: {1}", helperName, e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * Prints the loop devices it released. A device that is still open, so another Floci's instance uses it, is only
+     * marked to be released when it is last closed.
+     */
+    private static final String RELEASE_DELETED_SCRIPT = """
+            for file in "$1"/loop*/loop/backing_file; do
+                grep -qsE '/vol-[0-9a-f]{17}[.]raw [(]deleted[)]$' "$file" || continue
+                loop=${file%/loop/backing_file}
+                loop=/dev/${loop##*/}
+                [ -b "$loop" ] || mknod "$loop" b 7 "${loop#/dev/loop}"
+                losetup -d "$loop" && echo "$loop"
+            done
+            """;
+
+    /**
+     * Releases the loop devices of volumes whose backing file was deleted under them. A Floci that is killed releases
+     * none, and whoever removes its containers and its storage after it, as {@code docker compose kill} and
+     * {@code down --volumes} do, deletes the files while they are bound. The kernel then keeps each device, and the
+     * space of its file, until the host restarts, and no volume leads to it any more. The deleted file's name is all
+     * that is left to know one by.
+     */
+    private void releaseDevicesOfDeletedVolumes(String helperId) {
+        ContainerExec.Result released = execInContainer(helperId,
+                new String[]{"sh", "-c", RELEASE_DELETED_SCRIPT, "release", "/sys/block"}, DEFAULT_TIMEOUT_SECONDS);
+        if (released.exitCode() != 0) {
+            LOG.warnv("Could not release every loop device of a deleted EC2 volume that an earlier Floci left: {0}",
+                    released.summary());
+        } else if (!released.stdout().isBlank()) {
+            LOG.infov("Released the loop devices of deleted EC2 volumes that an earlier Floci left: {0}",
+                    released.stdout().strip().replace("\n", " "));
         }
     }
 

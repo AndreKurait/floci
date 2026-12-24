@@ -943,6 +943,42 @@ class Ec2VolumeBlockDeviceManagerTest {
         verify(builder).withNetworkMode("none");
     }
 
+    /**
+     * A killed Floci leaves its loop devices bound, and removing its storage deletes their files. Only a device whose
+     * deleted file has a volume's name is Floci's to release, wherever the storage was mounted.
+     */
+    @Test
+    void aNewHelperReleasesOnlyTheLoopDevicesOfDeletedVolumes(@TempDir Path directory) throws Exception {
+        helperToBeCreatedOn(directory, HELPER_IMAGE);
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, CREATED_HELPER_ID, 0, "", "");
+
+        manager.prepareHelper();
+        manager.prepareHelper();
+
+        List<String> command = commands.getFirst();
+        assertEquals(List.of("release", "/sys/block"), command.subList(3, command.size()));
+        Path devices = Files.createDirectory(directory.resolve("block"));
+        Map<String, String> files = Map.of(
+                "loop1", "/vol-0123456789abcdef0.raw (deleted)",
+                "loop2", "/volumes/vol-0123456789abcdef1.raw",
+                "loop3", "/srv/disks/disk.img (deleted)",
+                "loop4", "/home/someone/floci/ec2/volumes/vol-0123456789abcdef2.raw (deleted)",
+                "loop5", "/vol-0123456789abcdef3.raw.part (deleted)");
+        for (Map.Entry<String, String> file : files.entrySet()) {
+            Path device = Files.createDirectories(devices.resolve(file.getKey()).resolve("loop"));
+            Files.writeString(device.resolve("backing_file"), file.getValue() + "\n");
+        }
+        Files.createDirectory(devices.resolve("loop6")); // bound to nothing
+        String fakeCommands = "mknod() { :; }\nlosetup() { echo \"losetup $*\"; }\n";
+
+        int exitCode = HelperShellFixture.run(new String[]{"sh", "-c", fakeCommands + command.get(2), "release",
+                devices.toString()}, directory, Map.of());
+
+        assertEquals(0, exitCode, HelperShellFixture.output(directory));
+        assertEquals(List.of("losetup -d /dev/loop1", "/dev/loop1", "losetup -d /dev/loop4", "/dev/loop4"),
+                HelperShellFixture.output(directory).lines().toList());
+    }
+
     @ParameterizedTest
     @CsvSource({"current, false", "stale, true"})
     void flocisOwnHelperImageIsBuiltFromItsRecipeWhenItIsNotCurrent(String cached, boolean builds,
