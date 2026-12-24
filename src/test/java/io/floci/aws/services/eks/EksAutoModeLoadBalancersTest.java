@@ -24,12 +24,14 @@ import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -93,7 +95,7 @@ class EksAutoModeLoadBalancersTest {
         // UDP gets no listener, as Floci's load balancers serve TCP and HTTP only; a Service with no TCP NodePort
         // (only UDP, or allocateLoadBalancerNodePorts false) gets no load balancer.
         assertEquals(List.of(new EksAutoModeLoadBalancers.NlbService("shop", "web", "uid-web", "internet-facing",
-                List.of(new EksAutoModeLoadBalancers.ServicePort("TCP", 80, 31080)))), services);
+                List.of(new EksAutoModeLoadBalancers.ServicePort("TCP", 80, 31080)), List.of())), services);
     }
 
     @ParameterizedTest
@@ -205,9 +207,13 @@ class EksAutoModeLoadBalancersTest {
     }
 
     private void stubTwoZonePublicSubnets(Cluster cluster) {
+        stubTwoZoneSubnets(cluster, "kubernetes.io/role/elb");
+    }
+
+    private void stubTwoZoneSubnets(Cluster cluster, String role) {
         when(ec2.subnetMetadata(REGION, cluster.getResourcesVpcConfig().getSubnetIds())).thenReturn(List.of(
-                subnet("subnet-a", "us-east-1a", "kubernetes.io/role/elb", "1"),
-                subnet("subnet-b", "us-east-1b", "kubernetes.io/role/elb", "1")));
+                subnet("subnet-a", "us-east-1a", role, "1"),
+                subnet("subnet-b", "us-east-1b", role, "1")));
     }
 
     // Catches: an Ingress that has to lose its load balancer keeping it for as long as a Service fails.
@@ -317,6 +323,147 @@ class EksAutoModeLoadBalancersTest {
         }).stream().filter(record -> LogCapture.formatted(record).contains("no eligible subnets")).toList();
 
         assertEquals(2, warnings.size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"load-balancer-source-ranges: 10.0.0.0/8", "load-balancer-source-ranges: 10.0.0.0/8, 192.0.2.0/24",
+            "load-balancer-source-ranges: ", "aws-load-balancer-security-groups: sg-1",
+            "aws-load-balancer-security-group-prefix-lists: pl-1",
+            "aws-load-balancer-mutual-authentication: [{'port': 80, 'mode': 'verify', 'trustStore': 'callers'}]"})
+    void aServiceWhoseAnnotationLimitsItsCallersGetsNoLoadBalancerAndLosesTheOneItHad(String annotation) {
+        String name = "service.beta.kubernetes.io/" + annotation.substring(0, annotation.indexOf(": "));
+
+        verifyUnserved(service("limited", 80, "[]", "\"" + name + "\": \""
+                + annotation.substring(annotation.indexOf(": ") + 2) + "\""), "annotation " + name);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[\"10.0.0.0/8\"]", "[\"10.0.0.0/8\", \"192.0.2.0/24\"]", "[\"0.0.0.0/1\"]"})
+    void aServiceWithSourceRangesGetsNoLoadBalancerAndLosesTheOneItHad(String ranges) {
+        verifyUnserved(service("limited", 80, ranges, ""), "spec.loadBalancerSourceRanges");
+    }
+
+    /** A Service that never had a load balancer gets none, and one that has one loses it; each is told why, once. */
+    private void verifyUnserved(String limited, String setting) {
+        Cluster cluster = cluster("prod");
+        servicesAre(cluster, "{\"items\": [" + limited + "," + service("open", 81, "[]", "") + "]}");
+        nodeIs(cluster, "i-0node");
+        stubTwoZoneSubnets(cluster, "kubernetes.io/role/internal-elb");
+        holdElb();
+
+        List<String> warnings = warningsOf(() -> loadBalancers.reconcile(cluster, REGION));
+
+        verify(elb, never()).createLoadBalancer(any(), eq(EksAutoModeElb.resourceName(cluster, "shop/limited", "")), any(),
+                any(), any(), any(), any(), any());
+        verify(elb).createLoadBalancer(any(), eq(EksAutoModeElb.resourceName(cluster, "shop/open", "")), any(), any(),
+                any(), any(), any(), any());
+        assertEquals(List.of("Service shop/limited of EKS cluster prod gets no load balancer: it limits who gets through "
+                + "it, which Floci doesn't apply: " + setting), warnings);
+
+        LoadBalancer had = ownLoadBalancer(cluster, "shop/limited");
+        TargetGroup itsGroup = ownTargetGroup(cluster, "shop/limited", 80);
+        assertEquals(List.of(), warningsOf(() -> loadBalancers.reconcile(cluster, REGION)));
+
+        verify(elb).deleteLoadBalancer(REGION, had.getLoadBalancerArn());
+        verify(elb).deleteTargetGroup(REGION, itsGroup.getTargetGroupArn());
+        verify(elb, times(1)).deleteLoadBalancer(any(), any());
+        verify(clusterManager, never()).execInContainerForResult(any(),
+                argThat(cmd -> "patch".equals(cmd[1]) && "limited".equals(cmd[3])), anyInt());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"[] | ''", "null | ''", "[\"0.0.0.0/0\"] | ''", "[\"10.0.0.0/8\", \"0.0.0.0/0\"] | ''",
+            "[] | \"service.beta.kubernetes.io/load-balancer-source-ranges\": \"10.0.0.0/8, 0.0.0.0/0\""})
+    void aServiceThatLetsEveryAddressInIsServed(String ranges, String annotations) {
+        Cluster cluster = cluster("prod");
+        servicesAre(cluster, "{\"items\": [" + service("web", 80, ranges, annotations) + "]}");
+        nodeIs(cluster, "i-0node");
+        holdElb();
+        LoadBalancer lb = ownLoadBalancer(cluster, "shop/web");
+
+        assertEquals(List.of(), warningsOf(() -> loadBalancers.reconcile(cluster, REGION)));
+
+        verify(elb, never()).deleteLoadBalancer(any(), any());
+        verify(elb).createListener(eq(REGION), eq(lb.getLoadBalancerArn()), eq("TCP"), eq(80), any(), any(), anyList(),
+                any(), any());
+    }
+
+    @Test
+    void aServiceThatFailsDoesNotKeepTheLoadBalancerOfOneThatLimitsItsCallers() {
+        Cluster cluster = cluster("prod");
+        servicesAre(cluster, "{\"items\": [" + service("failing", 81, "[]", "") + ","
+                + service("limited", 80, "[\"10.0.0.0/8\"]", "") + "]}");
+        stubTwoZoneSubnets(cluster, "kubernetes.io/role/internal-elb");
+        holdElb();
+        LoadBalancer had = ownLoadBalancer(cluster, "shop/limited");
+        doThrow(new AwsException("TooManyLoadBalancers", "quota", 400)).when(elb).createLoadBalancer(any(),
+                eq(EksAutoModeElb.resourceName(cluster, "shop/failing", "")), any(), any(), any(), any(), any(), any());
+
+        assertThrows(AwsException.class, () -> loadBalancers.reconcile(cluster, REGION));
+
+        verify(elb).deleteLoadBalancer(REGION, had.getLoadBalancerArn());
+    }
+
+    @Test
+    void aLimitedServicesLoadBalancerThatCannotBeDeletedIsTriedAgainAndDoesNotStopTheOthers() {
+        Cluster cluster = cluster("prod");
+        servicesAre(cluster, "{\"items\": [" + service("limited", 80, "[\"10.0.0.0/8\"]", "") + ","
+                + service("open", 81, "[]", "") + "]}");
+        stubTwoZoneSubnets(cluster, "kubernetes.io/role/internal-elb");
+        holdElb();
+        LoadBalancer had = ownLoadBalancer(cluster, "shop/limited");
+        doThrow(new AwsException("ResourceInUse", "in use", 400)).when(elb).deleteLoadBalancer(REGION,
+                had.getLoadBalancerArn());
+
+        List<String> warnings = warningsOf(() -> {
+            loadBalancers.reconcile(cluster, REGION);
+            loadBalancers.reconcile(cluster, REGION);
+        });
+
+        verify(elb, times(2)).deleteLoadBalancer(REGION, had.getLoadBalancerArn());
+        verify(elb).createLoadBalancer(any(), eq(EksAutoModeElb.resourceName(cluster, "shop/open", "")), any(), any(),
+                any(), any(), any(), any());
+        String notDeleted = "The load balancer of Service shop/limited of EKS cluster prod was not deleted, which is tried "
+                + "again: in use";
+        assertEquals(List.of("Service shop/limited of EKS cluster prod gets no load balancer: it limits who gets through "
+                + "it, which Floci doesn't apply: spec.loadBalancerSourceRanges", notDeleted, notDeleted), warnings);
+    }
+
+    @Test
+    void aServiceIsServedOnceItsLimitIsGoneAndWarnsAgainWhenItIsBack() {
+        Cluster cluster = cluster("prod");
+        String limited = "{\"items\": [" + service("web", 80, "[\"10.0.0.0/8\"]", "") + "]}";
+        stubTwoZoneSubnets(cluster, "kubernetes.io/role/internal-elb");
+        holdElb();
+
+        List<String> warnings = warningsOf(() -> {
+            servicesAre(cluster, limited);
+            loadBalancers.reconcile(cluster, REGION);
+            servicesAre(cluster, limited.replace("[\"10.0.0.0/8\"]", "[]"));
+            loadBalancers.reconcile(cluster, REGION);
+            servicesAre(cluster, limited);
+            loadBalancers.reconcile(cluster, REGION);
+        });
+
+        assertEquals(2, warnings.size(), warnings.toString());
+        verify(elb).createLoadBalancer(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(elb).deleteLoadBalancer(REGION, "arn:lb-1");
+    }
+
+    private List<String> warningsOf(Runnable passes) {
+        return LogCapture.captureFromThisThread(EksAutoModeLoadBalancers.class, passes).stream()
+                .filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue())
+                .map(LogCapture::formatted).toList();
+    }
+
+    /** An Auto Mode Service with these {@code spec.loadBalancerSourceRanges} and annotations, both as JSON. */
+    private static String service(String name, int port, String ranges, String annotations) {
+        return """
+                {"metadata": {"namespace": "shop", "name": "%s", "uid": "uid-%s", "annotations": {%s}},
+                 "spec": {"type": "LoadBalancer", "loadBalancerClass": "eks.amazonaws.com/nlb",
+                          "loadBalancerSourceRanges": %s,
+                          "ports": [{"protocol": "TCP", "port": %d, "nodePort": %d}]}}""".formatted(name, name,
+                annotations, ranges, port, 31000 + port);
     }
 
     @Test

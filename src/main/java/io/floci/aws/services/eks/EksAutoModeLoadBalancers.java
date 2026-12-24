@@ -32,6 +32,7 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * EKS Auto Mode's load balancing capability, for Services here and for Ingresses through
@@ -54,7 +55,8 @@ import java.util.concurrent.TimeUnit;
  * default, while the cluster's node runs without k3s's own ServiceLB: a node started with load balancing on does.
  * A node whose load balancing was turned on after it started keeps ServiceLB, and with it those Services, until it
  * is next replaced, so that no Service has two load balancers. UDP and SCTP ports get no listener, as Floci's load
- * balancers serve TCP and HTTP only, and a Service with no TCP NodePort gets no load balancer.
+ * balancers serve TCP and HTTP only, and a Service with no TCP NodePort gets no load balancer. Nor does one that
+ * limits who gets through it, to a list of CIDR blocks say, as Floci doesn't apply that: it loses the one it had.
  */
 @ApplicationScoped
 public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
@@ -64,10 +66,20 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
     /** The tag keys Auto Mode sets, the only ones {@code AmazonEKSLoadBalancingPolicy} lets it set on them. */
     static final String STACK_TAG = "service.eks.amazonaws.com/stack"; // partition-literal: a tag key, not a host
     static final String SCHEME_ANNOTATION = "service.beta.kubernetes.io/aws-load-balancer-scheme";
-    private static final long NO_SUBNET_WARNING_INTERVAL_NANOS = TimeUnit.HOURS.toNanos(1);
+    static final String SOURCE_RANGES_ANNOTATION = "service.beta.kubernetes.io/load-balancer-source-ranges";
+    /** The annotations that limit who gets through a load balancer, besides its source ranges. */
+    private static final List<String> LIMITS = List.of("service.beta.kubernetes.io/aws-load-balancer-security-groups",
+            "service.beta.kubernetes.io/aws-load-balancer-security-group-prefix-lists",
+            "service.beta.kubernetes.io/aws-load-balancer-mutual-authentication");
+    /** Every IPv4 address, what the source ranges are when none are given. */
+    private static final String ANYWHERE = "0.0.0.0/0";
+    private static final long WARNING_INTERVAL_NANOS = TimeUnit.HOURS.toNanos(1);
 
-    /** A pending Service's identity includes the cluster ARN, which scopes its account and Region. */
-    private record PendingService(String clusterArn, String stack, String uid, String scheme) { }
+    /**
+     * A Service without a load balancer, and what keeps it from one. Its identity includes the cluster ARN, which
+     * scopes its account and Region.
+     */
+    private record PendingService(String clusterArn, String stack, String uid, String reason) { }
 
     private final EksService eksService;
     private final EksClusterManager clusterManager;
@@ -77,7 +89,7 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
     private final EksAutoModeIngresses ingresses;
     private final Ec2Service ec2;
     private final EmulatorConfig config;
-    private final Map<PendingService, Long> noSubnetWarnings = new HashMap<>();
+    private final Map<PendingService, Long> pendingWarnings = new HashMap<>();
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "eks-auto-mode-load-balancers"));
 
@@ -108,7 +120,7 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
     @PreDestroy
     synchronized void stop() {
         scheduler.shutdownNow();
-        noSubnetWarnings.clear();
+        pendingWarnings.clear();
     }
 
     void reconcileAll() {
@@ -139,8 +151,11 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
 
     /**
      * A Service that gets a load balancer: its namespace, name and UID, the scheme it asks for, and its TCP ports.
+     * One with {@code limits}, the settings that limit who gets through its load balancer and that Floci doesn't
+     * apply, gets none.
      */
-    record NlbService(String namespace, String name, String uid, String scheme, List<ServicePort> ports) {
+    record NlbService(String namespace, String name, String uid, String scheme, List<ServicePort> ports,
+                      List<String> limits) {
 
         String stack() {
             return namespace + "/" + name;
@@ -166,7 +181,16 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
                 clusterManager.runsWithoutServiceLb(cluster));
         Map<String, LoadBalancer> existing = resources.loadBalancersOf(cluster, region, STACK_TAG, "", "network");
         Set<PendingService> pending = new HashSet<>();
+        // These go first: a Service that fails doesn't keep a load balancer that has to go.
         for (NlbService service : services) {
+            if (!service.limits().isEmpty()) {
+                pending.add(leaveUnserved(cluster, region, service, existing.remove(service.stack())));
+            }
+        }
+        for (NlbService service : services) {
+            if (!service.limits().isEmpty()) {
+                continue;
+            }
             LoadBalancer lb = existing.remove(service.stack());
             if (lb == null) {
                 List<String> subnets = EksAutoModeSubnets.forScheme(ec2, cluster, region, service.scheme());
@@ -184,19 +208,46 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
                         lb.getDnsName());
             }
         }
-        noSubnetWarnings.keySet().removeIf(key -> Objects.equals(key.clusterArn(), cluster.getArn())
+        pendingWarnings.keySet().removeIf(key -> Objects.equals(key.clusterArn(), cluster.getArn())
                 && !pending.contains(key));
         existing.forEach((stack, lb) -> delete(cluster, region, stack, lb));
     }
 
     private void warnNoEligibleSubnets(Cluster cluster, NlbService service, PendingService key) {
-        long now = System.nanoTime();
-        Long last = noSubnetWarnings.get(key);
-        if (last == null || now - last >= NO_SUBNET_WARNING_INTERVAL_NANOS) {
-            noSubnetWarnings.put(key, now);
+        if (warningDue(key)) {
             LOG.warnv("Service {0} of EKS cluster {1} gets no load balancer: no eligible subnets for scheme {2}",
                     service.stack(), cluster.getName(), service.scheme());
         }
+    }
+
+    /** Deletes the load balancer of a Service whose limits Floci doesn't apply, if it has one, and names them. */
+    private PendingService leaveUnserved(Cluster cluster, String region, NlbService service, LoadBalancer lb) {
+        String limits = String.join(", ", service.limits());
+        PendingService key = new PendingService(cluster.getArn(), service.stack(), service.uid(), limits);
+        if (warningDue(key)) {
+            LOG.warnv("Service {0} of EKS cluster {1} gets no load balancer: it limits who gets through it, "
+                    + "which Floci doesn''t apply: {2}", service.stack(), cluster.getName(), limits);
+        }
+        if (lb != null) {
+            try {
+                delete(cluster, region, service.stack(), lb);
+            } catch (RuntimeException e) {
+                LOG.warnv("The load balancer of Service {0} of EKS cluster {1} was not deleted, which is tried again: {2}",
+                        service.stack(), cluster.getName(), e.getMessage());
+            }
+        }
+        return key;
+    }
+
+    /** Whether to warn of a Service without a load balancer now: at first, then once an hour. */
+    private boolean warningDue(PendingService key) {
+        long now = System.nanoTime();
+        Long last = pendingWarnings.get(key);
+        if (last != null && now - last < WARNING_INTERVAL_NANOS) {
+            return false;
+        }
+        pendingWarnings.put(key, now);
+        return true;
     }
 
     /**
@@ -204,7 +255,7 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
      * groups.
      */
     public synchronized void deleteLoadBalancers(Cluster cluster, String region) {
-        noSubnetWarnings.keySet().removeIf(key -> Objects.equals(key.clusterArn(), cluster.getArn()));
+        pendingWarnings.keySet().removeIf(key -> Objects.equals(key.clusterArn(), cluster.getArn()));
         resources.loadBalancersOf(cluster, region, STACK_TAG, "", "network")
                 .forEach((stack, lb) -> delete(cluster, region, stack, lb));
         ingresses.deleteLoadBalancers(cluster, region);
@@ -241,9 +292,28 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
             JsonNode metadata = item.path("metadata");
             services.add(new NlbService(JsonNodes.asText(metadata.path("namespace")), JsonNodes.asText(metadata.path("name")),
                     JsonNodes.asText(metadata.path("uid"), ""), JsonNodes.asText(metadata.path("annotations").path(SCHEME_ANNOTATION), "internal"),
-                    ports));
+                    ports, limits(spec, metadata.path("annotations"))));
         }
         return services;
+    }
+
+    /**
+     * What limits who gets through this Service's load balancer on AWS and isn't applied here: none when every
+     * caller is let through, as with a source range of every address.
+     */
+    private static List<String> limits(JsonNode spec, JsonNode annotations) {
+        List<String> limits = new ArrayList<>();
+        List<String> ranges = new ArrayList<>();
+        spec.path("loadBalancerSourceRanges").forEach(range -> ranges.add(JsonNodes.asText(range).strip()));
+        if (!ranges.isEmpty() && !ranges.contains(ANYWHERE)) {
+            limits.add("spec.loadBalancerSourceRanges");
+        }
+        if (annotations.has(SOURCE_RANGES_ANNOTATION) && Stream.of(JsonNodes.asText(annotations.path(SOURCE_RANGES_ANNOTATION))
+                .split(",")).map(String::strip).noneMatch(ANYWHERE::equals)) {
+            limits.add("annotation " + SOURCE_RANGES_ANNOTATION);
+        }
+        LIMITS.stream().filter(annotations::has).forEach(name -> limits.add("annotation " + name));
+        return List.copyOf(limits);
     }
 
     private static Map<String, String> tags(Cluster cluster, NlbService service) {

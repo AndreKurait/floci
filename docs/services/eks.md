@@ -782,6 +782,15 @@ On a node without ServiceLB, a Service of no class with only UDP ports gets no l
 balancers don't forward UDP. A Service of another class, such as the AWS Load Balancer Controller's
 `service.k8s.aws/nlb`, is left to its controller.
 
+Floci doesn't apply the settings that limit who gets through a Service's load balancer. A Service that has one of them
+gets no load balancer, and loses the one it had, with a warning that names the setting:
+
+- `spec.loadBalancerSourceRanges`, or the annotation `service.beta.kubernetes.io/load-balancer-source-ranges`, unless
+  `0.0.0.0/0` is among its ranges;
+- the AWS Load Balancer Controller's annotations (`service.beta.kubernetes.io/...`)
+  `aws-load-balancer-security-groups`, `aws-load-balancer-security-group-prefix-lists` and
+  `aws-load-balancer-mutual-authentication`.
+
 ### Auto Mode load balancing for Ingresses
 
 While a cluster has the load balancing capability on, Floci installs the `IngressClassParams` kind
