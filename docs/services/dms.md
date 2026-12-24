@@ -300,7 +300,8 @@ For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
   `AcceptAnyDate`, `DateFormat`, and `TimeFormat`, and deleted from S3 once `COPY` finishes.
 - When IAM enforcement is enabled, `ServiceAccessRoleArn` must trust `dms.amazonaws.com`
   and allow `s3:ListBucket`, `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on the
-  staging bucket and objects.
+  staging bucket and objects, and `kms:GenerateDataKey` and `kms:Decrypt` on the KMS key the
+  bucket encrypts with by default, if any.
 
 ### PostgreSQL changes to Redshift
 

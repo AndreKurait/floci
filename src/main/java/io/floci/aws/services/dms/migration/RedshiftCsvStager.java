@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
@@ -55,23 +56,26 @@ public class RedshiftCsvStager {
     private final S3Service s3Service;
     private final ServiceRoleAuthorizer roleAuthorizer;
     private final IamService iamService;
+    private final boolean iamEnforced;
     private final Path stagingDirectory;
 
     @Inject
-    public RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer, IamService iamService) {
-        this(s3Service, roleAuthorizer, iamService, null);
+    public RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer, IamService iamService,
+                             EmulatorConfig config) {
+        this(s3Service, roleAuthorizer, iamService, config.services().iam().enforcementEnabled(), null);
     }
 
     RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer) {
-        this(s3Service, roleAuthorizer, null, null);
+        this(s3Service, roleAuthorizer, null, false, null);
     }
 
     /** {@code stagingDirectory} holds the temporary part files; {@code null} uses the JVM temp directory. */
     RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer, IamService iamService,
-                      Path stagingDirectory) {
+                      boolean iamEnforced, Path stagingDirectory) {
         this.s3Service = s3Service;
         this.roleAuthorizer = roleAuthorizer;
         this.iamService = iamService;
+        this.iamEnforced = iamEnforced;
         this.stagingDirectory = stagingDirectory;
     }
 
@@ -123,6 +127,10 @@ public class RedshiftCsvStager {
         PutObjectOptions putOptions = options.compressCsvFiles()
                 ? new PutObjectOptions().withContentEncoding("gzip")
                 : new PutObjectOptions();
+        if (iamEnforced) {
+            // S3 asks AWS KMS for the key the bucket encrypts with as the role too.
+            putOptions.withCallerRole(roleArn);
+        }
         RequestScopes.callAsService(accountId, region, () -> s3Service.putObject(
                 options.bucketName(), key, payload, contentType, Map.of(), putOptions));
     }

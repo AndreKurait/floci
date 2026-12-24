@@ -163,7 +163,7 @@ class RedshiftCsvStagerTest {
     @Test
     void leavesNoTemporaryPartFilesForEmptyBoundaryOrCancelledStages(@TempDir Path stagingDirectory)
             throws Exception {
-        RedshiftCsvStager scoped = new RedshiftCsvStager(s3Service, roleAuthorizer, null, stagingDirectory);
+        RedshiftCsvStager scoped = new RedshiftCsvStager(s3Service, roleAuthorizer, null, false, stagingDirectory);
         RedshiftEndpointOptions plain = options(false, 1L);
         RedshiftEndpointOptions gzip = options(true, 1L);
 
