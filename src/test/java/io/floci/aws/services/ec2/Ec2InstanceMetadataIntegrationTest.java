@@ -6,6 +6,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvFileSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.DiskInfo;
+import software.amazon.awssdk.services.ec2.model.DiskType;
 import software.amazon.awssdk.services.ec2.model.InstanceTypeInfo;
 import software.amazon.awssdk.services.ec2.model.InstanceTypeOffering;
 import software.amazon.awssdk.services.ec2.model.LocationType;
@@ -30,6 +32,23 @@ class Ec2InstanceMetadataIntegrationTest {
     void metadataAndOfferingsMatchAwsSnapshot(String name, int vcpus, long memoryMib,
             String maxInterfacesPerCard, int ipv4PerInterface, boolean encryptionInTransit, boolean currentGeneration,
             String architecture, String manufacturer) {
+        assertSnapshot(name, vcpus, memoryMib, maxInterfacesPerCard, ipv4PerInterface, encryptionInTransit,
+                currentGeneration, architecture, manufacturer, null, null);
+    }
+
+    /** {@code localDisks} is how many there are and the size of each in GB, "6x1900"; null for a type without any. */
+    @ParameterizedTest
+    @CsvFileSource(resources = "/ec2/described-instance-types.csv", numLinesToSkip = 1)
+    void metadataLocalDisksAndOfferingsMatchAwsSnapshot(String name, int vcpus, long memoryMib,
+            String maxInterfacesPerCard, int ipv4PerInterface, boolean encryptionInTransit, boolean currentGeneration,
+            String architecture, String manufacturer, String localDisks, String nvmeSupport) {
+        assertSnapshot(name, vcpus, memoryMib, maxInterfacesPerCard, ipv4PerInterface, encryptionInTransit,
+                currentGeneration, architecture, manufacturer, localDisks, nvmeSupport);
+    }
+
+    private static void assertSnapshot(String name, int vcpus, long memoryMib, String maxInterfacesPerCard,
+            int ipv4PerInterface, boolean encryptionInTransit, boolean currentGeneration, String architecture,
+            String manufacturer, String localDisks, String nvmeSupport) {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
             List<InstanceTypeInfo> types = ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings(name)).instanceTypes();
             assertThat(types, hasSize(1));
@@ -40,7 +59,16 @@ class Ec2InstanceMetadataIntegrationTest {
             assertThat(type.processorInfo().supportedArchitecturesAsStrings(), contains(architecture));
             assertEquals(manufacturer, type.processorInfo().manufacturer());
             assertEquals(currentGeneration, type.currentGeneration());
-            assertFalse(type.instanceStorageSupported());
+            assertEquals(localDisks != null, type.instanceStorageSupported());
+            if (localDisks != null) {
+                List<DiskInfo> disks = type.instanceStorageInfo().disks();
+                assertThat(disks, hasSize(1));
+                DiskInfo disk = disks.getFirst();
+                assertEquals(localDisks, disk.count() + "x" + disk.sizeInGB());
+                assertEquals(DiskType.SSD, disk.type());
+                assertEquals((long) disk.count() * disk.sizeInGB(), type.instanceStorageInfo().totalSizeInGB());
+                assertEquals(nvmeSupport, type.instanceStorageInfo().nvmeSupportAsString());
+            }
             assertFalse(type.burstablePerformanceSupported());
             assertThat(type.supportedUsageClassesAsStrings(), containsInAnyOrder("on-demand", "spot"));
             assertEquals(encryptionInTransit, type.networkInfo().encryptionInTransitSupported());

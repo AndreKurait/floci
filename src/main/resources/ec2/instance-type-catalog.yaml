@@ -7,6 +7,8 @@ instanceTypes:
       - x86_64
       - i386
     currentGeneration: true
+    supportedUsageClasses:
+      - on-demand
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 2
@@ -177,7 +179,7 @@ instanceTypes:
     memoryMib: 8192
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -191,7 +193,7 @@ instanceTypes:
     memoryMib: 16384
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -205,7 +207,7 @@ instanceTypes:
     memoryMib: 32768
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -219,7 +221,7 @@ instanceTypes:
     memoryMib: 65536
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -233,7 +235,7 @@ instanceTypes:
     memoryMib: 131072
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -247,7 +249,7 @@ instanceTypes:
     memoryMib: 196608
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -261,7 +263,7 @@ instanceTypes:
     memoryMib: 262144
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 50
@@ -275,7 +277,7 @@ instanceTypes:
     memoryMib: 393216
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 50
@@ -415,7 +417,7 @@ instanceTypes:
     memoryMib: 4096
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -429,7 +431,7 @@ instanceTypes:
     memoryMib: 8192
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -443,7 +445,7 @@ instanceTypes:
     memoryMib: 16384
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -457,7 +459,7 @@ instanceTypes:
     memoryMib: 32768
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -471,7 +473,7 @@ instanceTypes:
     memoryMib: 73728
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -485,7 +487,7 @@ instanceTypes:
     memoryMib: 98304
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -499,7 +501,7 @@ instanceTypes:
     memoryMib: 147456
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 50
@@ -513,7 +515,7 @@ instanceTypes:
     memoryMib: 196608
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 50
@@ -541,7 +543,7 @@ instanceTypes:
     memoryMib: 4096
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -555,7 +557,7 @@ instanceTypes:
     memoryMib: 8192
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -569,7 +571,7 @@ instanceTypes:
     memoryMib: 16384
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -583,7 +585,7 @@ instanceTypes:
     memoryMib: 32768
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -673,7 +675,7 @@ instanceTypes:
     memoryMib: 8192
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -687,7 +689,7 @@ instanceTypes:
     memoryMib: 16384
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -701,7 +703,7 @@ instanceTypes:
     memoryMib: 32768
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -715,7 +717,7 @@ instanceTypes:
     memoryMib: 65536
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -792,6 +794,10 @@ instanceTypes:
     supportedArchitectures:
       - x86_64
     currentGeneration: true
+    supportedUsageClasses:
+      - capacity-block
+      - on-demand
+      - spot
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 50
@@ -811,7 +817,7 @@ instanceTypes:
     memoryMib: 16384
     supportedArchitectures:
       - x86_64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -825,7 +831,7 @@ instanceTypes:
     memoryMib: 16384
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -839,7 +845,7 @@ instanceTypes:
     memoryMib: 32768
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -858,7 +864,7 @@ instanceTypes:
         type: ssd
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -877,7 +883,7 @@ instanceTypes:
         type: ssd
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -953,7 +959,7 @@ instanceTypes:
     memoryMib: 8192
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -972,7 +978,7 @@ instanceTypes:
         type: ssd
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -991,7 +997,7 @@ instanceTypes:
         type: ssd
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -1010,8 +1016,8 @@ instanceTypes:
         type: ssd
     supportedArchitectures:
       - arm64
-    currentGeneration: true
-    encryptionInTransitSupported: false
+    currentGeneration: false
+    encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
     networkCards:
@@ -1029,8 +1035,8 @@ instanceTypes:
         type: ssd
     supportedArchitectures:
       - arm64
-    currentGeneration: true
-    encryptionInTransitSupported: false
+    currentGeneration: false
+    encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
     networkCards:
@@ -1049,7 +1055,7 @@ instanceTypes:
     supportedArchitectures:
       - arm64
     currentGeneration: true
-    encryptionInTransitSupported: false
+    encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 4
     networkCards:
@@ -1068,7 +1074,7 @@ instanceTypes:
     supportedArchitectures:
       - arm64
     currentGeneration: true
-    encryptionInTransitSupported: false
+    encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
     networkCards:
@@ -1087,7 +1093,7 @@ instanceTypes:
     supportedArchitectures:
       - arm64
     currentGeneration: true
-    encryptionInTransitSupported: false
+    encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
     networkCards:
@@ -1105,7 +1111,7 @@ instanceTypes:
     memoryMib: 98304
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1119,7 +1125,7 @@ instanceTypes:
     memoryMib: 131072
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 50
@@ -1133,7 +1139,7 @@ instanceTypes:
     memoryMib: 16384
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -1147,7 +1153,7 @@ instanceTypes:
     memoryMib: 32768
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1161,7 +1167,7 @@ instanceTypes:
     memoryMib: 65536
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1175,7 +1181,7 @@ instanceTypes:
     memoryMib: 4096
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -1189,7 +1195,7 @@ instanceTypes:
     memoryMib: 2048
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 4
@@ -1203,7 +1209,7 @@ instanceTypes:
     memoryMib: 8192
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -1329,7 +1335,7 @@ instanceTypes:
     memoryMib: 98304
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1343,7 +1349,7 @@ instanceTypes:
     memoryMib: 131072
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 50
@@ -1357,7 +1363,7 @@ instanceTypes:
     memoryMib: 16384
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -1371,7 +1377,7 @@ instanceTypes:
     memoryMib: 32768
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1385,7 +1391,7 @@ instanceTypes:
     memoryMib: 65536
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1399,7 +1405,7 @@ instanceTypes:
     memoryMib: 4096
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -1413,7 +1419,7 @@ instanceTypes:
     memoryMib: 2048
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 4
@@ -1427,7 +1433,7 @@ instanceTypes:
     memoryMib: 8192
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -1723,7 +1729,7 @@ instanceTypes:
     memoryMib: 196608
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1737,7 +1743,7 @@ instanceTypes:
     memoryMib: 262144
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 50
@@ -1751,7 +1757,7 @@ instanceTypes:
     memoryMib: 32768
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -1765,7 +1771,7 @@ instanceTypes:
     memoryMib: 65536
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1779,7 +1785,7 @@ instanceTypes:
     memoryMib: 131072
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1793,7 +1799,7 @@ instanceTypes:
     memoryMib: 4096
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 4
@@ -1807,7 +1813,7 @@ instanceTypes:
     memoryMib: 16384
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: false
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -1821,7 +1827,7 @@ instanceTypes:
     memoryMib: 196608
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1835,7 +1841,7 @@ instanceTypes:
     memoryMib: 262144
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 50
@@ -1849,7 +1855,7 @@ instanceTypes:
     memoryMib: 32768
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -1863,7 +1869,7 @@ instanceTypes:
     memoryMib: 65536
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1877,7 +1883,7 @@ instanceTypes:
     memoryMib: 131072
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 30
@@ -1891,7 +1897,7 @@ instanceTypes:
     memoryMib: 8192
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 10
@@ -1905,7 +1911,7 @@ instanceTypes:
     memoryMib: 4096
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 4
@@ -1919,7 +1925,7 @@ instanceTypes:
     memoryMib: 16384
     supportedArchitectures:
       - arm64
-    currentGeneration: true
+    currentGeneration: false
     encryptionInTransitSupported: true
     defaultNetworkCardIndex: 0
     ipv4AddressesPerInterface: 15
@@ -2066,6 +2072,2750 @@ instanceTypes:
     networkCards:
       - networkCardIndex: 0
         maximumNetworkInterfaces: 4
+
+  # EC2 DescribeInstanceTypes, us-east-1, 2026-12-24; virtual sizes of 24 families.
+  - instanceType: r7g.medium
+    processorManufacturer: AWS
+    vcpu: 1
+    memoryMib: 8192
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 4
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 2
+
+  - instanceType: r7g.large
+    processorManufacturer: AWS
+    vcpu: 2
+    memoryMib: 16384
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: r7g.xlarge
+    processorManufacturer: AWS
+    vcpu: 4
+    memoryMib: 32768
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r7g.2xlarge
+    processorManufacturer: AWS
+    vcpu: 8
+    memoryMib: 65536
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r7g.4xlarge
+    processorManufacturer: AWS
+    vcpu: 16
+    memoryMib: 131072
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r7g.8xlarge
+    processorManufacturer: AWS
+    vcpu: 32
+    memoryMib: 262144
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r7g.12xlarge
+    processorManufacturer: AWS
+    vcpu: 48
+    memoryMib: 393216
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r7g.16xlarge
+    processorManufacturer: AWS
+    vcpu: 64
+    memoryMib: 524288
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r7gd.medium
+    processorManufacturer: AWS
+    vcpu: 1
+    memoryMib: 8192
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 59
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 4
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 2
+
+  - instanceType: r7gd.large
+    processorManufacturer: AWS
+    vcpu: 2
+    memoryMib: 16384
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 118
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: r7gd.xlarge
+    processorManufacturer: AWS
+    vcpu: 4
+    memoryMib: 32768
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 237
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r7gd.2xlarge
+    processorManufacturer: AWS
+    vcpu: 8
+    memoryMib: 65536
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 474
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r7gd.4xlarge
+    processorManufacturer: AWS
+    vcpu: 16
+    memoryMib: 131072
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 950
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r7gd.8xlarge
+    processorManufacturer: AWS
+    vcpu: 32
+    memoryMib: 262144
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r7gd.12xlarge
+    processorManufacturer: AWS
+    vcpu: 48
+    memoryMib: 393216
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 1425
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r7gd.16xlarge
+    processorManufacturer: AWS
+    vcpu: 64
+    memoryMib: 524288
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r8g.medium
+    processorManufacturer: AWS
+    vcpu: 1
+    memoryMib: 8192
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 4
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 2
+
+  - instanceType: r8g.large
+    processorManufacturer: AWS
+    vcpu: 2
+    memoryMib: 16384
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: r8g.xlarge
+    processorManufacturer: AWS
+    vcpu: 4
+    memoryMib: 32768
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r8g.2xlarge
+    processorManufacturer: AWS
+    vcpu: 8
+    memoryMib: 65536
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r8g.4xlarge
+    processorManufacturer: AWS
+    vcpu: 16
+    memoryMib: 131072
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r8g.8xlarge
+    processorManufacturer: AWS
+    vcpu: 32
+    memoryMib: 262144
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r8g.12xlarge
+    processorManufacturer: AWS
+    vcpu: 48
+    memoryMib: 393216
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r8g.16xlarge
+    processorManufacturer: AWS
+    vcpu: 64
+    memoryMib: 524288
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r8g.24xlarge
+    processorManufacturer: AWS
+    vcpu: 96
+    memoryMib: 786432
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r8g.48xlarge
+    processorManufacturer: AWS
+    vcpu: 192
+    memoryMib: 1572864
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r8gd.medium
+    processorManufacturer: AWS
+    vcpu: 1
+    memoryMib: 8192
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 59
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 4
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 2
+
+  - instanceType: r8gd.large
+    processorManufacturer: AWS
+    vcpu: 2
+    memoryMib: 16384
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 118
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: r8gd.xlarge
+    processorManufacturer: AWS
+    vcpu: 4
+    memoryMib: 32768
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 237
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r8gd.2xlarge
+    processorManufacturer: AWS
+    vcpu: 8
+    memoryMib: 65536
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 474
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r8gd.4xlarge
+    processorManufacturer: AWS
+    vcpu: 16
+    memoryMib: 131072
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 950
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r8gd.8xlarge
+    processorManufacturer: AWS
+    vcpu: 32
+    memoryMib: 262144
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r8gd.12xlarge
+    processorManufacturer: AWS
+    vcpu: 48
+    memoryMib: 393216
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 3
+        sizeInGB: 950
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r8gd.16xlarge
+    processorManufacturer: AWS
+    vcpu: 64
+    memoryMib: 524288
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r8gd.24xlarge
+    processorManufacturer: AWS
+    vcpu: 96
+    memoryMib: 786432
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 3
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r8gd.48xlarge
+    processorManufacturer: AWS
+    vcpu: 192
+    memoryMib: 1572864
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 6
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i8g.large
+    processorManufacturer: AWS
+    vcpu: 2
+    memoryMib: 16384
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 468
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: i8g.xlarge
+    processorManufacturer: AWS
+    vcpu: 4
+    memoryMib: 32768
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 937
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i8g.2xlarge
+    processorManufacturer: AWS
+    vcpu: 8
+    memoryMib: 65536
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 1875
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i8g.4xlarge
+    processorManufacturer: AWS
+    vcpu: 16
+    memoryMib: 131072
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i8g.8xlarge
+    processorManufacturer: AWS
+    vcpu: 32
+    memoryMib: 262144
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i8g.12xlarge
+    processorManufacturer: AWS
+    vcpu: 48
+    memoryMib: 393216
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 3
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i8g.16xlarge
+    processorManufacturer: AWS
+    vcpu: 64
+    memoryMib: 524288
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 4
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i8g.24xlarge
+    processorManufacturer: AWS
+    vcpu: 96
+    memoryMib: 786432
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 6
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i8g.48xlarge
+    processorManufacturer: AWS
+    vcpu: 192
+    memoryMib: 1572864
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 12
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i8ge.large
+    processorManufacturer: AWS
+    vcpu: 2
+    memoryMib: 16384
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 1250
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: i8ge.xlarge
+    processorManufacturer: AWS
+    vcpu: 4
+    memoryMib: 32768
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 2500
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i8ge.2xlarge
+    processorManufacturer: AWS
+    vcpu: 8
+    memoryMib: 65536
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 2500
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i8ge.3xlarge
+    processorManufacturer: AWS
+    vcpu: 12
+    memoryMib: 98304
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 7500
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 6
+
+  - instanceType: i8ge.6xlarge
+    processorManufacturer: AWS
+    vcpu: 24
+    memoryMib: 196608
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 7500
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 10
+
+  - instanceType: i8ge.12xlarge
+    processorManufacturer: AWS
+    vcpu: 48
+    memoryMib: 393216
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 4
+        sizeInGB: 7500
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 12
+
+  - instanceType: i8ge.18xlarge
+    processorManufacturer: AWS
+    vcpu: 72
+    memoryMib: 589824
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 6
+        sizeInGB: 7500
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 16
+
+  - instanceType: i8ge.24xlarge
+    processorManufacturer: AWS
+    vcpu: 96
+    memoryMib: 786432
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 8
+        sizeInGB: 7500
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 16
+
+  - instanceType: i8ge.48xlarge
+    processorManufacturer: AWS
+    vcpu: 192
+    memoryMib: 1572864
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 16
+        sizeInGB: 7500
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 12
+      - networkCardIndex: 1
+        maximumNetworkInterfaces: 12
+
+  - instanceType: r6g.medium
+    processorManufacturer: AWS
+    vcpu: 1
+    memoryMib: 8192
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 4
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 2
+
+  - instanceType: r6g.2xlarge
+    processorManufacturer: AWS
+    vcpu: 8
+    memoryMib: 65536
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r6g.4xlarge
+    processorManufacturer: AWS
+    vcpu: 16
+    memoryMib: 131072
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r6g.8xlarge
+    processorManufacturer: AWS
+    vcpu: 32
+    memoryMib: 262144
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r6g.12xlarge
+    processorManufacturer: AWS
+    vcpu: 48
+    memoryMib: 393216
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r6g.16xlarge
+    processorManufacturer: AWS
+    vcpu: 64
+    memoryMib: 524288
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r6gd.medium
+    processorManufacturer: AWS
+    vcpu: 1
+    memoryMib: 8192
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 59
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 4
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 2
+
+  - instanceType: r6gd.2xlarge
+    processorManufacturer: AWS
+    vcpu: 8
+    memoryMib: 65536
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 474
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r6gd.4xlarge
+    processorManufacturer: AWS
+    vcpu: 16
+    memoryMib: 131072
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 950
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r6gd.8xlarge
+    processorManufacturer: AWS
+    vcpu: 32
+    memoryMib: 262144
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r6gd.12xlarge
+    processorManufacturer: AWS
+    vcpu: 48
+    memoryMib: 393216
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 1425
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r6gd.16xlarge
+    processorManufacturer: AWS
+    vcpu: 64
+    memoryMib: 524288
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i4g.large
+    processorManufacturer: AWS
+    vcpu: 2
+    memoryMib: 16384
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 468
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: i4g.xlarge
+    processorManufacturer: AWS
+    vcpu: 4
+    memoryMib: 32768
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 937
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i4g.2xlarge
+    processorManufacturer: AWS
+    vcpu: 8
+    memoryMib: 65536
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 1875
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i4g.4xlarge
+    processorManufacturer: AWS
+    vcpu: 16
+    memoryMib: 131072
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i4g.8xlarge
+    processorManufacturer: AWS
+    vcpu: 32
+    memoryMib: 262144
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i4g.16xlarge
+    processorManufacturer: AWS
+    vcpu: 64
+    memoryMib: 524288
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 4
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: im4gn.large
+    processorManufacturer: AWS
+    vcpu: 2
+    memoryMib: 8192
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 937
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: im4gn.xlarge
+    processorManufacturer: AWS
+    vcpu: 4
+    memoryMib: 16384
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 1875
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: im4gn.2xlarge
+    processorManufacturer: AWS
+    vcpu: 8
+    memoryMib: 32768
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: im4gn.4xlarge
+    processorManufacturer: AWS
+    vcpu: 16
+    memoryMib: 65536
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 7500
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: im4gn.8xlarge
+    processorManufacturer: AWS
+    vcpu: 32
+    memoryMib: 131072
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 7500
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: im4gn.16xlarge
+    processorManufacturer: AWS
+    vcpu: 64
+    memoryMib: 262144
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 4
+        sizeInGB: 7500
+        type: ssd
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r6i.large
+    processorManufacturer: Intel
+    vcpu: 2
+    memoryMib: 16384
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: r6i.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 32768
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r6i.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 65536
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r6i.4xlarge
+    processorManufacturer: Intel
+    vcpu: 16
+    memoryMib: 131072
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r6i.8xlarge
+    processorManufacturer: Intel
+    vcpu: 32
+    memoryMib: 262144
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r6i.12xlarge
+    processorManufacturer: Intel
+    vcpu: 48
+    memoryMib: 393216
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r6i.16xlarge
+    processorManufacturer: Intel
+    vcpu: 64
+    memoryMib: 524288
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r6i.24xlarge
+    processorManufacturer: Intel
+    vcpu: 96
+    memoryMib: 786432
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r6i.32xlarge
+    processorManufacturer: Intel
+    vcpu: 128
+    memoryMib: 1048576
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r7i.large
+    processorManufacturer: Intel
+    vcpu: 2
+    memoryMib: 16384
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: r7i.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 32768
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r7i.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 65536
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r7i.4xlarge
+    processorManufacturer: Intel
+    vcpu: 16
+    memoryMib: 131072
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r7i.8xlarge
+    processorManufacturer: Intel
+    vcpu: 32
+    memoryMib: 262144
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r7i.12xlarge
+    processorManufacturer: Intel
+    vcpu: 48
+    memoryMib: 393216
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r7i.16xlarge
+    processorManufacturer: Intel
+    vcpu: 64
+    memoryMib: 524288
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r7i.24xlarge
+    processorManufacturer: Intel
+    vcpu: 96
+    memoryMib: 786432
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r7i.48xlarge
+    processorManufacturer: Intel
+    vcpu: 192
+    memoryMib: 1572864
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: m6i.8xlarge
+    processorManufacturer: Intel
+    vcpu: 32
+    memoryMib: 131072
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: m6i.12xlarge
+    processorManufacturer: Intel
+    vcpu: 48
+    memoryMib: 196608
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: m6i.16xlarge
+    processorManufacturer: Intel
+    vcpu: 64
+    memoryMib: 262144
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: m6i.24xlarge
+    processorManufacturer: Intel
+    vcpu: 96
+    memoryMib: 393216
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: m6i.32xlarge
+    processorManufacturer: Intel
+    vcpu: 128
+    memoryMib: 524288
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: c6i.8xlarge
+    processorManufacturer: Intel
+    vcpu: 32
+    memoryMib: 65536
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: c6i.12xlarge
+    processorManufacturer: Intel
+    vcpu: 48
+    memoryMib: 98304
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: c6i.16xlarge
+    processorManufacturer: Intel
+    vcpu: 64
+    memoryMib: 131072
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: c6i.24xlarge
+    processorManufacturer: Intel
+    vcpu: 96
+    memoryMib: 196608
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: c6i.32xlarge
+    processorManufacturer: Intel
+    vcpu: 128
+    memoryMib: 262144
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i4i.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 32768
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 937
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i4i.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 65536
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 1875
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i4i.4xlarge
+    processorManufacturer: Intel
+    vcpu: 16
+    memoryMib: 131072
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i4i.8xlarge
+    processorManufacturer: Intel
+    vcpu: 32
+    memoryMib: 262144
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i4i.12xlarge
+    processorManufacturer: Intel
+    vcpu: 48
+    memoryMib: 393216
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 3
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i4i.16xlarge
+    processorManufacturer: Intel
+    vcpu: 64
+    memoryMib: 524288
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 4
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i4i.24xlarge
+    processorManufacturer: Intel
+    vcpu: 96
+    memoryMib: 786432
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 6
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i4i.32xlarge
+    processorManufacturer: Intel
+    vcpu: 128
+    memoryMib: 1048576
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 8
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i7i.large
+    processorManufacturer: Intel
+    vcpu: 2
+    memoryMib: 16384
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 468
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: i7i.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 32768
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 937
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i7i.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 65536
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 1875
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i7i.4xlarge
+    processorManufacturer: Intel
+    vcpu: 16
+    memoryMib: 131072
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i7i.8xlarge
+    processorManufacturer: Intel
+    vcpu: 32
+    memoryMib: 262144
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i7i.12xlarge
+    processorManufacturer: Intel
+    vcpu: 48
+    memoryMib: 393216
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 3
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i7i.16xlarge
+    processorManufacturer: Intel
+    vcpu: 64
+    memoryMib: 524288
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 4
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i7i.24xlarge
+    processorManufacturer: Intel
+    vcpu: 96
+    memoryMib: 786432
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 6
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i7i.48xlarge
+    processorManufacturer: Intel
+    vcpu: 192
+    memoryMib: 1572864
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 12
+        sizeInGB: 3750
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: true
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r5.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 32768
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r5.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 65536
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r5.4xlarge
+    processorManufacturer: Intel
+    vcpu: 16
+    memoryMib: 131072
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r5.8xlarge
+    processorManufacturer: Intel
+    vcpu: 32
+    memoryMib: 262144
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r5.12xlarge
+    processorManufacturer: Intel
+    vcpu: 48
+    memoryMib: 393216
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r5.16xlarge
+    processorManufacturer: Intel
+    vcpu: 64
+    memoryMib: 524288
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r5.24xlarge
+    processorManufacturer: Intel
+    vcpu: 96
+    memoryMib: 786432
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: i3.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 31232
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 950
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i3.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 62464
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i3.4xlarge
+    processorManufacturer: Intel
+    vcpu: 16
+    memoryMib: 124928
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 2
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i3.8xlarge
+    processorManufacturer: Intel
+    vcpu: 32
+    memoryMib: 249856
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 4
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i3.16xlarge
+    processorManufacturer: Intel
+    vcpu: 64
+    memoryMib: 499712
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 8
+        sizeInGB: 1900
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: true
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: c4.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 7680
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: c4.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 15360
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: c4.4xlarge
+    processorManufacturer: Intel
+    vcpu: 16
+    memoryMib: 30720
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: c4.8xlarge
+    processorManufacturer: Intel
+    vcpu: 36
+    memoryMib: 61440
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: m4.large
+    processorManufacturer: Intel
+    vcpu: 2
+    memoryMib: 8192
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 2
+
+  - instanceType: m4.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 16384
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: m4.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 32768
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: m4.4xlarge
+    processorManufacturer: Intel
+    vcpu: 16
+    memoryMib: 65536
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: m4.10xlarge
+    processorManufacturer: Intel
+    vcpu: 40
+    memoryMib: 163840
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: m4.16xlarge
+    processorManufacturer: Intel
+    vcpu: 64
+    memoryMib: 262144
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: m3.medium
+    processorManufacturer: Intel
+    vcpu: 1
+    memoryMib: 3840
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 1
+        sizeInGB: 4
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 6
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 2
+
+  - instanceType: m3.large
+    processorManufacturer: Intel
+    vcpu: 2
+    memoryMib: 7680
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 1
+        sizeInGB: 32
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: m3.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 15360
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 2
+        sizeInGB: 40
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: m3.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 30720
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 2
+        sizeInGB: 80
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r4.large
+    processorManufacturer: Intel
+    vcpu: 2
+    memoryMib: 15616
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: r4.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 31232
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r4.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 62464
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r4.4xlarge
+    processorManufacturer: Intel
+    vcpu: 16
+    memoryMib: 124928
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r4.8xlarge
+    processorManufacturer: Intel
+    vcpu: 32
+    memoryMib: 249856
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r4.16xlarge
+    processorManufacturer: Intel
+    vcpu: 64
+    memoryMib: 499712
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 50
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 15
+
+  - instanceType: r3.large
+    processorManufacturer: Intel
+    vcpu: 2
+    memoryMib: 15360
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 1
+        sizeInGB: 32
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: r3.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 31232
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 1
+        sizeInGB: 80
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r3.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 62464
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 1
+        sizeInGB: 160
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r3.4xlarge
+    processorManufacturer: Intel
+    vcpu: 16
+    memoryMib: 124928
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 1
+        sizeInGB: 320
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: r3.8xlarge
+    processorManufacturer: Intel
+    vcpu: 32
+    memoryMib: 249856
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 2
+        sizeInGB: 320
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i2.xlarge
+    processorManufacturer: Intel
+    vcpu: 4
+    memoryMib: 31232
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 1
+        sizeInGB: 800
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i2.2xlarge
+    processorManufacturer: Intel
+    vcpu: 8
+    memoryMib: 62464
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 2
+        sizeInGB: 800
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: i2.4xlarge
+    processorManufacturer: Intel
+    vcpu: 16
+    memoryMib: 124928
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 4
+        sizeInGB: 800
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
+
+  - instanceType: i2.8xlarge
+    processorManufacturer: Intel
+    vcpu: 32
+    memoryMib: 249856
+    instanceStoreNvmeSupport: unsupported
+    disks:
+      - count: 8
+        sizeInGB: 800
+        type: ssd
+    supportedArchitectures:
+      - x86_64
+    currentGeneration: false
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 30
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 8
 
 # AMD and Intel metadata: EC2 DescribeInstanceTypes, us-east-1, 2026-11-17.
   - instanceType: c7a.12xlarge

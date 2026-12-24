@@ -23,7 +23,7 @@ def test_m6g_descriptor(catalog_client):
     assert instance_type["MemoryInfo"]["SizeInMiB"] == 8192
     assert instance_type["ProcessorInfo"]["SupportedArchitectures"] == ["arm64"]
     assert instance_type["InstanceStorageSupported"] is False
-    assert instance_type["CurrentGeneration"] is True
+    assert instance_type["CurrentGeneration"] is False
     assert set(instance_type["SupportedUsageClasses"]) == {"on-demand", "spot"}
     network = instance_type["NetworkInfo"]
     assert network["DefaultNetworkCardIndex"] == 0
