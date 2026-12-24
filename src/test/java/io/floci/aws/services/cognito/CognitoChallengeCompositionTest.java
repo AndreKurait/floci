@@ -29,6 +29,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -64,7 +65,8 @@ class CognitoChallengeCompositionTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 "http://localhost:4566", "cloudfront.net", new RegionResolver("us-east-1", "000000000000"),
-                lambda, mock(AcmService.class), new VerificationCodeService(storageFactory, clock),
+                new CognitoTriggerInvoker(lambda, allowServiceCalls()),
+                mock(AcmService.class), new VerificationCodeService(storageFactory, clock),
                 dispatcher, null, clock);
         pool = service.createUserPool(Map.of("PoolName", "ChallengeComposition",
                 "UsernameAttributes", List.of("email")), "us-east-1");

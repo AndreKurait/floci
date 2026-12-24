@@ -10,7 +10,6 @@ import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.verification.VerificationCode;
-import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import org.jboss.logging.Logger;
@@ -86,7 +85,8 @@ final class CognitoAuthFlowHandler {
             + "sign-in page does not support. Set a permanent password with AdminSetUserPassword.";
 
     private final CognitoService service;
-    private final LambdaService lambdaService;
+    /** Null where a test builds the service without functions, so that a user pool has no triggers. */
+    private final CognitoTriggerInvoker triggers;
     private final RegionResolver regionResolver;
     private final Clock clock;
     private final ConcurrentHashMap<String, PasswordChangeSession> passwordChangeSessions = new ConcurrentHashMap<>();
@@ -170,10 +170,10 @@ final class CognitoAuthFlowHandler {
      */
     private record CustomAuthToken(CustomAuthSession state, Instant expiresAt) {}
 
-    CognitoAuthFlowHandler(CognitoService service, LambdaService lambdaService, RegionResolver regionResolver,
+    CognitoAuthFlowHandler(CognitoService service, CognitoTriggerInvoker triggers, RegionResolver regionResolver,
                            Clock clock) {
         this.service = service;
-        this.lambdaService = lambdaService;
+        this.triggers = triggers;
         this.regionResolver = regionResolver;
         this.clock = clock;
     }
@@ -2203,7 +2203,7 @@ final class CognitoAuthFlowHandler {
     private TriggerResult invokeTrigger(UserPool pool, UserPoolClient client, CognitoUser user,
                                          String triggerKey, String triggerSource,
                                          Map<String, Object> request) {
-        if (lambdaService == null) return TriggerResult.notConfigured();
+        if (triggers == null) return TriggerResult.notConfigured();
         String functionRef = resolveTriggerArn(pool, triggerKey);
         if (functionRef == null) return TriggerResult.notConfigured();
 
@@ -2213,7 +2213,8 @@ final class CognitoAuthFlowHandler {
 
         try {
             byte[] payload = MAPPER.writeValueAsBytes(event);
-            InvokeResult result = lambdaService.invoke(region, functionRef, payload, InvocationType.RequestResponse);
+            InvokeResult result = triggers.invoke(pool, region, functionRef, payload,
+                    InvocationType.RequestResponse);
             if (result.getFunctionError() != null) {
                 String errorMessage = lambdaFunctionErrorMessage(result);
                 String msg = String.format("trigger %s (%s) returned error: %s",
@@ -2480,7 +2481,7 @@ final class CognitoAuthFlowHandler {
     }
 
     boolean hasCustomEmailSender(UserPool pool) {
-        return lambdaService != null && resolveTriggerArn(pool, "CustomEmailSender") != null;
+        return triggers != null && resolveTriggerArn(pool, "CustomEmailSender") != null;
     }
 
     /** Whether a code going by {@code deliveryMedium} goes to the CustomEmailSender, so no CustomMessage shapes it. */
@@ -2510,14 +2511,14 @@ final class CognitoAuthFlowHandler {
         } catch (JacksonException e) {
             throw new IllegalStateException("Cannot serialize the CustomEmailSender event", e);
         }
-        lambdaService.invoke(regionForPool(pool), resolveTriggerArn(pool, "CustomEmailSender"), payload,
+        triggers.invoke(pool, regionForPool(pool), resolveTriggerArn(pool, "CustomEmailSender"), payload,
                 InvocationType.Event);
     }
 
     private CognitoService.ClaimsOverride firePreTokenGeneration(UserPool pool, UserPoolClient client, CognitoUser user,
                                                                   Map<String, String> clientMetadata, String triggerSource,
                                                                   List<String> scopes) {
-        if (lambdaService == null || resolveTriggerArn(pool, "PreTokenGeneration") == null) {
+        if (triggers == null || resolveTriggerArn(pool, "PreTokenGeneration") == null) {
             // No trigger to hand the event to: skip reading the user's groups for it.
             return null;
         }
@@ -2692,7 +2693,7 @@ final class CognitoAuthFlowHandler {
 
         try {
             byte[] payload = MAPPER.writeValueAsBytes(event);
-            InvokeResult result = lambdaService.invoke(regionForPool(pool),
+            InvokeResult result = triggers.invoke(pool, regionForPool(pool),
                     resolveTriggerArn(pool, "UserMigration"), payload, InvocationType.RequestResponse);
             if (result.getFunctionError() != null) {
                 LOG.warnv("UserMigration trigger errored: {0}", result.getFunctionError());

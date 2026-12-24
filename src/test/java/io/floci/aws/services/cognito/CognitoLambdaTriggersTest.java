@@ -62,6 +62,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -110,7 +111,8 @@ class CognitoLambdaTriggersTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), // revokedTokenStore
-                "http://localhost:4566", regionResolver, lambdaService, mock(AcmService.class));
+                "http://localhost:4566", regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()),
+                mock(AcmService.class));
     }
 
     /**
@@ -131,7 +133,8 @@ class CognitoLambdaTriggersTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 users, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                "http://localhost:4566", regionResolver, lambdaService, mock(AcmService.class),
+                "http://localhost:4566", regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()),
+                mock(AcmService.class),
                 verificationCodeService, new CognitoMessageDispatcher(ses, sns, regionResolver),
                 mock(TlsCertificateManager.class));
     }
@@ -2445,7 +2448,9 @@ class CognitoLambdaTriggersTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                "http://localhost:4566", "cloudfront.net", regionResolver, lambdaService, mock(AcmService.class),
+                "http://localhost:4566", "cloudfront.net", regionResolver,
+                new CognitoTriggerInvoker(lambdaService, allowServiceCalls()),
+                mock(AcmService.class),
                 null, null, mock(TlsCertificateManager.class), clock);
     }
 

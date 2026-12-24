@@ -34,6 +34,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -63,7 +64,8 @@ class CognitoCustomSrpAuthTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 "http://localhost:4566", "cloudfront.net", new RegionResolver("us-east-1", "000000000000"),
-                lambda, mock(AcmService.class), null, null, null, clock);
+                new CognitoTriggerInvoker(lambda, allowServiceCalls()),
+                mock(AcmService.class), null, null, null, clock);
         pool = service.createUserPool(Map.of("PoolName", "CustomSrp",
                 "Policies", Map.of("PasswordPolicy", Map.of("MinimumLength", 8)), "LambdaConfig", Map.of(
                 "DefineAuthChallenge", DEFINE, "CreateAuthChallenge", CREATE,

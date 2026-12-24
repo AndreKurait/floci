@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -74,7 +75,9 @@ class CognitoFederatedPreSignUpServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566",
-                new RegionResolver("us-east-1", "000000000000"), lambdaService, null, null, null, null);
+                new RegionResolver("us-east-1", "000000000000"),
+                new CognitoTriggerInvoker(lambdaService, allowServiceCalls()),
+                null, null, null, null);
         callbackExecutor = Executors.newSingleThreadExecutor();
         pool = service.createUserPool(Map.of("PoolName", "federated-pre-sign-up",
                 "LambdaConfig", Map.of("PreSignUp", FUNCTION)), "us-east-1");

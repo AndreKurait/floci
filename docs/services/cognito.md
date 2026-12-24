@@ -27,6 +27,14 @@ responses return Cognito Lambda errors instead of issuing tokens without the tri
 `UserLambdaValidationException` and the message `<Trigger> failed with error <errorMessage>.`,
 where `errorMessage` is taken verbatim from the function's error payload, as on AWS.
 
+With [IAM enforcement](iam.md) on, the policy of a trigger's function has to let
+`cognito-idp.amazonaws.com` invoke it, where a condition may name the user pool in `aws:SourceArn` and its
+account in `aws:SourceAccount`, as
+[AWS documents](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-working-with-lambda-triggers.html#important-lambda-considerations).
+A function without that is not invoked, which each trigger treats as any function that cannot be: a sign-up,
+sign-in or token request fails with `UnexpectedLambdaException`, a `UserMigration` finds no user, and a
+`CustomMessage` leaves the pool's own text.
+
 Sign-in by a disabled user fails with `NotAuthorizedException` (`User is disabled.`), as on AWS.
 
 `AdminCreateUser`, `SignUp`, `AdminUpdateUserAttributes` and `UpdateUserAttributes` reject

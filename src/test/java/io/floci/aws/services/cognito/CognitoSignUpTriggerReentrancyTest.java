@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -94,7 +95,7 @@ class CognitoSignUpTriggerReentrancyTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566",
-                regionResolver, lambdaService, null, codes,
+                regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()), null, codes,
                 new CognitoMessageDispatcher(null, smsService, regionResolver), null);
     }
 
@@ -164,7 +165,7 @@ class CognitoSignUpTriggerReentrancyTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), userStore,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566",
-                regionResolver, lambdaService, null, codes,
+                regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()), null, codes,
                 new CognitoMessageDispatcher(null, sns, regionResolver), null);
         UserPool pool = pool(Map.of("PostConfirmation", FUNCTION));
         UserPoolClient client = client(pool);

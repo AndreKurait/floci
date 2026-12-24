@@ -57,6 +57,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -110,7 +111,9 @@ class CognitoCustomEmailSenderTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                "http://localhost:4566", "cloudfront.net", regionResolver, lambda, mock(AcmService.class),
+                "http://localhost:4566", "cloudfront.net", regionResolver,
+                new CognitoTriggerInvoker(lambda, allowServiceCalls()),
+                mock(AcmService.class),
                 codes,
                 new CognitoMessageDispatcher(ses, sns, regionResolver), mock(TlsCertificateManager.class),
                 Clock.systemUTC(), true, new CustomSenderCodeEncryptor(kms));

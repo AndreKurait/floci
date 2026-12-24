@@ -33,6 +33,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -79,7 +80,8 @@ class CognitoSignUpCreationScopeTest {
         CognitoService service = new CognitoService(
                 store(contexts), store(contexts), store(contexts), store(contexts),
                 store(contexts), store(contexts), store(contexts), store(contexts),
-                "http://localhost:4566", regionResolver, lambdaService, null, null, null, null);
+                "http://localhost:4566", regionResolver, new CognitoTriggerInvoker(lambdaService, allowServiceCalls()),
+                null, null, null, null);
         UserPoolClient firstClient = inAccount(FIRST_ACCOUNT, () -> createClient(service));
         String overlappingAccount = differentAccount ? SECOND_ACCOUNT : FIRST_ACCOUNT;
         UserPoolClient overlappingClient = differentAccount

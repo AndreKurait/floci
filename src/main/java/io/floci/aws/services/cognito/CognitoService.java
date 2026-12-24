@@ -225,7 +225,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final String baseUrl;
     private final String cloudFrontDomainSuffix;
     private final RegionResolver regionResolver;
-    private final LambdaService lambdaService;
     private final AcmService acmService;
     private final VerificationCodeService verificationCodeService;
     private final CognitoMessageDispatcher messageDispatcher;
@@ -290,7 +289,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 trimTrailingSlash(emulatorConfig.effectiveBaseUrl()),
                 emulatorConfig.services().cloudfront().domainSuffix().orElse(null),
                 regionResolver,
-                lambdaService,
+                new CognitoTriggerInvoker(lambdaService, serviceCallAuthorizer),
                 acmService,
                 new VerificationCodeService(storageFactory, clock),
                 new CognitoMessageDispatcher(sesService, snsService, regionResolver),
@@ -310,10 +309,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                    StorageBackend<String, RevokedTokenInfo> revokedTokenStore,
                    String baseUrl,
                    RegionResolver regionResolver,
-                   LambdaService lambdaService,
+                   CognitoTriggerInvoker triggers,
                    AcmService acmService) {
         this(poolStore, clientStore, resourceServerStore, userStore, groupStore, revokedTokenStore, baseUrl,
-                UNCONFIGURED_CLOUDFRONT_DOMAIN_SUFFIX, regionResolver, lambdaService, acmService);
+                UNCONFIGURED_CLOUDFRONT_DOMAIN_SUFFIX, regionResolver, triggers, acmService);
     }
 
     CognitoService(StorageBackend<String, UserPool> poolStore,
@@ -325,13 +324,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             StorageBackend<String, CognitoGroup> groupStore,
             StorageBackend<String, RevokedTokenInfo> revokedTokenStore,
             String baseUrl,
-            RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
+            RegionResolver regionResolver, CognitoTriggerInvoker triggers, AcmService acmService,
             VerificationCodeService verificationCodeService,
             CognitoMessageDispatcher messageDispatcher,
             TlsCertificateManager certificateManager) {
         this(poolStore, clientStore, resourceServerStore, domainStore, identityProviderStore, userStore,
                 groupStore, revokedTokenStore, baseUrl, UNCONFIGURED_CLOUDFRONT_DOMAIN_SUFFIX, regionResolver,
-                lambdaService, acmService, verificationCodeService, messageDispatcher, certificateManager);
+                triggers, acmService, verificationCodeService, messageDispatcher, certificateManager);
     }
 
     CognitoService(StorageBackend<String, UserPool> poolStore,
@@ -343,11 +342,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                    String baseUrl,
                    String cloudFrontDomainSuffix,
                    RegionResolver regionResolver,
-                   LambdaService lambdaService,
+                   CognitoTriggerInvoker triggers,
                    AcmService acmService) {
         this(poolStore, clientStore, resourceServerStore, new InMemoryStorage<>(),
                 new InMemoryStorage<>(), userStore, groupStore, revokedTokenStore, baseUrl,
-                cloudFrontDomainSuffix, regionResolver, lambdaService, acmService, null, null, null);
+                cloudFrontDomainSuffix, regionResolver, triggers, acmService, null, null, null);
     }
 
     CognitoService(StorageBackend<String, UserPool> poolStore,
@@ -360,12 +359,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             StorageBackend<String, RevokedTokenInfo> revokedTokenStore,
             String baseUrl,
             String cloudFrontDomainSuffix,
-            RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
+            RegionResolver regionResolver, CognitoTriggerInvoker triggers, AcmService acmService,
             VerificationCodeService verificationCodeService,
             CognitoMessageDispatcher messageDispatcher,
             TlsCertificateManager certificateManager) {
         this(poolStore, clientStore, resourceServerStore, domainStore, identityProviderStore, userStore,
-                groupStore, revokedTokenStore, baseUrl, cloudFrontDomainSuffix, regionResolver, lambdaService,
+                groupStore, revokedTokenStore, baseUrl, cloudFrontDomainSuffix, regionResolver, triggers,
                 acmService, verificationCodeService, messageDispatcher, certificateManager, Clock.systemUTC());
     }
 
@@ -385,13 +384,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             StorageBackend<String, RevokedTokenInfo> revokedTokenStore,
             String baseUrl,
             String cloudFrontDomainSuffix,
-            RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
+            RegionResolver regionResolver, CognitoTriggerInvoker triggers, AcmService acmService,
             VerificationCodeService verificationCodeService,
             CognitoMessageDispatcher messageDispatcher,
             TlsCertificateManager certificateManager,
             Clock clock) {
         this(poolStore, clientStore, resourceServerStore, domainStore, identityProviderStore, userStore,
-                groupStore, revokedTokenStore, baseUrl, cloudFrontDomainSuffix, regionResolver, lambdaService,
+                groupStore, revokedTokenStore, baseUrl, cloudFrontDomainSuffix, regionResolver, triggers,
                 acmService, verificationCodeService, messageDispatcher, certificateManager, clock, true, null);
     }
 
@@ -414,7 +413,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             StorageBackend<String, RevokedTokenInfo> revokedTokenStore,
             String baseUrl,
             String cloudFrontDomainSuffix,
-            RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
+            RegionResolver regionResolver, CognitoTriggerInvoker triggers, AcmService acmService,
             VerificationCodeService verificationCodeService,
             CognitoMessageDispatcher messageDispatcher,
             TlsCertificateManager certificateManager,
@@ -423,7 +422,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             CustomSenderCodeEncryptor customSenderCodeEncryptor) {
         this(poolStore, clientStore, resourceServerStore, domainStore, identityProviderStore, userStore,
                 groupStore, revokedTokenStore, new InMemoryStorage<>(), baseUrl, cloudFrontDomainSuffix,
-                regionResolver, lambdaService, acmService, verificationCodeService, messageDispatcher,
+                regionResolver, triggers, acmService, verificationCodeService, messageDispatcher,
                 certificateManager, clock, enforceTokenValidityLimits, customSenderCodeEncryptor);
     }
 
@@ -439,7 +438,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             StorageBackend<String, CognitoAuthEvent> authEventStore,
             String baseUrl,
             String cloudFrontDomainSuffix,
-            RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
+            RegionResolver regionResolver, CognitoTriggerInvoker triggers, AcmService acmService,
             VerificationCodeService verificationCodeService,
             CognitoMessageDispatcher messageDispatcher,
             TlsCertificateManager certificateManager,
@@ -447,7 +446,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             boolean enforceTokenValidityLimits,
             CustomSenderCodeEncryptor customSenderCodeEncryptor) {
         this(poolStore, clientStore, resourceServerStore, domainStore, identityProviderStore, userStore, groupStore,
-                revokedTokenStore, authEventStore, baseUrl, cloudFrontDomainSuffix, regionResolver, lambdaService,
+                revokedTokenStore, authEventStore, baseUrl, cloudFrontDomainSuffix, regionResolver, triggers,
                 acmService, verificationCodeService, messageDispatcher, certificateManager, clock,
                 enforceTokenValidityLimits, customSenderCodeEncryptor, new CognitoSesIdentityAccess(null));
     }
@@ -467,7 +466,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             StorageBackend<String, CognitoAuthEvent> authEventStore,
             String baseUrl,
             String cloudFrontDomainSuffix,
-            RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
+            RegionResolver regionResolver, CognitoTriggerInvoker triggers, AcmService acmService,
             VerificationCodeService verificationCodeService,
             CognitoMessageDispatcher messageDispatcher,
             TlsCertificateManager certificateManager,
@@ -488,7 +487,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this.baseUrl = baseUrl;
         this.cloudFrontDomainSuffix = cloudFrontDomainSuffix;
         this.regionResolver = regionResolver;
-        this.lambdaService = lambdaService;
         this.acmService = acmService;
         this.verificationCodeService = verificationCodeService;
         this.messageDispatcher = messageDispatcher;
@@ -496,7 +494,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this.sesIdentityAccess = sesIdentityAccess;
         this.certificateManager = certificateManager;
         this.enforceTokenValidityLimits = enforceTokenValidityLimits;
-        this.authFlowHandler = new CognitoAuthFlowHandler(this, lambdaService, regionResolver, clock);
+        this.authFlowHandler = new CognitoAuthFlowHandler(this, triggers, regionResolver, clock);
         this.webAuthn = new CognitoWebAuthn(clock);
     }
 
