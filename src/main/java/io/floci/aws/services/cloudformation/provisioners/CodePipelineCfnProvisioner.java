@@ -146,6 +146,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         }
         Set<String> declaredStages = declaredStages(declaration);
         Set<String> closedStages = new LinkedHashSet<>();
+        Set<String> candidateStages = new LinkedHashSet<>();
         try {
             // DisableInboundStageTransitions is declarative, but only for the stages CloudFormation
             // itself disabled: a stage disabled externally (e.g. a manual gate) and never listed here
@@ -156,7 +157,6 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
             if (!create) {
                 live = liveTransitions(name, ctx);
                 String previouslyManaged = r.getAttributes().get(DISABLED_STAGES_ATTR);
-                Set<String> candidateStages = new LinkedHashSet<>();
                 if (previouslyManaged != null) {
                     managed = new LinkedHashSet<>();
                     if (!previouslyManaged.isBlank()) {
@@ -175,17 +175,10 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                     // closed are not in it.
                     candidateStages.addAll(stagesTheFailedUpdateClosed(ctx, declaredStages, live));
                 }
-                for (String stageName : candidateStages) {
-                    // A stage the pipeline no longer has cannot be opened, and has nothing to open.
-                    if (declaredStages.contains(stageName) && !desiredDisabledStages.contains(stageName)) {
-                        codePipelineService.handle("EnableStageTransition", mapper.createObjectNode()
-                                        .put("pipelineName", name)
-                                        .put("stageName", stageName)
-                                        .put("transitionType", "Inbound"),
-                                ctx.region(), ctx.accountId());
-                    }
-                }
             }
+            // The new gates are closed before the dropped ones are opened. A new entry the service refuses (a
+            // stage the pipeline does not have) fails the update here, and the resource is then not replayed by
+            // the rollback, so a gate opened before it would stay open with nothing to close it.
             for (String stageName : desiredDisabledStages) {
                 if (closedBySomeoneElse(stageName, managed, live)) {
                     continue;
@@ -204,6 +197,16 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                                 .put("reason", JsonNodes.asText(transition.path("reason"), DEFAULT_REASON)),
                         ctx.region(), ctx.accountId());
                 closedStages.add(stageName);
+            }
+            for (String stageName : candidateStages) {
+                // A stage the pipeline no longer has cannot be opened, and has nothing to open.
+                if (declaredStages.contains(stageName) && !desiredDisabledStages.contains(stageName)) {
+                    codePipelineService.handle("EnableStageTransition", mapper.createObjectNode()
+                                    .put("pipelineName", name)
+                                    .put("stageName", stageName)
+                                    .put("transitionType", "Inbound"),
+                            ctx.region(), ctx.accountId());
+                }
             }
         } catch (RuntimeException e) {
             if (create) {

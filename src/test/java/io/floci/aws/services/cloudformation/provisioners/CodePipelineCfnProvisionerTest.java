@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -11,8 +12,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -22,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -405,6 +409,54 @@ class CodePipelineCfnProvisionerTest {
 
         verify(service, never()).handle(eq("EnableStageTransition"), any(), any(), any());
         assertEquals("", r.getAttributes().get("__FlociCodePipelineDisabledStages"));
+    }
+
+    // Catches: an update that opened the gates it dropped before it closed the new ones. A new entry for a stage
+    // the pipeline does not have is refused, the update fails, the rollback does not replay the failed resource,
+    // and the dropped gate stayed open although the update never completed.
+    @Test
+    void aRefusedNewEntryLeavesTheDroppedGateAsItWas() {
+        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+                .thenReturn(mapper.createObjectNode().set("pipeline",
+                        mapper.createObjectNode().put("version", 2)));
+        when(service.handle(eq("DisableStageTransition"), any(), any(), any()))
+                .thenThrow(new AwsException("StageNotFoundException", "Stage not found: Missing", 400));
+        StackResource r = resource("AWS::CodePipeline::Pipeline");
+        r.setPhysicalId("gated");
+        r.getAttributes().put("__FlociCodePipelineDisabledStages", "Gate");
+        ObjectNode props = pipelineProps("gated");
+        props.putArray("DisableInboundStageTransitions").addObject()
+                .put("StageName", "Missing").put("Reason", "hold");
+
+        AwsException refused = Assertions.assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props, ctx()));
+
+        assertEquals("StageNotFoundException", refused.getErrorCode());
+        verify(service, never()).handle(eq("EnableStageTransition"), any(), any(), any());
+        assertEquals("Gate", r.getAttributes().get("__FlociCodePipelineDisabledStages"));
+    }
+
+    @Test
+    void aDroppedGateIsOpenedOnlyAfterTheNewOnesAreClosed() {
+        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+                .thenReturn(mapper.createObjectNode().set("pipeline",
+                        mapper.createObjectNode().put("version", 2)));
+        StackResource r = resource("AWS::CodePipeline::Pipeline");
+        r.setPhysicalId("gated");
+        r.getAttributes().put("__FlociCodePipelineDisabledStages", "Gate");
+        ObjectNode props = pipelineProps("gated");
+        ((ArrayNode) props.get("Stages")).addObject().put("Name", "Release");
+        props.putArray("DisableInboundStageTransitions").addObject()
+                .put("StageName", "Release").put("Reason", "hold");
+
+        provisioner.provision(r, props, ctx());
+
+        InOrder order = inOrder(service);
+        order.verify(service).handle(eq("DisableStageTransition"),
+                argThat(n -> "Release".equals(n.path("stageName").asString())), any(), any());
+        order.verify(service).handle(eq("EnableStageTransition"),
+                argThat(n -> "Gate".equals(n.path("stageName").asString())), any(), any());
+        assertEquals("Release", r.getAttributes().get("__FlociCodePipelineDisabledStages"));
     }
 
     // Catches: a replay that enabled every stage the failed update disabled also enabled one the previous

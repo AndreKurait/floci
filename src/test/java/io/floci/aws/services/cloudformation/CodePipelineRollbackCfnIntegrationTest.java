@@ -15,7 +15,8 @@ import static org.hamcrest.Matchers.equalTo;
  * What a failed update of an {@code AWS::CodePipeline::Pipeline} leaves behind, read back through the
  * CodePipeline API: a later resource fails the update after the pipeline took a new service role and a
  * stage transition the template disabled, and the rollback gives back the role and the open transition, and
- * leaves a transition an operator had closed before the update as the operator closed it.
+ * leaves a transition an operator had closed before the update as the operator closed it. An update whose
+ * new transition entry is refused leaves the transition it dropped closed.
  */
 @QuarkusTest
 class CodePipelineRollbackCfnIntegrationTest {
@@ -26,6 +27,10 @@ class CodePipelineRollbackCfnIntegrationTest {
     private static final String DISABLE_RELEASE = """
             ,
                 "DisableInboundStageTransitions": [{"StageName": "Release", "Reason": "held by the update"}]""";
+
+    private static final String DISABLE_A_STAGE_THE_PIPELINE_LACKS = """
+            ,
+                "DisableInboundStageTransitions": [{"StageName": "NoSuchStage", "Reason": "not a stage"}]""";
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-pipeline-rollback");
@@ -102,6 +107,28 @@ class CodePipelineRollbackCfnIntegrationTest {
                     equalTo(false))
             .body("stageStates.find { it.stageName == 'Release' }.inboundTransitionState.disabledReason",
                     equalTo("closed by hand"));
+    }
+
+    // Catches: an update that opened the transition it dropped before it closed the new one. The new entry names a
+    // stage the pipeline does not have and is refused, the resource fails and is not replayed by the rollback,
+    // so the transition stayed open with nothing to close it.
+    @Test
+    void aRefusedNewTransitionLeavesTheTransitionTheUpdateDroppedClosed() {
+        String name = "cfn-rollback-refused-pipeline";
+        stack.create(template(name, OLD_ROLE, DISABLE_RELEASE, ""));
+
+        stack.update(template(name, OLD_ROLE, DISABLE_A_STAGE_THE_PIPELINE_LACKS, ""), "UPDATE_ROLLBACK_COMPLETE");
+
+        given()
+            .header("X-Amz-Target", "CodePipeline_20150709.GetPipelineState")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"name\": \"" + name + "\"}")
+        .when().post("/").then()
+            .statusCode(200)
+            .body("stageStates.find { it.stageName == 'Release' }.inboundTransitionState.enabled",
+                    equalTo(false))
+            .body("stageStates.find { it.stageName == 'Release' }.inboundTransitionState.disabledReason",
+                    equalTo("held by the update"));
     }
 
     private static String template(String name, String role, String properties, String failing) {
