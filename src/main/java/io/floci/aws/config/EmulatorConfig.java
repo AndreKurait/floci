@@ -3860,6 +3860,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** Seconds between expiry sweeps; a notice is still sent at most once a day per certificate. */
         @WithDefault("3600")
         long expirySweepSeconds();
+
+        /**
+         * The prefix of certificate tags that each name a user of the certificate, for a service that Floci does not
+         * emulate, or a stand-in for one: DescribeCertificate lists the value of such a tag under {@code InUseBy},
+         * DeleteCertificate refuses while there is one, and no operation lists the tag itself. Policies see it as any
+         * other tag of the certificate. AWS has no such tags, so unset (the default) gives none a meaning.
+         * Env var: FLOCI_SERVICES_ACM_IN_USE_BY_TAG_PREFIX
+         */
+        Optional<String> inUseByTagPrefix();
     }
 
     interface CloudHsmV2ServiceConfig {
