@@ -28,6 +28,7 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -78,7 +79,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
     private final IamService iamService;
     private final ServiceRoleAuthorizer roleAuthorizer;
     private final RegionResolver regionResolver;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
     private final GlueService glueService;
     private final GlueJobConnectionResolver connectionResolver;
     private final EmulatorConfig config;
@@ -98,34 +99,34 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                                   ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
                                   LambdaExecutionRoleCredentials roleCredentials, IamService iamService,
                                   ServiceRoleAuthorizer roleAuthorizer, RegionResolver regionResolver,
-                                  S3Service s3Service, GlueService glueService,
+                                  ServiceRoleS3Access s3Access, GlueService glueService,
                                   GlueJobConnectionResolver connectionResolver, EmulatorConfig config, Clock clock) {
         this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, iamService, roleAuthorizer,
-                regionResolver, s3Service, glueService, connectionResolver, config, clock, POLL_INTERVAL);
+                regionResolver, s3Access, glueService, connectionResolver, config, clock, POLL_INTERVAL);
     }
 
     DockerGlueScriptRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                            ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
                            LambdaExecutionRoleCredentials roleCredentials, RegionResolver regionResolver,
-                           S3Service s3Service, EmulatorConfig config, Clock clock, Duration pollInterval) {
+                           ServiceRoleS3Access s3Access, EmulatorConfig config, Clock clock, Duration pollInterval) {
         this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, null, null, regionResolver,
-                s3Service, null, null, config, clock, pollInterval);
+                s3Access, null, null, config, clock, pollInterval);
     }
 
     DockerGlueScriptRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                            ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
                            LambdaExecutionRoleCredentials roleCredentials, IamService iamService,
                            ServiceRoleAuthorizer roleAuthorizer, RegionResolver regionResolver,
-                           S3Service s3Service, EmulatorConfig config, Clock clock, Duration pollInterval) {
+                           ServiceRoleS3Access s3Access, EmulatorConfig config, Clock clock, Duration pollInterval) {
         this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, iamService, roleAuthorizer,
-                regionResolver, s3Service, null, null, config, clock, pollInterval);
+                regionResolver, s3Access, null, null, config, clock, pollInterval);
     }
 
     DockerGlueScriptRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                            ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
                            LambdaExecutionRoleCredentials roleCredentials, IamService iamService,
                            ServiceRoleAuthorizer roleAuthorizer, RegionResolver regionResolver,
-                           S3Service s3Service, GlueService glueService,
+                           ServiceRoleS3Access s3Access, GlueService glueService,
                            GlueJobConnectionResolver connectionResolver, EmulatorConfig config, Clock clock,
                            Duration pollInterval) {
         this.containerBuilder = containerBuilder;
@@ -136,7 +137,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
         this.iamService = iamService;
         this.roleAuthorizer = roleAuthorizer;
         this.regionResolver = regionResolver;
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
         this.glueService = glueService;
         this.connectionResolver = connectionResolver;
         this.config = config;
@@ -177,12 +178,13 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                 return timedOutOutcome(run);
             }
             S3Uri script = S3Uri.parse(run.scriptLocation());
-            requireReadable(run, script);
             List<String> subnetIds = subnetsOfConnections(run);
             credentials = resolveCredentials(run);
             if (connectionResolver != null) {
                 credentials.ifPresent(session -> connectionResolver.registerSession(session.accessKeyId()));
             }
+            SessionCreds jobSession = credentials.orElse(null);
+            requireReadable(run, script, jobSession);
             String network = containerBuilder.resolveDockerNetwork(Optional.ofNullable(run.dockerNetwork()))
                     .orElse(null);
             String scriptPath = WORKSPACE + scriptName(script);
@@ -217,7 +219,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             if (timedOut(deadline)) {
                 return timedOutOutcome(run);
             }
-            putScript(run, script, scriptPath, containerId, stopped);
+            putScript(run, script, jobSession, scriptPath, containerId, stopped);
             if (stopped.getAsBoolean()) {
                 return Outcome.halted();
             }
@@ -463,10 +465,15 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
         return lifecycleManager.resolveImageForLaunch(image, ImagePullPolicy.DEFAULT, null).imageId();
     }
 
-    private void requireReadable(Run run, S3Uri script) {
+    /**
+     * Fails the run when {@code session}, the job's role, may not read its script: the role is to have "access to
+     * Amazon S3 for any sources, targets, scripts, and temporary directories"
+     * (<a href="https://docs.aws.amazon.com/glue/latest/dg/create-an-iam-role.html">Create an IAM role for AWS
+     * Glue</a>).
+     */
+    private void requireReadable(Run run, S3Uri script, SessionCreds session) {
         try {
-            RequestScopes.runAs(run.accountId(), run.region(),
-                    () -> s3Service.headObject(script.bucket(), script.key()));
+            s3Access.head(session, run.accountId(), run.region(), script.bucket(), script.key());
         } catch (AwsException e) {
             throw new IllegalArgumentException(
                     "Could not read the script " + run.scriptLocation() + ": " + e.getMessage(), e);
@@ -499,16 +506,17 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
         });
     }
 
-    /** Puts the script in the created container, read from Floci's S3 as the run's account. */
-    private void putScript(Run run, S3Uri script, String scriptPath, String containerId, BooleanSupplier stopped) {
+    /** Puts the script in the created container, read from Floci's S3 as {@code session}, the job's role. */
+    private void putScript(Run run, S3Uri script, SessionCreds session, String scriptPath, String containerId,
+                           BooleanSupplier stopped) {
         if (stopped.getAsBoolean()) {
             return;
         }
         try {
             // Extracted at the root, the entry is the file's path without its leading slash.
             RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/", scriptPath, out -> {
-                try (S3Service.ObjectRead read = RequestScopes.callAs(run.accountId(), run.region(),
-                        () -> s3Service.openObject(script.bucket(), script.key(), null));
+                try (S3Service.ObjectRead read = s3Access.open(session, run.accountId(), run.region(),
+                        script.bucket(), script.key());
                      TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
                     TarArchiveEntry entry = new TarArchiveEntry(scriptPath.substring(1));
                     entry.setSize(read.object().getSize());

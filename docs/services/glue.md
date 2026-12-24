@@ -184,6 +184,9 @@ With `FLOCI_SERVICES_GLUE_RUNNER_MODE=docker`, `StartJobRun` runs the script of 
 `ScriptLocation` is in S3, with `spark-submit` in a container of AWS's Glue 5.0 image, which holds the Glue ETL library. The
 script gets the job's `DefaultArguments` with the run's `Arguments` over them, plus `--JOB_NAME` and `--JOB_RUN_ID`, so
 `awsglue.utils.getResolvedOptions` reads them. Its AWS calls reach Floci with the credentials of the job's `Role`.
+With IAM enforcement on the script itself is read as that role too, which needs `s3:GetObject` on it and `kms:Decrypt` on the
+key it is encrypted with, as AWS asks for in [Create an IAM role for AWS
+Glue](https://docs.aws.amazon.com/glue/latest/dg/create-an-iam-role.html); a run whose role lacks them is `FAILED`.
 
 The run is `RUNNING` while the script runs (or `WAITING` while `JobRunQueuingEnabled` is set and `MaxConcurrentRuns` is in use,
 starting once a slot frees), then `SUCCEEDED` when it exits with 0 or `FAILED` with an `ErrorMessage` when it does not or cannot

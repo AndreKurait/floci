@@ -24,8 +24,10 @@ import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.UnenforcedS3Access;
 import io.floci.core.storage.InMemoryStorage;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -78,6 +80,7 @@ class DockerGlueScriptRunnerTest {
     private final LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
     private final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
     private final S3Service s3 = mock(S3Service.class);
+    private ServiceRoleS3Access s3Access = UnenforcedS3Access.over(s3);
     private final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
     private final LambdaExecutionRoleCredentials roleCredentials = mock(LambdaExecutionRoleCredentials.class);
     private final GlueScriptRunner.Progress progress = mock(GlueScriptRunner.Progress.class);
@@ -186,6 +189,42 @@ class DockerGlueScriptRunnerTest {
 
         assertTrue(outcome.failure().contains("Could not read the script " + SCRIPT));
         verify(lifecycle, never()).create(any());
+    }
+
+    @Test
+    void theScriptIsReadAsTheJobsRole() {
+        SessionCreds session = new SessionCreds("ASIAGLUE", "secret", "token");
+        when(roleCredentials.forRole(ROLE, "000000000000", "jr_1")).thenReturn(Optional.of(session));
+        s3Access = mock(ServiceRoleS3Access.class);
+        S3Object script = new S3Object("glue-demo", "scripts/job.py", "pass".getBytes(StandardCharsets.UTF_8), null);
+        when(s3Access.open(session, "000000000000", "us-east-1", "glue-demo", "scripts/job.py"))
+                .thenAnswer(read -> new S3Service.ObjectRead(script, new ByteArrayInputStream(script.getData())));
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(docker.copyArchiveToContainerCmd("script")).thenReturn(copy);
+        Map<String, String> copied = copiedIn(copy);
+
+        assertEquals(0, runner.run(request(Duration.ZERO), progress).exitCode());
+
+        verify(s3Access).head(session, "000000000000", "us-east-1", "glue-demo", "scripts/job.py");
+        assertEquals(Map.of("home/hadoop/workspace/job.py", "pass"), copied);
+    }
+
+    @Test
+    void aScriptTheJobsRoleMayNotReadFailsTheRunBeforeAnyContainerExists() {
+        SessionCreds session = new SessionCreds("ASIAGLUE", "secret", "token");
+        when(roleCredentials.forRole(ROLE, "000000000000", "jr_1")).thenReturn(Optional.of(session));
+        s3Access = mock(ServiceRoleS3Access.class);
+        when(s3Access.head(session, "000000000000", "us-east-1", "glue-demo", "scripts/job.py"))
+                .thenThrow(new AwsException("AccessDenied", "Not authorized to perform: s3:GetObject", 403));
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+
+        GlueScriptRunner.Outcome outcome = runner.run(request(Duration.ZERO), progress);
+
+        assertEquals("Could not read the script " + SCRIPT + ": Not authorized to perform: s3:GetObject",
+                outcome.failure());
+        verify(lifecycle, never()).create(any());
+        verify(roleCredentials).unregister("000000000000", "ASIAGLUE");
     }
 
     @Test
@@ -308,8 +347,8 @@ class DockerGlueScriptRunnerTest {
         when(awsEnv.flociEndpoint()).thenReturn(ENDPOINT);
         when(awsEnv.flociEndpoint(eq("glue"), anyString())).thenReturn(ENDPOINT);
         return new DockerGlueScriptRunner(builder, lifecycle, logStreamer, awsEnv, roleCredentials, null, null,
-                new RegionResolver("us-east-1", "000000000000"), s3, glueService, connectionResolver, config, clock,
-                Duration.ZERO);
+                new RegionResolver("us-east-1", "000000000000"), s3Access, glueService, connectionResolver, config,
+                clock, Duration.ZERO);
     }
 
     @Test
@@ -829,7 +868,7 @@ class DockerGlueScriptRunnerTest {
         when(awsEnv.flociEndpoint()).thenReturn(ENDPOINT);
         when(awsEnv.flociEndpoint(eq("glue"), anyString())).thenReturn(ENDPOINT);
         return new DockerGlueScriptRunner(builder, lifecycle, logStreamer, awsEnv, roleCredentials, iamService, authorizer,
-                regionResolver, s3, config, clock, Duration.ZERO);
+                regionResolver, s3Access, config, clock, Duration.ZERO);
     }
 
     private String container(String id, boolean running, Long exitCode) {
