@@ -237,6 +237,8 @@ import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53ResolverCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3TablesCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.S3TablesPolicyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.S3TablesTableCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3VectorsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SageMakerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleCfnProvisioner;
@@ -745,6 +747,9 @@ final class CfnProvisionerFixture {
             discovered.add(new ElasticBeanstalkCfnProvisioner(mock(ElasticBeanstalkService.class),
                     mock(CfnResourceAccess.class)));
             discovered.add(new ElasticBeanstalkVersionCfnProvisioner(mock(ElasticBeanstalkService.class)));
+            discovered.add(new S3TablesTableCfnProvisioner(mock(S3TablesService.class), mock(CfnResourceAccess.class)));
+            discovered.add(new S3TablesPolicyCfnProvisioner(
+                    mock(S3TablesService.class), mock(CfnResourceAccess.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));
             discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),

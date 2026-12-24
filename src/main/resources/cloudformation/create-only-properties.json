@@ -1849,8 +1849,21 @@
     "TableBucketARN",
     "Namespace"
   ],
+  "AWS::S3Tables::Table": [
+    "IcebergMetadata",
+    "OpenTableFormat",
+    "StorageClassConfiguration",
+    "TableBucketARN",
+    "WithoutMetadata"
+  ],
   "AWS::S3Tables::TableBucket": [
     "TableBucketName"
+  ],
+  "AWS::S3Tables::TableBucketPolicy": [
+    "TableBucketARN"
+  ],
+  "AWS::S3Tables::TablePolicy": [
+    "TableARN"
   ],
   "AWS::S3Vectors::Index": [
     "DataType",

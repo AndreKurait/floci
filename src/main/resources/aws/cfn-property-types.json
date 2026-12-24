@@ -147,6 +147,9 @@
     "AWS::Route53Resolver::ResolverEndpoint": "AWS::Route53Resolver::ResolverEndpoint",
     "AWS::Route53Resolver::ResolverRule": "AWS::Route53Resolver::ResolverRule",
     "AWS::Route53Resolver::ResolverRuleAssociation": "AWS::Route53Resolver::ResolverRuleAssociation",
+    "AWS::S3Tables::Table": "AWS::S3Tables::Table",
+    "AWS::S3Tables::TableBucketPolicy": "AWS::S3Tables::TableBucketPolicy",
+    "AWS::S3Tables::TablePolicy": "AWS::S3Tables::TablePolicy",
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
     "AWS::SES::ContactList": "AWS::SES::ContactList",
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
@@ -16219,6 +16222,280 @@
         "VPCId",
         "ResolverRuleId"
       ]
+    },
+    "AWS::S3Tables::Table": {
+      "type": "structure",
+      "members": {
+        "WithoutMetadata": "AWS::S3Tables::Table/WithoutMetadata",
+        "StorageClassConfiguration": "AWS::S3Tables::Table/StorageClassConfiguration",
+        "Compaction": "AWS::S3Tables::Table/Compaction",
+        "Namespace": "AWS::S3Tables::Table/Namespace",
+        "TableName": "AWS::S3Tables::Table/TableName",
+        "TableBucketARN": "AWS::S3Tables::Table/TableBucketARN",
+        "VersionToken": "AWS::S3Tables::Table/VersionToken",
+        "TableARN": "AWS::S3Tables::Table/TableARN",
+        "OpenTableFormat": "AWS::S3Tables::Table/OpenTableFormat",
+        "IcebergMetadata": "AWS::S3Tables::Table/IcebergMetadata",
+        "WarehouseLocation": "AWS::S3Tables::Table/WarehouseLocation",
+        "SnapshotManagement": "AWS::S3Tables::Table/SnapshotManagement",
+        "Tags": "AWS::S3Tables::Table.Tags"
+      },
+      "required": [
+        "TableBucketARN",
+        "Namespace",
+        "TableName",
+        "OpenTableFormat"
+      ]
+    },
+    "AWS::S3Tables::Table.Tags": {
+      "type": "list",
+      "member": "AWS::S3Tables::Table/Tag",
+      "uniqueItems": true
+    },
+    "AWS::S3Tables::Table/Compaction": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "TargetFileSizeMB": "Integer"
+      }
+    },
+    "AWS::S3Tables::Table/IcebergMetadata": {
+      "type": "structure",
+      "members": {
+        "IcebergSchema": "AWS::S3Tables::Table/IcebergSchema",
+        "IcebergSortOrder": "AWS::S3Tables::Table/IcebergSortOrder",
+        "IcebergSchemaV2": "AWS::S3Tables::Table/IcebergSchemaV2",
+        "IcebergPartitionSpec": "AWS::S3Tables::Table/IcebergPartitionSpec",
+        "TableProperties": "AWS::S3Tables::Table/TableProperties"
+      }
+    },
+    "AWS::S3Tables::Table/IcebergPartitionField": {
+      "type": "structure",
+      "members": {
+        "SourceId": "Integer",
+        "FieldId": "Integer",
+        "Transform": "String",
+        "Name": "String"
+      },
+      "required": [
+        "SourceId",
+        "Transform",
+        "Name"
+      ]
+    },
+    "AWS::S3Tables::Table/IcebergPartitionFieldList": {
+      "type": "list",
+      "member": "AWS::S3Tables::Table/IcebergPartitionField"
+    },
+    "AWS::S3Tables::Table/IcebergPartitionSpec": {
+      "type": "structure",
+      "members": {
+        "Fields": "AWS::S3Tables::Table/IcebergPartitionFieldList",
+        "SpecId": "Integer"
+      },
+      "required": [
+        "Fields"
+      ]
+    },
+    "AWS::S3Tables::Table/IcebergSchema": {
+      "type": "structure",
+      "members": {
+        "SchemaFieldList": "AWS::S3Tables::Table/SchemaFieldList"
+      },
+      "required": [
+        "SchemaFieldList"
+      ]
+    },
+    "AWS::S3Tables::Table/IcebergSchemaV2": {
+      "type": "structure",
+      "members": {
+        "SchemaV2FieldList": "AWS::S3Tables::Table/SchemaV2FieldList",
+        "SchemaV2FieldType": "String",
+        "SchemaId": "Integer",
+        "IdentifierFieldIds": "AWS::S3Tables::Table/IcebergSchemaV2.IdentifierFieldIds"
+      },
+      "required": [
+        "SchemaV2FieldList",
+        "SchemaV2FieldType"
+      ]
+    },
+    "AWS::S3Tables::Table/IcebergSchemaV2.IdentifierFieldIds": {
+      "type": "list",
+      "member": "Integer"
+    },
+    "AWS::S3Tables::Table/IcebergSortField": {
+      "type": "structure",
+      "members": {
+        "SourceId": "Integer",
+        "NullOrder": "String",
+        "Transform": "String",
+        "Direction": "String"
+      },
+      "required": [
+        "SourceId",
+        "Transform",
+        "Direction",
+        "NullOrder"
+      ]
+    },
+    "AWS::S3Tables::Table/IcebergSortFieldList": {
+      "type": "list",
+      "member": "AWS::S3Tables::Table/IcebergSortField"
+    },
+    "AWS::S3Tables::Table/IcebergSortOrder": {
+      "type": "structure",
+      "members": {
+        "Fields": "AWS::S3Tables::Table/IcebergSortFieldList",
+        "OrderId": "Integer"
+      },
+      "required": [
+        "Fields"
+      ]
+    },
+    "AWS::S3Tables::Table/Namespace": {
+      "type": "string"
+    },
+    "AWS::S3Tables::Table/OpenTableFormat": {
+      "type": "string"
+    },
+    "AWS::S3Tables::Table/SchemaField": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Required": "Boolean",
+        "Id": "Integer",
+        "Name": "String"
+      },
+      "required": [
+        "Name",
+        "Type"
+      ]
+    },
+    "AWS::S3Tables::Table/SchemaFieldList": {
+      "type": "list",
+      "member": "AWS::S3Tables::Table/SchemaField"
+    },
+    "AWS::S3Tables::Table/SchemaV2Field": {
+      "type": "structure",
+      "members": {
+        "Type": "Json",
+        "Required": "Boolean",
+        "Doc": "String",
+        "Id": "Integer",
+        "Name": "String"
+      },
+      "required": [
+        "Id",
+        "Name",
+        "Type",
+        "Required"
+      ]
+    },
+    "AWS::S3Tables::Table/SchemaV2FieldList": {
+      "type": "list",
+      "member": "AWS::S3Tables::Table/SchemaV2Field"
+    },
+    "AWS::S3Tables::Table/SnapshotManagement": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "MinSnapshotsToKeep": "Integer",
+        "MaxSnapshotAgeHours": "Integer"
+      }
+    },
+    "AWS::S3Tables::Table/StorageClassConfiguration": {
+      "type": "structure",
+      "members": {
+        "StorageClass": "String"
+      }
+    },
+    "AWS::S3Tables::Table/TableARN": {
+      "type": "string"
+    },
+    "AWS::S3Tables::Table/TableBucketARN": {
+      "type": "string"
+    },
+    "AWS::S3Tables::Table/TableName": {
+      "type": "string"
+    },
+    "AWS::S3Tables::Table/TableProperties": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::S3Tables::Table/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::S3Tables::Table/Tag.Value",
+        "Key": "AWS::S3Tables::Table/Tag.Key"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::S3Tables::Table/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::S3Tables::Table/Tag.Value": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "AWS::S3Tables::Table/VersionToken": {
+      "type": "string"
+    },
+    "AWS::S3Tables::Table/WarehouseLocation": {
+      "type": "string"
+    },
+    "AWS::S3Tables::Table/WithoutMetadata": {
+      "type": "string"
+    },
+    "AWS::S3Tables::TableBucketPolicy": {
+      "type": "structure",
+      "members": {
+        "ResourcePolicy": "AWS::S3Tables::TableBucketPolicy/ResourcePolicy",
+        "TableBucketARN": "AWS::S3Tables::TableBucketPolicy/TableBucketARN"
+      },
+      "required": [
+        "ResourcePolicy",
+        "TableBucketARN"
+      ]
+    },
+    "AWS::S3Tables::TableBucketPolicy/ResourcePolicy": {
+      "type": "json"
+    },
+    "AWS::S3Tables::TableBucketPolicy/TableBucketARN": {
+      "type": "string"
+    },
+    "AWS::S3Tables::TablePolicy": {
+      "type": "structure",
+      "members": {
+        "ResourcePolicy": "AWS::S3Tables::TablePolicy/ResourcePolicy",
+        "TableName": "AWS::S3Tables::TablePolicy/TableName",
+        "TableBucketARN": "AWS::S3Tables::TablePolicy/TableBucketARN",
+        "TableARN": "AWS::S3Tables::TablePolicy/TableARN",
+        "Namespace": "AWS::S3Tables::TablePolicy/Namespace"
+      },
+      "required": [
+        "TableARN",
+        "ResourcePolicy"
+      ]
+    },
+    "AWS::S3Tables::TablePolicy/Namespace": {
+      "type": "string"
+    },
+    "AWS::S3Tables::TablePolicy/ResourcePolicy": {
+      "type": "json"
+    },
+    "AWS::S3Tables::TablePolicy/TableARN": {
+      "type": "string"
+    },
+    "AWS::S3Tables::TablePolicy/TableBucketARN": {
+      "type": "string"
+    },
+    "AWS::S3Tables::TablePolicy/TableName": {
+      "type": "string"
     },
     "AWS::SES::ConfigurationSetEventDestination": {
       "type": "structure",

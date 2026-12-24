@@ -23,7 +23,7 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static final String SNAPSHOT_ATTR = "__FlociDefinitionUpdateSnapshot";
-    private static final String TAG_KEYS_ATTR = "__FlociDefinitionTagKeys";
+    static final String TAG_KEYS_ATTR = "__FlociDefinitionTagKeys";
 
     abstract Map<String, String> heldTags(String arn, String region);
 

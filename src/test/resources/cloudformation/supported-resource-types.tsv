@@ -396,7 +396,10 @@ AWS::Route53Resolver::ResolverRuleAssociation	Route53ResolverCfnProvisioner
 AWS::S3::Bucket	S3CfnProvisioner
 AWS::S3::BucketPolicy	S3CfnProvisioner
 AWS::S3Tables::Namespace	S3TablesCfnProvisioner
+AWS::S3Tables::Table	S3TablesTableCfnProvisioner
 AWS::S3Tables::TableBucket	S3TablesCfnProvisioner
+AWS::S3Tables::TableBucketPolicy	S3TablesPolicyCfnProvisioner
+AWS::S3Tables::TablePolicy	S3TablesPolicyCfnProvisioner
 AWS::S3Vectors::Index	S3VectorsCfnProvisioner
 AWS::S3Vectors::VectorBucket	S3VectorsCfnProvisioner
 AWS::S3Vectors::VectorBucketPolicy	ResourcePolicyCfnProvisioner

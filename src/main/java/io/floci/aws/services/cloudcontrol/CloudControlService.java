@@ -790,6 +790,8 @@ public class CloudControlService {
             case "AWS::ElasticBeanstalk::Environment" -> "EnvironmentName";
             case "AWS::ElasticBeanstalk::ApplicationVersion" -> "Id";
             case "AWS::ElasticBeanstalk::ConfigurationTemplate" -> "TemplateName";
+            case "AWS::S3Tables::Table", "AWS::S3Tables::TablePolicy" -> "TableARN";
+            case "AWS::S3Tables::TableBucketPolicy" -> "TableBucketARN";
             default -> "Id";
         };
     }

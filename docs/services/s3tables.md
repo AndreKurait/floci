@@ -140,6 +140,18 @@ Under IAM enforcement, each route is checked as the first S3 Tables action the S
 
 Not yet: other accounts' table buckets are not served.
 
+## CloudFormation
+
+A stack makes `AWS::S3Tables::TableBucket`, `Namespace`, `Table`, `TablePolicy` and `TableBucketPolicy`. `Ref` is the
+name of a table and, for a policy, the ARN of the table or table bucket it belongs to.
+
+- [A changed `TableName` or `Namespace`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3tables-table.html)
+  renames the table, which keeps its ARN and its data.
+- A table that drops `Compaction` or `SnapshotManagement` keeps the settings it has.
+- A policy fails when its table or table bucket already has one, so a stack does not overwrite a policy made outside it.
+- With IAM enforcement on, the stack's caller needs the `s3tables` permissions of the calls that the stack makes for
+  these three types, such as `s3tables:PutTablePolicy`.
+
 ## Example
 
 ```bash

@@ -396,7 +396,10 @@ AWS::Route53Resolver::ResolverRuleAssociation	own
 AWS::S3::Bucket	own
 AWS::S3::BucketPolicy	replay
 AWS::S3Tables::Namespace	own
+AWS::S3Tables::Table	own
 AWS::S3Tables::TableBucket	own
+AWS::S3Tables::TableBucketPolicy	own
+AWS::S3Tables::TablePolicy	own
 AWS::S3Vectors::Index	own
 AWS::S3Vectors::VectorBucket	own
 AWS::S3Vectors::VectorBucketPolicy	own

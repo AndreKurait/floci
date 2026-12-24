@@ -302,14 +302,32 @@ public class S3TablesService {
      * the name-based ARN it was stored with, and is found by it.
      */
     public synchronized S3Table getTableByArn(String tableArn, String region) {
+        TableBucket bucket = getTableBucket(tableBucketArn(tableArn), region);
+        S3Table table = tableByArn(bucket, tableArn).orElseThrow(() -> notFound("The table does not exist."));
+        withWarehouses(bucket, List.of(table), region);
+        return table;
+    }
+
+    /** The ARN of the table bucket that holds the table {@code tableArn} names. */
+    public static String tableBucketArn(String tableArn) {
         int infix = tableArn == null ? -1 : tableArn.lastIndexOf(TABLE_INFIX);
         if (infix < 0) {
             throw notFound("The table does not exist.");
         }
-        TableBucket bucket = getTableBucket(tableArn.substring(0, infix), region);
-        S3Table table = tableByArn(bucket, tableArn).orElseThrow(() -> notFound("The table does not exist."));
-        withWarehouses(bucket, List.of(table), region);
-        return table;
+        return tableArn.substring(0, infix);
+    }
+
+    /** Gives the table {@code tableArn} names the namespace, the name and the maintenance configurations it had. */
+    public synchronized void restoreTable(String tableArn, String namespaceName, String name,
+                                          Map<String, Object> maintenanceConfigurations, String region) {
+        String bucketArn = tableBucketArn(tableArn);
+        S3Table table = getTableByArn(tableArn, region);
+        if (!table.getNamespace().equals(namespaceName) || !table.getName().equals(name)) {
+            renameTable(bucketArn, table.getNamespace(), table.getName(), namespaceName, name, null, region);
+        }
+        TableBucket bucket = getTableBucket(bucketArn, region);
+        getTable(bucket, namespaceName, name).setMaintenanceConfigurations(maintenanceConfigurations);
+        persist(bucket, region);
     }
 
     /** The tags of the table bucket or the table {@code resourceArn} names, as {@code ListTagsForResource} reads them. */
@@ -614,6 +632,14 @@ public class S3TablesService {
         persist(bucket, region);
     }
 
+    /** As {@link #putTableBucketPolicy}, for a table bucket that has no policy yet. */
+    public synchronized void createTableBucketPolicy(String tableBucketArn, String resourcePolicy, String region) {
+        if (getTableBucket(tableBucketArn, region).getResourcePolicy() != null) {
+            throw conflict("The table bucket already has a policy.");
+        }
+        putTableBucketPolicy(tableBucketArn, resourcePolicy, region);
+    }
+
     public synchronized void putTableBucketMetricsConfiguration(String tableBucketArn, String region) {
         setTableBucketMetricsConfiguration(tableBucketArn, region, true);
     }
@@ -702,6 +728,15 @@ public class S3TablesService {
         S3Table table = getTable(bucket, namespaceName, name);
         table.setResourcePolicy(resourcePolicy);
         persist(bucket, region);
+    }
+
+    /** As {@link #putTablePolicy}, for a table that has no policy yet. */
+    public synchronized void createTablePolicy(String tableArn, String resourcePolicy, String region) {
+        S3Table table = getTableByArn(tableArn, region);
+        if (table.getResourcePolicy() != null) {
+            throw conflict("The table already has a policy.");
+        }
+        putTablePolicy(tableBucketArn(tableArn), table.getNamespace(), table.getName(), resourcePolicy, region);
     }
 
     public synchronized String getTablePolicy(String tableBucketArn, String namespaceName, String name, String region) {
@@ -951,5 +986,5 @@ public class S3TablesService {
     private String derivedId(String seed) { return UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8)).toString(); }
     private AwsException badRequest(String message) { return new AwsException("BadRequestException", message, 400); }
     private AwsException conflict(String message) { return new AwsException("ConflictException", message, 409); }
-    private AwsException notFound(String message) { return new AwsException("NotFoundException", message, 404); }
+    private static AwsException notFound(String message) { return new AwsException("NotFoundException", message, 404); }
 }
