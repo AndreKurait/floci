@@ -260,7 +260,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             return Optional.of(ec2DescribeRegions(input, machine));
         }
         if (integration.isSdkService("lambda") && SdkManagementTaskInvoker.supports(integration)) {
-            return Optional.of(lambdaSdk(integration.api(), input, machine));
+            return Optional.of(lambdaSdk(integration.api(), input, machine, lookups));
         }
         if (integration.isSdkService("secretsmanager") && SdkManagementTaskInvoker.supports(integration)) {
             return Optional.of(accessDenied(SECRETS_MANAGER_PREFIX,
@@ -852,14 +852,17 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The check the vendored request resources give the same call made directly, on the request the integration
-     * sends ({@link SdkManagementTaskInvoker#lambdaRequest}): {@code ListEventSourceMappings} acts on no resource type,
-     * and {@code UpdateEventSourceMapping} on the mapping its {@code UUID} names; a request naming none is refused by
-     * the integration.
+     * The checks the same call made directly needs ({@link #requestChecks}), on the request the integration sends
+     * ({@link SdkManagementTaskInvoker#lambdaRequest}): {@code ListEventSourceMappings} acts on no resource type, and
+     * {@code UpdateEventSourceMapping} on the mapping its {@code UUID} names, checked with the function it names as
+     * {@code lambda:FunctionArn}; a request naming no mapping is refused by the integration.
      */
-    private static TaskPermissions lambdaSdk(String api, JsonNode input, StateMachine machine) {
-        return accessDenied(LAMBDA_PREFIX, requestPermissions("lambda", AslExecutor.capitalizeFirst(api),
-                SdkManagementTaskInvoker.lambdaRequest(input), machine, null));
+    private static TaskPermissions lambdaSdk(String api, JsonNode input, StateMachine machine,
+                                             RequestLookups lookups) {
+        String operation = AslExecutor.capitalizeFirst(api);
+        JsonNode request = SdkManagementTaskInvoker.lambdaRequest(input);
+        return accessDenied(LAMBDA_PREFIX, requestPermissions("lambda", operation, request, machine, null).isEmpty()
+                ? List.of() : requestChecks("lambda:" + operation, request, machine, null, lookups));
     }
 
     /**

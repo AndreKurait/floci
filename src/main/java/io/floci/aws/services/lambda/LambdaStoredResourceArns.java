@@ -9,6 +9,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -17,7 +18,8 @@ import java.util.Optional;
  * What IAM asks Lambda of the resources a request names: the stored layer version a layer version ARN selects, that
  * another account's layer version is read in that account alone, the
  * image the caller's MicroVM runs, which the Service Reference checks an action on a running MicroVM on, the
- * durable execution a callback belongs to, which Lambda authorizes a callback request against, and the tags of a
+ * durable execution a callback belongs to, which Lambda authorizes a callback request against, the function an event
+ * source mapping invokes, and the tags of a
  * function, an event source mapping, a code signing configuration, a web function, a MicroVM image or a network
  * connector.
  */
@@ -75,6 +77,15 @@ public class LambdaStoredResourceArns implements StoredResourceArns {
             case "CallbackId" -> DurableTokens.callbackExecutionArn(value).map(List::of).orElse(List.of());
             default -> List.of();
         };
+    }
+
+    /** The {@code FunctionArn} of an event source mapping, as GetEventSourceMapping answers it. */
+    @Override
+    public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+        return members.contains("FunctionArn")
+                ? functions.mappedFunctionArn(arn).map(function -> Map.of("FunctionArn", List.of(function)))
+                        .orElse(Map.of())
+                : Map.of();
     }
 
     /**

@@ -95,6 +95,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -701,9 +702,11 @@ public class IamConditionContextResolver {
      * condition key table's for the action ({@link StoredResourceArns#recorded}) and the request-resource table's for
      * the resource's type, each value of a list ({@link StoredResourceArns#recordedValues}), and the request condition
      * key table's keys holding the time since a date of the record, of the resource's namespace
-     * ({@link ElapsedConditionKeys}). Null when the action takes none, the ARN is of no type a table gives such a key,
-     * or the record holds nothing there, which is every resource a request names before the value is set on it. Read
-     * for each ARN on its own, as the stored tags are, and {@link #withResourceTags} puts them in that ARN's context.
+     * ({@link ElapsedConditionKeys}), and those holding the ARN of what the resource is associated with
+     * ({@link RequestConditionKeys#associatedKeys}: the function of an event source mapping). Null when the action
+     * takes none, the ARN is of no type a table gives such a key, or the record holds nothing there, which is every
+     * resource a request names before the value is set on it. Read for each ARN on its own, as the stored tags are, and
+     * {@link #withResourceTags} puts them in that ARN's context.
      */
     public Map<String, List<String>> resourceKeys(String action, String resource) {
         if (!AwsArnUtils.isArn(resource)) {
@@ -715,12 +718,25 @@ public class IamConditionContextResolver {
         List<ElapsedConditionKeys.Elapsed> elapsed = ElapsedConditionKeys.of(action).stream()
                 .filter(key -> key.key().startsWith(namespace + ":")).toList();
         recordKeys.keySet().removeAll(EksAccessEntryUpdateConditions.requestOnlyKeys(action));
+        Map<String, List<String>> own = new LinkedHashMap<>();
+        if (action.startsWith(namespace + ":")) {
+            RequestConditionKeys.associatedKeys(action).forEach((key, associated) -> {
+                if (associated.own()) {
+                    own.put(key, List.of(resource));
+                } else if (associated.recordMember() != null && RequestResourceMembers.table().formats()
+                        .get(namespace).get(associated.recordType()).pattern().matcher(resource).matches()) {
+                    recordKeys.put(key, associated.recordMember());
+                }
+            });
+        }
         List<StoredResourceArns> stored = keys.isEmpty() && recordKeys.isEmpty() && elapsed.isEmpty()
                 ? List.of() : storedResourceArns(namespace);
-        if (stored.isEmpty()) {
-            return null;
+        Map<String, List<String>> recorded = stored.isEmpty() ? null
+                : inArnScope(resource, () -> recordConditions(resource, keys, recordKeys, elapsed, stored));
+        if (recorded != null) {
+            own.putAll(recorded);
         }
-        return inArnScope(resource, () -> recordConditions(resource, keys, recordKeys, elapsed, stored));
+        return own.isEmpty() ? null : own;
     }
 
     private Map<String, List<String>> recordConditions(String resource, Map<String, IamConditionKeys.Resource> keys,
@@ -897,12 +913,64 @@ public class IamConditionContextResolver {
      * {@code context} with the condition keys the resource {@code resource} names gives a request for
      * {@code action}, as each resource a request names is checked: its stored tags
      * ({@link #resourceTags(String, String)}), then its record ({@link #resourceKeys}), and without the keys AWS does
-     * not offer in its partition.
+     * not offer in its partition. A key holding what the resource is associated with keeps the value the request gives
+     * it, the record's being the one of a context of its own ({@link #perAssociated}).
      */
     public Map<String, List<String>> withResourceContext(Map<String, List<String>> context, String action,
                                                          String resource) {
         return withResourceTags(withResourceTags(withoutKeysOfOtherPartitions(context, resource),
-                resourceTags(action, resource)), resourceKeys(action, resource));
+                resourceTags(action, resource)), notRequested(context, action, resourceKeys(action, resource)));
+    }
+
+    /** {@code keys} without each key of {@code action} on what its resource is associated with that a request gives. */
+    private static Map<String, List<String>> notRequested(Map<String, List<String>> context, String action,
+                                                          Map<String, List<String>> keys) {
+        if (keys == null || context == null) {
+            return keys;
+        }
+        Set<String> given = new HashSet<>(RequestConditionKeys.associatedKeys(action).keySet());
+        given.removeIf(key -> context.getOrDefault(key, List.of()).isEmpty());
+        if (given.isEmpty()) {
+            return keys;
+        }
+        Map<String, List<String>> kept = new LinkedHashMap<>(keys);
+        kept.keySet().removeAll(given);
+        return kept;
+    }
+
+    /**
+     * The contexts {@code action} is checked with in place of {@code contexts}, every one of which has to allow it,
+     * where a key holds the ARN of what its resource is associated with ({@link RequestConditionKeys#associatedKeys}):
+     * one for each value the request gives, and one without it, which {@link #withResourceContext} gives the value of
+     * the resource's record, where the action changes one. An UpdateEventSourceMapping moving a mapping from one
+     * function to another is checked on both. A condition on a list of both would match on either one alone.
+     */
+    public static List<Map<String, List<String>>> perAssociated(String action,
+                                                                List<Map<String, List<String>>> contexts) {
+        List<Map<String, List<String>>> each = contexts;
+        for (Map.Entry<String, RequestConditionKeys.AssociatedKey> associated
+                : RequestConditionKeys.associatedKeys(action).entrySet()) {
+            String key = associated.getKey();
+            Set<Map<String, List<String>>> apart = new LinkedHashSet<>();
+            for (Map<String, List<String>> context : each) {
+                if (context == null || context.getOrDefault(key, List.of()).isEmpty()) {
+                    apart.add(context);
+                    continue;
+                }
+                for (String value : context.get(key)) {
+                    Map<String, List<String>> named = new LinkedHashMap<>(context);
+                    named.put(key, List.of(value));
+                    apart.add(named);
+                }
+                if (associated.getValue().recordMember() != null) {
+                    Map<String, List<String>> held = new LinkedHashMap<>(context);
+                    held.remove(key);
+                    apart.add(held);
+                }
+            }
+            each = new ArrayList<>(apart);
+        }
+        return each;
     }
 
     /**

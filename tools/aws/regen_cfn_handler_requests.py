@@ -131,6 +131,8 @@ gives the IDs a request lists whatever they are of (`Resources`, of `CreateTags`
 `conditions` are the other members of a create that condition keys read (`AlarmActions`, by `cloudwatch:AlarmActions`),
 each a top-level member of the request's body given by the property of its own name. A key read from a header, from
 inside a structure or from a member no property is named as is not given, since no source says what the handler sends.
+An update's are those a key on what its resource is associated with reads (`associatedKeys`), as they associate it with
+another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`.
 
 `generated` are the properties naming what a create makes that its schema does not require: one a request leaves out is
 given a generated name.
@@ -1057,6 +1059,7 @@ class Needs:
         self.unknown = {f"{namespace}:{name}" for namespace, names in levels["unknown"].items() for name in names}
         self.requests = requests["operations"]
         self.condition_keys = condition_keys["members"]
+        self.associated = condition_keys.get("associatedKeys", {})
         self.tagged_creates = {call: entry for call, entry in tag_on_create["operations"].items() if entry.get("tags")}
         self.properties = properties
         self.calls: dict[str, list[str]] = {}
@@ -1398,7 +1401,9 @@ class Needs:
         if listed and operation != CREATE and given:
             members[listed] = given
         named = {step for member in members for step in (member, member.split(".")[0])}
-        read = conditions(self.condition_keys.get(call, {}), named, properties) if operation == CREATE else {}
+        read = conditions({key: paths for key, paths in self.condition_keys.get(call, {}).items()
+                           if operation == CREATE or operation == UPDATE and key in self.associated.get(call, {})},
+                          named, properties)
         tagged = self.tagged_creates.get(call, {}) if operation == CREATE else {}
         through = [each for each in tagged.get("taggedThrough", ()) if api is None or api.version in each["apis"]]
         return {"action": action, "call": call, **({"members": members} if members else {}),

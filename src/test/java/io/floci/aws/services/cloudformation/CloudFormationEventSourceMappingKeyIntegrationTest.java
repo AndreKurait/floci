@@ -104,6 +104,38 @@ class CloudFormationEventSourceMappingKeyIntegrationTest {
         assertNull(mappings().getFirst().kmsKeyArn());
     }
 
+    /**
+     * A statement on {@code lambda:FunctionArn}, the function a mapping is associated with, holds for a stack as for
+     * the same request made directly: the one the template names, also in an update, and the one the stored mapping has.
+     */
+    @Test
+    void theCallerHasToBeAllowedForTheFunctionOfTheMapping() {
+        asUser(deniedForFunction("lambda:CreateEventSourceMapping"), client -> {
+            CfnStackWaits.createStack(client, stack, template(null, "order"), "ROLLBACK_COMPLETE");
+            assertRefused("lambda:CreateEventSourceMapping");
+            CfnStackWaits.deleteStack(client, stack);
+        });
+        assertEquals(List.of(), mappings());
+
+        asRoot(client -> CfnStackWaits.createStack(client, stack, template(null, "order"), "CREATE_COMPLETE"));
+        asUser(deniedForFunction("lambda:UpdateEventSourceMapping"), client -> {
+            CfnStackWaits.updateStack(client, stack, template(null, "invoice"), "UPDATE_ROLLBACK_COMPLETE");
+            assertRefused("lambda:UpdateEventSourceMapping");
+        });
+        String moved = stack + "-moved";
+        asUser(deniedForFunction("lambda:UpdateEventSourceMapping", moved), client -> {
+            CfnStackWaits.updateStack(client, stack, template(null, "order").replace(
+                    "\"FunctionName\": {\"Ref\": \"Fn\"}", "\"FunctionName\": \"" + moved + "\""),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertRefused("lambda:UpdateEventSourceMapping");
+        });
+        asUser(deniedForFunction("lambda:DeleteEventSourceMapping"), client -> {
+            client.deleteStack(r -> r.stackName(stack));
+            CfnStackWaits.awaitStatus(client, stack, "DELETE_FAILED");
+        });
+        assertEquals(1, mappings().size());
+    }
+
     private String template(String key, String type) {
         return """
                 {"Resources": {
@@ -134,6 +166,16 @@ class CloudFormationEventSourceMappingKeyIntegrationTest {
 
     private String denied(String action) {
         return policy(ALLOW_ALL + ",{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\"" + key + "\"}");
+    }
+
+    private String deniedForFunction(String action) {
+        return deniedForFunction(action, stack);
+    }
+
+    private static String deniedForFunction(String action, String function) {
+        return policy(ALLOW_ALL + ",{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\"*\",\"Condition\":"
+                + "{\"StringEquals\":{\"lambda:FunctionArn\":\"arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:" + function
+                + "\"}}}");
     }
 
     private void asRoot(Consumer<CloudFormationClient> body) {

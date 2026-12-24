@@ -1925,6 +1925,9 @@
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
     ],
+    "lambda:CreateEventSourceMapping": [
+      "lambda:FunctionArn"
+    ],
     "lambda:CreateFunction": [
       "lambda:CodeSigningConfigArn",
       "lambda:Layer",
@@ -1932,6 +1935,7 @@
       "lambda:SubnetIds"
     ],
     "lambda:CreateFunctionUrlConfig": [
+      "lambda:FunctionArn",
       "lambda:FunctionUrlAuthType"
     ],
     "lambda:CreateNetworkConnector": [
@@ -1944,19 +1948,28 @@
     "lambda:CreateWebFunctionEndpoint": [
       "lambda:Request/WebFunctionAuthType"
     ],
+    "lambda:DeleteEventSourceMapping": [
+      "lambda:FunctionArn"
+    ],
     "lambda:DeleteFunctionUrlConfig": [
+      "lambda:FunctionArn",
       "lambda:FunctionUrlAuthType"
     ],
     "lambda:DeleteWebFunctionEndpoint": [
       "lambda:Resource/WebFunctionAuthType"
     ],
+    "lambda:GetEventSourceMapping": [
+      "lambda:FunctionArn"
+    ],
     "lambda:GetFunctionUrlConfig": [
+      "lambda:FunctionArn",
       "lambda:FunctionUrlAuthType"
     ],
     "lambda:GetWebFunctionEndpoint": [
       "lambda:Resource/WebFunctionAuthType"
     ],
     "lambda:InvokeFunctionUrl": [
+      "lambda:FunctionArn",
       "lambda:FunctionUrlAuthType"
     ],
     "lambda:InvokeWebFunctionEndpoint": [
@@ -1974,12 +1987,16 @@
     "lambda:StopDurableExecutionsByFunction": [
       "lambda:ExecutionStatuses"
     ],
+    "lambda:UpdateEventSourceMapping": [
+      "lambda:FunctionArn"
+    ],
     "lambda:UpdateFunctionConfiguration": [
       "lambda:Layer",
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
     ],
     "lambda:UpdateFunctionUrlConfig": [
+      "lambda:FunctionArn",
       "lambda:FunctionUrlAuthType"
     ],
     "lambda:UpdateWebFunctionEndpoint": [
@@ -4967,6 +4984,9 @@
     ],
     "lambda:ExecutionStatuses": [
       "ArrayOfString"
+    ],
+    "lambda:FunctionArn": [
+      "ARN"
     ],
     "lambda:FunctionUrlAuthType": [
       "String"
@@ -9932,6 +9952,11 @@
         "VpcConfig.SubnetIds.*"
       ]
     },
+    "lambda:CreateEventSourceMapping": {
+      "lambda:FunctionArn": [
+        "FunctionName"
+      ]
+    },
     "lambda:CreateFunction": {
       "lambda:CodeSigningConfigArn": [
         "CodeSigningConfigArn"
@@ -9977,6 +10002,11 @@
     "lambda:StopDurableExecutionsByFunction": {
       "lambda:ExecutionStatuses": [
         "ExecutionStatuses.*"
+      ]
+    },
+    "lambda:UpdateEventSourceMapping": {
+      "lambda:FunctionArn": [
+        "FunctionName"
       ]
     },
     "lambda:UpdateFunctionConfiguration": {
@@ -13451,6 +13481,9 @@
       "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
       "VpcConfig.SubnetIds.*": "SubnetId"
     },
+    "lambda:CreateEventSourceMapping": {
+      "FunctionName": "NamespacedFunctionName"
+    },
     "lambda:CreateFunction": {
       "CodeSigningConfigArn": "CodeSigningConfigArn",
       "Layers.*": "LayerVersionArn",
@@ -13475,6 +13508,9 @@
     },
     "lambda:StopDurableExecutionsByFunction": {
       "ExecutionStatuses.*": "StopDurableExecutionsByFunctionStatusFilter"
+    },
+    "lambda:UpdateEventSourceMapping": {
+      "FunctionName": "NamespacedFunctionName"
     },
     "lambda:UpdateFunctionConfiguration": {
       "Layers.*": "LayerVersionArn",
@@ -16083,6 +16119,9 @@
       "VpcConfig.SecurityGroupIds.*": "string",
       "VpcConfig.SubnetIds.*": "string"
     },
+    "lambda:CreateEventSourceMapping": {
+      "FunctionName": "string"
+    },
     "lambda:CreateFunction": {
       "CodeSigningConfigArn": "string",
       "Layers.*": "string",
@@ -16107,6 +16146,9 @@
     },
     "lambda:StopDurableExecutionsByFunction": {
       "ExecutionStatuses.*": "string"
+    },
+    "lambda:UpdateEventSourceMapping": {
+      "FunctionName": "string"
     },
     "lambda:UpdateFunctionConfiguration": {
       "Layers.*": "string",
@@ -17731,6 +17773,7 @@
     "kms:VerifyMac": "json",
     "lambda:AddPermission": "rest-json",
     "lambda:CreateCapacityProvider": "rest-json",
+    "lambda:CreateEventSourceMapping": "rest-json",
     "lambda:CreateFunction": "rest-json",
     "lambda:CreateFunctionUrlConfig": "rest-json",
     "lambda:CreateNetworkConnector": "rest-json",
@@ -17738,6 +17781,7 @@
     "lambda:CreateWebFunctionEndpoint": "rest-json",
     "lambda:PutFunctionCodeSigningConfig": "rest-json",
     "lambda:StopDurableExecutionsByFunction": "rest-json",
+    "lambda:UpdateEventSourceMapping": "rest-json",
     "lambda:UpdateFunctionConfiguration": "rest-json",
     "lambda:UpdateFunctionUrlConfig": "rest-json",
     "lambda:UpdateWebFunctionEndpoint": "rest-json",
@@ -19121,6 +19165,64 @@
       "secretsmanager:ModifyRotationRules": "RotationRules"
     }
   },
+  "associatedKeys": {
+    "lambda:CreateEventSourceMapping": {
+      "lambda:FunctionArn": {
+        "type": "function"
+      }
+    },
+    "lambda:CreateFunctionUrlConfig": {
+      "lambda:FunctionArn": {
+        "type": "function",
+        "own": true
+      }
+    },
+    "lambda:DeleteEventSourceMapping": {
+      "lambda:FunctionArn": {
+        "type": "function",
+        "record": {
+          "type": "eventSourceMapping",
+          "member": "FunctionArn"
+        }
+      }
+    },
+    "lambda:DeleteFunctionUrlConfig": {
+      "lambda:FunctionArn": {
+        "type": "function",
+        "own": true
+      }
+    },
+    "lambda:GetEventSourceMapping": {
+      "lambda:FunctionArn": {
+        "type": "function",
+        "record": {
+          "type": "eventSourceMapping",
+          "member": "FunctionArn"
+        }
+      }
+    },
+    "lambda:GetFunctionUrlConfig": {
+      "lambda:FunctionArn": {
+        "type": "function",
+        "own": true
+      }
+    },
+    "lambda:UpdateEventSourceMapping": {
+      "lambda:FunctionArn": {
+        "type": "function",
+        "record": {
+          "type": "eventSourceMapping",
+          "member": "FunctionArn"
+        }
+      }
+    },
+    "lambda:UpdateFunctionUrlConfig": {
+      "lambda:FunctionArn": {
+        "type": "function",
+        "own": true
+      }
+    }
+  },
   "elapsedKeys": {
     "kms:TrailingDaysWithoutKeyUsage": {
       "actions": [
@@ -19594,6 +19696,24 @@
       "iot:thingArn": {
         "type": "thing",
         "name": "/thingName"
+      }
+    },
+    "lambda:CreateEventSourceMapping": {
+      "lambda:FunctionArn": {
+        "type": "function",
+        "fill": {
+          "FunctionName": "FunctionName"
+        },
+        "partialArn": true
+      }
+    },
+    "lambda:UpdateEventSourceMapping": {
+      "lambda:FunctionArn": {
+        "type": "function",
+        "fill": {
+          "FunctionName": "FunctionName"
+        },
+        "partialArn": true
       }
     },
     "s3:CopyObject": {

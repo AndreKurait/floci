@@ -82,6 +82,17 @@ def test_a_condition_key_is_given_by_the_property_named_as_the_member_it_reads()
         "Size": "Size", "Targets": "Targets"}
 
 
+def test_an_update_gives_the_member_associating_its_resource_with_another_and_no_other():
+    # UpdateEventSourceMapping's FunctionName, by lambda:FunctionArn, moves the mapping to another function.
+    needed, _ = needs({"update": ["test:UpdateThing"]}, properties=("ThingName", "Size", "OwnerName"),
+                      keys={"test:UpdateThing": {"test:Size": ["Size"], "test:OwnerArn": ["OwnerName"]}},
+                      associated={"test:UpdateThing": {"test:OwnerArn": {"type": "owner"}}})
+    assert needed["update"][0]["conditions"] == {"OwnerName": "OwnerName"}
+    needed = json.loads(r.OUTPUT.read_text())["types"]["AWS::Lambda::EventSourceMapping"]["needs"]
+    assert [needed[work][0].get("conditions") for work in ("create", "update", "delete")] == [
+        {"FunctionName": "FunctionName"}, {"FunctionName": "FunctionName"}, None]
+
+
 def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
     made = {**entry(properties=("ParentId", "ThingName")), "required": ["ParentId"]}
     resources = table({"type": "thing", "fill": {"ParentId": "ParentId", "ThingName": "Name"}})
@@ -99,7 +110,7 @@ THING = "AWS::Test::Thing"
 
 def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn",), properties=("ThingName", "Size"),
           tagging=None, keys=None, tagged=None, grants=(), unknown=(), part="needs", methods=None, members=None,
-          others=()):
+          others=(), associated=None):
     """What each operation of the type needs, given the actions its schema lists for each handler."""
     entry = {"handlers": handlers, "identifier": list(identifier), **({"tagging": tagging} if tagging else {})}
     actions = sorted({action for listed in handlers.values() for action in listed} - set(unknown))
@@ -112,7 +123,7 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
     given |= {call: {"action": call, "types": ["thing"], "resources": resources}
               for call, resources in (operations or {}).items()}
     built = r.build({"types": {}, "unread": []}, {"types": {resource_type: entry}}, {"operations": given},
-                    {"members": keys or {}},
+                    {"members": keys or {}, "associatedKeys": associated or {}},
                     {"writes": writes, "tagging": tags, "permissions": {name: list(grants) for name in writes},
                      "unknown": {"test": [action.split(":")[1].lower() for action in unknown]}},
                     {"operations": tagged or {}}, *(methods or NO_METHODS),

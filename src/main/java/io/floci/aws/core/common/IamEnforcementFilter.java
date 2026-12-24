@@ -2176,6 +2176,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                             accountId, IamConditionContextResolver.formParameters(ctx), resourceContexts)
                     : conditionContextResolver.withMade(credentialScope, keyAction, resource, region,
                             accountId, made, resourceContexts);
+            resourceContexts = IamConditionContextResolver.perAssociated(action, resourceContexts);
             for (Map<String, List<String>> targetContext : resourceContexts) {
                 // A key the Service Reference lists on other resource types alone is in none of this one's checks.
                 Map<String, List<String>> taggedContext = IamConditionContextResolver.withoutKeysOfOtherTypes(

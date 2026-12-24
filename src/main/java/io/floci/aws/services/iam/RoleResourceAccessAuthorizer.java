@@ -366,7 +366,8 @@ public class RoleResourceAccessAuthorizer {
      * caller's, whose resources a name in the request names. At least one set, the check's own where the request
      * carries none. A key read from a field of each entry of a list AWS authorizes entry by entry
      * ({@link IamConditionContextResolver#entryKeys}) is an entry's own: each set holds that entry's value of it
-     * alone, or none where the entry gives none.
+     * alone, or none where the entry gives none. A key on what the check's resource is associated with has a set of its
+     * own for the request's value and for the stored one ({@link IamConditionContextResolver#perAssociated}).
      */
     public List<Map<String, List<String>>> checkContexts(String operation, SentRequest request, String region,
                                                          String accountId, RequestChecks.Check check) {
@@ -403,7 +404,7 @@ public class RoleResourceAccessAuthorizer {
             }
             contexts.add(requestKeys);
         }
-        return contexts;
+        return IamConditionContextResolver.perAssociated(check.action(), contexts);
     }
 
     /** Why one check of a request is refused, given the condition keys its resource gives it, or nothing. */

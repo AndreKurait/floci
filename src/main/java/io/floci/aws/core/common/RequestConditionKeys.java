@@ -499,6 +499,50 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys {@code action} takes that hold the ARN of what the resource it acts on is associated with
+     * ({@code associatedKeys}), each with where the action has it beside a member of its request: the function of the
+     * event source mapping {@code lambda:UpdateEventSourceMapping} changes, as {@code lambda:FunctionArn}.
+     */
+    static Map<String, AssociatedKey> associatedKeys(String action) {
+        return AssociatedKeys.BY_ACTION.getOrDefault(action, Map.of());
+    }
+
+    /**
+     * Where an action has a key holding the ARN of what a resource is associated with, beside a member of its request:
+     * the resource it is checked on itself ({@code own}, CreateFunctionUrlConfig's function), or the member
+     * {@code recordMember} of the record of the resource of type {@code recordType} it is checked on (an event source
+     * mapping's {@code FunctionArn}), both null for an action that has it from its request alone.
+     */
+    record AssociatedKey(boolean own, String recordType, String recordMember) {}
+
+    /** The {@code associatedKeys} section, read once. */
+    private static final class AssociatedKeys {
+
+        private static final Map<String, Map<String, AssociatedKey>> BY_ACTION = new LinkedHashMap<>();
+
+        static {
+            TABLE.path("associatedKeys").properties().forEach(action -> action.getValue().properties().forEach(key -> {
+                JsonNode entry = key.getValue();
+                JsonNode kept = entry.path("record");
+                AssociatedKey associated = new AssociatedKey(entry.path("own").asBoolean(false),
+                        JsonNodes.asText(kept.path("type"), null), JsonNodes.asText(kept.path("member"), null));
+                String namespace = action.getKey().substring(0, action.getKey().indexOf(':'));
+                if (!takesArns(key.getKey()) || associated.recordType() != null && !RequestResourceMembers.table()
+                        .formats().getOrDefault(namespace, Map.of()).containsKey(associated.recordType())
+                        || !associated.own() && associated.recordMember() == null
+                        && members(action.getKey(), key.getKey()).isEmpty()) {
+                    throw new IllegalStateException("The request condition key table gives " + key.getKey() + " of "
+                            + action.getKey() + " no value of what its resource is associated with");
+                }
+                BY_ACTION.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>())
+                        .put(key.getKey(), associated);
+            }));
+        }
+
+        private AssociatedKeys() {}
+    }
+
+    /**
      * The {@code arnKeyResources} section, read once, each entry as the request resources table reads a resource, as
      * the type of another service it names, or as a type and the place of a format holding its ID or the members
      * giving it.

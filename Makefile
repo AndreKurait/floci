@@ -1292,6 +1292,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/fetch_bedrock_inline_agent_conditions.py tools/aws/test_fetch_bedrock_inline_agent_conditions.py \
 	tools/aws/sources/lambda-function-url-permissions.json tools/aws/fetch_lambda_function_url_permissions.py \
 	tools/aws/test_fetch_lambda_function_url_permissions.py \
+	tools/aws/sources/lambda-permissions.json tools/aws/fetch_lambda_permissions.py \
+	tools/aws/test_fetch_lambda_permissions.py \
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py \
 	tools/aws/sources/kms-attestation.json tools/aws/fetch_kms_attestation.py \
 	tools/aws/test_fetch_kms_attestation.py \

@@ -750,7 +750,11 @@ def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others():
     assert named_candidates("lambda", {"Name": "AddPermission", "ActionConditionKeys": [
         "lambda:FunctionUrlAuthType", "lambda:Principal"]}) == ["lambda:FunctionUrlAuthType", "lambda:Principal"]
     assert named_candidates("lambda", {"Name": "UpdateFunctionUrlConfig", "ActionConditionKeys": [
-        "lambda:FunctionUrlAuthType", "lambda:FunctionArn"]}) == ["lambda:FunctionArn"]
+        "lambda:FunctionUrlAuthType", "lambda:Principal"]}) == ["lambda:Principal"]
+    # The guide gives lambda:FunctionArn what the resource is associated with, so it is read by name on none.
+    assert r.page_reads("lambda", "lambda:FunctionArn", "CreateEventSourceMapping")
+    assert named_candidates("lambda", {"Name": "GetFunctionUrlConfig", "ActionConditionKeys": [
+        "lambda:FunctionArn", "lambda:Principal"]}) == ["lambda:Principal"]
     # So in every namespace: EventBridge's page gives events:source PutRule's event pattern and PutEvents' entries, and
     # CreateEventSource, which takes it too, is left to the name reading, which finds no member of its name there.
     assert r.page_reads("events", "events:source", "PutRule")
@@ -1105,9 +1109,9 @@ def test_a_member_two_clients_send_in_two_protocols_is_not_read():
 
 def test_the_keys_a_request_may_name_by_their_own_names():
     action = {"Name": "UpdateWebFunctionEndpoint", "ActionConditionKeys": [
-        "lambda:Request/WebFunctionAuthType", "lambda:FunctionArn", "lambda:RequestTag/${TagKey}", "aws:TagKeys",
+        "lambda:Request/WebFunctionAuthType", "lambda:Principal", "lambda:RequestTag/${TagKey}", "aws:TagKeys",
         "iam:PassedToService"]}
-    assert named_candidates("lambda", action) == ["lambda:FunctionArn"]
+    assert named_candidates("lambda", action) == ["lambda:Principal"]
     # A tag key is one by its own name: a key that only holds tag keys in its name is read by name.
     assert named_candidates("sts", {"Name": "AssumeRole", "ActionConditionKeys": [
         "sts:TransitiveTagKeys", "sts:TagKeys", "sts:RequestTag/${TagKey}", "sts:ResourceTag/${TagKey}"]}) == [
@@ -2368,12 +2372,12 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
     assert sorted({key for keys in resources.values() for key in keys}) == [
         "bedrock:GuardrailIdentifier", "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task",
-        "ecs:task-definition", "emr-containers:JobTemplateArn", "iot:thingArn",
+        "ecs:task-definition", "emr-containers:JobTemplateArn", "iot:thingArn", "lambda:FunctionArn",
         "s3:x-amz-server-side-encryption-aws-kms-key-id", "sagemaker:ModelArn",
         "secretsmanager:KmsKeyArn", "secretsmanager:SecretId", "servicediscovery:NamespaceArn",
         "servicediscovery:ServiceArn", "ses:AddonSubscriptionArn", "ses:MailManagerRuleSetArn",
         "ses:MailManagerTrafficPolicyArn"]
-    assert sum(len(keys) for keys in resources.values()) == 79
+    assert sum(len(keys) for keys in resources.values()) == 81
     # The rule set and traffic policy an ingress point request names by their IDs, as the guide pairs their keys.
     for action in ("ses:CreateIngressPoint", "ses:UpdateIngressPoint"):
         assert resources[action] == {
@@ -2451,6 +2455,105 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     unfound = {**resources, "s3:PutObject": {}}
     assert any("s3:PutObject does not give" in problem
                for problem in r.validate({**document, "arnKeyResources": unfound}))
+
+
+def _associated_model(sent: dict, held: dict, location: bool = False) -> dict:
+    """A model of one operation, Act, taking `sent` and answering `held`, each a string."""
+    def members(named):
+        return {name: {"shape": "String", **({"location": "uri", "locationName": name} if location else {})}
+                for name in named}
+    return {"metadata": {"protocol": "rest-json"}, "operations": {
+        "Act": {"input": {"shape": "In"}, "output": {"shape": "Out"}}}, "shapes": {
+        "In": {"type": "structure", "members": members(sent)}, "Out": {"type": "structure", "members": members(held)},
+        "String": {"type": "string"}}}
+
+
+def test_a_key_on_what_a_resource_is_associated_with_is_read_from_the_request_and_the_resource(monkeypatch, tmp_path):
+    # The policies page: "Event source mappings are always associated with a function. You can also use the
+    # lambda:FunctionArn condition to restrict actions by associated function."
+    import regen_request_condition_keys as r
+    key = "svc:ClusterArn"
+    monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "associated": {key: {
+        "resource": "task definition", "with": "cluster"}}})
+
+    def reading(types: list[str], model: dict, action: str = "svc:Act") -> dict | None:
+        table = tmp_path / f"{len(list(tmp_path.iterdir()))}"
+        table.mkdir()
+        monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(table, {"svc:Act": {"types": types}}))
+        return r.associated_reading(action, key, model)
+
+    record = {"type": "task-definition", "member": "clusterArn"}
+    both = _associated_model({"ClusterName", "Id"}, {"clusterArn", "Id"})
+    assert reading(["task-definition"], both) == {"type": "cluster", "member": "ClusterName", "record": record}
+    assert reading(["task-definition"], _associated_model({"Id"}, {"clusterArn"})) == {
+        "type": "cluster", "record": record}
+    assert reading([], both) == {"type": "cluster", "member": "ClusterName"}
+    assert reading(["cluster"], both) == {"type": "cluster", "own": True}
+    # Another table gives an operation botocore does not model its value.
+    assert reading([], both, "svc:Unmodelled") is None
+    with pytest.raises(ValueError, match="with no member named as svc:ClusterArn"):
+        reading(["task-definition"], _associated_model({"ClusterName"}, {"Id"}))
+    for unnamed in (_associated_model({"Id"}, {"clusterArn"}), _associated_model({"ClusterName"}, {}, location=True)):
+        with pytest.raises(ValueError, match="neither its request nor the task-definition it acts on names a cluster"):
+            reading([], unnamed)
+    monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "associated": {key: {
+        "resource": "task definition", "with": "capacity provider"}}})
+    with pytest.raises(ValueError, match="names a capacity provider of svc, which names no resource type"):
+        reading([], both)
+
+
+def test_an_associated_resource_is_given_by_a_partial_arn_where_the_namespace_s_resources_are(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    key = "svc:ClusterArn"
+    monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "associated": {key: {
+        "resource": "task definition", "with": "cluster"}}})
+    row = {"type": "cluster", "fill": {"ClusterName": "ClusterName"}}
+    for number, (rows, partial) in enumerate(((([{**row, "partialArn": True}]), True), ([row], False),
+                                              ([row, {**row, "partialArn": True}], False), ([], False))):
+        table = tmp_path / str(number)
+        table.mkdir()
+        monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(table, {"svc:Other": {"resources": rows}}))
+        assert r.arn_key_resources({"svc:Act": {key: ["ClusterName"]}}, {key: ["ARN"]}) == {
+            "svc:Act": {key: {**row, **({"partialArn": True} if partial else {})}}}
+
+
+def test_the_vendored_table_gives_an_event_source_mapping_and_a_function_url_the_arn_of_their_function():
+    import regen_request_condition_keys as r
+    key = "lambda:FunctionArn"
+    document = json.loads(OUTPUT.read_text())
+    named = {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True}
+    stored = {"type": "function", "record": {"type": "eventSourceMapping", "member": "FunctionArn"}}
+    assert document["keyTypes"][key] == ["ARN"]
+    assert document["associatedKeys"] == {
+        **{f"lambda:{operation}EventSourceMapping": {key: {"type": "function"} if operation == "Create" else stored}
+           for operation in ("Create", "Delete", "Get", "Update")},
+        **{f"lambda:{operation}FunctionUrlConfig": {key: {"type": "function", "own": True}}
+           for operation in ("Create", "Delete", "Get", "Update")}}
+    assert {action for action, keys in document["actions"].items() if key in keys} == {
+        *document["associatedKeys"], "lambda:InvokeFunctionUrl"}
+    assert {action: keys[key] for action, keys in document["members"].items() if key in keys} == {
+        f"lambda:{operation}EventSourceMapping": ["FunctionName"] for operation in ("Create", "Update")}
+    assert {action: keys[key] for action, keys in document["arnKeyResources"].items() if key in keys} == {
+        f"lambda:{operation}EventSourceMapping": named for operation in ("Create", "Update")}
+
+    def problems(action: str, entry: dict, section: str = "associatedKeys") -> list[str]:
+        return r.validate({**document, section: {**document[section], action: entry}})
+
+    update = "lambda:UpdateEventSourceMapping"
+    assert not r.validate(document)
+    for entry in ({"type": "function"}, {key: {}}, {key: {"type": "function", "own": True}},
+                  {key: {**stored, "own": True}}, {key: {"type": "function", "record": {"type": "function"}}},
+                  {key: {**stored, "member": "FunctionName"}}, {"lambda:Other": stored}, {}):
+        assert any("associatedKeys is not" in problem for problem in problems(update, entry)), entry
+    # A key given no place is read from a member of the request, which a read or a delete has none of.
+    assert any("associatedKeys is not" in problem
+               for problem in problems("lambda:GetEventSourceMapping", {key: {"type": "function"}}))
+    assert any(f"{update} does not give" in problem for problem in problems(update, {key: {"type": "function"}}))
+    assert any(f"{update} does not give" in problem for problem in problems(update, {
+        key: {name: value for name, value in named.items() if name != "partialArn"}}, "arnKeyResources"))
+    unread = {action: keys for action, keys in document["associatedKeys"].items() if action != update}
+    assert any(f"{update} does not give" in problem
+               for problem in r.validate({**document, "associatedKeys": unread}))
 
 
 def _publishing_model(code_doc: str) -> dict:

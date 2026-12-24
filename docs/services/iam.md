@@ -5948,6 +5948,27 @@ floci populates:
   gives each: "the auth type specified in the request", the request's `authType`, and "the auth type configured on
   the web function endpoint resource". The actions and request members come from the same
   `request-condition-keys.json`.
+- `lambda:FunctionArn`: the ARN of the function an event source mapping is associated with, or a function URL is on.
+  The [Lambda developer guide](https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html) says:
+  "Event source mappings are always associated with a function. You can also use the lambda:FunctionArn condition to
+  restrict actions by associated function."
+  - `CreateEventSourceMapping` carries the function its `FunctionName` names, by its full ARN whether the request gives
+    a name, a partial ARN or an ARN. `GetEventSourceMapping`, `DeleteEventSourceMapping` and
+    `UpdateEventSourceMapping` carry the one the stored mapping has, in the caller's account and Region, and none for a
+    mapping that does not exist.
+  - An `UpdateEventSourceMapping` that names a function is checked with that function and with the stored one, each on
+    its own, and both checks have to allow it. The guide does not say which of the two the key holds, so this is
+    Floci's reading.
+  - A version or alias keeps its qualifier at the end of the ARN, as the mapping is stored with it, so a policy naming
+    the function's own ARN does not match a mapping of its alias `live`. This has not been measured on AWS.
+  - `CreateFunctionUrlConfig`, `GetFunctionUrlConfig`, `UpdateFunctionUrlConfig` and `DeleteFunctionUrlConfig` carry
+    the function or alias they are checked on, and `InvokeFunctionUrl` the one the URL invokes. The Service Reference
+    lists the key on no other action, so `ListEventSourceMappings` and the tag actions carry none.
+  - The requests of a stack and of a Step Functions task are checked with it as those made directly are.
+
+  A vendored source, `tools/aws/sources/lambda-permissions.json`, written by `tools/aws/fetch_lambda_permissions.py`,
+  gives the guide's sentence, and the `associatedKeys` section of `request-condition-keys.json` where each action has
+  the key: from a member of its request, from the record of the resource it acts on, or as that resource itself.
 - `apigateway:Request/<Name>`: API Gateway's own keys on what a management call carries, which the Service Reference
   lists on the resource types its HTTP-method actions act on, not on the actions. Each is read from the member a
   request names as the key after `Request/`, as it sends it (`disableExecuteApiEndpoint`, v2's `apiKeyRequired`), in

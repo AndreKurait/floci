@@ -2489,7 +2489,7 @@ class IamConditionContextResolverTest {
                 read++;
             }
         }
-        assertEquals(53, read);
+        assertEquals(55, read);
         assertEquals(11, found);
         assertEquals(15, placed);
         assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(
@@ -2860,6 +2860,76 @@ class IamConditionContextResolverTest {
                 .get("kms:TrailingDaysWithoutKeyUsage"));
         assertNull(reading.resourceKeys("kms:EnableKey", key));
         assertNull(reading.resourceKeys("kms:DisableKey", key.replace("1234abcd", "99999999")));
+    }
+
+    /**
+     * {@code lambda:FunctionArn} on an event source mapping holds the ARN of the function associated with it: the one
+     * a request names, whichever way it does, and the one the stored mapping has. An UpdateEventSourceMapping naming a
+     * function has both, each in a context of its own.
+     */
+    @Test
+    void anEventSourceMappingsFunctionIsReadFromItsRequestAndItsRecord() throws Exception {
+        String mapping = "arn:aws:lambda:us-east-1:123456789012:event-source-mapping:1a2b3c4d";
+        String functions = "arn:aws:lambda:us-east-1:123456789012:function:";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.namespace()).thenReturn("lambda");
+        when(stored.recordedValues(eq(mapping), anyCollection()))
+                .thenReturn(Map.of("FunctionArn", List.of(functions + "stored")));
+        IamConditionContextResolver reading = resolverReading(stored);
+        String key = "lambda:FunctionArn";
+
+        for (String action : List.of("lambda:CreateEventSourceMapping", "lambda:UpdateEventSourceMapping")) {
+            for (String form : List.of("new", "function:new", "123456789012:function:new", functions + "new")) {
+                for (String qualifier : List.of("", ":live", ":7", ":$LATEST")) {
+                    assertEquals(List.of(functions + "new" + qualifier), reading.resolve("lambda", action,
+                            webRequest("POST", "/2015-03-31/event-source-mappings/",
+                                    "{\"FunctionName\":\"" + form + qualifier + "\"}")).get(key), form + qualifier);
+                }
+            }
+            for (String none : List.of("{}", "{\"FunctionName\":null}", "{\"FunctionName\":\"\"}")) {
+                Map<String, List<String>> context = reading.resolve("lambda", action,
+                        webRequest("POST", "/2015-03-31/event-source-mappings/", none));
+                assertTrue(context == null || !context.containsKey(key), action + none + context);
+            }
+        }
+
+        for (String action : List.of("lambda:DeleteEventSourceMapping", "lambda:GetEventSourceMapping",
+                "lambda:UpdateEventSourceMapping")) {
+            assertEquals(Map.of(key, List.of(functions + "stored")), reading.resourceKeys(action, mapping));
+            assertNull(reading.resourceKeys(action, mapping + "5"));
+            assertNull(reading.resourceKeys(action, functions + "stored"));
+        }
+        assertNull(reading.resourceKeys("lambda:CreateEventSourceMapping", mapping));
+        assertNull(reading.resourceKeys("lambda:ListTags", mapping));
+        for (String action : List.of("lambda:CreateFunctionUrlConfig", "lambda:DeleteFunctionUrlConfig",
+                "lambda:GetFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig")) {
+            assertEquals(Map.of(key, List.of(functions + "f:live")),
+                    reading.resourceKeys(action, functions + "f:live"));
+        }
+
+        String update = "lambda:UpdateEventSourceMapping";
+        Map<String, List<String>> asked = Map.of(key, List.of(functions + "new"), "aws:SourceIp", List.of("10.0.0.1"));
+        assertEquals(List.of(List.of(functions + "new"), List.of(functions + "stored")),
+                checkedFunctions(reading, update, mapping, asked));
+        assertEquals(List.of(List.of(functions + "stored")),
+                checkedFunctions(reading, update, mapping, Map.of("aws:SourceIp", List.of("10.0.0.1"))));
+        // A list of none is no function the request names, so the check is not left out and holds the mapping's.
+        assertEquals(List.of(List.of(functions + "stored")),
+                checkedFunctions(reading, update, mapping, Map.of(key, List.of())));
+        // Each of several is checked on its own.
+        assertEquals(List.of(List.of(functions + "a"), List.of(functions + "b")), checkedFunctions(reading,
+                "lambda:CreateEventSourceMapping", "*", Map.of(key, List.of(functions + "a", functions + "b"))));
+        assertEquals(1, IamConditionContextResolver.perAssociated("lambda:CreateEventSourceMapping",
+                List.of(Map.of(key, List.of()))).size());
+        List<Map<String, List<String>>> others = List.of(asked);
+        assertSame(others, IamConditionContextResolver.perAssociated("lambda:ListTags", others));
+    }
+
+    /** The {@code lambda:FunctionArn} of each check of the action on the resource, whose request gives the context. */
+    private static List<List<String>> checkedFunctions(IamConditionContextResolver reading, String action,
+                                                       String resource, Map<String, List<String>> context) {
+        return IamConditionContextResolver.perAssociated(action, List.of(context)).stream()
+                .map(each -> reading.withResourceContext(each, action, resource).get("lambda:FunctionArn")).toList();
     }
 
     @ParameterizedTest

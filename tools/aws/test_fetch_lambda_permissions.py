@@ -37,12 +37,19 @@ INVOKE = ('<tr>\n <td tabindex="-1">\n <p><a href="#">AddPermission</a></p>\n <p
 CONFIGURATION = ('<tr>\n <td tabindex="-1">\n <p><a href="#">UpdateFunctionConfiguration</a></p>\n </td>\n <td '
                  'tabindex="-1">\n <p>N/A</p>\n </td>\n <td tabindex="-1">\n <p><code class="code">'
                  'lambda:CodeSigningConfigArn</code></p>\n </td>\n </tr>')
+MAPPINGS = ('<li class="listitem">\n <p>Event source mappings\u2013Actions can be restricted to specific event source mapping '
+            'resources by ARN. Event source\n mappings are always associated with a function. You can also use the '
+            '<code class="code">lambda:FunctionArn</code> condition to restrict\n actions by associated function.</p>\n '
+            '</li>')
+LAYERS = ('<li class="listitem"><p>Layers\u2013Actions related to layer usage and permissions act on a layer version.</p>'
+          '</li>')
 EXCEPTIONS = ('<table id="d0e1"><thead><tr><th>API action</th><th>IAM action</th></tr></thead><tr><td><a href="#">'
               'Invoke</a></td><td><code class="code">lambda:InvokeFunction</code></td></tr></table>')
 
 
 def policies(rows: tuple[str, ...] = (INVOKE, CONFIGURATION)) -> str:
     return ('<div id="main-col-body"><h1>Fine-tuning policies</h1>'
+            f'<div class="itemizedlist"><ul class="itemizedlist">{MAPPINGS}{LAYERS}</ul></div>'
             f'<h2 id="function-resources">Referencing functions</h2>{REFERENCING}'
             f'<h2 id="permissions-resources">Supported IAM actions</h2>{EXCEPTIONS}'
             '<div class="table-container"><div class="table-contents"><table id="d0e2"><thead>\n <tr>\n '
@@ -196,6 +203,8 @@ def test_the_paragraph_naming_the_members_a_request_gives_a_version_or_alias_in_
     (policies().replace(REFERENCING, REFERENCING * 2), "in 2 times"),
     (policies().replace("or by setting", "and by setting"), "in 0 times"),
     (policies(rows=()), "a table of no rows"),
+    (policies().replace(MAPPINGS, ""), "by what it is associated with"),
+    (policies().replace("by associated function", "by the function"), "by what it is associated with"),
     (policies(rows=(INVOKE.replace("<p>N/A</p>\n </td>\n ", ""),)), "a row of 2 cells"),
     (policies(rows=(INVOKE.replace("(<b>Permission:", "(<b>Requires:"),)), "in no wording it used"),
     (policies(rows=(INVOKE.replace("Function alias", "Alias"),)), "in no wording it used"),
@@ -204,3 +213,12 @@ def test_the_paragraph_naming_the_members_a_request_gives_a_version_or_alias_in_
 def test_a_policies_page_whose_layout_or_wording_changed_is_refused(changed, message):
     with pytest.raises(ValueError, match=message):
         f.build(page(ASKS), runtimes(), changed)
+
+
+def test_the_key_holding_what_a_resource_is_associated_with_is_read_with_both():
+    expected = [{"key": "lambda:FunctionArn", "resource": "event source mapping", "associated": "function",
+                 "paragraph": "Event source mappings\u2013Actions can be restricted to specific event source mapping resources "
+                              "by ARN. Event source mappings are always associated with a function. You can also use the "
+                              "lambda:FunctionArn condition to restrict actions by associated function."}]
+    assert f.build(page(ASKS), runtimes(), policies())["keys"] == expected
+    assert json.loads(f.OUTPUT.read_text())["keys"] == expected

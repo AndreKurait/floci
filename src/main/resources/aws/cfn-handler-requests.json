@@ -21088,6 +21088,9 @@
           {
             "action": "lambda:CreateEventSourceMapping",
             "call": "lambda:CreateEventSourceMapping",
+            "conditions": {
+              "FunctionName": "FunctionName"
+            },
             "requestTags": true
           }
         ],
@@ -21097,6 +21100,9 @@
             "call": "lambda:UpdateEventSourceMapping",
             "members": {
               "KMSKeyArn": "KmsKeyArn"
+            },
+            "conditions": {
+              "FunctionName": "FunctionName"
             }
           }
         ],

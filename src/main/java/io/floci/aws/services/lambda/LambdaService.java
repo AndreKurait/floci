@@ -3171,11 +3171,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * persisted before its region was recorded takes the region of its function ARN.
      */
     private boolean inRequestRegion(EventSourceMapping esm) {
+        return inRegion(esm, regionResolver.getRegion());
+    }
+
+    private static boolean inRegion(EventSourceMapping esm, String requested) {
         String region = esm.getRegion();
         if (region == null && esm.getFunctionArn() != null && AwsArnUtils.isArn(esm.getFunctionArn())) {
             region = AwsArnUtils.parse(esm.getFunctionArn()).region();
         }
-        return region == null || region.equals(regionResolver.getRegion());
+        return region == null || region.equals(requested);
+    }
+
+    /**
+     * The ARN of the function, or of its version or alias, that the event source mapping of ARN {@code arn} invokes,
+     * the mapping being the one a request in the account and Region the ARN names acts on. Empty for any other ARN, or
+     * a mapping that is not there.
+     */
+    public Optional<String> mappedFunctionArn(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String uuid = LambdaArnUtils.eventSourceMappingUuid(parsed);
+        return uuid == null || esmStore == null ? Optional.empty()
+                : esmStore.readForAccount(parsed.accountId(), uuid).filter(esm -> inRegion(esm, parsed.region()))
+                        .map(EventSourceMapping::getFunctionArn);
     }
 
     public List<EventSourceMapping> listEventSourceMappings(String functionArn) {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Vendor what the AWS Lambda Developer Guide says an operation needs beside its own action, and which version or
-alias a request is checked on, into tools/aws/sources/lambda-permissions.json, a source of the IAM tables.
+"""Vendor what the AWS Lambda Developer Guide says an operation needs beside its own action, which version or alias a
+request is checked on, and which condition key holds what a resource is associated with, into
+tools/aws/sources/lambda-permissions.json, a source of the IAM tables.
 
 The Service Reference lists lambda:GetLayerVersion among the actions CreateFunction and UpdateFunctionConfiguration
 are authorized by, and lambda:AssociateRuntimeVersion among PutRuntimeManagementConfig's, without saying what each is
@@ -41,6 +42,13 @@ or alias, by its ARN in one member or by a value in another, one or the other:
     When making Lambda API calls, users can specify a version or alias by passing a version ARN or alias ARN in the
     GetFunction FunctionName parameter, or by setting a value in the GetFunction Qualifier parameter.
 
+And the same page lists what the actions on each kind of resource can be restricted by, one of them a condition key
+holding what the resource is associated with rather than the resource:
+
+    Event source mappings-Actions can be restricted to specific event source mapping resources by ARN. Event source
+    mappings are always associated with a function. You can also use the lambda:FunctionArn condition to restrict
+    actions by associated function.
+
 This script copies each as it stands, with the action it names and the resource it names it on ("the GetLayerVersion
 API on the layer version": lambda:GetLayerVersion, on the layer version; "The resource is the runtime version ARN":
 lambda:AssociateRuntimeVersion, on the runtime version). An action of the runtimes page goes with the requests it is
@@ -52,6 +60,8 @@ policies page's table is copied with the operations its first cell names, each w
 it where it names one (the page lists operations whose action is not their name), and the resources its second cell
 names, "N/A" naming none; a table whose head or rows changed shape is refused. The paragraph naming the two members
 is copied as it stands, with the member each names; a page giving it in any other wording, or not once, is refused.
+So is an item of the list naming a condition key: it is copied with the key, the resource its actions are on and what
+that resource is associated with, and a page with none in that wording is refused.
 Nothing in the output is written by hand, and the generators read it against the Service Reference's authorized
 actions and resource types and botocore's requests.
 
@@ -73,10 +83,11 @@ from fetch_secretsmanager_required_permissions import body, fetch_url, text
 PAGE = "https://docs.aws.amazon.com/lambda/latest/dg/adding-layers.html"
 RUNTIMES_PAGE = "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html"
 POLICIES_PAGE = "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html"
+PAGES = (PAGE, RUNTIMES_PAGE, POLICIES_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/lambda-permissions.json"
-FIELDS = ("apiPermissions", "qualifiedResources", "qualifiedBy")
+FIELDS = ("apiPermissions", "qualifiedResources", "qualifiedBy", "keys")
 NAMESPACE = "lambda"
 
 # A sentence asking for permission to call an API, and the wording the page gives it in: the API and the resource.
@@ -112,6 +123,12 @@ RESOURCE_RE = re.compile(r"^(?:N/A|Function(?: [a-z]+)*)$")
 QUALIFIED_BY_RE = re.compile(r"\busers can specify a version or alias by passing a version ARN or alias ARN in the "
                              r"(?:[A-Z][A-Za-z]+ )?(?P<named>[A-Z][A-Za-z]+) parameter, or by setting a value in the "
                              r"(?:[A-Z][A-Za-z]+ )?(?P<qualifier>[A-Z][A-Za-z]+) parameter\.")
+
+# The policies page's item on the key restricting the actions on a resource by what it is associated with.
+ASSOCIATED_RE = re.compile(r"^.+?\u2013Actions can be restricted to specific (?P<resource>[a-z]+(?: [a-z]+)*) resources by "
+                           r"ARN\. .+? are always associated with an? (?P<associated>[a-z]+(?: [a-z]+)*)\. You can also "
+                           rf"use the (?P<key>{NAMESPACE}:[A-Z][A-Za-z]+) condition to restrict actions by associated "
+                           r"(?P=associated)\.$")
 
 
 def read_permissions(page: str) -> list[dict]:
@@ -245,6 +262,19 @@ def read_qualified_by(page: str) -> dict:
     return {"paragraph": said, "named": matched.group("named"), "qualifier": matched.group("qualifier")}
 
 
+def read_associated_keys(page: str) -> list[dict]:
+    """Each item of the policies page restricting the actions on a resource by what it is associated with, as it
+    stands, with the condition key holding that, the resource and what it is associated with."""
+    found = [{"key": matched.group("key"), "resource": matched.group("resource"),
+              "associated": matched.group("associated"), "paragraph": said}
+             for item in LIST_ITEM_RE.finditer(body(page))
+             if (matched := ASSOCIATED_RE.match(said := text(item.group("item"))))]
+    if not found:
+        raise ValueError(f"{POLICIES_PAGE} restricts no resource's actions by what it is associated with in the wording "
+                         f"it used: its wording changed")
+    return found
+
+
 def build(page: str, runtimes: str, policies: str) -> dict:
     return {
         "_source": {
@@ -258,11 +288,14 @@ def build(page: str, runtimes: str, policies: str) -> dict:
                     "it names; and each row of the policies page's table of the actions a function, version or "
                     "alias ARN restricts, copied as it stands with the operations, the permission it names for each "
                     "it names one for, and the resources it names; and the policies page's paragraph naming the "
-                    "members a request gives a version or alias in, copied as it stands with each member.",
+                    "members a request gives a version or alias in, copied as it stands with each member; and the "
+                    "policies page's item on the condition key restricting actions on a resource by what it is "
+                    "associated with, copied as it stands with the key, the resource and what it is associated with.",
         },
         "apiPermissions": read_permissions(page) + read_runtime_permissions(runtimes),
         "qualifiedResources": read_qualified_resources(policies),
         "qualifiedBy": read_qualified_by(policies),
+        "keys": read_associated_keys(policies),
     }
 
 
@@ -277,11 +310,12 @@ def stale(vendored: dict, page: str, runtimes: str, policies: str) -> bool:
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
-    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, (PAGE, RUNTIMES_PAGE, POLICIES_PAGE), FIELDS, fetch,
+    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch,
                                 lambda read: build(read(PAGE), read(RUNTIMES_PAGE), read(POLICIES_PAGE)),
                                 "the AWS Lambda Developer Guide", "iam-request-resources-sync",
                                 lambda built: f"{len(built['apiPermissions'])} permissions, "
-                                              f"{len(built['qualifiedResources'])} qualified resource rows")
+                                              f"{len(built['qualifiedResources'])} qualified resource rows, "
+                                              f"{len(built['keys'])} keys of an associated resource")
 
 
 if __name__ == "__main__":
