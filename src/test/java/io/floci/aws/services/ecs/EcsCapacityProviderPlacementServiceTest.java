@@ -8,6 +8,7 @@ import io.floci.aws.services.ecs.exec.EcsExecSessionRegistry;
 import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerInstance;
+import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LogConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
@@ -98,6 +99,38 @@ class EcsCapacityProviderPlacementServiceTest {
 
         EcsTask task = service.describeTasks(CLUSTER, List.of(taskArn), REGION).getFirst();
         assertEquals(instance.getContainerInstanceArn(), task.getContainerInstanceArn());
+        assertEquals(instance.getEc2InstanceId(), task.getEc2InstanceId());
         verify(manager).startTask(any(), any(), any(), eq(REGION), eq(instance.getEc2InstanceId()));
+    }
+
+    /** A service's task of the provider is handed its instance, and the instance is what its task then runs on. */
+    @Test
+    void aServiceTaskOfAnEc2CapacityProviderRunsOnTheInstanceItIsGiven() {
+        service.createCapacityProvider(PROVIDER, CLUSTER, Map.<String, Object>of("autoScalingGroupArn",
+                AUTO_SCALING_GROUP), null, null, REGION);
+        ContainerInstance instance = service.registerContainerInstance(CLUSTER, null, List.of(), REGION);
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("app");
+        app.setImage("app:1");
+        app.setLogConfiguration(new LogConfiguration("awslogs", Map.of("awslogs-group", "my-app"), null));
+        service.registerTaskDefinition("capacity-service", List.of(app), null, null, null, null, null,
+                List.of(), REGION);
+        CreateServiceRequest request = new CreateServiceRequest();
+        request.setCluster(CLUSTER);
+        request.setServiceName("capacity-service");
+        request.setTaskDefinition("capacity-service");
+        request.setDesiredCount(1);
+        request.setCapacityProviderStrategy(List.of(new CapacityProviderStrategyItem(PROVIDER, 1, 0)));
+        service.createService(request, REGION);
+
+        service.reconcileServices();
+        while (!launches.isEmpty()) {
+            launches.remove().run();
+        }
+
+        EcsTask task = service.describeTasks(CLUSTER,
+                service.listTasks(CLUSTER, null, "RUNNING", null, REGION), REGION).getFirst();
+        assertEquals(instance.getContainerInstanceArn(), task.getContainerInstanceArn());
+        assertEquals(instance.getEc2InstanceId(), task.getEc2InstanceId());
     }
 }
