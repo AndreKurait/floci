@@ -102,7 +102,7 @@ class CloudWatchJsonTargetIntegrationTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            ["Sum"]     | ["Average"]
+            ["Sum"]     | ["Median"]
             ["Sum"]     | ["p101"]
             ["p90"]     | ["p90"]
             ["Unknown"] | ["p90"]

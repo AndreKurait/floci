@@ -1288,7 +1288,8 @@ with `Metrics`, is rejected before changing the alarm.
 
 `GetMetricStatistics` accepts either `Statistics` or `ExtendedStatistics`, with up to ten
 percentiles from `p0` through `p100`, and returns the latter in each datapoint's
-`ExtendedStatistics` map. The console's API accepts both lists in one request.
+`ExtendedStatistics` map. The console's API, version 2013-01-16, accepts both lists in one request,
+and `Sum`, `Average`, `Minimum`, `Maximum` and `SampleCount` in `ExtendedStatistics`, too, as on AWS.
 `GetMetricData` accepts the same percentiles in `MetricStat.Stat`.
 `PutMetricData` accepts `Values` with optional nonnegative `Counts` through Query and JSON/CBOR,
 including metric data nested under `EntityMetricData`. Omitted counts mean one occurrence per value.

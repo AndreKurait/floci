@@ -63,6 +63,10 @@ final class MetricPercentiles {
     }
 
     static List<String> selection(List<String> statistics, List<String> extended) {
+        return selection(statistics, extended, false);
+    }
+
+    private static List<String> selection(List<String> statistics, List<String> extended, boolean basicAsExtended) {
         if (!statistics.isEmpty() && !extended.isEmpty()) {
             throw CloudWatchMetricsException.invalidParameterCombination(
                     "Specify either Statistics or ExtendedStatistics, not both.");
@@ -73,20 +77,21 @@ final class MetricPercentiles {
         if (statistics.size() > 5 || !STATISTICS.containsAll(statistics) || extended.size() > 10) {
             throw CloudWatchMetricsException.invalidParameterValue("Invalid Statistics or ExtendedStatistics.");
         }
-        extended.forEach(MetricPercentiles::percentile);
+        extended.stream().filter(statistic -> !basicAsExtended || !STATISTICS.contains(statistic))
+                .forEach(MetricPercentiles::percentile);
         return statistics.isEmpty() ? extended : statistics;
     }
 
     /**
-     * The statistics of a request to the console's API, which may name both kinds at once: each list
-     * is held to the same rules as when it comes alone.
+     * The statistics of a request to the console's API, which may name both kinds at once, and the basic
+     * statistics, such as {@code Sum}, in {@code ExtendedStatistics}, too. The current API refuses both.
      */
     static List<String> consoleSelection(List<String> statistics, List<String> extended) {
         if (statistics.isEmpty() || extended.isEmpty()) {
-            return selection(statistics, extended);
+            return selection(statistics, extended, true);
         }
         List<String> selected = new ArrayList<>(selection(statistics, List.of()));
-        selected.addAll(selection(List.of(), extended));
+        selected.addAll(selection(List.of(), extended, true));
         return selected;
     }
 
