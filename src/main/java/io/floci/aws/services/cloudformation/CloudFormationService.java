@@ -114,7 +114,7 @@ public class CloudFormationService implements ResourceProvider {
     static final String NO_CHANGES_REASON =
             "The submitted information didn't contain changes. Submit different information to create a change set.";
 
-    private static final int MAX_OPERATION_THREADS = 16;
+    private static final int MAX_OPERATION_THREADS = 64;
     private static final int MAX_QUEUED_OPERATIONS = 128;
     private static final int MAX_CHANGE_SET_CREATION_ATTEMPTS = 3;
     private static final String STACK_TYPE = "AWS::CloudFormation::Stack";
