@@ -1406,7 +1406,8 @@ public class AppConfigService implements Resettable {
         deployment.setFinalBakeTimeInMinutes(strategy.getFinalBakeTimeInMinutes());
         deployment.setGrowthFactor(strategy.getGrowthFactor());
         deployment.setGrowthType(strategy.getGrowthType());
-        int nextDeploymentNumber = deploymentStore.scan(key -> true).stream()
+        String environmentPrefix = appId + "::" + envId + "::";
+        int nextDeploymentNumber = deploymentStore.scan(key -> key.startsWith(environmentPrefix)).stream()
                 .mapToInt(Deployment::getDeploymentNumber)
                 .max()
                 .orElse(0) + 1;

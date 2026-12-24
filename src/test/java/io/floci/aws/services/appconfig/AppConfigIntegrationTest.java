@@ -13,6 +13,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -498,6 +499,45 @@ class AppConfigIntegrationTest {
                 .then()
                 .statusCode(404)
                 .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    /** The environment above has three deployments by now; a new one of the same application starts at 1. */
+    @Test @Order(42)
+    void deploymentNumbersCountFromOneInEachEnvironment() {
+        String otherEnvId = given()
+                .contentType(ContentType.JSON)
+                .body("{\"Name\": \"numbered-env\"}")
+                .when().post("/applications/" + appId + "/environments")
+                .then().statusCode(201)
+                .extract().path("Id");
+        String deployments = "/applications/" + appId + "/environments/" + otherEnvId + "/deployments";
+        try {
+            for (int number = 1; number <= 2; number++) {
+                given()
+                        .when().get(deployments + "/" + number)
+                        .then().statusCode(404)
+                        .body("__type", equalTo("ResourceNotFoundException"));
+                given()
+                        .contentType(ContentType.JSON)
+                        .body("{\"ConfigurationProfileId\": \"" + profileId + "\", \"ConfigurationVersion\": \"1\", "
+                                + "\"DeploymentStrategyId\": \"" + strategyId + "\"}")
+                        .when().post(deployments)
+                        .then().statusCode(201)
+                        .body("DeploymentNumber", equalTo(number));
+                given()
+                        .when().get(deployments + "/" + number)
+                        .then().statusCode(200)
+                        .body("EnvironmentId", equalTo(otherEnvId));
+            }
+            given()
+                    .when().get(deployments)
+                    .then().statusCode(200)
+                    .body("Items.DeploymentNumber", equalTo(List.of(2, 1)));
+        } finally {
+            given()
+                    .when().delete("/applications/" + appId + "/environments/" + otherEnvId)
+                    .then().statusCode(204);
+        }
     }
 
     // ──────────────────────────── Application tagging ────────────────────────────

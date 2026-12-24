@@ -32,6 +32,8 @@ The management plane allows you to create and manage applications, environments,
 Environment creation retains up to five monitor definitions, including the optional alarm role.
 These definitions are returned by environment reads and monitored during rollout and final bake.
 Deployment creation captures the selected profile's configuration name and location URI for subsequent deployment reads.
+`DeploymentNumber` counts from 1 in each environment. An environment that already has deployments keeps their
+numbers, and its next deployment follows the highest of them.
 Hosted and S3 profiles default an omitted `Type` to `AWS.Freeform`. Other sources keep an omitted type unset.
 
 Local runs can opt into faster deployment timing with

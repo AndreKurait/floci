@@ -534,6 +534,46 @@ class AppConfigServiceTest {
     }
 
     @Test
+    void deploymentNumbersCountFromOneInEachEnvironment() {
+        environment("other-env");
+
+        assertEquals(1, startIn("env").getDeploymentNumber());
+        assertEquals(2, startIn("env").getDeploymentNumber());
+        assertEquals(1, startIn("other-env").getDeploymentNumber());
+        assertEquals(3, startIn("env").getDeploymentNumber());
+        assertEquals(2, startIn("other-env").getDeploymentNumber());
+    }
+
+    /** Stored by an earlier build, which counted the deployments of all environments together. */
+    @Test
+    void anEnvironmentKeepsItsStoredDeploymentNumbersAndCountsOnFromTheHighest() {
+        environment("other-env");
+        deploymentStore.put("app::env::2", deployment("app", "env", 2));
+        deploymentStore.put("app::other-env::3", deployment("app", "other-env", 3));
+        deploymentStore.put("app::env::7", deployment("app", "env", 7));
+
+        assertEquals(4, startIn("other-env").getDeploymentNumber());
+        assertEquals(8, startIn("env").getDeploymentNumber());
+
+        assertEquals(List.of(8, 7, 2), service.listDeployments("app", "env", null, null).items().stream()
+                .map(DeploymentSummary::getDeploymentNumber).toList());
+    }
+
+    private void environment(String environmentId) {
+        Environment environment = new Environment();
+        environment.setId(environmentId);
+        environment.setApplicationId("app");
+        when(environmentStore.get(environmentId)).thenReturn(Optional.of(environment));
+    }
+
+    private Deployment startIn(String environmentId) {
+        return service.startDeployment("app", environmentId, Map.of(
+                "ConfigurationProfileId", "profile",
+                "ConfigurationVersion", "version",
+                "DeploymentStrategyId", "AppConfig.AllAtOnce"));
+    }
+
+    @Test
     void startDeploymentUsesHighestNumberAfterAnotherEnvironmentIsDeleted() {
         Environment otherEnvironment = new Environment();
         otherEnvironment.setId("other-env");
