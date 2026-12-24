@@ -15,7 +15,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
-import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -42,7 +41,6 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -205,7 +203,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
     }
 
     @Test
-    void renamingReplacesTheTemplateAndRemovesTheOldOne() {
+    void renamingReplacesTheTemplateAndLeavesTheOldOneToTheCleanup() {
         LaunchTemplate existing = template("lt-old");
         existing.setLaunchTemplateName("old-name");
         when(ec2.describeLaunchTemplates(eq("us-east-1"), eq(List.of("lt-old")), eq(List.of()), any()))
@@ -219,10 +217,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         provisioner.provision(r, mapper.createObjectNode().put("LaunchTemplateName", "new-name"), ctx());
 
         assertEquals("lt-new", r.getPhysicalId());
-        // Created before the old one is dropped, so a failed create leaves the original intact.
-        InOrder order = inOrder(ec2);
-        order.verify(ec2).createLaunchTemplate(eq("us-east-1"), eq("new-name"), any(), any(), any());
-        order.verify(ec2).deleteLaunchTemplate("us-east-1", "lt-old", null);
+        verify(ec2, never()).deleteLaunchTemplate(any(), any(), any());
     }
 
     @Test

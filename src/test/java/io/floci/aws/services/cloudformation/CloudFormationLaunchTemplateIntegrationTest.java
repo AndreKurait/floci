@@ -8,10 +8,13 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -48,6 +51,41 @@ class CloudFormationLaunchTemplateIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
     private static final String EC2_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
+
+    @RegisterExtension
+    final CfnTestStack renamed = new CfnTestStack("cfn-lt-rename");
+
+    @Test
+    void aRenamedTemplateIsDeletedOnlyAfterTheUpdateCommits() {
+        String oldName = renamed.name() + "-old";
+        String newName = renamed.name() + "-new";
+        renamed.create(namedTemplate(oldName, ""));
+        String id = CfnRequests.physicalIdUnauthenticated(renamed.name(), "Lt");
+        ec2Service.createLaunchTemplateVersion("us-east-1", id, null, null, new LaunchTemplateData());
+
+        renamed.update(namedTemplate(newName, CfnStackWaits.failingResourceAfter("Lt")), "UPDATE_ROLLBACK_COMPLETE");
+
+        // Catches: the old template deleted during the update, with the id groups and fleets hold and every version.
+        assertEquals(id, CfnRequests.physicalIdUnauthenticated(renamed.name(), "Lt"));
+        assertEquals(2, ec2Service.describeLaunchTemplateVersions("us-east-1", id, null, List.of()).size());
+        assertEquals(List.of(oldName), renamedTemplates(oldName, newName));
+
+        renamed.update(namedTemplate(newName, ""), "UPDATE_COMPLETE");
+
+        assertEquals(List.of(newName), renamedTemplates(oldName, newName));
+    }
+
+    private static String namedTemplate(String name, String later) {
+        return """
+                {"Resources": {"Lt": {"Type": "AWS::EC2::LaunchTemplate", "Properties": {
+                  "LaunchTemplateName": "%s", "LaunchTemplateData": {"InstanceType": "t3.micro"}}}%s}}
+                """.formatted(name, later);
+    }
+
+    private List<String> renamedTemplates(String... names) {
+        return ec2Service.describeLaunchTemplates("us-east-1", List.of(), List.of(), Map.of()).stream()
+                .map(LaunchTemplate::getLaunchTemplateName).filter(List.of(names)::contains).toList();
+    }
 
     @Test
     void rollbackAcceptsAVersionAlreadyDeletedThroughThePublicApi() {

@@ -111,16 +111,8 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
                     () -> Ec2Tags.reconcileOwned(ec2Service, region, previousId, owned, desiredTags));
         } else {
             ctx.requireCreate(r, props);
+            // A changed name is a replacement. The template of the previous execution stays until the update commits.
             lt = ec2Service.createLaunchTemplate(region, name, data, validatedTags, versionDescription);
-            // A changed name is a replacement: drop the template the previous execution created,
-            // once the new one exists, so the old one is not left behind.
-            if (existing != null) {
-                try {
-                    ec2Service.deleteLaunchTemplate(region, previousId, null);
-                } catch (RuntimeException ignored) {
-                    // already gone — nothing to clean up
-                }
-            }
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
         r.setPhysicalId(lt.getLaunchTemplateId());
@@ -131,11 +123,15 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        ec2Service.deleteLaunchTemplate(region, physicalId, null);
+        CfnDeletes.safeDelete("Launch template", physicalId,
+                () -> ec2Service.deleteLaunchTemplate(region, physicalId, null), "InvalidLaunchTemplateId.NotFound");
     }
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (CfnResourceProvisioner.super.rollbackUpdate(resource)) {
+            return true;
+        }
         String rawSnapshot = resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
         if (rawSnapshot != null) {
             try {
@@ -174,6 +170,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
+        CfnResourceProvisioner.super.clearUpdate(resource);
     }
 
     /** {@code tags} holds the tag keys the update touched with their values; null when it changed no tag. */
