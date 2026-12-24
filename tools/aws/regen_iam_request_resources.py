@@ -452,6 +452,12 @@ pattern takes the ARN of one type the action acts on and no other's (`with_patte
 Cryptography's TranslateKeyMaterial). One that names none of the one type its action acts on, and whose answer holds
 the ARN of that type beside a member the request requires, names it `through` that member (`with_answered_through`:
 the approval team associated with the `Action` of Payment Cryptography's DisassociateMpaTeam).
+A request checked as another operation's action, giving a list of what that operation names one of, names each of them
+(`with_batched`: Marketplace Catalog's BatchDescribeEntities). One naming nothing, whose action acts on a type that is
+every resource of another, its format ending in `*` for the other's variable, names that type (`with_every_one`:
+Marketplace Discovery's SearchListings, on `AllListings`). A variable that no member fills, of a thing botocore documents
+with the one value it takes ("Fixed value: AWSMarketplace"), is that value (`fixed`, `with_single_values`: the catalog of
+a Discovery request).
 
 DeleteDeliverySource retains the fork's source-scoped authorization. The API refuses deletion while deliveries
 exist, and the CloudWatch Logs guide grants deletion on scoped delivery/source/destination ARNs, without `*`.
@@ -6265,6 +6271,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     resources = with_required_made(resources, operation, required_types(upstream["action"], types))
     resources = with_used(resources, scenario_types(upstream["action"], types)
                           | defined_types(models, operation.split(":", 1)[1], types, resources))
+    resources = with_batched(resources, operation, upstream["action"], types, formats, models)
+    resources = with_every_one(resources, types, formats)
+    resources = with_single_values(resources, formats, single_values(models))
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
     # instance's volumes whatever snapshot a mapping names.
     resources = with_map_fields(resources, types, formats, held_fields(models, operation.split(":", 1)[1]))
@@ -6307,6 +6316,87 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     if inherits:
         entry["inherits"] = inherits
     return wire_named(entry, models, operation.split(":", 1)[1])
+
+
+def with_batched(resources: list[dict], operation: str, action: str, types: list[str], formats: dict[str, str],
+                 models: dict[str, dict]) -> list[dict]:
+    """The resources, or, for a request naming none that is checked as another operation's action and gives a list of
+    structures holding the members that operation names its resource by, one for each of them: Marketplace Catalog's
+    BatchDescribeEntities, checked as DescribeEntity, acts on the entity of each `EntityRequestList[].EntityId`. A row
+    reads one member of a list, so a second one is left to the one value botocore documents it with
+    (`single_values`), and names no resource where it has none."""
+    name, single = operation.split(":", 1)[1], action.split(":", 1)[1]
+    if resources or single == name or namespace_of(action) != namespace_of(operation):
+        return resources
+    found: list[dict] = []
+    for client, model in models.items():
+        shapes = model["shapes"]
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec or single not in model["operations"] or _reading(model) != "all":
+            continue
+        lists = {member: shapes[shapes[ref["shape"]]["member"]["shape"]]
+                 for member, ref in shapes[spec["input"]["shape"]].get("members", {}).items()
+                 if shapes[ref["shape"]]["type"] == "list"}
+        lists = {member: element.get("members", {}) for member, element in lists.items()
+                 if element["type"] == "structure"}
+        if len(lists) != 1:
+            continue
+        (listed, fields), = lists.items()
+        for row in read_resources(action, types, formats, {client: model}):
+            fill = row.get("fill")
+            if set(row) != {"type", "fill"} or not fill or any(
+                    path not in fields or shapes[fields[path]["shape"]]["type"] != "string" for path in fill.values()):
+                continue
+            left = {variable: f"{listed}[].{path}" for variable, path in fill.items()
+                    if not SINGLE_VALUE_RE.search(fields[path].get("documentation") or "")}
+            batched = {"type": row["type"], "fill": left}
+            if len(left) == 1 and batched not in found:
+                found.append(batched)
+    return found
+
+
+def with_every_one(resources: list[dict], types: list[str], formats: dict[str, str]) -> list[dict]:
+    """The resources, or, for a request naming none, each type the action acts on that is every resource of another:
+    its format is the other's with a wildcard for the variable it ends in. Marketplace Discovery's SearchListings acts
+    on `AllListings`, `catalog/${CatalogName}/listing/*`, every one of its `Listing`s."""
+    if resources:
+        return resources
+    each = {re.sub(r"\$\{\w+}$", "*", format_) for format_ in formats.values() if format_.endswith("}")}
+    return [{"type": kind, "fill": {}} for kind in types if formats.get(kind) in each]
+
+
+# A member documented with the one value it takes: Marketplace Catalog's `Catalog`, "The catalog related to the request.
+# Fixed value: AWSMarketplace", and an entity request's, "The only value at this time is AWSMarketplace."
+SINGLE_VALUE_RE = re.compile(r"(?:\bFixed value:|\bThe only value at this time is) <code>(?P<value>[^<]+)</code>")
+
+
+def single_values(models: dict[str, dict]) -> dict[str, str]:
+    """The one value botocore documents a thing of the namespace with, by the stem of the members naming it: a
+    Marketplace `Catalog` is `AWSMarketplace`. None for a thing two members give two values."""
+    found: dict[str, set[str]] = {}
+    for model in models.values():
+        for shape in model["shapes"].values():
+            for name, member in shape.get("members", {}).items():
+                said = SINGLE_VALUE_RE.search(member.get("documentation") or "")
+                if said is not None:
+                    found.setdefault(stem(name), set()).add(said.group("value"))
+    return {thing: next(iter(values)) for thing, values in sorted(found.items()) if len(values) == 1}
+
+
+def with_single_values(resources: list[dict], formats: dict[str, str], values: dict[str, str]) -> list[dict]:
+    """The resources, a variable no member of the request fills `fixed` to the one value botocore documents what it
+    names with (`single_values`): a Marketplace Discovery request names no catalog, and its listing is
+    `catalog/AWSMarketplace/listing/<id>`."""
+    found = []
+    for resource in resources:
+        if "type" not in resource or "fill" not in resource or set(resource) - {"type", "fill", "fixed", "made"}:
+            found.append(resource)
+            continue
+        fixed = {variable: values[stem(variable)] for variable in VARIABLE_RE.findall(formats[resource["type"]])
+                 if variable not in KNOWN_VARIABLES and variable not in resource["fill"]
+                 and variable not in resource.get("fixed", {}) and stem(variable) in values}
+        found.append(dict(resource, fixed={**resource.get("fixed", {}), **fixed}) if fixed else resource)
+    return found
 
 
 def inherits_for(operation: str, types: list[str], resources: list[dict], models: dict[str, dict]) -> dict | None:

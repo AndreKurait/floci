@@ -119,7 +119,7 @@ With IAM enforcement on (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`), each Catalog
 request is checked as the action AWS checks for its operation, on the resources it names, from the generated tables: a
 change set by its catalog and id, an entity by its catalog and id (under the ARN the catalog minted it with, its entity
 type included), a deployment configuration by its catalog, product and delivery option, a deployment parameter under the product its path gives, a listing, an offer, an offer set or a
-product by its id, and a dashboard or a resource policy's entity by the ARN the request gives. An `aws:ResourceTag`
+product by its id in the `AWSMarketplace` catalog (`catalog/AWSMarketplace/listing/<id>`), and a dashboard or a resource policy's entity by the ARN the request gives. An `aws:ResourceTag`
 condition reads the tags Floci holds on a catalog entity, a change set or a deployment parameter. A `StartChangeSet`
 change of type `AddDeliveryOptions` passes the role each AMI source in its details names (`AmiSource.AccessRoleArn`,
 "used by AWS Marketplace to access the provided AMI") to AWS Marketplace, so it also needs `iam:PassRole` on that role,
@@ -127,9 +127,14 @@ whether the change gives its details as `DetailsDocument` or as the `Details` st
 once for each of its changes with `catalog:ChangeType` holding that change's `ChangeType`, as the Catalog API's
 access control page limits the action "to one or multiple change types", so every change's type must be allowed.
 
-Not checked yet: the entities a `BatchDescribeEntities` lists are not named, so it is checked on `*`, and nor are the
-entities a `StartChangeSet`'s changes act on, so it is checked on any entity of its catalog; and the tags a
-`StartChangeSet` carries are not checked for `aws-marketplace:TagResource`.
+A `BatchDescribeEntities` is checked as `aws-marketplace:DescribeEntity` on each entity it lists. Floci
+refuses the whole request when the caller may not describe one of them; the API reference does not say whether AWS
+answers the others. `SearchListings` and `SearchFacets` are checked on
+`catalog/AWSMarketplace/listing/*` and `ListPurchaseOptions` on `catalog/AWSMarketplace/purchaseOption/*`, the ARNs the
+Discovery API's access control page gives them, as they "do not support scoping to a single resource".
+
+Not checked yet: the entities a `StartChangeSet`'s changes act on are not named, so it is checked on any entity of its
+catalog; and the tags a `StartChangeSet` carries are not checked for `aws-marketplace:TagResource`.
 
 ## Configuration
 

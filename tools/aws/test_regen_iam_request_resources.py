@@ -10335,3 +10335,61 @@ def test_what_an_operation_answers_names_the_resource_held_under_what_its_reques
     assert answered("optional", required=()) == []
     assert answered("other", team="arn:aws:mpa:[a-z0-9-]{1,20}:[0-9]{12}:session/[a-z]+") == []
     assert answered("types", types=("approval-team", "key")) == []
+
+
+def entity_catalog_model(entities: str = "Entities", catalog: str = "<p>Fixed value: <code>TheMarket</code> </p>") -> dict:
+    """A model of Marketplace Catalog's DescribeEntity and BatchDescribeEntities, whose entity requests each hold the
+    id of an entity and its catalog, documented with the one value it takes."""
+    service = model({"DescribeEntity": {"Catalog": "String", "EntityId": "String"},
+                     "BatchDescribeEntities": {"EntityRequests": entities}}, "rest-json")
+    service["shapes"].update({
+        "Entities": {"type": "list", "member": {"shape": "EntityRequest"}},
+        "EntityRequest": {"type": "structure", "members": {"Catalog": {"shape": "String", "documentation": catalog},
+                                                           "EntityId": {"shape": "String"}}}})
+    return service
+
+
+ENTITY_FORMATS = {"Entity": "arn:${Partition}:svc:${Region}:${Account}:${Catalog}/Entity/${EntityId}",
+                   "AllListings": "arn:${Partition}:svc:::catalog/${CatalogName}/listing/*",
+                   "Listing": "arn:${Partition}:svc:::catalog/${CatalogName}/listing/${ListingId}"}
+
+
+def test_a_batch_checked_as_another_operations_action_names_each_elements_resource(tmp_path):
+    batch, single = "svc:BatchDescribeEntities", "svc:DescribeEntity"
+
+    def batched(name: str, resources=(), action: str = single, **changed):
+        write_models(tmp_path / name, {"svc": entity_catalog_model(**changed)})
+        return r.with_batched(list(resources), batch, action, ["Entity"], ENTITY_FORMATS,
+                              r.load_models(tmp_path / name, {"svc"}))
+
+    assert batched("one") == [{"type": "Entity", "fill": {"EntityId": "EntityRequests[].EntityId"}}]
+    named = [{"types": ["Entity"], "arn": "EntityArn"}]
+    assert batched("named", resources=named) == named
+    # Checked as its own action, a request with no such list, or one whose elements name two things apart: none.
+    assert batched("own", action=batch) == []
+    assert batched("list", entities="Strings") == []
+    assert batched("two", catalog="<p>The catalog of the entity.</p>") == []
+
+
+def test_a_search_acts_on_every_resource_its_types_format_ends_open_for():
+    every = [{"type": "AllListings", "fill": {}}]
+    assert r.with_every_one([], ["AllListings"], ENTITY_FORMATS) == every
+    assert r.with_every_one([], ["Listing", "Entity"], ENTITY_FORMATS) == []
+    named = [{"type": "Listing", "fill": {"ListingId": "listingId"}}]
+    assert r.with_every_one(named, ["AllListings", "Listing"], ENTITY_FORMATS) == named
+    # A type that ends open and is no other type's every one says nothing of what a request without it acts on.
+    assert r.with_every_one([], ["AllListings"], {"AllListings": ENTITY_FORMATS["AllListings"]}) == []
+
+
+def test_a_variable_no_member_fills_takes_the_one_value_its_thing_is_documented_with():
+    values = r.single_values({"svc": entity_catalog_model()})
+    assert values == {r.stem("Catalog"): "TheMarket"}
+    listing = {"type": "Listing", "fill": {"ListingId": "listingId"}}
+    entity = {"type": "Entity", "fill": {"Catalog": "Catalog", "EntityId": "EntityId"}}
+    by_arn = {"types": ["Listing"], "arn": "ListingArn"}
+    assert r.with_single_values([listing, entity, by_arn], ENTITY_FORMATS, values) == [
+        dict(listing, fixed={"CatalogName": "TheMarket"}), entity, by_arn]
+    # Two values, or prose giving none, fix nothing.
+    assert r.single_values({"svc": entity_catalog_model(), "other": entity_catalog_model(
+        catalog="<p>The only value at this time is <code>AnotherMarket</code>.</p>")}) == {}
+    assert r.single_values({"svc": entity_catalog_model(catalog="<p>The catalog, such as <code>TheMarket</code>.</p>")}) == {}

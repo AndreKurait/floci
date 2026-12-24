@@ -2623,6 +2623,21 @@ class RequestResourcesTest {
     }
 
     /**
+     * Marketplace has one catalog, {@code AWSMarketplace}, which a Discovery request leaves unnamed: a batch acts on each
+     * entity it lists, and a search on every listing or purchase option of the catalog.
+     */
+    @Test
+    void aMarketplaceRequestActsInTheOneCatalogThereIs() {
+        String entities = "arn:aws:aws-marketplace:us-east-1:000000000000:AWSMarketplace/*/";
+        assertEquals(List.of(entities + "a", entities + "b"), of("aws-marketplace:BatchDescribeEntities", json(
+                "{\"EntityRequestList\":[{\"Catalog\":\"AWSMarketplace\",\"EntityId\":\"a\"},{\"EntityId\":\"b\"}]}")));
+        String catalog = "arn:aws:aws-marketplace:::catalog/AWSMarketplace/";
+        assertEquals(List.of(catalog + "listing/l"), of("aws-marketplace:GetListing", json("{\"listingId\":\"l\"}")));
+        assertEquals(List.of(catalog + "listing/*"), of("aws-marketplace:SearchListings", json("{}")));
+        assertEquals(List.of(catalog + "purchaseOption/*"), of("aws-marketplace:ListPurchaseOptions", json("{}")));
+    }
+
+    /**
      * A custom action type is {@code Custom}'s: the request gives no owner, and the operation's name gives the one
      * value of the {@code ActionOwner} enum it is (the table's {@code fixed}).
      */

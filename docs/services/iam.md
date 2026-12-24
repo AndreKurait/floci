@@ -3462,8 +3462,10 @@ their actions in, and the Jobs Data plane's `StartCommandExecution` as `iot:Star
 the thing it names. AWS Marketplace's Catalog, Deployment,
 Discovery and Reporting routes are checked the same way, each resource by the ids its path or query string gives, and
 an `aws:ResourceTag` condition reads the tags Marketplace holds on a catalog entity, a change set or a deployment
-parameter, and an entity named by its id alone is checked under the ARN Marketplace minted it with; the entities a
-`BatchDescribeEntities` lists or a `StartChangeSet` acts on are not checked yet, a `StartChangeSet` is checked once for
+parameter, and an entity named by its id alone is checked under the ARN Marketplace minted it with; a
+`BatchDescribeEntities` is checked as `DescribeEntity` on each entity it lists, a Discovery request in the
+`AWSMarketplace` catalog it leaves unnamed, and a search on every listing or purchase option of that catalog
+(`catalog/AWSMarketplace/listing/*`); the entities a `StartChangeSet` acts on are not checked yet, it is checked once for
 each change with that change's `catalog:ChangeType`, while the role an AMI change's details name is passed to Marketplace, as the passed roles below say. IAM Identity
 Center OIDC's and AWS
 Sign-In's routes are checked the same way, each as the action AWS checks for its operation; the ones AWS serves
