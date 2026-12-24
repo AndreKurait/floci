@@ -317,7 +317,7 @@ final class VpcAwsApiBridge {
                 while kill -0 "$first" 2>/dev/null && kill -0 "$second" 2>/dev/null \
                 && { [ -z "$third" ] || kill -0 "$third" 2>/dev/null; } \
                 && { [ -z "$fourth" ] || kill -0 "$fourth" 2>/dev/null; }; do
-                    sleep 0.1
+                    sleep 1
                 done
                 exit 1
                 """.formatted(SocatTcpRelay.listen(80, address), SocatTcpRelay.connect(backend, httpPort),

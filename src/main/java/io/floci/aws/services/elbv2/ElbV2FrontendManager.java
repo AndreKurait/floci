@@ -577,10 +577,11 @@ public class ElbV2FrontendManager {
                     .append(" ").append(SocatProxyPreface.run("/tmp/" + stem + "-connect.sh")).append(" &\n")
                     .append("pids=\"$pids $!\"\n");
         }
+        // Each look starts a process, and a node has such a shell for each of its listeners, for as long as it is there.
         return script.append("printf '%s %s\\n' \"$$\" \"$(awk '{print $22}' /proc/$$/stat)\" > /tmp/")
                 .append(stem).append(".pid\n")
                 .append("trap 'kill $pids 2>/dev/null || true' EXIT\n")
-                .append("while :; do for pid in $pids; do kill -0 \"$pid\" 2>/dev/null || exit 1; done; sleep 0.1; done\n")
+                .append("while :; do for pid in $pids; do kill -0 \"$pid\" 2>/dev/null || exit 1; done; sleep 1; done\n")
                 .toString();
     }
 
