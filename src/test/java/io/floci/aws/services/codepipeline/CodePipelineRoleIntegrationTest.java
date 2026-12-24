@@ -19,11 +19,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -202,27 +204,36 @@ class CodePipelineRoleIntegrationTest {
         }
     }
 
-    @Test
-    void aSourceIsReadFromABucketOfTheAccountOfItsRole() {
-        String bucket = target + "-other";
+    /**
+     * A source is polled and read in one and the same bucket, of the account of the action's role or of the pipeline's,
+     * and only while the role may: the change made while it may not starts the pipeline once it may again.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {ACCOUNT, OTHER})
+    void aSourceOfEitherAccountIsPolledAndReadOnlyWhileARoleOfAnotherAccountMay(String owner) {
+        String bucket = target + "-source";
         createRoleOfTheOtherAccount();
-        RequestScopes.runAs(OTHER, REGION, () -> {
-            s3.createBucket(bucket, REGION);
-            s3.putObject(bucket, "app.zip", "theirs".getBytes(StandardCharsets.UTF_8), "application/zip", Map.of());
-        });
-        call("CreatePipeline", pipeline(target, "", "Deploy", "S3", Action.S3.configuration.formatted(target))
-                .replace("arn:aws:iam::" + ACCOUNT + ":role/" + sourceRole, otherRole())
-                .replace("\"S3Bucket\":\"" + target, "\"S3Bucket\":\"" + bucket));
         allowStatements(target, statement("sts:AssumeRole", otherRole()),
                 statement("s3:PutObject", "arn:aws:s3:::" + target + "/out.zip"));
+        RequestScopes.runAs(owner, REGION, () -> s3.createBucket(bucket, REGION));
+        putSource(owner, bucket, "first");
+        letTheOtherRoleRead(owner, bucket, "app.zip");
+        call("CreatePipeline", pipeline(target, "", "Deploy", "S3", Action.S3.configuration.formatted(target))
+                .replace("arn:aws:iam::" + ACCOUNT + ":role/" + sourceRole, otherRole())
+                .replace("\"S3Bucket\":\"" + target, "\"S3Bucket\":\"" + bucket)
+                .replace("\"PollForSourceChanges\":\"false\"", "\"PollForSourceChanges\":\"true\""));
         try {
-            allowTheOtherRole("s3:GetObject", object);
+            letTheOtherRoleRead(owner, bucket, "none");
+            putSource(owner, bucket, "second");
             String refusal = failureOf("Source");
             assertTrue(refusal.contains("is not authorized to perform: s3:GetObject on"), refusal);
+            assertEquals(List.of(), polledExecutions());
 
-            allowTheOtherRole("s3:GetObject", "arn:aws:s3:::" + bucket + "/app.zip");
-            assertEquals("", failureOf("Source"));
-            assertEquals("theirs", new String(s3.getObject(target, "out.zip").getData(), StandardCharsets.UTF_8));
+            letTheOtherRoleRead(owner, bucket, "app.zip");
+            await().atMost(Duration.ofSeconds(20)).until(() -> !polledExecutions().isEmpty());
+            awaitEnd(polledExecutions().getFirst());
+            assertEquals("Succeeded", status("Next"));
+            assertEquals("second", new String(s3.getObject(target, "out.zip").getData(), StandardCharsets.UTF_8));
         } finally {
             deleteRoleOfTheOtherAccount();
         }
@@ -367,6 +378,24 @@ class CodePipelineRoleIntegrationTest {
         RequestScopes.runAs(OTHER, () -> allow(target, action, resource));
     }
 
+    private void putSource(String owner, String bucket, String content) {
+        RequestScopes.runAs(owner, REGION, () -> s3.putObject(bucket, "app.zip",
+                content.getBytes(StandardCharsets.UTF_8), "application/zip", Map.of()));
+    }
+
+    /** Lets the role read {@code key} alone: by its own policy and, in the pipeline's account, by the bucket's too. */
+    private void letTheOtherRoleRead(String owner, String bucket, String key) {
+        String object = "arn:aws:s3:::" + bucket + "/" + key;
+        if (OTHER.equals(owner)) {
+            allowTheOtherRole("s3:GetObject", object);
+            return;
+        }
+        allowTheOtherRole("s3:GetObject", "arn:aws:s3:::" + bucket + "/*");
+        s3.putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                 "Action":"s3:GetObject","Resource":"%s"}]}""".formatted(otherRole(), object));
+    }
+
     private void deleteRoleOfTheOtherAccount() {
         RequestScopes.runAs(OTHER, () -> {
             iam.deleteRolePolicy(target, "Calls");
@@ -397,6 +426,17 @@ class CodePipelineRoleIntegrationTest {
         await().atMost(Duration.ofSeconds(20)).until(() -> List.of("Succeeded", "Failed", "Stopped").contains(
                 call("GetPipelineExecution", "{\"pipelineName\":\"" + target + "\",\"pipelineExecutionId\":\""
                         + execution + "\"}").at("/pipelineExecution/status").asString()));
+    }
+
+    private List<String> polledExecutions() {
+        List<String> polled = new ArrayList<>();
+        for (JsonNode execution : call("ListPipelineExecutions", "{\"pipelineName\":\"" + target + "\"}")
+                .path("pipelineExecutionSummaries")) {
+            if ("PollForSourceChanges".equals(execution.at("/trigger/triggerType").asString(""))) {
+                polled.add(execution.path("pipelineExecutionId").asString());
+            }
+        }
+        return polled;
     }
 
     private String status(String stage) {
