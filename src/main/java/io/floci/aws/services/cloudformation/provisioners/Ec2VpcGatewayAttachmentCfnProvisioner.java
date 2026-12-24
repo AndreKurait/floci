@@ -79,6 +79,9 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
 
         // Detach first: attach rejects a VPC that already has a gateway, and a gateway that is
         // still attached elsewhere. If the new attach fails, put the old pair back.
+        if (isPair(prior)) {
+            ctx.requireDelete(r);
+        }
         detachAttachment(prior, ctx.region());
         try {
             ec2Service.attachInternetGateway(ctx.region(), igwId, vpcId);
@@ -136,15 +139,21 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
         ec2Service.attachInternetGateway(region, parts[2], parts[1]);
     }
 
+    /** Whether the physical id names a pair this provisioner attached. */
+    private static boolean isPair(String physicalId) {
+        if (physicalId == null || physicalId.isBlank()) {
+            return false;
+        }
+        String[] parts = physicalId.split("\\|", 3);
+        return parts.length == 3 && IGW_KIND.equals(parts[0]);
+    }
+
     /** Detaches the pair encoded in a physical id, ignoring ids this provisioner did not write. */
     private void detachAttachment(String physicalId, String region) {
-        if (physicalId == null || physicalId.isBlank()) {
+        if (!isPair(physicalId)) {
             return;
         }
         String[] parts = physicalId.split("\\|", 3);
-        if (parts.length != 3 || !IGW_KIND.equals(parts[0])) {
-            return;
-        }
         try {
             ec2Service.detachInternetGateway(region, parts[2], parts[1]);
         } catch (Exception e) {

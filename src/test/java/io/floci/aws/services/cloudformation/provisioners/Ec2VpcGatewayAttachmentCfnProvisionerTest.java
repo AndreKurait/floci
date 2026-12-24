@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.InlineMocks;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -21,6 +22,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -34,6 +36,7 @@ import static org.mockito.Mockito.when;
 class Ec2VpcGatewayAttachmentCfnProvisionerTest {
 
     private static final String REGION = "us-east-1";
+    private static final String OLD_PAIR = "igw|vpc-old|igw-old";
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final Ec2VpcGatewayAttachmentCfnProvisioner provisioner =
@@ -109,6 +112,46 @@ class Ec2VpcGatewayAttachmentCfnProvisionerTest {
     }
 
     @Test
+    void anUpdateThatMayNotDetachTheOldPairIsRefusedBeforeTouchingAnything() {
+        // Catches: the old pair detached, and its replacement attached, for a caller without the right to detach it.
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        doThrow(new AwsException("AccessDenied", "not allowed", 403)).when(work).requireDelete(any(), any());
+        StackResource r = resource();
+        r.setPhysicalId(OLD_PAIR);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props("vpc-new", "igw-new", null), asking(work, OLD_PAIR)));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        verifyNoInteractions(ec2);
+        assertEquals(OLD_PAIR, r.getPhysicalId());
+    }
+
+    @Test
+    void anUpdateThatMayDetachTheOldPairAsksOnceThenMovesIt() {
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        StackResource r = resource();
+        r.setPhysicalId(OLD_PAIR);
+
+        provisioner.provision(r, props("vpc-new", "igw-new", null), asking(work, OLD_PAIR));
+
+        verify(work).requireDelete(any(), any());
+        verify(ec2).detachInternetGateway(REGION, "igw-old", "vpc-old");
+        assertEquals("igw|vpc-new|igw-new", r.getPhysicalId());
+    }
+
+    @Test
+    void aFirstAttachAsksNothingAboutADetach() {
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        StackResource r = resource();
+
+        provisioner.provision(r, props("vpc-1", "igw-1", null), asking(work, null));
+
+        verify(work, never()).requireDelete(any(), any());
+        verify(ec2).attachInternetGateway(REGION, "igw-1", "vpc-1");
+    }
+
+    @Test
     void failedAttachRestoresTheOldPairAndRethrows() {
         StackResource r = resource();
         r.setPhysicalId("igw|vpc-old|igw-old");
@@ -148,6 +191,14 @@ class Ec2VpcGatewayAttachmentCfnProvisionerTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack");
+    }
+
+    /** A context whose rights are decided by {@code work}, for an update from {@code prior} (a create when null). */
+    private ProvisionContext asking(CfnHandlerWork work, String prior) {
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone("000000000000", REGION,
+                "my-stack", mapper, null);
+        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", prior, event -> { },
+                props("vpc-new", "igw-new", null), null, null, engine, null, null, null, work);
     }
 
     private StackResource resource() {
