@@ -29,6 +29,7 @@ import java.util.Set;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -942,7 +943,7 @@ class IamUserCfnProvisionerTest {
     @Test
     void rollbackWithoutASnapshotRestoresNothing() {
         // Catches: a rollback that claims success for a user whose update left no snapshot.
-        assertEquals(false, provisioner.rollbackUpdate(resource()));
+        assertFalse(provisioner.rollbackUpdate(resource()));
     }
 
     @Test
