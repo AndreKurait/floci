@@ -313,7 +313,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     // taskSetArn → TaskSet
     private Map<String, TaskSet> taskSets = new ConcurrentHashMap<>();
     private AccountAwareStorageBackend<TaskSet> taskSetsStore;
-    // Serializes create/update/delete of one service key (region, cluster, name). A fixed set of
+    // Serializes create/update/delete of one service key (region, cluster, name) and of its task sets. A fixed set of
     // stripes, never cleared, so unknown or failed names retain nothing and a state reset cannot
     // hand a same-key call a different lock than one still held by an in-flight call.
     // ponytail: distinct services sharing a stripe serialize too; widen if contention shows.
@@ -4336,6 +4336,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return serviceLocks.lockFor(key);
     }
 
+    /**
+     * The lock a change of the service's task sets holds from reading a task set to storing it, as deleting the service
+     * or one of its task sets does: a write that ran beside the delete would bring the deleted task set back.
+     */
+    private Object serviceLock(EcsCluster cluster, EcsServiceModel svc, String region) {
+        return serviceLock(serviceKey(region, cluster.getClusterName(), svc.getServiceName()));
+    }
+
     public EcsServiceModel deleteService(String clusterRef, String serviceRef, boolean force, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
         EcsServiceModel named = resolveService(cluster.getClusterName(), serviceRef, region);
@@ -5962,9 +5970,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         ts.setCreatedAt(clock.instant());
         ts.setUpdatedAt(clock.instant());
-        applyTaskSetScale(ts, svc);
-
-        taskSets.put(ts.getTaskSetArn(), ts);
+        synchronized (serviceLock(cluster, svc, region)) {
+            EcsServiceModel current = resolveServiceOrThrow(cluster.getClusterName(), request.getService(), region);
+            if ("INACTIVE".equals(current.getStatus())) {
+                throw new AwsException("ServiceNotActiveException",
+                        "Service " + current.getServiceName() + " is not active.", 400);
+            }
+            applyTaskSetScale(ts, current);
+            taskSets.put(ts.getTaskSetArn(), ts);
+        }
         return ts;
     }
 
@@ -5980,12 +5994,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public TaskSet startTaskSetTasks(String clusterRef, String serviceRef, String taskSetRef, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
         EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region);
-        TaskSet ts = resolveTaskSetOrThrow(svc, taskSetRef);
-        if (!"CODE_DEPLOY".equals(svc.getDeploymentController())) {
-            return ts;
+        TaskSet ts;
+        synchronized (serviceLock(cluster, svc, region)) {
+            ts = resolveTaskSetOrThrow(svc, taskSetRef);
+            if (!"CODE_DEPLOY".equals(svc.getDeploymentController())) {
+                return ts;
+            }
+            ts.setScheduled(true);
+            taskSets.put(ts.getTaskSetArn(), ts);
         }
-        ts.setScheduled(true);
-        taskSets.put(ts.getTaskSetArn(), ts);
         int desired = ts.getComputedDesiredCount();
         List<CapacityProviderStrategyItem> strategy = ts.getCapacityProviderStrategy();
         List<Placement> placements = strategy != null && !strategy.isEmpty()
@@ -6151,18 +6168,20 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                   double scaleValue, String scaleUnit, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
         EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region);
-        TaskSet ts = resolveTaskSetOrThrow(svc, taskSetRef);
-        if (scaleUnit != null && !SCALE_UNIT_PERCENT.equals(scaleUnit)) {
-            throw new AwsException("InvalidParameterException",
-                    "Invalid scale unit: " + scaleUnit, 400);
+        synchronized (serviceLock(cluster, svc, region)) {
+            TaskSet ts = resolveTaskSetOrThrow(svc, taskSetRef);
+            if (scaleUnit != null && !SCALE_UNIT_PERCENT.equals(scaleUnit)) {
+                throw new AwsException("InvalidParameterException",
+                        "Invalid scale unit: " + scaleUnit, 400);
+            }
+            ts.setScaleValue(scaleValue);
+            ts.setScaleUnit(SCALE_UNIT_PERCENT);
+            ts.setUpdatedAt(clock.instant());
+            applyTaskSetScale(ts, svc);
+            refreshScheduledTaskSet(ts, svc);
+            taskSets.put(ts.getTaskSetArn(), ts);
+            return ts;
         }
-        ts.setScaleValue(scaleValue);
-        ts.setScaleUnit(SCALE_UNIT_PERCENT);
-        ts.setUpdatedAt(clock.instant());
-        applyTaskSetScale(ts, svc);
-        refreshScheduledTaskSet(ts, svc);
-        taskSets.put(ts.getTaskSetArn(), ts);
-        return ts;
     }
 
     /**
@@ -6173,17 +6192,23 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                   boolean force, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
         EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region);
-        TaskSet ts = resolveTaskSetOrThrow(svc, taskSetRef);
-        if (!force && (ts.getComputedDesiredCount() > 0 || ts.getRunningCount() > 0
-                || ts.getPendingCount() > 0)) {
-            throw new AwsException("InvalidParameterException",
-                    "The task set cannot be deleted because it has not been scaled down to zero. "
-                            + "Use the force flag to delete it anyway.", 400);
+        TaskSet ts;
+        boolean stopsTasks;
+        synchronized (serviceLock(cluster, svc, region)) {
+            ts = resolveTaskSetOrThrow(svc, taskSetRef);
+            if (!force && (ts.getComputedDesiredCount() > 0 || ts.getRunningCount() > 0
+                    || ts.getPendingCount() > 0)) {
+                throw new AwsException("InvalidParameterException",
+                        "The task set cannot be deleted because it has not been scaled down to zero. "
+                                + "Use the force flag to delete it anyway.", 400);
+            }
+            ts.setStatus("DRAINING");
+            ts.setUpdatedAt(clock.instant());
+            boolean removed = taskSets.remove(ts.getTaskSetArn()) != null;
+            stopsTasks = removed && ts.isScheduled() && !ts.getId().equals(deploymentId(svc));
         }
-        ts.setStatus("DRAINING");
-        ts.setUpdatedAt(clock.instant());
-        boolean removed = taskSets.remove(ts.getTaskSetArn()) != null;
-        if (removed && ts.isScheduled() && !ts.getId().equals(deploymentId(svc))) {
+        // Outside the lock, which other services share: a container can take a while to stop.
+        if (stopsTasks) {
             stopTaskSetTasks(cluster, svc, ts.getId(), region);
         }
         return ts;
@@ -6243,19 +6268,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                                 String primaryTaskSetRef, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
         EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region);
-        TaskSet primary = resolveTaskSetOrThrow(svc, primaryTaskSetRef);
+        synchronized (serviceLock(cluster, svc, region)) {
+            TaskSet primary = resolveTaskSetOrThrow(svc, primaryTaskSetRef);
 
-        primary.setUpdatedAt(clock.instant());
-        Map<String, TaskSet> changed = new LinkedHashMap<>();
-        for (TaskSet ts : taskSetsFor(svc)) {
-            ts.setStatus(ts.getTaskSetArn().equals(primary.getTaskSetArn()) ? STATUS_PRIMARY : STATUS_ACTIVE);
-            changed.put(ts.getTaskSetArn(), ts);
+            primary.setUpdatedAt(clock.instant());
+            Map<String, TaskSet> changed = new LinkedHashMap<>();
+            for (TaskSet ts : taskSetsFor(svc)) {
+                ts.setStatus(ts.getTaskSetArn().equals(primary.getTaskSetArn()) ? STATUS_PRIMARY : STATUS_ACTIVE);
+                changed.put(ts.getTaskSetArn(), ts);
+            }
+            storeTogether(changed);
+            if (primary.isScheduled() && "CODE_DEPLOY".equals(svc.getDeploymentController())) {
+                adoptTaskSet(svc, primary);
+            }
+            return primary;
         }
-        storeTogether(changed);
-        if (primary.isScheduled() && "CODE_DEPLOY".equals(svc.getDeploymentController())) {
-            adoptTaskSet(svc, primary);
-        }
-        return primary;
     }
 
     /** Stores the task sets in one write, so that a restart finds the service with one primary task set. */
@@ -6276,13 +6303,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public boolean settlePrimaryTaskSet(String clusterRef, String serviceRef, String taskSetRef, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
         EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region);
-        TaskSet ts = resolveTaskSetOrThrow(svc, taskSetRef);
-        boolean deployed = ts.getId().equals(deploymentId(svc));
-        if (deployed != STATUS_PRIMARY.equals(ts.getStatus())) {
-            TaskSet current = deployed ? null : taskSets.get(taskSetArn(svc.getServiceArn(), deploymentId(svc)));
-            updateServicePrimaryTaskSet(clusterRef, serviceRef, (current == null ? ts : current).getId(), region);
+        synchronized (serviceLock(cluster, svc, region)) {
+            TaskSet ts = resolveTaskSetOrThrow(svc, taskSetRef);
+            boolean deployed = ts.getId().equals(deploymentId(svc));
+            if (deployed != STATUS_PRIMARY.equals(ts.getStatus())) {
+                TaskSet current = deployed ? null : taskSets.get(taskSetArn(svc.getServiceArn(), deploymentId(svc)));
+                updateServicePrimaryTaskSet(clusterRef, serviceRef, (current == null ? ts : current).getId(), region);
+            }
+            return STATUS_PRIMARY.equals(ts.getStatus());
         }
-        return STATUS_PRIMARY.equals(ts.getStatus());
     }
 
     /**

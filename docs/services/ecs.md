@@ -1080,7 +1080,8 @@ unchanged.
 
 A task set can only be created in a service whose deployment controller is `EXTERNAL` or
 `CODE_DEPLOY`; a rolling service runs its own deployments, and AWS refuses the call rather than
-creating a task set nothing will place. `launchType` and `capacityProviderStrategy` are mutually
+creating a task set nothing will place. A deleted service refuses one with
+`ServiceNotActiveException`. `launchType` and `capacityProviderStrategy` are mutually
 exclusive, and a request naming neither takes the cluster's `defaultCapacityProviderStrategy`,
 falling back to `EC2`. `scale` accepts only the `PERCENT` unit.
 
