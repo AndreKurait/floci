@@ -1,11 +1,13 @@
 package io.floci.aws.services.floci.duck;
 
+import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
@@ -130,6 +132,22 @@ class FlociDuckManagerTest {
         assertEquals(List.of(3000), spec.getValue().loopbackPortBindings());
         assertEquals("duck", spec.getValue().labels().get(ContainerStorageHelper.SERVICE_LABEL),
                 "the sidecar's service names it in floci.docker.service-memory-mb");
+        assertEquals(ContainerStorageHelper.ownerIdentity(config),
+                spec.getValue().labels().get(ContainerStorageHelper.OWNER_LABEL),
+                "the next start removes a left over container by its owner");
+    }
+
+    // Catches: two Flocis on one Docker daemon removing each other's floci-duck at every start.
+    @Test
+    void aStartFailsOnAnotherFlocisContainerAndLeavesItAlone() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().duck().url()).thenReturn(Optional.empty());
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis("floci-aws-duck", "duck");
+        FlociDuckManager manager = new FlociDuckManager(mock(ContainerBuilder.class), SharedDaemon.lifecycleOn(docker),
+                mock(ContainerDetector.class), config);
+
+        SharedDaemon.assertRefusesToStart(docker, "floci-aws-duck", manager::ensureReady);
     }
 
     /** The container holds no S3 credential of its own; each request names the one its S3 calls sign with. */

@@ -3,12 +3,14 @@ package io.floci.aws.services.ec2.portforward;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -18,11 +20,16 @@ import io.floci.aws.services.ec2.model.PublishedPortFamily;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.testing.IpPermissions;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,9 +43,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -46,6 +56,8 @@ import static org.mockito.Mockito.when;
 class Ec2PortForwardManagerTest {
 
     private static final int MAX = 20;
+    private static final String FORWARD = "floci-aws-ec2-fwd-i-1-8080";
+    private static final String LEGACY_FORWARD = "floci-ec2-fwd-i-1-8080";
 
     @Test
     void extractsTcpPortsFromCidrSourcedRules() {
@@ -459,9 +471,8 @@ class Ec2PortForwardManagerTest {
         when(forwarding.config().network().securityGroupEnforcement().enabled()).thenReturn(true);
         Instance instance = running();
         instance.getPublishedPorts().put(8080, 30000);
-        InspectContainerResponse relay = docker.inspectContainerCmd("floci-aws-ec2-fwd-i-1-8080").exec();
-        when(relay.getId()).thenReturn("relay");
-        when(relay.getHostConfig().getAutoRemove()).thenReturn(true);
+        when(forwarding.lifecycle().ownContainerId(eq(FORWARD), any())).thenReturn(Optional.of("relay"));
+        when(docker.inspectContainerCmd("relay").exec().getHostConfig().getAutoRemove()).thenReturn(true);
         when(docker.execCreateCmd("relay")).thenThrow(new IllegalStateException("Docker unavailable"));
         when(docker.inspectContainerCmd("relay").exec().getState().getRunning()).thenReturn(true);
 
@@ -470,6 +481,130 @@ class Ec2PortForwardManagerTest {
         assertTrue(instance.getPublishedPorts().isEmpty());
         verify(forwarding.lifecycle()).removeIfExistsStrict("relay");
         verify(forwarding.portAllocator()).release(30000);
+    }
+
+    @Test
+    void aSidecarCarriesItsOwnerAndNotTheServiceOfInstanceContainers() {
+        DockerClient docker = mock(DockerClient.class);
+        when(docker.inspectContainerCmd(anyString())).thenThrow(new RuntimeException("docker down"));
+        Forwarding forwarding = forwarding(docker);
+
+        forwarding.manager().reconcileNow(bridged(), Ec2PortForwardManager.DesiredPorts.anyFamily(Set.of(8080)));
+
+        Map<String, String> labels = forwarding.created().getFirst().labels();
+        assertEquals("ec2-port-forward", labels.get(ContainerStorageHelper.SERVICE_LABEL));
+        assertEquals("i-1", labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL));
+        assertEquals("000000000000", labels.get(ContainerStorageHelper.ACCOUNT_LABEL));
+        assertEquals(ContainerStorageHelper.ownerIdentity(forwarding.config()),
+                labels.get(ContainerStorageHelper.OWNER_LABEL));
+    }
+
+    // Catches: a port published by deleting the container of another Floci, or of nobody's, that has the name.
+    @ParameterizedTest
+    @ValueSource(strings = {FORWARD, LEGACY_FORWARD})
+    void aPortIsNotPublishedOverAnotherFlocisContainer(String name) {
+        DockerClient docker = SharedDaemon.holding(name, sidecarOf("another-floci"));
+        Forwarding forwarding = forwarding(docker, SharedDaemon.lifecycleOn(docker));
+        Instance instance = bridged();
+
+        forwarding.manager().reconcileNow(instance, Ec2PortForwardManager.DesiredPorts.anyFamily(Set.of(8080)));
+
+        assertTrue(instance.getPublishedPorts().isEmpty());
+        verify(docker, never()).removeContainerCmd(anyString());
+        verify(docker, never()).createContainerCmd(anyString());
+        verify(forwarding.portAllocator()).release(30000);
+    }
+
+    // Catches: a closed port, or a stopped instance, taking another Floci's container of the same name with it.
+    @ParameterizedTest
+    @CsvSource({FORWARD + ",true", FORWARD + ",false", LEGACY_FORWARD + ",true", LEGACY_FORWARD + ",false"})
+    void closingAPortLeavesAnotherFlocisContainerAlone(String name, boolean enforced) {
+        DockerClient docker = SharedDaemon.holding(name, sidecarOf("another-floci"));
+        Forwarding forwarding = forwarding(docker, SharedDaemon.lifecycleOn(docker));
+        when(forwarding.config().network().securityGroupEnforcement().enabled()).thenReturn(enforced);
+        Instance instance = bridged();
+        instance.getPublishedPorts().put(8080, 30000);
+
+        SharedDaemon.assertLeavesAlone(docker, name, () ->
+                forwarding.manager().reconcileNow(instance, Ec2PortForwardManager.DesiredPorts.NONE));
+
+        verify(docker, never()).renameContainerCmd(anyString());
+        assertTrue(instance.getPublishedPorts().isEmpty());
+    }
+
+    // Catches: a sidecar from before owner labels, or the pre-migration name from before any label, taken for
+    // another's: its port would stay open after the rule that opened it is gone.
+    @ParameterizedTest
+    @CsvSource({FORWARD + ",true,true", FORWARD + ",true,false", LEGACY_FORWARD + ",true,true",
+            LEGACY_FORWARD + ",false,true", LEGACY_FORWARD + ",false,false"})
+    void closingAPortRemovesASidecarFromBeforeOwnerLabels(String name, boolean labelled, boolean enforced) {
+        DockerClient docker = SharedDaemon.holding(name,
+                labelled ? ContainerStorageHelper.defaultLabels(null) : Map.of());
+        Forwarding forwarding = forwarding(docker, SharedDaemon.lifecycleOn(docker));
+        when(forwarding.config().network().securityGroupEnforcement().enabled()).thenReturn(enforced);
+        Instance instance = bridged();
+        instance.getPublishedPorts().put(8080, 30000);
+
+        forwarding.manager().reconcileNow(instance, Ec2PortForwardManager.DesiredPorts.NONE);
+
+        verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
+        assertTrue(instance.getPublishedPorts().isEmpty());
+    }
+
+    // Catches: a restart reporting a port as published because another Floci's container has the sidecar's name.
+    @ParameterizedTest
+    @CsvSource({FORWARD + ",0,0", FORWARD + ",another-floci,1", LEGACY_FORWARD + ",0,0",
+            LEGACY_FORWARD + ",another-floci,1"})
+    void aRestartKeepsOnlyThisFlocisSidecar(String name, String owner, int recreated) {
+        DockerClient docker = mock(DockerClient.class);
+        when(docker.inspectContainerCmd(anyString())).thenThrow(new RuntimeException("docker down"));
+        Forwarding forwarding = forwarding(docker);
+        when(forwarding.config().services().ec2().publishSecurityGroupPorts()).thenReturn(true);
+        Container found = mock(Container.class);
+        when(found.getLabels()).thenReturn(sidecarOf(owner));
+        when(forwarding.lifecycle().findByName(name)).thenReturn(Optional.of(found));
+        Instance instance = bridged();
+        instance.getPublishedPorts().put(8080, 30000);
+
+        forwarding.manager().restore(instance);
+
+        assertEquals(recreated, forwarding.created().size());
+        assertEquals(Map.of(8080, 30000), instance.getPublishedPorts());
+    }
+
+    // Catches: a stop removing another Floci's relay that is still draining.
+    @Test
+    void aStopRemovesOnlyThisFlocisDrainingRelays() {
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        Forwarding forwarding = forwarding(docker);
+        when(forwarding.config().network().securityGroupEnforcement().enabled()).thenReturn(true);
+        Container own = mock(Container.class);
+        when(own.getId()).thenReturn("own");
+        when(own.getLabels()).thenReturn(sidecarOf("0"));
+        Container another = mock(Container.class);
+        when(another.getLabels()).thenReturn(sidecarOf("another-floci"));
+        when(docker.listContainersCmd().withShowAll(true).withNameFilter(any()).exec())
+                .thenReturn(List.of(another, own));
+
+        forwarding.manager().unpublishAll(running());
+
+        verify(forwarding.lifecycle()).removeIfExistsStrict("own");
+        verify(forwarding.lifecycle(), times(1)).removeIfExistsStrict(any());
+    }
+
+    /** The labels of a sidecar that the Floci with {@code owner} made; the one under test has port 0. */
+    private static Map<String, String> sidecarOf(String owner) {
+        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.defaultLabels(null));
+        labels.put(ContainerStorageHelper.SERVICE_LABEL, "ec2-port-forward");
+        labels.put(ContainerStorageHelper.OWNER_LABEL, owner);
+        return labels;
+    }
+
+    private static Instance bridged() {
+        Instance instance = running();
+        instance.setContainerBridgeIp("172.17.0.3");
+        instance.setOwnerId("000000000000");
+        return instance;
     }
 
     /** A manager that builds real sidecar specs, allocating host port 30000 for every forward. */
@@ -483,10 +618,14 @@ class Ec2PortForwardManagerTest {
     }
 
     private static Forwarding forwarding(DockerClient dockerClient) {
-        PortAllocator portAllocator = mock(PortAllocator.class);
-        when(portAllocator.allocate(anyInt(), anyInt())).thenReturn(30000);
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.create(any())).thenReturn("fwd-1");
+        return forwarding(dockerClient, lifecycleManager);
+    }
+
+    private static Forwarding forwarding(DockerClient dockerClient, ContainerLifecycleManager lifecycleManager) {
+        PortAllocator portAllocator = mock(PortAllocator.class);
+        when(portAllocator.allocate(anyInt(), anyInt())).thenReturn(30000);
 
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ec2().socatImage()).thenReturn("alpine/socat");

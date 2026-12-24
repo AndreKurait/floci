@@ -592,6 +592,14 @@ public final class ContainerStorageHelper {
      * carries none and counts as this Floci's, so its data survives an upgrade.
      */
     public static boolean volumeCreatedByThisFloci(EmulatorConfig config, Map<String, String> labels) {
+        return isOwnOrUnowned(config, labels);
+    }
+
+    /**
+     * Whether labels carry every one of Floci's own default labels (the namespace among them when one is set), and no
+     * other deployment's owner: an owner label need not be there.
+     */
+    public static boolean isOwnOrUnowned(EmulatorConfig config, Map<String, String> labels) {
         if (labels == null) {
             return false;
         }
