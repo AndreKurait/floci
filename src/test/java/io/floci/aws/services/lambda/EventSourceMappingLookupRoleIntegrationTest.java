@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EventSourceFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.LambdaCodeFixtures;
@@ -24,6 +25,7 @@ import software.amazon.awssdk.services.lambda.model.CreateEventSourceMappingRequ
 import software.amazon.awssdk.services.lambda.model.EndPointType;
 import software.amazon.awssdk.services.lambda.model.EventSourcePosition;
 import software.amazon.awssdk.services.lambda.model.InvalidParameterValueException;
+import software.amazon.awssdk.services.lambda.model.LambdaException;
 import software.amazon.awssdk.services.lambda.model.SourceAccessType;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.utils.SdkAutoCloseable;
@@ -41,8 +43,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * With IAM enforcement on, CreateEventSourceMapping refuses an Amazon MQ broker, an Amazon MSK cluster and an Amazon
- * DocumentDB cluster to a function whose role may not make the request Lambda makes for it first, in the words AWS's
- * evaluation suite recorded AWS refusing it in.
+ * DocumentDB cluster to a function whose role may not make the request Lambda makes for it first, and a source that
+ * does not exist to one whose role may, in the words AWS's evaluation suite recorded AWS refusing them in.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -58,27 +60,33 @@ class EventSourceMappingLookupRoleIntegrationTest {
     enum Source {
         BROKER("mq", "broker:orders:b-00000000-0000-0000-0000-000000000000", "Cannot access broker eventSourceArn. "
                 + "Please ensure the role can perform the DescribeBroker action on your broker in IAM.",
+                "The broker resource: eventSourceArn you requested does not exist.",
                 List.of("mq:DescribeBroker")),
         CLUSTER("kafka", "cluster/orders/00000000-0000-0000-0000-000000000000-2", "Cannot access cluster %s. Please "
                 + "ensure the role can perform the DescribeClusterV2 (recommended) or DescribeCluster and "
                 + "GetBootstrapBrokers actions on your cluster in IAM.",
+                "The cluster resource: %s you requested does not exist.",
                 List.of("kafka:DescribeClusterV2"), List.of("kafka:DescribeCluster", "kafka:GetBootstrapBrokers")),
         DOCUMENTS("rds", "cluster:orders", "Cannot access secret manager, please ensure the role can perform the "
-                + "'secretsmanager:GetSecretValue' action on your cluster in IAM.", List.of(READ_SECRET));
+                + "'secretsmanager:GetSecretValue' action on your cluster in IAM.",
+                "Lambda received ResourceNotFoundException from Secrets Manager.", List.of(READ_SECRET));
 
         private final String service;
         private final String resource;
         private final String refusal;
+        private final String absence;
         private final List<List<String>> enough;
 
         @SafeVarargs
-        Source(String service, String resource, String refusal, List<String>... enough) {
+        Source(String service, String resource, String refusal, String absence, List<String>... enough) {
             this.service = service;
             this.resource = resource;
             this.refusal = refusal;
+            this.absence = absence;
             this.enough = List.of(enough);
         }
 
+        /** The ARN of one there is not. */
         String in(String account) {
             return "arn:aws:" + service + ":" + REGION.id() + ":" + account + ":" + resource;
         }
@@ -111,27 +119,42 @@ class EventSourceMappingLookupRoleIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void aSourceIsMappedOnlyToARoleThatMayLookItUp(Source source) {
-        String arn = source.in(ACCOUNT);
-        String used = source == Source.DOCUMENTS ? secret : arn;
+        String arn = createSource(source);
+        String held = createSecret(ACCOUNT);
+        String used = source == Source.DOCUMENTS ? held : arn;
 
-        assertRefused(source, arn, secret);
+        assertRefused(source, arn, held);
         for (List<String> actions : source.enough) {
             for (String missing : actions) {
                 putPolicy(actions.stream().filter(action -> !action.equals(missing))
                         .map(action -> allowOn(action, used)).toList());
-                assertRefused(source, arn, secret);
+                assertRefused(source, arn, held);
             }
             putPolicy(actions.stream().map(action -> allowOn(action, used + "-other")).toList());
-            assertRefused(source, arn, secret);
+            assertRefused(source, arn, held);
         }
         assertEquals(List.of(), mapped());
 
         for (List<String> actions : source.enough) {
             putPolicy(actions.stream().map(action -> allowOn(action, used)).toList());
-            String uuid = map(source, arn, secret);
+            String uuid = map(source, arn, held);
             assertEquals(List.of(uuid), mapped());
             lambda.deleteEventSourceMapping(r -> r.uuid(uuid));
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aRoleThatMayLookASourceUpIsToldItDoesNotExist(Source source) {
+        String arn = source.in(ACCOUNT);
+        putPolicy(List.of(statement("Allow", "*", "*")));
+
+        LambdaException refused = assertThrows(LambdaException.class, () -> map(source, arn, secret));
+
+        assertEquals(source == Source.DOCUMENTS ? "InvalidParameterValueException" : "ResourceNotFoundException",
+                refused.awsErrorDetails().errorCode());
+        assertEquals(source.absence.formatted(arn), refused.awsErrorDetails().errorMessage());
+        assertEquals(List.of(), mapped());
     }
 
     @ParameterizedTest
@@ -257,6 +280,15 @@ class EventSourceMappingLookupRoleIntegrationTest {
     /** The ARN of a secret of {@code account} there is not: AWS asks for the permission before it looks for it. */
     private static String secretIn(String account) {
         return "arn:aws:secretsmanager:" + REGION.id() + ":" + account + ":secret:absent-AbCdEf";
+    }
+
+    /** The ARN of a source of the function's account; Floci looks no DocumentDB cluster up. */
+    private String createSource(Source source) {
+        return switch (source) {
+            case BROKER -> EventSourceFixtures.createBroker(cleanup, ACCOUNT, REGION.id(), name);
+            case CLUSTER -> EventSourceFixtures.createCluster(cleanup, ACCOUNT, REGION.id(), name);
+            case DOCUMENTS -> source.in(ACCOUNT);
+        };
     }
 
     private String createSecret(String account) {

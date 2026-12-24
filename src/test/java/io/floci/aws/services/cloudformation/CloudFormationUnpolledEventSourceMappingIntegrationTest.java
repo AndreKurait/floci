@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EventSourceFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -51,9 +52,8 @@ class CloudFormationUnpolledEventSourceMappingIntegrationTest {
     @Test
     void aStackMapsAnMskClusterAndTakesItsSchemaRegistryAway() {
         String source = """
-                "EventSourceArn": "arn:aws:kafka:us-east-1:%s:cluster/orders/abcd1234-5678-2",
-                "Topics": ["orders"], "StartingPosition": "LATEST"
-                """.formatted(ACCOUNT);
+                "EventSourceArn": "%s", "Topics": ["orders"], "StartingPosition": "LATEST"
+                """.formatted(EventSourceFixtures.createCluster(cleanup, ACCOUNT, REGION.id(), stack));
         create(source + """
                 , "ProvisionedPollerConfig": {"MinimumPollers": 1},
                 "AmazonManagedKafkaEventSourceConfig": {"ConsumerGroupId": "orders-group", "SchemaRegistryConfig": {
@@ -110,7 +110,8 @@ class CloudFormationUnpolledEventSourceMappingIntegrationTest {
 
     @Test
     void aStackMapsAnAmazonMqBrokerAndChangesItsQueueInPlace() {
-        String source = "\"EventSourceArn\": \"arn:aws:mq:us-east-1:" + ACCOUNT + ":broker:shop:b-1234\"";
+        String source = "\"EventSourceArn\": \""
+                + EventSourceFixtures.createBroker(cleanup, ACCOUNT, REGION.id(), stack) + "\"";
         create(source + ", \"Queues\": [\"orders\"]");
         String uuid = mapping().getString("UUID");
         assertEquals(List.of("orders"), mapping().getList("Queues"));
@@ -118,6 +119,17 @@ class CloudFormationUnpolledEventSourceMappingIntegrationTest {
         update(source + ", \"Queues\": [\"returns\"]", "UPDATE_COMPLETE");
         assertEquals(List.of("returns"), mapping().getList("Queues"));
         assertEquals(uuid, mapping().getString("UUID"));
+    }
+
+    @Test
+    void aStackThatMapsABrokerThatDoesNotExistIsRolledBack() {
+        String source = "\"EventSourceArn\": \"arn:aws:mq:us-east-1:" + ACCOUNT + ":broker:shop:b-1234\"";
+
+        CfnStackWaits.createStack(client, stack, template(source + ", \"Queues\": [\"orders\"]"),
+                "ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stack, auth(ACCOUNT, REGION.id(), "cloudformation")),
+                containsString("The broker resource: eventSourceArn you requested does not exist."));
     }
 
     private void create(String properties) {

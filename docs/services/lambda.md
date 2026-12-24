@@ -2247,7 +2247,17 @@ Floci reads nothing from the sources it does not poll, nor the secrets their `So
 | Amazon MSK cluster | `kafka:DescribeClusterV2` on the cluster, or both `kafka:DescribeCluster` on the cluster and `kafka:GetBootstrapBrokers` on `*` | [`Cannot access cluster <ARN>. Please ensure the role can perform the DescribeClusterV2 (recommended) or DescribeCluster and GetBootstrapBrokers actions on your cluster in IAM.`](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/lambda/check_msk_esm_role_without_describe_cluster_rejected_before_the_cluster_is_looked_up.py) |
 | Amazon DocumentDB cluster | `secretsmanager:GetSecretValue` on each secret `SourceAccessConfigurations` names | [`Cannot access secret manager, please ensure the role can perform the 'secretsmanager:GetSecretValue' action on your cluster in IAM.`](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/lambda/check_docdb_esm_without_database_name_rejected_before_any_access_check.py) |
 
-The actions and texts are vendored from the suite in `src/main/resources/lambda/event-source-refusals.json` by `tools/aws/fetch_lambda_source_refusals.py`. That `DescribeClusterV2` alone is enough is recorded; that the other two are is what the text says. The role also has to be one Lambda can assume, and the policy of a secret in another account has to allow it. AWS then looks the broker, cluster or secret up and refuses one that does not exist, which Floci does not. The suite records no such refusal for a self-managed Apache Kafka cluster or for the VPC connection of an MSK cluster in another account, so the role of a mapping to one is not checked. No role is checked again after such a mapping is created.
+The actions and texts are vendored from the suite in `src/main/resources/lambda/event-source-refusals.json` by `tools/aws/fetch_lambda_source_refusals.py`. That `DescribeClusterV2` alone is enough is recorded; that the other two are is what the text says. The role also has to be one Lambda can assume, and the policy of a secret in another account has to allow it. The suite records no such refusal for a self-managed Apache Kafka cluster or for the VPC connection of an MSK cluster in another account, so the role of a mapping to one is not checked. No role is checked again after such a mapping is created.
+
+With enforcement on or off, `CreateEventSourceMapping` then refuses a source that does not exist, as the suite records for each of these:
+
+| Absent | Answer |
+|--------|--------|
+| Amazon MQ broker | `ResourceNotFoundException`, [`The broker resource: eventSourceArn you requested does not exist.`](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/lambda__mq/check_refarch_mq_esm_rejected_when_rabbitmq_broker_does_not_exist.py) |
+| Amazon MSK cluster | `ResourceNotFoundException`, [`The cluster resource: <ARN> you requested does not exist.`](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/lambda/check_msk_esm_role_without_describe_cluster_rejected_before_the_cluster_is_looked_up.py) |
+| Secret a DocumentDB mapping names in `SourceAccessConfigurations` | `InvalidParameterValueException`, [`Lambda received ResourceNotFoundException from Secrets Manager.`](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/lambda/check_docdb_esm_without_database_name_rejected_before_any_access_check.py) |
+
+What AWS answers for a DocumentDB cluster, the VPC connection of an MSK cluster or a secret of another source that does not exist is not recorded, so Floci does not look these up.
 
 A DynamoDB Streams mapping created with `StartingPosition: LATEST` delivers only records written after it is created, so a stream that is empty at creation delivers everything written later. After a restart it still resumes from the trim horizon, because native stream records are volatile. Deleting or disabling a mapping stops any poll that has not yet invoked the function. An invocation already running completes, but its checkpoint is not saved: a deleted mapping is never recreated and its result is dropped, and a disabled mapping re-reads that batch when it is enabled again.
 
@@ -2366,7 +2376,7 @@ Kafka, so it writes no such logs.
 
 An [Amazon MSK](https://docs.aws.amazon.com/lambda/latest/dg/msk-esm-parameters.html) mapping has the ARN
 of a cluster, or of a VPC connection, as `EventSourceArn`, one topic in `Topics`, and may have
-`SourceAccessConfigurations`. Floci does not look the cluster up.
+`SourceAccessConfigurations`. A cluster that does not exist is refused; a VPC connection is not looked up.
 
 - `ConsumerGroupId` is set only on create. A mapping created without one returns its own UUID (AWS's
   parameter table says only "a unique value"), and an update that names another group is rejected.
@@ -2392,7 +2402,7 @@ The responses hold a `ConsumptionMode` only when one was given; it is `Stream` o
 ### Queues (Amazon MQ only)
 
 An [Amazon MQ](https://docs.aws.amazon.com/lambda/latest/dg/services-mq-params.html) mapping has the ARN of a
-broker as `EventSourceArn`, which Floci does not look up, and may have `SourceAccessConfigurations`.
+broker that exists as `EventSourceArn`, and may have `SourceAccessConfigurations`.
 `Queues` holds the name of exactly one queue, of up to 1,000 characters. It is not required, as AWS's
 parameter table says.
 

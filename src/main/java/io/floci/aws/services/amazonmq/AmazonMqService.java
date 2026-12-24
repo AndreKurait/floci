@@ -242,20 +242,29 @@ public class AmazonMqService implements ResourceProvider, Resettable, AccountPur
      * another partition, names none; empty for any other resource.
      */
     public Map<String, String> storedTags(String arn) {
+        return storedBroker(arn)
+                .map(Broker::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
+    /** Whether the broker {@code arn} names exists, looked up as {@link #storedTags} looks it up. */
+    public boolean brokerExists(String arn) {
+        return storedBroker(arn).isPresent();
+    }
+
+    private Optional<Broker> storedBroker(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "mq")) {
-            return Map.of();
+            return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!parsed.resource().startsWith(AmazonMqResourceType.BROKER.prefix())) {
-            return Map.of();
+            return Optional.empty();
         }
         String brokerId = parsed.resource().substring(parsed.resource().lastIndexOf(':') + 1);
         return AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(),
                         brokerKey(parsed.region(), brokerId))
-                .filter(broker -> arn.equals(broker.getBrokerArn()))
-                .map(Broker::getTags)
-                .<Map<String, String>>map(LinkedHashMap::new)
-                .orElse(Map.of());
+                .filter(broker -> arn.equals(broker.getBrokerArn()));
     }
 
     @Override

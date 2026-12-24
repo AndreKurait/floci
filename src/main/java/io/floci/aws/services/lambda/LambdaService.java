@@ -2525,7 +2525,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             sourceLookup.requireQueue(target.functionArn(), eventSourceArn, queueUrl);
         }
         if (eventSourceArn != null) {
-            requireReadableSource(target, eventSourceArn, sourceAccessConfigurations);
+            List<String> secrets = secretsOf(sourceAccessConfigurations);
+            requireReadableSource(target, eventSourceArn, secrets);
+            if (sourceLookup != null) {
+                sourceLookup.requireSource(target.functionArn(), eventSourceArn, secrets);
+            }
         }
         String filterKey = requestedFilterKey(request, target.functionArn());
         if (filterKey != null) {
@@ -4442,17 +4446,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /** Under IAM enforcement, refuses to map a source the function's execution role may not read or look up. */
-    private void requireReadableSource(ResolvedFunctionTarget target, String sourceArn,
-                                       List<Map<String, Object>> sourceAccess) {
+    private void requireReadableSource(ResolvedFunctionTarget target, String sourceArn, List<String> secrets) {
         if (!enforcesIam()) {
             return;
         }
         if (AwsArnUtils.isArnFor(sourceArn, "sqs") || isStreamSource(sourceArn)) {
             readAccess.requireReadable(target.role(), target.functionArn(), sourceArn);
         } else {
-            readAccess.requireLookup(target.role(), target.functionArn(), sourceArn, sourceAccess == null ? List.of()
-                    : sourceAccess.stream().map(access -> access.get("URI") instanceof String uri ? uri : "").toList());
+            readAccess.requireLookup(target.role(), target.functionArn(), sourceArn, secrets);
         }
+    }
+
+    /** The URI of each source access of a mapping, empty for one that has none. */
+    private static List<String> secretsOf(List<Map<String, Object>> sourceAccess) {
+        return sourceAccess == null ? List.of()
+                : sourceAccess.stream().map(access -> access.get("URI") instanceof String uri ? uri : "").toList();
     }
 
     /** Whether IAM enforcement is on; a service built without a configuration has none to turn it on with. */

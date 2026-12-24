@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EventSourceFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -14,6 +15,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 
 import java.io.IOException;
 import java.net.URI;
@@ -64,6 +66,7 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
 
     @Test
     void anMskClusterIsMappedWithItsConsumerGroupAndSchemaRegistry() {
+        String cluster = cluster();
         String uuid = create("""
                 "EventSourceArn": "%s", "Topics": ["orders"], "StartingPosition": "AT_TIMESTAMP",
                 "StartingPositionTimestamp": 1787036486,
@@ -71,9 +74,9 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
                   "URI": "arn:aws:secretsmanager:eu-west-2:%s:secret:s"}],
                 "ProvisionedPollerConfig": {"MinimumPollers": 1},
                 "AmazonManagedKafkaEventSourceConfig": {"ConsumerGroupId": "orders-group", "SchemaRegistryConfig": %s}
-                """.formatted(MSK, ACCOUNT, REGISTRY))
+                """.formatted(cluster, ACCOUNT, REGISTRY))
             .statusCode(202)
-            .body("EventSourceArn", equalTo(MSK))
+            .body("EventSourceArn", equalTo(cluster))
             .body("BatchSize", equalTo(100))
             .body("Topics", contains("orders"))
             .body("StartingPosition", equalTo("AT_TIMESTAMP"))
@@ -102,7 +105,7 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
 
     @Test
     void anMskMappingWithoutAConsumerGroupIsGivenItsOwn() {
-        ValidatableResponse created = create("\"EventSourceArn\": \"" + MSK + "\", \"Topics\": [\"orders\"]")
+        ValidatableResponse created = create("\"EventSourceArn\": \"" + cluster() + "\", \"Topics\": [\"orders\"]")
             .statusCode(202);
 
         String uuid = created.extract().path("UUID");
@@ -121,6 +124,15 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
         create("\"EventSourceArn\": \"" + MSK.replace(":cluster/", ":topic/") + "\", \"Topics\": [\"orders\"]")
             .statusCode(400)
             .body("message", containsString("event sources are supported"));
+    }
+
+    @Test
+    void anMskClusterThatDoesNotExistIsNotMapped() {
+        create("\"EventSourceArn\": \"" + MSK + "\", \"Topics\": [\"orders\"]")
+            .statusCode(404)
+            .body("__type", equalTo("ResourceNotFoundException"))
+            .body("message", equalTo("The cluster resource: " + MSK + " you requested does not exist."));
+        assertNothingMapped();
     }
 
     // ─────────── Self-managed Apache Kafka ───────────
@@ -171,13 +183,17 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
     @Test
     void aDocumentDbClusterIsMappedWithItsDatabaseAndCollection() {
         String cluster = "arn:aws:rds:" + REGION + ":" + ACCOUNT + ":cluster:docs";
+        SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), ACCOUNT, Region.of(REGION),
+                endpoint);
+        cleanup.register(secrets::close);
+        String secret = secrets.createSecret(r -> r.name(functionName).secretString("{}")).arn();
+        cleanup.register(() -> secrets.deleteSecret(r -> r.secretId(secret).forceDeleteWithoutRecovery(true)));
         String uuid = create("""
                 "EventSourceArn": "%s", "BatchSize": 500,
                 "StartingPosition": "AT_TIMESTAMP", "StartingPositionTimestamp": 1541139109,
-                "SourceAccessConfigurations": [{"Type": "BASIC_AUTH",
-                  "URI": "arn:aws:secretsmanager:eu-west-2:%s:secret:s"}],
+                "SourceAccessConfigurations": [{"Type": "BASIC_AUTH", "URI": "%s"}],
                 "DocumentDBEventSourceConfig": {"DatabaseName": "shop", "CollectionName": "orders"}
-                """.formatted(cluster, ACCOUNT))
+                """.formatted(cluster, secret))
             .statusCode(202)
             .body("EventSourceArn", equalTo(cluster))
             .body("SourceAccessConfigurations[0].Type", equalTo("BASIC_AUTH"))
@@ -206,17 +222,28 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
             .statusCode(400)
             .header("x-amzn-errortype", startsWith("InvalidParameterValueException"))
             .body("message", equalTo("Invalid parameters: documentDBEventSourceConfig, databaseName"));
+        assertNothingMapped();
+    }
 
-        request().when().get(MAPPINGS + "?FunctionName=" + functionName).then()
-            .statusCode(200)
-            .body("EventSourceMappings", empty());
+    @ParameterizedTest
+    @ValueSource(strings = {"absent", "arn:aws:secretsmanager:" + REGION + ":" + ACCOUNT + ":secret:absent-AbCdEf"})
+    void aDocumentDbClusterIsNotMappedWithASecretThatDoesNotExist(String secret) {
+        create("""
+                "EventSourceArn": "arn:aws:rds:%s:%s:cluster:docs", "StartingPosition": "LATEST",
+                "SourceAccessConfigurations": [{"Type": "BASIC_AUTH", "URI": "%s"}],
+                "DocumentDBEventSourceConfig": {"DatabaseName": "shop"}
+                """.formatted(REGION, ACCOUNT, secret))
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo("Lambda received ResourceNotFoundException from Secrets Manager."));
+        assertNothingMapped();
     }
 
     // ─────────── Amazon MQ ───────────
 
     @Test
     void anAmazonMqBrokerIsMappedWithItsQueue() {
-        String broker = "arn:aws:mq:" + REGION + ":" + ACCOUNT + ":broker:shop:b-1234";
+        String broker = EventSourceFixtures.createBroker(cleanup, ACCOUNT, REGION, functionName);
         String uuid = create("""
                 "EventSourceArn": "%s", "Queues": ["orders"],
                 "SourceAccessConfigurations": [
@@ -235,7 +262,27 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
         create("\"EventSourceArn\": \"" + broker + "\", \"Queues\": [\"orders\", \"returns\"]").statusCode(400);
     }
 
+    @Test
+    void anAmazonMqBrokerThatDoesNotExistIsNotMapped() {
+        create("\"EventSourceArn\": \"arn:aws:mq:" + REGION + ":" + ACCOUNT + ":broker:shop:b-1234\", "
+                + "\"Queues\": [\"orders\"]")
+            .statusCode(404)
+            .body("__type", equalTo("ResourceNotFoundException"))
+            .body("message", equalTo("The broker resource: eventSourceArn you requested does not exist."));
+        assertNothingMapped();
+    }
+
     // ─────────── Helpers ───────────
+
+    private String cluster() {
+        return EventSourceFixtures.createCluster(cleanup, ACCOUNT, REGION, functionName);
+    }
+
+    private void assertNothingMapped() {
+        request().when().get(MAPPINGS + "?FunctionName=" + functionName).then()
+            .statusCode(200)
+            .body("EventSourceMappings", empty());
+    }
 
     private ValidatableResponse create(String members) {
         ValidatableResponse response = request()
