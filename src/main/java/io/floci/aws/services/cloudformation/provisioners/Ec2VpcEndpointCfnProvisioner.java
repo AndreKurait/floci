@@ -107,7 +107,10 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
-    /** Leaves the private DNS and the DNS options as they are where the template says nothing of them. */
+    /**
+     * Leaves the DNS options as they are where the template says nothing of them, and the private DNS where it never
+     * did. One that says no more has what a create gives it.
+     */
     private void update(StackResource r, JsonNode props, VpcEndpoint held, ProvisionContext ctx) {
         String region = ctx.region();
         String id = held.getVpcEndpointId();
@@ -115,7 +118,8 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
         List<String> subnets = resolveIdList(props, "SubnetIds", ctx);
         List<String> groups = resolveIdList(props, "SecurityGroupIds", ctx);
         String policy = policyDocument(props, ctx);
-        Boolean privateDns = privateDnsEnabled(props, ctx);
+        Boolean privateDns = ctx.changes(TYPE, props).dropped().contains("PrivateDnsEnabled")
+                ? Boolean.valueOf(Ec2Service.endpointPrivateDnsName(held) != null) : privateDnsEnabled(props, ctx);
         String addressType = ipAddressType(props, ctx);
         VpcEndpointDnsOptions dns = dnsOptions(props, ctx);
         requireJoined(r, held, routeTables, subnets, groups, ctx);

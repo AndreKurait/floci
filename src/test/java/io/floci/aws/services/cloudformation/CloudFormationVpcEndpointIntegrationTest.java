@@ -85,7 +85,7 @@ class CloudFormationVpcEndpointIntegrationTest {
         String stack = "cfn-vpce-in-place-" + Long.toString(System.nanoTime(), 36);
         String bare = "\"RouteTableIds\": [{\"Ref\": \"First\"}]";
         String full = """
-                "RouteTableIds": [{"Ref": "Second"}], "IpAddressType": "dualstack",
+                "RouteTableIds": [{"Ref": "Second"}], "IpAddressType": "dualstack", "PrivateDnsEnabled": false,
                 "PolicyDocument": {"Statement": [{"Effect": "Deny", "Principal": "*", "Action": "*", "Resource": "*"}]},
                 "DnsOptions": {"DnsRecordIpType": "dualstack"}, "Tags": [{"Key": "team", "Value": "a"}]""";
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
@@ -107,6 +107,7 @@ class CloudFormationVpcEndpointIntegrationTest {
             assertEquals("dualstack", changed.ipAddressTypeAsString());
             assertEquals("dualstack", changed.dnsOptions().dnsRecordIpTypeAsString());
             assertTrue(changed.policyDocument().contains("Deny"), changed.policyDocument());
+            assertFalse(changed.privateDnsEnabled());
             assertEquals(2, changed.tags().size(), changed.tags()::toString);
 
             CfnStackWaits.updateStack(cfn, stack, inPlace(bare, ""), "UPDATE_COMPLETE");
@@ -114,6 +115,7 @@ class CloudFormationVpcEndpointIntegrationTest {
             assertEquals(made.vpcEndpointId(), back.vpcEndpointId());
             assertEquals(tagged.routeTableIds(), back.routeTableIds());
             assertEquals(tagged.policyDocument(), back.policyDocument());
+            assertEquals(tagged.privateDnsEnabled(), back.privateDnsEnabled());
             assertEquals(tagged.tags(), back.tags());
 
             CfnStackWaits.updateStack(cfn, stack, inPlace(bare, "").replace(".s3", ".dynamodb"), "UPDATE_COMPLETE");
