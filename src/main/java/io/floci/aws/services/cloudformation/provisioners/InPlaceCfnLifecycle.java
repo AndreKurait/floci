@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -21,7 +22,7 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
 
     static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
-    private static final String SNAPSHOT_ATTR = "__FlociDefinitionUpdateSnapshot";
+    static final String SNAPSHOT_ATTR = "__FlociDefinitionUpdateSnapshot";
     private static final String TAG_KEYS_ATTR = "__FlociDefinitionTagKeys";
 
     abstract Map<String, String> heldTags(String arn, String region);
@@ -36,11 +37,27 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     /** Puts back {@code held}, a definition {@link #held} gave before an update. */
     abstract void restore(String resourceType, String physicalId, JsonNode held, String region);
 
+    /** Lets go of what {@link #held} kept apart from {@code held}, a definition whose snapshot is dropped. */
+    void release(JsonNode held) {
+    }
+
     /** Ends what an earlier update left on the resource; true for a stub, which a stack made before it had the type. */
-    static boolean begin(StackResource r, ProvisionContext ctx) {
+    boolean begin(StackResource r, ProvisionContext ctx) {
         ReplacementCleanup.endRollbackRetry(r);
-        r.getAttributes().remove(SNAPSHOT_ATTR);
+        dropSnapshot(r);
         return CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+    }
+
+    private void dropSnapshot(StackResource r) {
+        String recorded = r.getAttributes().remove(SNAPSHOT_ATTR);
+        if (recorded == null) {
+            return;
+        }
+        try {
+            release(MAPPER.readTree(recorded).path("held"));
+        } catch (JacksonException ignored) {
+            // a snapshot that cannot be read names nothing that was kept apart
+        }
     }
 
     /** The template's properties with the types their schema gives them. */
@@ -170,7 +187,7 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
             retag(arn, region, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));
             r.getAttributes().put(TAG_KEYS_ATTR, snapshot.path("ownedTagKeys").toString());
         }
-        r.getAttributes().remove(SNAPSHOT_ATTR);
+        dropSnapshot(r);
     }
 
     private void retag(String arn, String region, Collection<String> managed, Map<String, String> tags) {
@@ -194,13 +211,13 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        dropSnapshot(resource);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        dropSnapshot(resource);
         ReplacementCleanup.clear(resource);
     }
 }

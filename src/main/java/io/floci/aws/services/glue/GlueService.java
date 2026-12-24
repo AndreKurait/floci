@@ -3377,6 +3377,11 @@ public class GlueService {
         }
     }
 
+    /** The connection properties that hold a password in plain text, which password encryption replaces. */
+    public static Set<String> connectionPasswordProperties() {
+        return ENCRYPTED_CONNECTION_PROPERTY_KEYS.keySet();
+    }
+
     private static void validatePolicyDocument(String policyInJson) {
         if (policyInJson.length() < 2) {
             throw new AwsException("InvalidInputException", "PolicyInJson must be at least 2 characters.", 400);

@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.glue.GlueJsonHandler;
@@ -19,9 +21,12 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.UnaryOperator;
 
 /**
@@ -42,6 +47,14 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
     private static final String TRIGGER = "AWS::Glue::Trigger";
     private static final String WORKFLOW = "AWS::Glue::Workflow";
     private static final int NAME_MAX = 255;
+    /** The member of a connection's snapshot that names its passwords: the id they are held under, and their digests. */
+    private static final String PASSWORDS_MEMBER = "FlociPasswords";
+    /**
+     * The passwords of each connection update in flight, under the id its snapshot names: in memory, for the update
+     * alone, and dropped with the snapshot at its commit or rollback. The snapshot is saved with the stack, so it never
+     * holds a password itself, only a digest of each.
+     */
+    private static final Map<String, Map<String, String>> HELD_PASSWORDS = new ConcurrentHashMap<>();
 
     @Inject
     public GlueDefinitionCfnProvisioner(GlueService glue, GlueJsonHandler handler) {
@@ -247,7 +260,7 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
     Object held(String resourceType, String name, String region) {
         return switch (resourceType) {
             case CLASSIFIER -> glue.getClassifier(name);
-            case CONNECTION -> glue.getConnection(name, false);
+            case CONNECTION -> withoutPasswords(glue.getConnection(name, false));
             case CRAWLER -> glue.getCrawler(name);
             case DATA_QUALITY_RULESET -> glue.getDataQualityRuleset(name, region);
             case JOB -> glue.getJob(name);
@@ -264,6 +277,67 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
         };
     }
 
+    /**
+     * {@code connection} as its snapshot keeps it: without the passwords of its properties, which are held in memory
+     * under an id the snapshot names, and with a digest of each.
+     */
+    private static ObjectNode withoutPasswords(Connection connection) {
+        ObjectNode node = MAPPER.valueToTree(connection);
+        if (!(node.path("ConnectionProperties") instanceof ObjectNode properties)) {
+            return node;
+        }
+        Map<String, String> passwords = new LinkedHashMap<>();
+        ObjectNode digests = MAPPER.createObjectNode();
+        for (String key : GlueService.connectionPasswordProperties()) {
+            if (properties.hasNonNull(key)) {
+                String password = JsonNodes.asText(properties.remove(key));
+                passwords.put(key, password);
+                digests.put(key, Digests.sha256Hex(password));
+            }
+        }
+        if (!passwords.isEmpty()) {
+            String id = UUID.randomUUID().toString();
+            HELD_PASSWORDS.put(id, passwords);
+            node.set(PASSWORDS_MEMBER, MAPPER.createObjectNode().put("held", id).set("digests", digests));
+        }
+        return node;
+    }
+
+    /**
+     * Puts the passwords {@code recorded} names back into {@code connection}: the ones held for the update, or, when
+     * they are gone, the connection's own where its digest is the recorded one. A password that the update changed
+     * and that is no longer held cannot be put back, so the rollback fails and says which.
+     */
+    private void putBackPasswords(Connection connection, JsonNode recorded, String name) {
+        String id = JsonNodes.asText(recorded.path("held"), null);
+        Map<String, String> held = id == null ? Map.of() : HELD_PASSWORDS.getOrDefault(id, Map.of());
+        Map<String, String> properties = connection.getConnectionProperties();
+        for (String key : GlueService.connectionPasswordProperties()) {
+            String digest = JsonNodes.asText(recorded.path("digests").path(key), null);
+            if (digest != null) {
+                properties.put(key, held.containsKey(key) ? held.get(key) : unchangedPassword(name, key, digest));
+            }
+        }
+    }
+
+    private String unchangedPassword(String name, String key, String digest) {
+        Map<String, String> current = glue.getConnection(name, false).getConnectionProperties();
+        String password = current == null ? null : current.get(key);
+        if (password == null || !Digests.sha256Hex(password).equals(digest)) {
+            throw new AwsException("ValidationError", "The " + key + " of connection " + name + " was changed by the "
+                    + "update and is no longer held, so it cannot be put back", 400);
+        }
+        return password;
+    }
+
+    @Override
+    void release(JsonNode held) {
+        String id = JsonNodes.asText(held.path(PASSWORDS_MEMBER).path("held"), null);
+        if (id != null) {
+            HELD_PASSWORDS.remove(id);
+        }
+    }
+
     @Override
     void restore(String resourceType, String name, JsonNode held, String region) {
         if (CUSTOM_ENTITY_TYPE.equals(resourceType)) {
@@ -271,9 +345,18 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
             call("CreateCustomEntityType", held, region);
             return;
         }
+        if (CONNECTION.equals(resourceType)) {
+            ObjectNode definition = MAPPER.convertValue(held, ObjectNode.class);
+            JsonNode passwords = definition.remove(PASSWORDS_MEMBER);
+            Connection connection = MAPPER.convertValue(definition, Connection.class);
+            if (passwords != null) {
+                putBackPasswords(connection, passwords, name);
+            }
+            glue.restore(connection, region);
+            return;
+        }
         Class<?> model = switch (resourceType) {
             case CLASSIFIER -> Classifier.class;
-            case CONNECTION -> Connection.class;
             case CRAWLER -> Crawler.class;
             case DATA_QUALITY_RULESET -> DataQualityRuleset.class;
             case JOB -> Job.class;
