@@ -4777,6 +4777,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("floci-ecr-registry")
         String registryContainerName();
 
+        /**
+         * A Docker volume for the registry's data in place of Floci's own. Floci never removes it, and takes over no
+         * repository from it: one that is created has the images that the volume holds under its name. So Flocis that
+         * each start with nothing, one after the other, need a push of the same images only once.
+         * Env: FLOCI_SERVICES_ECR_REGISTRY_VOLUME.
+         */
+        Optional<String> registryVolume();
+
         @WithDefault("5100")
         int registryBasePort();
 

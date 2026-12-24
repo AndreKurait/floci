@@ -116,7 +116,9 @@ public class EcrRegistryManager implements ShutdownHook {
      */
     private static final int HTPASSWD_BCRYPT_COST = 4;
     private static final long NANO_CPUS_PER_CPU = 1_000_000_000L;
-    private static final String REPOSITORIES_PATH = "/var/lib/registry/docker/registry/v2/repositories/";
+    /** Where the registry has its data. */
+    private static final String DATA_DIRECTORY = "/var/lib/registry";
+    private static final String REPOSITORIES_PATH = DATA_DIRECTORY + "/docker/registry/v2/repositories/";
     private static final Pattern REVISION_LINK = Pattern.compile(".*/_manifests/revisions/sha256/([a-f0-9]{64})/link");
     private static final int GC_KILL_GRACE_SECONDS = 2;
     static final long RECONCILE_RETRY_MILLIS = 30_000;
@@ -778,6 +780,8 @@ public class EcrRegistryManager implements ShutdownHook {
                 LOG.infov("Recreating ECR backing registry {0} with authentication", adoptedName);
             } else if (!carriesConfiguredLimits(existing.get(), memoryMb, cpuUnits)) {
                 LOG.infov("Recreating ECR backing registry {0} with the configured resource limits", adoptedName);
+            } else if (!mountsGivenVolume(existing.get())) {
+                LOG.infov("Recreating ECR backing registry {0} with the configured volume", adoptedName);
             } else if (!ContainerNetworks.onAnotherNetwork(existing.get(), expectedNetwork)) {
                 this.activeContainerName = adoptedName;
                 String network = registryNetwork();
@@ -905,6 +909,13 @@ public class EcrRegistryManager implements ShutdownHook {
         return created.get().equals(survivorNanoCpus);
     }
 
+    /** Whether a surviving registry has its data in the volume that is given to it now. With none given any survivor does. */
+    private boolean mountsGivenVolume(Container survivor) {
+        Optional<String> given = config.services().ecr().registryVolume();
+        return given.isEmpty() || survivor.getMounts() != null && survivor.getMounts().stream()
+                .anyMatch(mount -> DATA_DIRECTORY.equals(mount.getDestination()) && given.get().equals(mount.getName()));
+    }
+
     private String registryContainerName() {
         return ContainerStorageHelper.dockerName(config, config.services().ecr().registryContainerName());
     }
@@ -928,10 +939,15 @@ public class EcrRegistryManager implements ShutdownHook {
     }
 
     private void addPersistenceMounts(ContainerBuilder.Builder specBuilder, List<String> env) {
+        Optional<String> given = config.services().ecr().registryVolume();
+        if (given.isPresent()) {
+            specBuilder.withNamedVolume(given.get(), DATA_DIRECTORY);
+            return;
+        }
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
             String volumeName = registryVolumeName();
             lifecycleManager.ensureOwnedVolume(volumeName, Map.of());
-            specBuilder.withNamedVolume(volumeName, "/var/lib/registry");
+            specBuilder.withNamedVolume(volumeName, DATA_DIRECTORY);
             return;
         }
 
@@ -945,7 +961,7 @@ public class EcrRegistryManager implements ShutdownHook {
         if (!inContainer) {
             ensureDataDir();
         }
-        specBuilder.withBind(hostDataPath, "/var/lib/registry");
+        specBuilder.withBind(hostDataPath, DATA_DIRECTORY);
     }
 
     // An adopted container carries history from before this process; only its new lines are wanted.
@@ -1006,7 +1022,9 @@ public class EcrRegistryManager implements ShutdownHook {
         try {
             // The strict read: a catalog the registry failed to give is not an empty one, and taking
             // it as one would leave the repositories it holds without metadata.
-            List<String> repos = httpClient().catalogStrict();
+            // What a given volume holds are the repositories of other Flocis until this one creates them.
+            List<String> repos = config.services().ecr().registryVolume().isPresent()
+                    ? List.of() : httpClient().catalogStrict();
             reconcileHook.accept(repos);
             reconciled = true;
         } catch (Exception e) {
@@ -1329,7 +1347,8 @@ public class EcrRegistryManager implements ShutdownHook {
     }
 
     private void removeStorageIfConfigured() {
-        if (!shouldPruneStorage() || !ContainerStorageHelper.isNamedVolumeMode(config)) {
+        if (!shouldPruneStorage() || !ContainerStorageHelper.isNamedVolumeMode(config)
+                || config.services().ecr().registryVolume().isPresent()) {
             return;
         }
         ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, registryVolumeName());

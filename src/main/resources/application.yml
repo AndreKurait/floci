@@ -1263,6 +1263,7 @@ floci:
       # registry-memory-mb: 512  # Optional positive memory limit for the registry container.
       # registry-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       registry-container-name: floci-ecr-registry
+      # registry-volume: shared-images  # Optional Docker volume for the registry's data that outlives this Floci.
       registry-base-port: 5100
       registry-max-port: 5199
       data-path: ./data/ecr
