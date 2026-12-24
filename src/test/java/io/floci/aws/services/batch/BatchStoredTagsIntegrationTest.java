@@ -16,7 +16,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.batch.BatchClient;
-import software.amazon.awssdk.services.batch.model.ClientException;
+import software.amazon.awssdk.services.batch.model.BatchException;
 import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
@@ -64,12 +64,12 @@ class BatchStoredTagsIntegrationTest {
             for (String missing : List.of(job.getJobArn().replace(ACCOUNT, OTHER_ACCOUNT),
                     job.getJobArn().replace("us-east-1", "eu-west-1"))) {
                 assertEquals(Map.of(), lookup.storedTags(missing));
-                assertEquals(400, assertThrows(ClientException.class,
+                assertEquals(404, assertThrows(BatchException.class,
                         () -> client.listTagsForResource(request -> request.resourceArn(missing))).statusCode());
-                assertEquals(400, assertThrows(ClientException.class,
+                assertEquals(404, assertThrows(BatchException.class,
                         () -> client.tagResource(request -> request.resourceArn(missing)
                                 .tags(Map.of("owner", "changed")))).statusCode());
-                assertEquals(400, assertThrows(ClientException.class,
+                assertEquals(404, assertThrows(BatchException.class,
                         () -> client.untagResource(request -> request.resourceArn(missing)
                                 .tagKeys("owner"))).statusCode());
                 assertEquals(Map.of("owner", ACCOUNT), client.listTagsForResource(request ->
@@ -106,12 +106,12 @@ class BatchStoredTagsIntegrationTest {
             for (String reference : List.of(first, second)) {
                 String foreign = reference.replace(ACCOUNT, OTHER_ACCOUNT);
                 assertEquals(Map.of(), lookup.storedTags(foreign));
-                assertEquals(400, assertThrows(ClientException.class,
+                assertEquals(404, assertThrows(BatchException.class,
                         () -> client.listTagsForResource(request -> request.resourceArn(foreign))).statusCode());
-                assertEquals(400, assertThrows(ClientException.class,
+                assertEquals(404, assertThrows(BatchException.class,
                         () -> client.tagResource(request -> request.resourceArn(foreign)
                                 .tags(Map.of("owner", "changed")))).statusCode());
-                assertEquals(400, assertThrows(ClientException.class,
+                assertEquals(404, assertThrows(BatchException.class,
                         () -> client.untagResource(request -> request.resourceArn(foreign)
                                 .tagKeys("owner"))).statusCode());
                 assertEquals(Map.of("owner", ACCOUNT), client.listTagsForResource(request ->
@@ -124,7 +124,7 @@ class BatchStoredTagsIntegrationTest {
             assertEquals("latest", client.listTagsForResource(request -> request.resourceArn(second))
                     .tags().get("revision"));
             String latest = second.substring(0, second.lastIndexOf(':'));
-            assertEquals(400, assertThrows(ClientException.class,
+            assertEquals(404, assertThrows(BatchException.class,
                     () -> client.untagResource(request -> request.resourceArn(latest).tagKeys("revision"))).statusCode());
 
             client.untagResource(request -> request.resourceArn(second).tagKeys("revision"));

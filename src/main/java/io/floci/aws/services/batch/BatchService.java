@@ -571,7 +571,8 @@ public class BatchService {
         }
         String resource = arn.resource();
         if (resource.startsWith(BatchResourceType.COMPUTE_ENVIRONMENT.prefix())) {
-            BatchComputeEnvironment env = resolveComputeEnvironment(resourceArn);
+            BatchComputeEnvironment env = resolveComputeEnvironmentOptional(resourceArn)
+                    .orElseThrow(BatchService::taggedResourceNotFound);
             return new Taggable(tagsOf(env.getTags()), tags -> {
                 env.setTags(tags);
                 computeEnvironmentStore.put(env.getComputeEnvironmentArn(), env);
@@ -579,7 +580,7 @@ public class BatchService {
         }
         if (resource.startsWith(BatchResourceType.JOB_QUEUE.prefix())) {
             BatchJobQueue queue = resolveJobQueueOptional(resourceArn)
-                    .orElseThrow(() -> client("Job queue not found: " + resourceArn));
+                    .orElseThrow(BatchService::taggedResourceNotFound);
             return new Taggable(tagsOf(queue.getTags()), tags -> {
                 queue.setTags(tags);
                 jobQueueStore.put(queue.getJobQueueArn(), queue);
@@ -587,7 +588,7 @@ public class BatchService {
         }
         if (resource.startsWith(BatchResourceType.SCHEDULING_POLICY.prefix())) {
             BatchSchedulingPolicy policy = findSchedulingPolicy(resourceArn)
-                    .orElseThrow(() -> new AwsException("NotFoundException", "Resource was not found", 404));
+                    .orElseThrow(BatchService::taggedResourceNotFound);
             return new Taggable(tagsOf(policy.getTags()), tags -> {
                 policy.setTags(tags);
                 schedulingPolicyStore.put(policy.getArn(), policy);
@@ -597,7 +598,7 @@ public class BatchService {
             // A revision's own ARN: without its revision or with :01 it is another resource to the access check.
             BatchJobDefinition def = resolveJobDefinitionOptional(resourceArn, true)
                     .filter(revision -> resourceArn.equals(revision.getJobDefinitionArn()))
-                    .orElseThrow(() -> client("Job definition not found: " + resourceArn));
+                    .orElseThrow(BatchService::taggedResourceNotFound);
             return new Taggable(tagsOf(def.getTags()), tags -> {
                 def.setTags(tags);
                 putJobDefinition(def);
@@ -607,13 +608,17 @@ public class BatchService {
             String jobId = resource.substring(BatchResourceType.JOB.prefix().length());
             BatchJob job = AccountAwareStorageBackend.readInAccount(jobStore, arn.accountId(), jobId)
                     .filter(candidate -> resourceArn.equals(candidate.getJobArn()))
-                    .orElseThrow(() -> client("Job not found: " + resourceArn));
+                    .orElseThrow(BatchService::taggedResourceNotFound);
             return new Taggable(tagsOf(job.getTags()), tags -> {
                 job.setTags(tags);
                 putJobForAccount(arn.accountId(), job);
             }, job::setTags);
         }
-        throw client("Resource not found: " + resourceArn);
+        throw taggedResourceNotFound();
+    }
+
+    private static AwsException taggedResourceNotFound() {
+        return new AwsException("NotFoundException", "Resource was not found", 404);
     }
 
     private static Map<String, String> tagsOf(Map<String, String> tags) {

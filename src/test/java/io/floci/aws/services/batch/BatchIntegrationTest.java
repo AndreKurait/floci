@@ -946,8 +946,8 @@ class BatchIntegrationTest {
         .when()
             .get(tagsPath("arn:aws:batch:us-east-1:000000000000:job-queue/never-" + suffix))
         .then()
-            .statusCode(400)
-            .header("X-Amzn-Errortype", "ClientException");
+            .statusCode(404)
+            .header("X-Amzn-Errortype", "NotFoundException");
     }
 
     @Test
@@ -1029,8 +1029,8 @@ class BatchIntegrationTest {
         .when()
             .get(tagsPath(ceArn))
         .then()
-            .statusCode(400)
-            .header("X-Amzn-Errortype", "ClientException");
+            .statusCode(404)
+            .header("X-Amzn-Errortype", "NotFoundException");
 
         String euCeArn = givenJson(EU_AUTH, """
                 {"computeEnvironmentName":"%s","type":"MANAGED",
@@ -1110,8 +1110,8 @@ class BatchIntegrationTest {
         .when()
             .get(tagsPath(usArn))
         .then()
-            .statusCode(400)
-            .header("X-Amzn-Errortype", "ClientException");
+            .statusCode(404)
+            .header("X-Amzn-Errortype", "NotFoundException");
         givenJson(EU_AUTH, "{\"jobDefinition\":\"%s\"}".formatted(usArn))
         .when()
             .post("/v1/deregisterjobdefinition")

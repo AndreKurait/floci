@@ -1643,7 +1643,7 @@ class BatchServiceTest {
 
         AwsException unknown = assertThrows(AwsException.class, () -> service.listTagsForResource(
                 "arn:aws:batch:us-east-1:000000000000:job-queue/never"));
-        assertEquals("ClientException", unknown.getErrorCode());
+        assertEquals("NotFoundException", unknown.getErrorCode());
         assertThrows(AwsException.class, () -> service.tagResource(queueArn, Map.of()));
         assertThrows(AwsException.class, () -> service.untagResource(queueArn, List.of()));
     }
@@ -1654,7 +1654,7 @@ class BatchServiceTest {
         String arn = taggedDefinition(service);
         for (String reference : List.of(arn, arn.substring(0, arn.lastIndexOf(':')))) {
             String foreign = reference.replace(ACCOUNT, "111111111111");
-            assertEquals("ClientException", assertThrows(AwsException.class,
+            assertEquals("NotFoundException", assertThrows(AwsException.class,
                     () -> service.listTagsForResource(foreign)).getErrorCode());
             assertEquals(Map.of(), new BatchStoredResourceArns(service, null).storedTags(foreign));
             assertEquals(Map.of("owner", "local"), service.listTagsForResource(arn));
@@ -1667,9 +1667,9 @@ class BatchServiceTest {
         String arn = taggedDefinition(service);
         for (String reference : List.of(arn, arn.substring(0, arn.lastIndexOf(':')))) {
             String foreign = reference.replace(ACCOUNT, "111111111111");
-            assertEquals("ClientException", assertThrows(AwsException.class,
+            assertEquals("NotFoundException", assertThrows(AwsException.class,
                     () -> service.tagResource(foreign, Map.of("owner", "foreign"))).getErrorCode());
-            assertEquals("ClientException", assertThrows(AwsException.class,
+            assertEquals("NotFoundException", assertThrows(AwsException.class,
                     () -> service.untagResource(foreign, List.of("owner"))).getErrorCode());
             assertEquals(Map.of("owner", "local"), service.listTagsForResource(arn));
         }
@@ -1692,7 +1692,7 @@ class BatchServiceTest {
                 () -> service.tagResource(latest, Map.of("revision", "changed")),
                 () -> service.untagResource(latest, List.of("revision")),
                 () -> service.listTagsForResource(latest))) {
-            assertEquals("ClientException", assertThrows(AwsException.class, call).getErrorCode());
+            assertEquals("NotFoundException", assertThrows(AwsException.class, call).getErrorCode());
         }
 
         service.untagResource(second, List.of("revision"));
@@ -2085,13 +2085,20 @@ class BatchServiceTest {
         assertEquals(Map.of("k", "v"), service.listTagsForResource(arn));
         service.untagResource(arn, List.of("k"));
         assertTrue(service.listTagsForResource(arn).isEmpty());
+    }
 
-        String missing = POLICY_ARN_PREFIX + "missing";
-        assertPlain("NotFoundException", "Resource was not found", 404, () -> service.listTagsForResource(missing));
+    @ParameterizedTest
+    @ValueSource(strings = {"compute-environment/absent", "job-queue/absent", "scheduling-policy/absent",
+            "job-definition/absent:1", "job/absent"})
+    void aTagCallOnAResourceThatDoesNotExistIsNotFound(String resource) {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String arn = "arn:aws:batch:us-east-1:000000000000:" + resource;
+
+        assertPlain("NotFoundException", "Resource was not found", 404, () -> service.listTagsForResource(arn));
         assertPlain("NotFoundException", "Resource was not found", 404,
-                () -> service.tagResource(missing, Map.of("k", "v")));
+                () -> service.tagResource(arn, Map.of("k", "v")));
         assertPlain("NotFoundException", "Resource was not found", 404,
-                () -> service.untagResource(missing, List.of("k")));
+                () -> service.untagResource(arn, List.of("k")));
     }
 
     private JsonNode fairShare(BatchService service, String arn) throws Exception {

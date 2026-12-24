@@ -34,6 +34,8 @@ Floci Batch implements the AWS Batch control plane for local integration tests. 
 | `TagResource` | `POST /v1/tags/{resourceArn}` | Add or overwrite tags on a resource; tags the request omits are kept |
 | `UntagResource` | `DELETE /v1/tags/{resourceArn}?tagKeys=...` | Remove the named tag keys from a resource |
 
+The three tag operations answer an ARN that names no resource with 404 `NotFoundException`.
+
 ## Scheduling policies
 
 A scheduling policy holds a `fairsharePolicy` or a `quotaSharePolicy`, and its type cannot change. A policy created
