@@ -593,7 +593,8 @@ public final class SecurityGroupNftCompiler {
                 .filter(peer -> !peer.transports().isEmpty())
                 .toList();
         Settled settled = decisionsOnly
-                ? Settled.of(target, managed, prefixLists, isolatedAddressSpaces, admitted) : Settled.NONE;
+                ? Settled.of(target, managed, prefixLists, isolatedAddressSpaces, admitted, routedPublicAddresses)
+                : Settled.NONE;
         appendGroupRules(rules, "ingress", "egress", target, managed, prefixLists, isolatedAddressSpaces, admitted,
                 emulatorOrigins, emulatorAddresses, routedPublicAddresses, settled);
         if (isolatedAddressSpaces) {
@@ -709,6 +710,7 @@ public final class SecurityGroupNftCompiler {
             String chain = egress ? egressChain : ingressChain;
             String addressField = egress ? "daddr" : "saddr";
             Set<String> settled = egress ? settledPeers.egress() : settledPeers.ingress();
+            Set<String> publicSources = egress ? Set.of() : routedPublicAddresses;
             for (SecurityGroup group : target.groups()) {
                 List<IpPermission> permissions = egress
                         ? group.getIpPermissionsEgress() : group.getIpPermissions();
@@ -726,7 +728,7 @@ public final class SecurityGroupNftCompiler {
                         }
                         for (AddressIdentity identity : peer.identities(!isolatedAddressSpaces || target.sameVpc(peer))) {
                             if (!settled.contains(identity.transport())
-                                    && admits(target, group, permission, peer, identity, prefixLists)) {
+                                    && admits(target, group, permission, peer, identity, prefixLists, publicSources)) {
                                 appendRule(rules, chain, addressField, identity.transport(), protocol);
                             }
                         }
@@ -773,13 +775,23 @@ public final class SecurityGroupNftCompiler {
         }
     }
 
-    /** Whether {@code permission} admits the peer at {@code identity}'s logical address to its transport address. */
+    /**
+     * Whether {@code permission} admits the peer at {@code identity}'s logical address to its transport address. A peer
+     * of another VPC comes from its public address when that is one of {@code publicSources}, so its rule may name that.
+     */
     private static boolean admits(Endpoint target, SecurityGroup group, IpPermission permission, Endpoint peer,
-                                  AddressIdentity identity, Map<String, List<String>> prefixLists) {
+                                  AddressIdentity identity, Map<String, List<String>> prefixLists,
+                                  Set<String> publicSources) {
         SecurityGroupPolicy.Peer logical = peer.peer(identity.logical());
-        return protocolFitsFamily(permission, identity.transport()) && (target.sameVpc(peer)
-                ? SecurityGroupPolicy.matchesPeer(group, permission, logical, prefixLists)
-                : SecurityGroupPolicy.matchesPeerAddress(permission, logical, prefixLists));
+        if (!protocolFitsFamily(permission, identity.transport())) {
+            return false;
+        }
+        if (target.sameVpc(peer)) {
+            return SecurityGroupPolicy.matchesPeer(group, permission, logical, prefixLists);
+        }
+        return SecurityGroupPolicy.matchesPeerAddress(permission, logical, prefixLists)
+                || publicSources.contains(identity.transport()) && SecurityGroupPolicy.matchesPeerAddress(
+                        permission, peer.peer(identity.transport()), prefixLists);
     }
 
     /** The address ranges {@code permission} names itself or by prefix list, of the families its protocol fits. */
@@ -806,7 +818,7 @@ public final class SecurityGroupNftCompiler {
      */
     private static Set<String> settledByRanges(Endpoint target, boolean egress, List<Endpoint> managed,
                                                Map<String, List<String>> prefixLists, boolean isolatedAddressSpaces,
-                                               Predicate<Endpoint> admitted) {
+                                               Predicate<Endpoint> admitted, Set<String> publicSources) {
         // By address, since the rules for one address decide together whichever peer they were written for.
         Map<String, Set<String>> accepted = new HashMap<>();
         for (Endpoint peer : managed) {
@@ -831,7 +843,7 @@ public final class SecurityGroupNftCompiler {
                 for (Endpoint peer : managed) {
                     if (admitted.test(peer)) {
                         for (AddressIdentity identity : peer.identities(!isolatedAddressSpaces || target.sameVpc(peer))) {
-                            if (admits(target, group, permission, peer, identity, prefixLists)) {
+                            if (admits(target, group, permission, peer, identity, prefixLists, publicSources)) {
                                 accepted.get(identity.transport()).add(protocol);
                             }
                         }
@@ -860,9 +872,10 @@ public final class SecurityGroupNftCompiler {
         static final Settled NONE = new Settled(Set.of(), Set.of());
 
         static Settled of(Endpoint target, List<Endpoint> managed, Map<String, List<String>> prefixLists,
-                          boolean isolatedAddressSpaces, Predicate<Endpoint> admitted) {
-            return new Settled(settledByRanges(target, false, managed, prefixLists, isolatedAddressSpaces, admitted),
-                    settledByRanges(target, true, managed, prefixLists, isolatedAddressSpaces, admitted));
+                          boolean isolatedAddressSpaces, Predicate<Endpoint> admitted, Set<String> publicSources) {
+            return new Settled(settledByRanges(target, false, managed, prefixLists, isolatedAddressSpaces, admitted,
+                    publicSources),
+                    settledByRanges(target, true, managed, prefixLists, isolatedAddressSpaces, admitted, Set.of()));
         }
     }
 

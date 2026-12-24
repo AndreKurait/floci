@@ -1613,6 +1613,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
         List<VpcRoutingCommands.Hop> hops = new ArrayList<>();
         List<String> denied = new ArrayList<>();
+        NativePublicAddress nativeAddress = endpoint.publicAddress;
         for (PublicAddress destination : publicAddresses.values()) {
             if (unavailableNamespaces.contains(destination.namespace.id())) {
                 denied.add(destination.address);
@@ -1623,11 +1624,16 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
             int previous = hops.size();
             addDestination(endpoint, topology, routes, own, destination.address, destination.transport, hops);
+            if (hops.size() == previous && nativeAddress != null && nativeAddress.network().equals(publicNetwork)
+                    && internet(destination.address, routes, vpc, topology)) {
+                hops.add(new VpcRoutingCommands.Hop(destination.address, destination.transport,
+                        nativeAddress.device(), false));
+            }
             if (hops.size() == previous) {
                 denied.add(destination.address);
             }
         }
-        NativePublicAddress nativeAddress = endpoint.publicAddress;
+        List<String> inbound = new ArrayList<>();
         for (Endpoint peer : endpoints.values()) {
             NativePublicAddress destination = peer.publicAddress;
             if (peer == endpoint || destination == null) {
@@ -1650,6 +1656,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
             if (hops.size() == previous) {
                 denied.add(destination.address());
+            } else if (own != null) {
+                inbound.add(destination.address());
             }
         }
         List<VpcRoutingCommands.GatewayApi> gateway = List.of();
@@ -1676,7 +1684,6 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 }
             }
         }
-        List<String> inbound = new ArrayList<>();
         String returnDevice = own != null ? own.device : nativeAddress == null ? null : nativeAddress.device();
         if (returnDevice != null) {
             for (NatRuntime nat : activeNats()) {
