@@ -2493,14 +2493,16 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 requireNotMetadataAddress(t.getId());
             }
         }
-        List<TargetDescription> existing = tg.getTargets();
-        for (TargetDescription t : targets) {
-            if (!"lambda".equals(tg.getTargetType()) && t.getPort() == null && tg.getPort() != null) {
-                t.setPort(tg.getPort());
+        synchronized (tg) { // two calls that name the same target would both add it
+            List<TargetDescription> existing = tg.getTargets();
+            for (TargetDescription t : targets) {
+                if (!"lambda".equals(tg.getTargetType()) && t.getPort() == null && tg.getPort() != null) {
+                    t.setPort(tg.getPort());
+                }
+                // replace if same id+port already registered
+                existing.removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
+                existing.add(t);
             }
-            // replace if same id+port already registered
-            existing.removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
-            existing.add(t);
         }
         persistRegion(targetGroups, region);
         healthChecker.addTargets(tgArn, targets, tg);
@@ -2522,8 +2524,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         validateTargetPorts(targets);
         TargetGroup tg = requireTargetGroup(region, tgArn);
         validateLambdaTargetPorts(tg, targets);
-        for (TargetDescription t : targets) {
-            tg.getTargets().removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
+        synchronized (tg) {
+            for (TargetDescription t : targets) {
+                tg.getTargets().removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
+            }
         }
         persistRegion(targetGroups, region);
         healthChecker.removeTargets(tgArn, targets, tg);

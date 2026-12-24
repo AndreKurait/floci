@@ -78,6 +78,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -1824,6 +1825,39 @@ class ElbV2ServiceTest {
         assertEquals(List.of(address), service.describeTargetGroups(REGION, null,
                 List.of(group.getTargetGroupArn()), null).getFirst().getTargets().stream()
                 .map(TargetDescription::getId).toList());
+    }
+
+    /** The hosts of an ECS service come up together. A target that got lost, or a hole in the list, failed every later call. */
+    @Test
+    void targetsThatRegisterAtTheSameTimeAreAllKept() throws Exception {
+        String tgArn = createTargetGroup("busy-tg");
+        when(healthChecker.getHealth(eq(tgArn), any(), anyInt()))
+                .thenReturn(new ElbV2HealthChecker.TargetHealthStatus("healthy", null, null));
+        int callers = 8;
+        int each = 50;
+        CountDownLatch begin = new CountDownLatch(1);
+        try (ExecutorService pool = Executors.newFixedThreadPool(callers)) {
+            List<Future<?>> calls = new ArrayList<>();
+            for (int caller = 0; caller < callers; caller++) {
+                int first = 1 + caller * each;
+                calls.add(pool.submit(() -> {
+                    begin.await();
+                    for (int port = first; port < first + each; port++) {
+                        service.registerTargets(REGION, tgArn, List.of(target("i-shared", port), target("i-all", 9999)));
+                        service.describeTargetHealth(REGION, tgArn, null);
+                    }
+                    return null;
+                }));
+            }
+            begin.countDown();
+            for (Future<?> call : calls) {
+                call.get(60, TimeUnit.SECONDS);
+            }
+        }
+        List<TargetDescription> registered = service.describeTargetGroups(REGION, null, List.of(tgArn), null)
+                .getFirst().getTargets();
+        assertEquals(callers * each + 1, registered.size());
+        assertEquals(1, registered.stream().filter(t -> "i-all".equals(t.getId())).count());
     }
 
     @ParameterizedTest
