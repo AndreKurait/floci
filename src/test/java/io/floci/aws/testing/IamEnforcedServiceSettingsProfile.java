@@ -19,9 +19,10 @@ import java.util.Map;
  *   caller's IAM policies, and caps a member account by the SCPs its organization attaches. Every
  *   class here asserts a decision IAM enforcement makes. None creates an organization, so the SCP
  *   lookup finds no ceiling for any account they use.</li>
- *   <li>{@code floci.services.rds.mock=true} and {@code floci.services.docdb.mock=true} keep RDS and
- *   DocumentDB from starting database containers. {@code RdsResourceIamIntegrationTest} and
- *   {@code RdsManagedSecretIamIntegrationTest} rely on them.</li>
+ *   <li>{@code floci.services.rds.mock=true}, {@code floci.services.docdb.mock=true} and
+ *   {@code floci.services.neptune.mock=true} keep RDS, DocumentDB and Neptune from starting database
+ *   containers. {@code RdsResourceIamIntegrationTest} and {@code RdsManagedSecretIamIntegrationTest}
+ *   rely on them.</li>
  *   <li>{@code floci.services.dsql.mock=false} backs each DSQL cluster with a real database in
  *   Docker, so a connection is let through or refused as the cluster's policy decides.
  *   {@code DsqlClusterPolicyIntegrationTest} relies on it.</li>
@@ -65,6 +66,7 @@ public class IamEnforcedServiceSettingsProfile extends IamEnforcementProfile {
         Map<String, String> overrides = new HashMap<>(enforcementOverrides());
         overrides.put("floci.services.rds.mock", "true");
         overrides.put("floci.services.docdb.mock", "true");
+        overrides.put("floci.services.neptune.mock", "true");
         overrides.put("floci.services.dsql.mock", "false");
         overrides.put("floci.services.lambda.ephemeral", "true");
         overrides.put("floci.services.s3.global-bucket-namespace", "true");
