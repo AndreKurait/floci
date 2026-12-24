@@ -972,7 +972,6 @@ final class CfnProvisionerFixture {
             }
             if (iotService != null) {
                 discovered.add(new IotCfnProvisioner(iotService));
-                discovered.add(new IotCfnProvisioner(iotService));
                 discovered.add(new IotRegistryCfnProvisioner(iotService, mock(CfnResourceAccess.class)));
             }
             if (lambdaMicrovmsService != null) {
