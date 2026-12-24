@@ -153,6 +153,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2PlacementGroupCfnPro
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupRuleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SnapshotCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2SubnetCidrBlockCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2TaggedResourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2TransitGatewayCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2TransitGatewayRouteCfnProvisioner;
@@ -1206,6 +1207,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2NetworkCfnProvisioner(ec2Service));
                 discovered.add(new Ec2NetworkInterfaceCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VpcCidrBlockCfnProvisioner(ec2Service));
+                discovered.add(new Ec2SubnetCidrBlockCfnProvisioner(ec2Service));
             }
             if (route53Service != null) {
                 discovered.add(new Route53CfnProvisioner(route53Service, CfnResourceAccesses.unchecked()));

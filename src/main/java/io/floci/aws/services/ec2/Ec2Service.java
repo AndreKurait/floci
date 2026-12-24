@@ -11200,6 +11200,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .toString());
     }
 
+    /** As {@link #networkAclAssociationSubnetArn}, for the association of an IPv6 block with a subnet. */
+    Optional<String> cidrBlockAssociationSubnetArn(String region, String associationId) {
+        String account = callerAccountId();
+        return AccountAwareStorageBackend.readAllInAccount(subnets, account, k -> true).stream()
+                .filter(subnet -> region.equals(subnet.getRegion())
+                        && subnet.getIpv6CidrBlockAssociationSet().stream()
+                                .anyMatch(held -> held.getAssociationId().equals(associationId)))
+                .findFirst()
+                .map(subnet -> AwsArnUtils.Arn.of("ec2", region, account,
+                        Ec2ResourceType.SUBNET.prefix() + subnet.getSubnetId()).toString());
+    }
+
     /**
      * The ARNs of what the association {@code associationId} of an Elastic IP address, of a route table or of a VPC's
      * CIDR block links, held in the caller's account and Region: the address and the network interface it is on, the
@@ -14820,6 +14832,109 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private void requireNoProviderDependency(Predicate<VpcDependencyProvider> dependsOnIt, String message) {
         if (vpcDependencyProviders != null && vpcDependencyProviders.stream().anyMatch(dependsOnIt)) {
             throw new AwsException("DependencyViolation", message, 400);
+        }
+    }
+
+    /**
+     * Associates the IPv6 block {@code ipv6CidrBlock} with a subnet that has none, as AssociateSubnetCidrBlock does.
+     * The references name no error for a block a subnet can't have, so one is refused with the code EC2 documents for
+     * the block of a subnet.
+     */
+    public VpcIpv6CidrBlockAssociation associateSubnetCidrBlock(String region, String subnetId, String ipv6CidrBlock) {
+        String cidr = CidrCanonicalizer.canonicalize(ipv6CidrBlock).filter(block -> block.contains(":"))
+                .orElseThrow(() -> new AwsException("InvalidParameterValue",
+                        "The IPv6 CIDR block '" + ipv6CidrBlock + "' is not valid.", 400));
+        ensureDefaultResources(region);
+        VpcIpv6CidrBlockAssociation association = new VpcIpv6CidrBlockAssociation(
+                "subnet-cidr-assoc-" + randomHex(17), cidr, null);
+        synchronized (attachmentTopologyLock(region)) {
+            Subnet subnet = requireSubnet(region, subnetId);
+            if (!associatedIpv6Blocks(subnet).isEmpty()) {
+                throw new AwsException("InvalidParameterValue", "The subnet '" + subnetId
+                        + "' already has an IPv6 CIDR block associated with it.", 400);
+            }
+            requireIpv6BlockForSubnet(region, subnet, cidr);
+            storeSubnetIpv6Blocks(region, subnet, List.of(association));
+        }
+        return association;
+    }
+
+    /**
+     * "Choose a netmask length that's equal to or more specific than the netmask length of the VPC CIDR. [...] Possible
+     * IPv6 netmask lengths are between /44 and /64 in increments of /4":
+     * https://docs.aws.amazon.com/vpc/latest/userguide/subnet-associate-ipv6-cidr.html
+     */
+    private void requireIpv6BlockForSubnet(String region, Subnet subnet, String cidr) {
+        int prefix = Integer.parseInt(cidr.substring(cidr.indexOf('/') + 1));
+        boolean ofTheVpc = getRequiredVpc(region, subnet.getVpcId()).getIpv6CidrBlockAssociationSet().stream()
+                .anyMatch(held -> CidrCanonicalizer.containsBlock(held.getIpv6CidrBlock(), cidr));
+        if (!ofTheVpc || prefix < 44 || prefix > 64 || prefix % 4 != 0) {
+            throw new AwsException("InvalidSubnet.Range", "The CIDR '" + cidr + "' is invalid.", 400);
+        }
+        boolean taken = subnets.scan(k -> true).stream()
+                .filter(other -> region.equals(other.getRegion()) && subnet.getVpcId().equals(other.getVpcId())
+                        && !subnet.getSubnetId().equals(other.getSubnetId()))
+                .flatMap(other -> associatedIpv6Blocks(other).stream())
+                .anyMatch(held -> CidrCanonicalizer.containsBlock(held, cidr)
+                        || CidrCanonicalizer.containsBlock(cidr, held));
+        if (taken) {
+            throw new AwsException("InvalidSubnet.Conflict",
+                    "The CIDR '" + cidr + "' conflicts with another subnet", 400);
+        }
+    }
+
+    /** A subnet with the IPv6 block that DisassociateSubnetCidrBlock took from it. */
+    public record DisassociatedSubnetBlock(String subnetId, VpcIpv6CidrBlockAssociation association) {
+    }
+
+    /**
+     * Takes an IPv6 block from its subnet. "You must detach or delete all gateways and resources that are associated
+     * with the CIDR block before you can disassociate it", so not while an interface or an endpoint has an address in
+     * it: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DisassociateSubnetCidrBlock.html
+     */
+    public DisassociatedSubnetBlock disassociateSubnetCidrBlock(String region, String associationId) {
+        ensureDefaultResources(region);
+        synchronized (attachmentTopologyLock(region)) {
+            for (Subnet subnet : subnets.scan(k -> true)) {
+                VpcIpv6CidrBlockAssociation association = !region.equals(subnet.getRegion()) ? null
+                        : subnet.getIpv6CidrBlockAssociationSet().stream()
+                                .filter(held -> held.getAssociationId().equals(associationId)).findFirst().orElse(null);
+                if (association != null) {
+                    requireNoAddressIn(region, subnet.getSubnetId(), association.getIpv6CidrBlock());
+                    storeSubnetIpv6Blocks(region, subnet, subnet.getIpv6CidrBlockAssociationSet().stream()
+                            .filter(held -> held != association).toList());
+                    return new DisassociatedSubnetBlock(subnet.getSubnetId(), association);
+                }
+            }
+        }
+        throw new AwsException("InvalidSubnetCidrBlockAssociationID.NotFound",
+                "The subnet CIDR block association ID '" + associationId + "' does not exist", 400);
+    }
+
+    private void requireNoAddressIn(String region, String subnetId, String ipv6CidrBlock) {
+        Stream<String> pinned = endpointsOnTheNetwork(region).stream()
+                .filter(endpoint -> !"deleted".equals(endpoint.getState()))
+                .flatMap(endpoint -> endpoint.getSubnetConfigurations().stream())
+                .filter(pin -> subnetId.equals(pin.getSubnetId()) && isSet(pin.getIpv6()))
+                .map(VpcEndpointSubnetConfiguration::getIpv6);
+        if (Stream.concat(ipv6AddressesHeld(region, subnetId).stream(), pinned)
+                .anyMatch(address -> CidrCanonicalizer.contains(ipv6CidrBlock, address))) {
+            throw new AwsException("DependencyViolation", "The CIDR block '" + ipv6CidrBlock + "' of the subnet '"
+                    + subnetId + "' has addresses in use and cannot be disassociated.", 400);
+        }
+    }
+
+    /** Stores a subnet's IPv6 blocks, and gives them to the instances in it, whose metadata lists them. */
+    private void storeSubnetIpv6Blocks(String region, Subnet subnet, List<VpcIpv6CidrBlockAssociation> blocks) {
+        subnet.setIpv6CidrBlockAssociationSet(new ArrayList<>(blocks));
+        subnets.put(key(region, subnet.getSubnetId()), subnet);
+        for (Instance instance : instances.scan(k -> k.startsWith(region + "::"))) {
+            List<InstanceNetworkInterface> inside = nullToEmpty(instance.getNetworkInterfaces()).stream()
+                    .filter(eni -> subnet.getSubnetId().equals(eni.getSubnetId())).toList();
+            if (!inside.isEmpty()) {
+                inside.forEach(eni -> carrySubnetIpv6Blocks(region, subnet.getSubnetId(), eni));
+                instances.put(key(region, instance.getInstanceId()), instance);
+            }
         }
     }
 

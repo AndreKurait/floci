@@ -12893,18 +12893,12 @@
           "PrivateDnsNameOptionsOnLaunch"
         ],
         "ec2:AssociateSubnetCidrBlock": [
-          "CidrBlock",
-          "Ipv6CidrBlock",
-          "Ipv6IpamPoolId",
-          "Ipv6NetmaskLength"
+          "Ipv6CidrBlock"
         ]
       },
       "drops": {
         "ec2:DisassociateSubnetCidrBlock": [
-          "CidrBlock",
-          "Ipv6CidrBlock",
-          "Ipv6IpamPoolId",
-          "Ipv6NetmaskLength"
+          "Ipv6CidrBlock"
         ]
       },
       "granting": {
@@ -12943,6 +12937,32 @@
             }
           ]
         }
+      }
+    },
+    "AWS::EC2::SubnetCidrBlock": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AssociateSubnetCidrBlock",
+            "call": "ec2:AssociateSubnetCidrBlock",
+            "members": {
+              "Ipv6IpamPoolId": "Ipv6IpamPoolId",
+              "SubnetId": "SubnetId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DisassociateSubnetCidrBlock",
+            "call": "ec2:DisassociateSubnetCidrBlock",
+            "members": {
+              "AssociationId": "Id"
+            }
+          }
+        ]
       }
     },
     "AWS::EC2::SubnetNetworkAclAssociation": {

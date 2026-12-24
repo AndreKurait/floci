@@ -169,9 +169,10 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     /**
      * As {@link #findByMembers(String, List, String)}, and the instance an IAM instance profile association links,
      * which ReplaceIamInstanceProfileAssociation and DisassociateIamInstanceProfile name by its {@code AssociationId},
-     * and the subnet a network ACL association links, which ReplaceNetworkAclAssociation names so, as EC2 holds each
-     * for the caller; none for an association it does not hold, which the handler refuses. And the key pair a
-     * {@code KeyPairId} names, whose ARN ends in its name (DeleteKeyPair).
+     * and the subnet a network ACL association links, which ReplaceNetworkAclAssociation names so, or that of an IPv6
+     * block, which DisassociateSubnetCidrBlock does, as EC2 holds each for the caller; none for an association it does
+     * not hold, which the handler refuses. And the key pair a {@code KeyPairId} names, whose ARN ends in its name
+     * (DeleteKeyPair).
      */
     @Override
     public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
@@ -180,7 +181,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
             return ec2.iamInstanceProfileAssociationInstanceArn(region, names.getFirst());
         }
         if (association && "subnet".equals(type)) {
-            return ec2.networkAclAssociationSubnetArn(region, names.getFirst());
+            return ec2.networkAclAssociationSubnetArn(region, names.getFirst())
+                    .or(() -> ec2.cidrBlockAssociationSubnetArn(region, names.getFirst()));
         }
         if (List.of("KeyPairId").equals(members) && names.size() == 1
                 && Ec2ResourceType.KEY_PAIR.stem().equals(type)) {

@@ -229,6 +229,7 @@ AWS::EC2::SecurityGroupIngress	Id	CidrIp,CidrIpv6,Description,FromPort,GroupId,G
 AWS::EC2::Snapshot	Arn,Encrypted,KmsKeyId,OwnerId,Progress,SnapshotId,StartTime,State,StorageTier,VolumeSize	Description,Tags,VolumeId
 AWS::EC2::SnapshotBlockPublicAccess	AccountId	State
 AWS::EC2::Subnet	BlockPublicAccessStates,Ipv6CidrBlocks,NetworkAclAssociationId,SubnetId	AssignIpv6AddressOnCreation,AvailabilityZone,AvailabilityZoneId,CidrBlock,EnableDns64,EnableLniAtDeviceIndex,Ipv4IpamPoolId,Ipv4NetmaskLength,Ipv6CidrBlock,Ipv6IpamPoolId,Ipv6Native,Ipv6NetmaskLength,MapPublicIpOnLaunch,OutpostArn,PrivateDnsNameOptionsOnLaunch,Tags,VpcId
+AWS::EC2::SubnetCidrBlock	Id,IpSource,Ipv6AddressAttribute	Ipv6CidrBlock,Ipv6IpamPoolId,Ipv6NetmaskLength,SubnetId
 AWS::EC2::SubnetNetworkAclAssociation	AssociationId	NetworkAclId,SubnetId
 AWS::EC2::SubnetRouteTableAssociation	Id	RouteTableId,SubnetId
 AWS::EC2::TransitGateway	EncryptionSupportState,Id,TransitGatewayArn	AmazonSideAsn,AssociationDefaultRouteTableId,AutoAcceptSharedAttachments,DefaultRouteTableAssociation,DefaultRouteTablePropagation,Description,DnsSupport,EncryptionSupport,MulticastSupport,PropagationDefaultRouteTableId,SecurityGroupReferencingSupport,Tags,TransitGatewayCidrBlocks,VpnEcmpSupport

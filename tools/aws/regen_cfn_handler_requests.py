@@ -740,6 +740,10 @@ PAGES = {
     ("AWS::EC2::VPCCidrBlock", DELETE): {
         "page": TEMPLATE.format("ec2-vpccidrblock"),
         "members": {"AssociationId": "Id"}},
+    # "Ref returns the association ID for the subnet's IPv6 CIDR block."
+    ("AWS::EC2::SubnetCidrBlock", DELETE): {
+        "page": TEMPLATE.format("ec2-subnetcidrblock"),
+        "members": {"AssociationId": "Id"}},
     ("AWS::EC2::VPCGatewayAttachment", CREATE): GATEWAY,
     ("AWS::EC2::VPCGatewayAttachment", UPDATE): GATEWAY,
     ("AWS::ApiGateway::DomainName", CREATE): DOMAIN_CERTIFICATES,

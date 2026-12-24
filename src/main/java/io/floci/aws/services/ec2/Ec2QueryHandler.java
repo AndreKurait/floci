@@ -453,6 +453,8 @@ public class Ec2QueryHandler {
                 case "DescribeSubnets" -> handleDescribeSubnets(params, region);
                 case "DeleteSubnet" -> handleDeleteSubnet(params, region);
                 case "ModifySubnetAttribute" -> handleModifySubnetAttribute(params, region);
+                case "AssociateSubnetCidrBlock" -> handleAssociateSubnetCidrBlock(params, region);
+                case "DisassociateSubnetCidrBlock" -> handleDisassociateSubnetCidrBlock(params, region);
                 // Security Groups
                 case "CreateSecurityGroup" -> handleCreateSecurityGroup(params, region);
                 case "DescribeSecurityGroups" -> handleDescribeSecurityGroups(params, region);
@@ -7319,6 +7321,36 @@ public class Ec2QueryHandler {
                 .elem("ownerId", s.getOwnerId())
                 .raw(tagSetXml(s.getTags()));
         return xml.build();
+    }
+
+    private Response handleAssociateSubnetCidrBlock(MultivaluedMap<String, String> p, String region) {
+        String subnetId = requiredParam(p, "SubnetId");
+        if (!isSet(p.getFirst("Ipv6CidrBlock")) && isSet(p.getFirst("Ipv6IpamPoolId"))) {
+            throw new AwsException("UnsupportedOperation",
+                    "Floci takes no subnet CIDR block from an IPAM pool. Name the block in Ipv6CidrBlock.", 400);
+        }
+        VpcIpv6CidrBlockAssociation association = service.associateSubnetCidrBlock(region, subnetId,
+                requiredParam(p, "Ipv6CidrBlock"));
+        return subnetCidrBlockResponse("AssociateSubnetCidrBlockResponse", subnetId, association);
+    }
+
+    private Response handleDisassociateSubnetCidrBlock(MultivaluedMap<String, String> p, String region) {
+        Ec2Service.DisassociatedSubnetBlock taken = service.disassociateSubnetCidrBlock(region,
+                requiredParam(p, "AssociationId"));
+        VpcIpv6CidrBlockAssociation association = new VpcIpv6CidrBlockAssociation(
+                taken.association().getAssociationId(), taken.association().getIpv6CidrBlock(), null);
+        association.setIpv6CidrBlockState("disassociated");
+        return subnetCidrBlockResponse("DisassociateSubnetCidrBlockResponse", taken.subnetId(), association);
+    }
+
+    private Response subnetCidrBlockResponse(String response, String subnetId,
+                                             VpcIpv6CidrBlockAssociation association) {
+        return xmlResponse(new XmlBuilder().start(response, AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .elem("subnetId", subnetId)
+                .start("ipv6CidrBlockAssociation").raw(subnetIpv6AssociationXml(association))
+                .end("ipv6CidrBlockAssociation")
+                .end(response).build());
     }
 
     // Subnet's ipv6CidrBlockAssociationSet item carries only ipv6CidrBlock/associationId/state on

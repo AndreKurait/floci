@@ -556,6 +556,7 @@ def test_the_id_of_a_type_named_as_a_member_ends_is_what_its_requests_reach_the_
     assert member("AWS::EFS::MountTarget", "update") == {"MountTargetId": "Id"}
     # Its page says that `Id` is the association's here, whose name the type does not have.
     assert member("AWS::EC2::VPCCidrBlock") == {"AssociationId": "Id"}
+    assert member("AWS::EC2::SubnetCidrBlock") == {"AssociationId": "Id"}
 
 
 def test_what_a_field_of_a_structure_reaches_the_resource_through_is_the_property_of_its_name():

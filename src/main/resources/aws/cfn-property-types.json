@@ -116,6 +116,7 @@
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
     "AWS::EC2::Snapshot": "AWS::EC2::Snapshot",
     "AWS::EC2::SnapshotBlockPublicAccess": "AWS::EC2::SnapshotBlockPublicAccess",
+    "AWS::EC2::SubnetCidrBlock": "AWS::EC2::SubnetCidrBlock",
     "AWS::EC2::VPNConnection": "AWS::EC2::VPNConnection",
     "AWS::EC2::VPNConnectionRoute": "AWS::EC2::VPNConnectionRoute",
     "AWS::EC2::VPNGateway": "AWS::EC2::VPNGateway",
@@ -13305,6 +13306,25 @@
       "required": [
         "State"
       ]
+    },
+    "AWS::EC2::SubnetCidrBlock": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Ipv6CidrBlock": "AWS::EC2::SubnetCidrBlock.Ipv6CidrBlock",
+        "Ipv6IpamPoolId": "String",
+        "Ipv6NetmaskLength": "Integer",
+        "SubnetId": "String",
+        "Ipv6AddressAttribute": "String",
+        "IpSource": "String"
+      },
+      "required": [
+        "SubnetId"
+      ]
+    },
+    "AWS::EC2::SubnetCidrBlock.Ipv6CidrBlock": {
+      "type": "string",
+      "maxLength": 42
     },
     "AWS::EC2::VPNConnection": {
       "type": "structure",

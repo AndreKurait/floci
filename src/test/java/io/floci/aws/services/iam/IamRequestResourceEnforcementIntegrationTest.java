@@ -1662,6 +1662,29 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .body(not(containsString(association)));
     }
 
+    /** DisassociateSubnetCidrBlock names the association alone, and is checked on the subnet whose block it is. */
+    @Test
+    void aSubnetCidrBlockDisassociationIsCheckedOnTheSubnetItIsOf() {
+        String action = "ec2:DisassociateSubnetCidrBlock";
+        String vpc = vpcOf("10.238.0.0/16");
+        String subnet = subnetOf(vpc, "10.238.1.0/24");
+        String other = subnetOf(vpc, "10.238.2.0/24");
+        String block = adminEc2("AssociateVpcCidrBlock").formParam("VpcId", vpc)
+                .formParam("AmazonProvidedIpv6CidrBlock", "true").post("/").then().statusCode(200).extract()
+                .path("AssociateVpcCidrBlockResponse.ipv6CidrBlockAssociation.ipv6CidrBlock");
+        String association = adminEc2("AssociateSubnetCidrBlock").formParam("SubnetId", subnet)
+                .formParam("Ipv6CidrBlock", block.replace("/56", "/64")).post("/").then().statusCode(200).extract()
+                .path("AssociateSubnetCidrBlockResponse.ipv6CidrBlockAssociation.associationId");
+        User user = user("res-subnet-cidr");
+
+        user.policy(allowOn(action, "*") + "," + denyOn(action, ec2Arn("subnet/" + subnet)));
+        refused(disassociate(user, "DisassociateSubnetCidrBlock", association), action);
+        user.policy(allowOn(action, ec2Arn("subnet/" + other)));
+        refused(disassociate(user, "DisassociateSubnetCidrBlock", association), action);
+        user.policy(allowOn(action, ec2Arn("subnet/" + subnet)));
+        disassociate(user, "DisassociateSubnetCidrBlock", association).statusCode(200);
+    }
+
     /**
      * DeleteNetworkInterfacePermission names the permission alone, and is checked on the network interface it is on, so
      * a deny on that interface holds and a grant on it is enough where one on another is not.

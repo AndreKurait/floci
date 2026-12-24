@@ -1007,6 +1007,12 @@
     "Ipv6IpamPoolId",
     "Ipv6NetmaskLength"
   ],
+  "AWS::EC2::SubnetCidrBlock": [
+    "Ipv6CidrBlock",
+    "Ipv6IpamPoolId",
+    "Ipv6NetmaskLength",
+    "SubnetId"
+  ],
   "AWS::EC2::SubnetNetworkAclAssociation": [
     "SubnetId",
     "NetworkAclId"

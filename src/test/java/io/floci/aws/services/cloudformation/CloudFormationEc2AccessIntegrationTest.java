@@ -145,6 +145,11 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
                 "subnet/" + subnet);
         assertDeletedOnlyByWhoMay("ec2:DisassociateVpcCidrBlock", resource("AWS::EC2::VPCCidrBlock",
                 "\"VpcId\":\"" + vpc + "\",\"CidrBlock\":\"10.9.0.0/16\""), "vpc/" + vpc);
+        String block = ec2.associateVpcCidrBlock(request -> request.vpcId(vpc).amazonProvidedIpv6CidrBlock(true))
+                .ipv6CidrBlockAssociation().ipv6CidrBlock();
+        assertDeletedOnlyByWhoMay("ec2:DisassociateSubnetCidrBlock", resource("AWS::EC2::SubnetCidrBlock",
+                "\"SubnetId\":\"" + subnet + "\",\"Ipv6CidrBlock\":\"" + block.replace("/56", "/64") + "\""),
+                "subnet/" + subnet);
         String address = ec2.allocateAddress(request -> request.domain("vpc")).allocationId();
         String card = ec2.createNetworkInterface(request -> request.subnetId(subnet)).networkInterface()
                 .networkInterfaceId();
