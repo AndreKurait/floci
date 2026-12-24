@@ -544,6 +544,11 @@ public class ContainerLogStreamer {
         logSink.ensureStream(accountId, logGroup, logStream, region);
     }
 
+    /** Creates a log group its service creates rather than the workload, whose stream is then opened in it. */
+    public void ensureLogGroupForAccount(String accountId, String logGroup, String region) {
+        logSink.ensureGroup(accountId, logGroup, region);
+    }
+
     /**
      * Generates a date-prefixed log stream name in the standard AWS format.
      *

@@ -12,6 +12,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -229,13 +230,7 @@ class BatchDockerRunnerTest {
 
     @Test
     void stopJobAfterRequestIsClearedDoesNotRecreateStopMarker() {
-        EmulatorConfig config = config(Optional.empty());
-        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
-        EmulatorConfig.BatchServiceConfig batch = mock(EmulatorConfig.BatchServiceConfig.class);
-        when(config.services()).thenReturn(services);
-        when(services.batch()).thenReturn(batch);
-        when(batch.dockerNetwork()).thenReturn(Optional.empty());
-        when(config.port()).thenReturn(4566);
+        EmulatorConfig config = batchConfig();
 
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.create(any())).thenReturn("container-id");
@@ -262,13 +257,7 @@ class BatchDockerRunnerTest {
 
     @Test
     void stopJobStopsEveryInFlightNodeContainer() throws Exception {
-        EmulatorConfig config = config(Optional.empty());
-        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
-        EmulatorConfig.BatchServiceConfig batch = mock(EmulatorConfig.BatchServiceConfig.class);
-        when(config.services()).thenReturn(services);
-        when(services.batch()).thenReturn(batch);
-        when(batch.dockerNetwork()).thenReturn(Optional.empty());
-        when(config.port()).thenReturn(4566);
+        EmulatorConfig config = batchConfig();
 
         CountDownLatch containersStarted = new CountDownLatch(2);
         AtomicInteger containerSequence = new AtomicInteger();
@@ -381,13 +370,7 @@ class BatchDockerRunnerTest {
 
     /** A runner on {@code timer} whose one container is running for as long as {@code running} says. */
     private BatchDockerRunner timedRunner(BatchDockerRunner.RunTimer timer, BooleanSupplier running) {
-        EmulatorConfig config = config(Optional.empty());
-        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
-        EmulatorConfig.BatchServiceConfig batch = mock(EmulatorConfig.BatchServiceConfig.class);
-        when(config.services()).thenReturn(services);
-        when(services.batch()).thenReturn(batch);
-        when(batch.dockerNetwork()).thenReturn(Optional.empty());
-        when(config.port()).thenReturn(4566);
+        EmulatorConfig config = batchConfig();
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.create(any())).thenReturn("container-id");
         when(lifecycleManager.startCreated(eq("container-id"), any())).thenReturn(
@@ -517,6 +500,80 @@ class BatchDockerRunnerTest {
         pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, node, JobSubnet.NONE);
 
         verify(imagePulls).pull(eq(job), eq("arn:aws:iam::000000000000:role/node-one"), eq("test-image"), any());
+    }
+
+    @Test
+    void aJobsOutputGoesToTheLogsOfItsOwnAccount() {
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        when(logStreamer.generateLogStreamName(anyString())).thenReturn("stream");
+        BatchJob job = job();
+        job.setAccountId("111111111111");
+
+        loggingRunner(pullingLifecycleManager(), logStreamer, batchConfig(), mock(BatchImagePullService.class))
+                .run(job, 1, JobSubnet.NONE);
+
+        verify(logStreamer).attachForAccount("111111111111", "container-id", "/aws/batch/job", "stream", "us-east-1",
+                "batch:my-job:job-1");
+        verify(logStreamer, never()).writingAs(any());
+    }
+
+    /** With IAM enforcement on, the job's stream is opened as its role before the container starts. */
+    @Test
+    void aJobsLogIsWrittenAsItsRoleWhichOpensTheStreamBeforeTheContainerStarts() {
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        ContainerLogStreamer jobLogs = mock(ContainerLogStreamer.class);
+
+        BatchRunResult result = enforcedRun(lifecycleManager, logStreamer, jobLogs);
+
+        assertEquals(0, result.exitCode());
+        InOrder order = inOrder(logStreamer, jobLogs, lifecycleManager);
+        order.verify(logStreamer).ensureLogGroupForAccount("000000000000", "/aws/batch/job", "us-east-1");
+        order.verify(jobLogs).openLogStreamForAccount("000000000000", "/aws/batch/job", "stream", "us-east-1");
+        order.verify(lifecycleManager).startCreated(eq("container-id"), any());
+        order.verify(jobLogs).attachForAccount("000000000000", "container-id", "/aws/batch/job", "stream",
+                "us-east-1", "batch:my-job:job-1");
+    }
+
+    @Test
+    void aJobWhoseRoleMayNotOpenTheStreamFailsBeforeItsContainerStarts() {
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerLogStreamer jobLogs = mock(ContainerLogStreamer.class);
+        doThrow(new AwsException("AccessDeniedException", "not authorized", 400)).when(jobLogs)
+                .openLogStreamForAccount(anyString(), anyString(), anyString(), anyString());
+
+        BatchRunResult result = enforcedRun(lifecycleManager, mock(ContainerLogStreamer.class), jobLogs);
+
+        assertEquals("ResourceInitializationError: failed to initialize logging driver: failed to create Cloudwatch "
+                + "log stream: AccessDeniedException: not authorized", result.reason());
+        verify(lifecycleManager, never()).startCreated(anyString(), any());
+        verify(lifecycleManager).stopAndRemove("container-id", null);
+    }
+
+    private BatchRunResult enforcedRun(ContainerLifecycleManager lifecycleManager, ContainerLogStreamer logStreamer,
+                                       ContainerLogStreamer jobLogs) {
+        EmulatorConfig config = batchConfig();
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        BatchImagePullService roles = mock(BatchImagePullService.class);
+        ContainerLogSink.Writer writer = new ContainerLogSink.Writer("000000000000",
+                "arn:aws:iam::000000000000:role/execution", "ecs-tasks.amazonaws.com", null);
+        BatchJob job = job();
+        when(roles.logWriter(job, null)).thenReturn(writer);
+        when(logStreamer.generateLogStreamName(anyString())).thenReturn("stream");
+        when(logStreamer.writingAs(writer)).thenReturn(jobLogs);
+        return loggingRunner(lifecycleManager, logStreamer, config, roles).run(job, 1, JobSubnet.NONE);
+    }
+
+    private BatchDockerRunner loggingRunner(ContainerLifecycleManager lifecycleManager,
+                                            ContainerLogStreamer logStreamer, EmulatorConfig config,
+                                            BatchImagePullService roles) {
+        when(roles.pull(any(), any(), any(), any())).thenReturn("container-id");
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        return new BatchDockerRunner(containerBuilder, lifecycleManager, logStreamer, config,
+                mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, roles);
     }
 
     private ContainerLifecycleManager pullingLifecycleManager() {
@@ -843,6 +900,8 @@ class BatchDockerRunnerTest {
         when(config.services()).thenReturn(services);
         when(services.batch()).thenReturn(batch);
         when(batch.dockerNetwork()).thenReturn(Optional.empty());
+        EmulatorConfig.IamServiceConfig iam = mock(EmulatorConfig.IamServiceConfig.class);
+        when(services.iam()).thenReturn(iam);
         when(config.port()).thenReturn(4566);
         when(config.hostname()).thenReturn(Optional.empty());
         return config;

@@ -4,6 +4,7 @@ import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
 import io.floci.aws.services.iam.IamService;
@@ -201,6 +202,33 @@ class BatchImagePullServiceTest {
         assertEquals("original", service.pull(unidentified, null, IMAGE, operation));
         assertNull(unidentified.getJobArn());
         verifyNoInteractions(credentials, roles, iam);
+    }
+
+    @Test
+    void anExecutionRoleWritesTheLogsOfEveryJobThatHasOne() {
+        BatchJob ec2 = ec2Job(PROFILE_ARN);
+        ec2.setExecutionRoleArn(EXECUTION_ROLE);
+
+        for (BatchJob job : List.of(fargateJob(), ec2)) {
+            assertEquals(new ContainerLogSink.Writer(ACCOUNT, EXECUTION_ROLE, "ecs-tasks.amazonaws.com", JOB),
+                    service.logWriter(job, null));
+            assertEquals(NODE_ROLE, service.logWriter(job, NODE_ROLE).roleArn());
+        }
+    }
+
+    @Test
+    void theInstanceRoleWritesTheLogsOfAnEc2JobWithoutAnExecutionRole() {
+        assertEquals(new ContainerLogSink.Writer(ACCOUNT, INSTANCE_ROLE, "ec2.amazonaws.com", JOB),
+                service.logWriter(ec2Job(PROFILE_ARN), null));
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.logWriter(ec2Job(null), null));
+        assertEquals("ResourceInitializationError", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("needs a compute environment with an instanceRole"),
+                refused.getMessage());
+
+        BatchJob fargate = fargateJob();
+        fargate.setExecutionRoleArn(null);
+        assertNull(service.logWriter(fargate, null).roleArn());
     }
 
     private static BatchJob fargateJob() {

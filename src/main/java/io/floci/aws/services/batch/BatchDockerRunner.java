@@ -4,6 +4,7 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -231,12 +232,14 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             // AWS Batch runs the job on an instance or Fargate task in its compute environment's subnets; the
             // command is the entrypoint, so the container joins that network before it starts.
             vpcLeases.join(job.getAccountId(), job.getRegion(), null, subnet.id(), containerId, job.getJobId());
+            ContainerLogStreamer jobLogs = openLogStream(job, executionRoleArn, logStreamName);
             lifecycleManager.startCreated(containerId, spec);
             if (stopRequestedJobs.contains(job.getJobId())) {
                 releaseAndStop(inFlightKey, containerId, null);
                 return stopped(startedAt, logStreamName);
             }
-            logHandle = logStreamer.attach(containerId, LOG_GROUP, logStreamName, job.getRegion(), logSourceLabel);
+            logHandle = jobLogs.attachForAccount(job.getAccountId(), containerId, LOG_GROUP, logStreamName,
+                    job.getRegion(), logSourceLabel);
             if (stopRequestedJobs.contains(job.getJobId())) {
                 releaseAndStop(inFlightKey, containerId, logHandle);
                 return stopped(startedAt, logStreamName);
@@ -271,6 +274,28 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         }
         return imagePulls.pull(job, executionRoleArn, spec.image(), credentials -> credentials == null
                 ? lifecycleManager.create(spec) : lifecycleManager.createWithCredentials(spec, null, credentials));
+    }
+
+    /**
+     * The streamer of the job's output. With IAM enforcement on it writes as the role AWS Batch writes a job's logs
+     * with, which creates the job's stream before its container starts: a job whose role may not does not run. The
+     * group is AWS Batch's own, which its service role creates.
+     */
+    private ContainerLogStreamer openLogStream(BatchJob job, String executionRoleArn, String logStreamName) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return logStreamer;
+        }
+        if (imagePulls == null) {
+            throw BatchImagePullService.logsDenied("The log-writing authorizer is unavailable.");
+        }
+        ContainerLogStreamer jobLogs = logStreamer.writingAs(imagePulls.logWriter(job, executionRoleArn));
+        logStreamer.ensureLogGroupForAccount(job.getAccountId(), LOG_GROUP, job.getRegion());
+        try {
+            jobLogs.openLogStreamForAccount(job.getAccountId(), LOG_GROUP, logStreamName, job.getRegion());
+        } catch (AwsException e) {
+            throw BatchImagePullService.logsDenied(e.getErrorCode() + ": " + e.getMessage());
+        }
+        return jobLogs;
     }
 
     /** A job container's labels: its resource identity, and the deployment and run that created it. */

@@ -72,6 +72,18 @@ compute environment that names one for an EC2 job. The role must trust the servi
 role is missing or cannot be resolved fails with `AccessDeniedException` naming what is missing, and its image is not
 taken from the local image cache. Images outside ECR are unaffected.
 
+## Job logs under IAM enforcement
+
+With IAM enforcement on, a job's log stream in `/aws/batch/job` is created and written with the role that does it on
+AWS, where ECS runs the job: its `executionRoleArn` when it has one (each node range's own for a multi-node job), and
+otherwise, for an EC2 job, the `instanceRole` of its compute environment. The role needs `logs:CreateLogStream` and
+`logs:PutLogEvents`, as
+[the execution role's policy](https://docs.aws.amazon.com/batch/latest/userguide/execution-IAM-role.html) has them;
+the log group is AWS Batch's own and needs no permission of the role. A job whose role may not create the stream fails
+before its container starts, with the refusal as its `statusReason`, and a line the role may not write is left out of
+CloudWatch Logs. An `UNMANAGED` compute environment names no `instanceRole`, so an EC2 job there needs an
+`executionRoleArn`: without one it fails, as Floci knows no role that could write its logs.
+
 ## Runner Modes
 
 Batch uses `floci.services.batch.runner-mode`.
