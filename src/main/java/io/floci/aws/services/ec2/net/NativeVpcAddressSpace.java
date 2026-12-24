@@ -70,8 +70,8 @@ final class NativeVpcAddressSpace {
             rejectTransportOverlap(vpc, attached);
             JsonNode links = links(docker, helper);
             String device = deviceFor(links, attached.getMacAddress());
-            run(docker, helper, "sh", "-c", commands(device, address, subnet, vpc, ipv6));
-            JsonNode actual = parse(run(docker, helper, "ip", "-j", "address", "show", "dev", device));
+            JsonNode actual = parse(run(docker, helper, "sh", "-c",
+                    commands(device, address, subnet, vpc, ipv6) + "ip -j address show dev " + device));
             verifyAddress(actual, address, subnet.prefix());
         } catch (RuntimeException failure) {
             if (connected) {
@@ -408,11 +408,13 @@ final class NativeVpcAddressSpace {
                        String network, String helper, String address, int prefix, String ipv6Address) {
         InspectContainerResponse inspection = docker.inspectContainerCmd(helper).exec();
         String guard = guardTable(inspection, ContainerStorageHelper.ownerIdentity(config), account, region);
-        run(docker, helper, "nft", "list", "table", "inet", guard);
         ContainerNetwork attached = nativeAttachment(inspection, network);
-        String device = deviceFor(links(docker, helper), attached.getMacAddress());
-        verifyAddress(parse(run(docker, helper, "ip", "-j", "address", "show", "dev", device)), address, prefix,
-                ipv6Address);
+        // One command: each is a process that Docker starts, and a launch waits for it.
+        JsonNode devices = parse(run(docker, helper, "sh", "-c",
+                "nft list table inet " + guard + " > /dev/null && ip -j address"));
+        String device = deviceFor(devices, attached.getMacAddress());
+        verifyAddress(devices.valueStream().filter(each -> device.equals(each.path("ifname").asString())).toList(),
+                address, prefix, ipv6Address);
     }
 
     static ContainerNetwork nativeAttachment(InspectContainerResponse helper, String network) {
@@ -511,7 +513,7 @@ final class NativeVpcAddressSpace {
         verifyAddress(links, address, prefix, null);
     }
 
-    static void verifyAddress(JsonNode links, String address, int prefix, String ipv6Address) {
+    static void verifyAddress(Iterable<JsonNode> links, String address, int prefix, String ipv6Address) {
         boolean found = false;
         for (JsonNode link : links) {
             for (JsonNode item : link.path("addr_info")) {
