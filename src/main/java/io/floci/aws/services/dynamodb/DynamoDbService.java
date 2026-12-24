@@ -514,9 +514,9 @@ public class DynamoDbService {
 
     /**
      * A table or export saved before accounts kept their own, under a key with no account prefix, belongs to the
-     * account its ARN names. A table's items carry no ARN and follow their table; the point-in-time changes carry none
-     * and stay the default account's, as does any record whose ARN names no account. The imports and backups were
-     * first created after that, so none holds a record without an account.
+     * account its ARN names, or the default account's when its ARN names none. A table's items carry no ARN and follow
+     * their table. The imports, backups, bulk operations and point-in-time changes were first created after that, so
+     * none holds a record without an account.
      */
     private void registerLegacyOwners() {
         moveLegacyItemsToTheirTablesOwners();
