@@ -198,6 +198,7 @@ Without a record they resolve to the configured upstream address itself, so no
 other resolver has to know them; when no upstream address is configured, the
 upstream resolvers answer. A hosted zone that covers a declared peer without a
 record for it does not deny the peer, also not when the peer's name is the zone's own.
+Under a suffix in `FLOCI_DNS_AUTHORITATIVE_SUFFIXES` the zone's answer stands, as for any other name.
 Broad AWS spoofing must not replace a declared
 peer's address with the emulator's API listener. Other AWS names retain the
 usual emulator address. This configuration supplies a transport

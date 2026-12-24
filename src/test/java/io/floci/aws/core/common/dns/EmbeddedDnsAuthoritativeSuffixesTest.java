@@ -157,6 +157,51 @@ class EmbeddedDnsAuthoritativeSuffixesTest {
         }
     }
 
+    /** Under the suffix the zone's answer is the whole answer, so it keeps its SOA and the difference to NXDOMAIN. */
+    @Test
+    void aZonesEmptyAnswerForADeclaredPeerStaysTheAnswerUnderAnAuthoritativeSuffix() throws Exception {
+        String apex = "peer.example";
+        String otherType = "text.peer.example";
+        String absent = "api.peer.example";
+        DnsRecord.Soa soa = new DnsRecord.Soa("ns.example hostmaster.example 1 2 3 4 5");
+        DnsAnswer noData = DnsAnswer.noData().withAuthority(apex, soa, 60);
+        DnsAnswer nxDomain = DnsAnswer.nxDomain().withAuthority(apex, soa, 60);
+        DnsAnswer text = DnsAnswer.typedRecords(List.of(new DnsRecord.Txt("hello")), 30).withAuthority(apex, soa, 60);
+        DnsRecordSource zone = new DnsRecordSource() {
+            @Override
+            public Optional<DnsAnswer> resolveIpv4(String name) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<DnsAnswer> resolveAuthoritative(String name, int type) {
+                boolean txt = type == 16 && otherType.equals(name);
+                return Optional.of(absent.equals(name) ? nxDomain : txt ? text : noData);
+            }
+        };
+        DnsClientVpcSource clients = address -> CLIENT.equals(address) ? Optional.of(VPC) : Optional.empty();
+        try (Fixture fixture = start(List.of(apex), List.of(zone), List.of(), List.of(clients),
+                List.of(apex, otherType, absent))) {
+            EmbeddedDnsServer server = fixture.server();
+            for (String client : List.of(CLIENT, "192.0.2.10")) {
+                for (int type : List.of(1, 28)) {
+                    assertEquals(Optional.of(noData), server.planQuery(apex, client, CONTROL, type).answer(),
+                            "the zone's own name " + type);
+                    assertEquals(Optional.of(noData), server.planQuery(otherType, client, CONTROL, type).answer(),
+                            "a name with a TXT record only " + type);
+                    assertEquals(Optional.of(nxDomain), server.planQuery(absent, client, CONTROL, type).answer(),
+                            "absent " + type);
+                }
+                assertEquals(Optional.of(text), server.planQuery(otherType, client, CONTROL, 16).answer());
+            }
+            for (DnsClientVpcSource.ClientVpc origin : Arrays.asList(VPC, null)) {
+                assertEquals(Optional.of(noData), server.resolveOwnedName(apex, 1, CONTROL, origin));
+                assertEquals(Optional.of(noData), server.resolveOwnedName(otherType, 1, CONTROL, origin));
+                assertEquals(Optional.of(nxDomain), server.resolveOwnedName(absent, 1, CONTROL, origin));
+            }
+        }
+    }
+
     @Test
     void reservedScopeDoesNotFollowAResourceRequestForUpstreamTransport() throws Exception {
         DnsRecordSource source = name -> Optional.of(DnsAnswer.records(List.of(CONTROL), 30).viaUpstream());

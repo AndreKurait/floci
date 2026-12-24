@@ -1083,7 +1083,8 @@ public class EmbeddedDnsServer {
         boolean externalPeer = !routed && isDeclaredPeer(name);
         boolean emulatorAddress = matchesSuffix(name) && (type == 1 || type == 28) && !externalPeer && !authoritative;
         Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin,
-                emulatorAddress, clientAddress).filter(answer -> !lacksDeclaredPeer(name, type, answer));
+                emulatorAddress, clientAddress)
+                .filter(answer -> authoritative || !lacksDeclaredPeer(name, type, answer));
         if (emulatorAddress && stored.filter(answer -> yieldsToEmulator(name, answer)).isPresent()) {
             String address = routed && isAwsEndpointName(name)
                     ? routedApiAddress(name, origin, clientAddress) : listenerAddress;
@@ -1222,7 +1223,7 @@ public class EmbeddedDnsServer {
         boolean emulatorAddress = standardQuery && matchesSuffix(name) && (type == 1 || type == 28)
                 && !externalPeer && !authoritative;
         Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, myIp, origin, emulatorAddress, clientAddress)
-                .filter(answer -> !lacksDeclaredPeer(name, type, answer));
+                .filter(answer -> authoritative || !lacksDeclaredPeer(name, type, answer));
         Optional<DnsAnswer> emulatorName = externalPeer || authoritative ? Optional.empty() : resolveEmulatorName(name,
                 routedApi ? routedApiAddress(name, origin, clientAddress) : myIp, type);
         if (emulatorName.isPresent() && stored.isEmpty()) {
@@ -1266,7 +1267,8 @@ public class EmbeddedDnsServer {
     /**
      * Whether a public zone covers a declared public peer's name but holds no record for it. The peer is served outside
      * Floci, where nobody enters its record in the zone, so the zone does not deny the name. In a zone of that very
-     * name the name exists, for the SOA and NS records, and only the address is missing.
+     * name the name exists, for the SOA and NS records, and only the address is missing. Under an authoritative suffix
+     * the peer has no address outside the zones either, so there the zone's answer stands, with its SOA.
      */
     private boolean lacksDeclaredPeer(String name, int type, DnsAnswer stored) {
         boolean missing = stored.responseCode() == 3 || type == 1 && stored.responseCode() == 0 && stored.isEmpty();
