@@ -76,11 +76,7 @@ class DmsServiceTest {
             }
             return requested.stream().map(DmsServiceTest::subnet).filter(Objects::nonNull).toList();
         });
-        RegionResolver regionResolver = mock(RegionResolver.class);
-        when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
-        when(regionResolver.buildArn(anyString(), anyString(), anyString())).thenAnswer(invocation ->
-                "arn:aws:" + invocation.getArgument(0) + ":" + invocation.getArgument(1) + ":" + ACCOUNT_ID + ":"
-                        + invocation.getArgument(2));
+        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT_ID);
         service = new DmsService(storageFactory, ec2Service, regionResolver, noWorkers());
     }
 
@@ -833,6 +829,17 @@ class DmsServiceTest {
                 .collect(Collectors.toMap(ResourceTag::key, ResourceTag::value)));
     }
 
+    /** IAM reads a replication config's tags where ListTagsForResource does, so a condition on one applies to it. */
+    @Test
+    void aReplicationConfigsTagsAreTheOnesIamReads() {
+        String config = createReplicationConfig("rc-iam-tags");
+        ObjectNode add = mapper.createObjectNode().put("ResourceArn", config);
+        tagList(add.putArray("Tags"), "team", "data");
+        service.addTagsToResource(add, REGION);
+
+        assertEquals(Map.of("team", "data"), service.storedTags(config));
+    }
+
     private String createReplicationConfig(String identifier) {
         String source = endpoint(identifier + "-src", "source");
         String target = endpoint(identifier + "-tgt", "target");
@@ -1226,11 +1233,7 @@ class DmsServiceTest {
         AccountAwareStorageBackend<DmsResource> endpointStore = new AccountAwareStorageBackend<>(raw, null, ACCOUNT_ID);
         when(legacyStorage.create(eq("dms"), eq("dms-endpoints.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) endpointStore);
-        RegionResolver resolver = mock(RegionResolver.class);
-        when(resolver.getAccountId()).thenReturn(ACCOUNT_ID);
-        when(resolver.buildArn(anyString(), anyString(), anyString())).thenAnswer(invocation ->
-                "arn:aws:" + invocation.getArgument(0) + ":" + invocation.getArgument(1) + ":" + ACCOUNT_ID + ":"
-                        + invocation.getArgument(2));
+        RegionResolver resolver = new RegionResolver(REGION, ACCOUNT_ID);
         DmsService withLegacy = new DmsService(legacyStorage, ec2Service, resolver, noWorkers());
         String arn = withLegacy.createEndpoint(mapper.createObjectNode().put("EndpointIdentifier", "legacy-1")
                 .put("EndpointType", "source").put("EngineName", "mysql"), REGION)

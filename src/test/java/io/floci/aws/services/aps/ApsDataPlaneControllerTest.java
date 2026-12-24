@@ -1,8 +1,13 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
+import io.floci.aws.core.common.ServiceDescriptor;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
+import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
@@ -11,20 +16,23 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
-import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,7 +41,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -57,14 +65,15 @@ class ApsDataPlaneControllerTest {
 
     @BeforeEach
     void setUp() {
-        controller = controller(true);
+        controller = new ApsDataPlaneController(service, new RegionResolver(REGION, ACCOUNT), cortex,
+                ApsPrometheusApis.table(), () -> query);
         when(headers.getHeaderString(HttpHeaders.AUTHORIZATION)).thenReturn(AUTHORIZATION);
         when(headers.getRequestHeader(anyString())).thenReturn(null);
         PrometheusWorkspace workspace = new PrometheusWorkspace();
         workspace.setWorkspaceId(ID);
         workspace.setArn("arn:aws:aps:" + REGION + ":" + ACCOUNT + ":workspace/" + ID);
-        when(service.reachedWorkspace(eq(REGION), eq(ID), any())).thenReturn(workspace);
-        when(service.reachedWorkspace(eq(REGION), eq("ws-missing"), any())).thenThrow(
+        when(service.servedWorkspace(REGION, ID, false)).thenReturn(workspace);
+        when(service.servedWorkspace(REGION, "ws-missing", false)).thenThrow(
                 new AwsException("ResourceNotFoundException", "Workspace not found: ws-missing", 404));
     }
 
@@ -98,70 +107,6 @@ class ApsDataPlaneControllerTest {
                 header.apply("Content-Encoding").equals(List.of("snappy")) && header.apply("X-Scope-OrgID").isEmpty();
         verify(cortex).forward(any(), eq(ACCOUNT + "_" + ID), eq("POST"), eq("api/v1/remote_write"), isNull(),
                 argThat(offersTheRequestsHeaders), eq(body));
-    }
-
-    // Catches: another account's workspace, which a request its policy allows reaches by its id alone, forwarded as
-    // the caller's tenant, where its metrics are not, or looked up as the control plane does, in the caller's account.
-    @Test
-    void anotherAccountsWorkspaceIsForwardedAsItsOwnersTenant() {
-        String owner = "111122223333";
-        String shared = "ws-0f0e0d0c-0000-4000-8000-000000000000";
-        PrometheusWorkspace workspace = new PrometheusWorkspace();
-        workspace.setWorkspaceId(shared);
-        workspace.setArn("arn:aws:aps:" + REGION + ":" + owner + ":workspace/" + shared);
-        when(service.reachedWorkspace(eq(REGION), eq(shared), any())).thenReturn(workspace);
-        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
-                .thenReturn(new CortexSidecarClient.Reply(204, Map.of(), InputStream.nullInputStream()));
-        InputStream body = new ByteArrayInputStream(new byte[] {1});
-
-        controller.post(shared, headers, uri(shared, "/api/v1/remote_write", null), body);
-
-        verify(cortex).forward(any(), eq(owner + "_" + shared), eq("POST"), eq("api/v1/remote_write"), isNull(),
-                any(), eq(body));
-        verify(service, never()).describeWorkspace(anyString(), anyString());
-    }
-
-    // Catches: another account's workspace reached for a request whose action its policy cannot give, which IAM
-    // decides on the caller's own workspace of that id, so no policy of the owner's was asked; or one it can give
-    // refused.
-    @Test
-    void anotherAccountsWorkspaceIsReachedOnlyForAnActionItsPolicyCanGive() {
-        PrometheusWorkspace held = new PrometheusWorkspace();
-        held.setWorkspaceId(ID);
-        held.setArn("arn:aws:aps:" + REGION + ":111122223333:workspace/" + ID);
-        ApsPrometheusApis table = ApsPrometheusApis.table();
-
-        assertTrue(ApsDataPlaneController.givenByPolicy(table.route("GET", "/workspaces/" + ID + "/api/v1/query")
-                .orElseThrow(), "GET", held));
-        assertTrue(ApsDataPlaneController.givenByPolicy(table.route("POST", "/workspaces/" + ID
-                + "/api/v1/remote_write").orElseThrow(), "POST", held));
-        assertFalse(ApsDataPlaneController.givenByPolicy(table.route("GET", "/workspaces/" + ID
-                + "/anomalydetectors/preview").orElseThrow(), "GET", held));
-    }
-
-    // Catches: another account's workspace reached without IAM enforcement, where no policy of its owner was decided,
-    // so any account knowing its id would read and write its metrics; or not reached under enforcement.
-    @Test
-    void anotherAccountsWorkspaceIsReachedOnlyUnderIamEnforcement() {
-        PrometheusWorkspace held = new PrometheusWorkspace();
-        held.setWorkspaceId(ID);
-        held.setArn("arn:aws:aps:" + REGION + ":111122223333:workspace/" + ID);
-
-        assertFalse(reachPredicate(controller(false), "GET", "/api/v1/query").test(held));
-        assertTrue(reachPredicate(controller(true), "GET", "/api/v1/query").test(held));
-    }
-
-    // Catches: a method the table does not list for a path of another account's workspace answered as not found, where
-    // the caller's own workspace gets 405 and the path's methods; or a path the workspace's policy gives no action of
-    // reaching it.
-    @Test
-    void aMethodTheApiDoesNotListReachesAnotherAccountsWorkspaceToNameThePathsMethods() {
-        PrometheusWorkspace held = new PrometheusWorkspace();
-        held.setWorkspaceId(ID);
-        held.setArn("arn:aws:aps:" + REGION + ":111122223333:workspace/" + ID);
-
-        assertTrue(reachPredicate(controller(true), "DELETE", "/api/v1/query").test(held));
-        assertFalse(reachPredicate(controller(true), "DELETE", "/anomalydetectors/preview").test(held));
     }
 
     @Test
@@ -201,28 +146,101 @@ class ApsDataPlaneControllerTest {
         verifyNoInteractions(cortex);
     }
 
-    private UriInfo uri(String route, String rawQuery) {
-        return uri(ID, route, rawQuery);
-    }
-
-    private ApsDataPlaneController controller(boolean iamEnforcement) {
-        return new ApsDataPlaneController(service, new RegionResolver(REGION, ACCOUNT), cortex,
-                ApsPrometheusApis.table(), () -> query, () -> iamEnforcement);
-    }
-
-    /** What a request of {@code method} on {@code route} of the workspace accepts another account's workspace by. */
-    @SuppressWarnings("unchecked")
-    private Predicate<PrometheusWorkspace> reachPredicate(ApsDataPlaneController tested, String method, String route) {
-        ArgumentCaptor<Predicate<PrometheusWorkspace>> shared = ArgumentCaptor.forClass(Predicate.class);
+    /**
+     * A request naming another tenant is forwarded as the workspace's all the same: the tenant is the workspace's the
+     * path names, the one IAM authorized the request on, and {@link CortexSidecarClient} sends none of the client's.
+     */
+    @Test
+    void aTenantTheRequestNamesIsNotTheOneItIsForwardedAs() {
+        when(headers.getRequestHeader("X-Scope-OrgID")).thenReturn(List.of("210987654321_ws-other"));
         when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
                 .thenReturn(new CortexSidecarClient.Reply(200, Map.of(), InputStream.nullInputStream()));
-        switch (method) {
-            case "GET" -> tested.get(ID, headers, uri(route, null));
-            case "DELETE" -> tested.delete(ID, headers, uri(route, null));
-            default -> throw new IllegalArgumentException(method);
+
+        controller.get(ID, headers, uri("/api/v1/query", "query=up"));
+
+        verify(cortex).forward(any(), eq(ACCOUNT + "_" + ID), eq("GET"), eq("api/v1/query"), eq("query=up"), any(),
+                isNull());
+    }
+
+    /**
+     * Under IAM enforcement the workspace served is the one the service names for a request IAM may have decided on
+     * another account's workspace ({@link ApsService#servedWorkspace}), and the request goes to that workspace's own
+     * tenant, whatever tenant it names.
+     */
+    @Test
+    void underEnforcementASharedWorkspaceIsServedAsItsOwnAccountsTenant() {
+        String owner = "111111111111";
+        PrometheusWorkspace shared = new PrometheusWorkspace();
+        shared.setWorkspaceId("ws-shared");
+        shared.setArn("arn:aws:aps:" + REGION + ":" + owner + ":workspace/ws-shared");
+        when(service.servedWorkspace(REGION, "ws-shared", true)).thenReturn(shared);
+        when(headers.getRequestHeader("X-Scope-OrgID")).thenReturn(List.of(ACCOUNT + "_ws-shared"));
+        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenReturn(new CortexSidecarClient.Reply(200, Map.of(), InputStream.nullInputStream()));
+        ApsDataPlaneController enforced = new ApsDataPlaneController(service, new RegionResolver(REGION, ACCOUNT),
+                cortex, ApsPrometheusApis.table(), () -> query, () -> true);
+
+        enforced.get("ws-shared", headers, uri("/api/v1/query", "query=up"));
+
+        verify(cortex).forward(any(), eq(owner + "_ws-shared"), eq("GET"), eq("api/v1/query"), eq("query=up"), any(),
+                isNull());
+        verify(cortex, never()).forward(any(), eq(ACCOUNT + "_ws-shared"), anyString(), anyString(), any(), any(),
+                any());
+    }
+
+    /**
+     * Under IAM enforcement a request this controller serves is authorized as its API's action on the routes of the
+     * route table's {@code aps-prometheus} model alone, which holds each API of the table the controller serves, each
+     * one operation of all the API's routes, under the credential scope the table's requests are signed for.
+     */
+    @Test
+    void theRouteTableAuthorizesEachApiTheControllerServesOnItsRoutes() throws IOException {
+        assertEquals(Optional.of("aps-prometheus"), IamActionRegistry.routeModel(ApsDataPlaneController.class));
+        JsonNode model;
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("aws/rest-routes.json")) {
+            model = JacksonConfig.jsonMapper().readTree(in).path("models").path("aps-prometheus");
         }
-        verify(service, atLeastOnce()).reachedWorkspace(eq(REGION), eq(ID), shared.capture());
-        return shared.getValue();
+        assertEquals("aps", model.path("credentialScope").asText());
+        Map<String, Set<String>> served = new TreeMap<>();
+        for (ApsPrometheusApis.Route route : ApsPrometheusApis.table().routes()) {
+            served.computeIfAbsent(route.api(), api -> new TreeSet<>())
+                    .add(route.method() + " " + route.path());
+        }
+        Map<String, Set<String>> authorized = new TreeMap<>();
+        for (Map.Entry<String, JsonNode> operation : model.path("operations").properties()) {
+            JsonNode first = operation.getValue();
+            Set<String> routes = authorized.computeIfAbsent(operation.getKey(), api -> new TreeSet<>());
+            routes.add(first.path("method").asText() + " " + first.path("requestUri").asText());
+            for (JsonNode alternative : first.path("alternatives")) {
+                routes.add(alternative.path("method").asText(first.path("method").asText()) + " "
+                        + alternative.path("requestUri").asText());
+            }
+        }
+        assertEquals(served, authorized);
+        assertEquals(17, served.size());
+    }
+
+    /**
+     * The data plane's controller requires AWS credentials as the control plane's does, so IAM enforcement refuses an
+     * unsigned request to either.
+     */
+    @Test
+    void theDataPlaneRequiresCredentialsAsTheControlPlaneDoes() {
+        ResolvedServiceCatalog catalog = new ResolvedServiceCatalog(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+        ServiceDescriptor aps = catalog.byResourceClass(ApsDataPlaneController.class).orElseThrow();
+
+        assertEquals("aps", aps.externalKey());
+        assertEquals(aps, catalog.byResourceClass(ApsController.class).orElseThrow());
+        assertEquals(Set.of(ApsController.class, ApsDataPlaneController.class, ApsScraperController.class,
+                ApsAnomalyDetectorController.class, ApsAnomalyDetectorPreviewController.class),
+                aps.credentialRequiredRestClasses());
+        for (String method : List.of("get", "head", "post", "put", "patch", "delete")) {
+            assertTrue(aps.requiresRestCredentials(ApsDataPlaneController.class, method), method);
+        }
+    }
+
+    private UriInfo uri(String route, String rawQuery) {
+        return uri(ID, route, rawQuery);
     }
 
     /** The request's path as the route filter leaves it; its query is the one the client sent. */

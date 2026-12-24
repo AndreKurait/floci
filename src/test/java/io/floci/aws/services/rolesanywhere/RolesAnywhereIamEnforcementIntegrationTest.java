@@ -145,6 +145,39 @@ class RolesAnywhereIamEnforcementIntegrationTest {
     }
 
     @Test
+    void anUpdateIsCheckedOnWhatItChangesAndTheRolesItNames() {
+        String root = auth(ACCOUNT, "rolesanywhere");
+        String profile = "/profile/" + given().header("Authorization", root).contentType("application/json")
+                .body("{\"name\":\"UpdatedProfile\",\"roleArns\":[]}")
+                .when().post("/profiles").then().statusCode(201).extract().path("profile.profileId");
+        cleanup.register(() -> given().port(baseUri.getPort()).header("Authorization", root).delete(profile));
+        String anchor = "/trustanchor/" + createAnchor("UpdatedAnchor", "[]");
+        String arns = "arn:aws:rolesanywhere:us-east-1:" + ACCOUNT + ":";
+        String key = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow",
+                  "Action":["rolesanywhere:UpdateProfile","rolesanywhere:UpdateTrustAnchor"],
+                  "Resource":["%s","%s"]
+                }]}
+                """.formatted(arns + profile.substring(1),
+                arns + anchor.substring(1).replace("trustanchor", "trust-anchor")));
+        String policies = "{\"managedPolicyArns\":[\"arn:aws:iam::aws:policy/ReadOnlyAccess\"]}";
+        String authority = "{\"source\":{\"sourceType\":\"AWS_ACM_PCA\",\"sourceData\":{\"acmPcaArn\":"
+                + "\"arn:aws:acm-pca:us-east-1:" + ACCOUNT + ":certificate-authority/one\"}}}";
+
+        update(key, profile, policies, 200);
+        update(key, anchor, authority, 200);
+        update(key, "/trustanchor/" + anchorBId, authority, 403);
+        update(key, profile, "{\"roleArns\":[\"" + ROLE_ARN + "\"]}", 403);
+        update(deniedKey, profile, policies, 403);
+    }
+
+    private static void update(String key, String path, String body, int status) {
+        given().header("Authorization", auth(key, "rolesanywhere")).contentType("application/json").body(body)
+                .when().patch(path).then().statusCode(status);
+    }
+
+    @Test
     void createTrustAnchorEnforcesRequestTagCondition() {
         String key = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[

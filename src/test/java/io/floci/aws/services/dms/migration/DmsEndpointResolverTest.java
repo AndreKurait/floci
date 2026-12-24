@@ -6,7 +6,8 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.EndpointException;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.rds.RdsEndpointLocator;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsBackendConnector;
@@ -19,6 +20,7 @@ import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizers;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -40,7 +42,6 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -61,7 +62,7 @@ class DmsEndpointResolverTest {
     private RdsBackendEndpointResolver backendEndpoints;
     private RedshiftJdbcTargets redshiftTargets;
     private SecretsManagerService secretsManager;
-    private ServiceRoleAuthorizer authorizer;
+    private ServiceRoleRequestAuthorizer authorizer;
     private AtomicReference<String> openedWith;
     private DmsEndpointResolver resolver;
 
@@ -72,11 +73,11 @@ class DmsEndpointResolverTest {
         backendEndpoints = mock(RdsBackendEndpointResolver.class);
         redshiftTargets = mock(RedshiftJdbcTargets.class);
         secretsManager = mock(SecretsManagerService.class);
-        authorizer = mock(ServiceRoleAuthorizer.class);
+        authorizer = mock(ServiceRoleRequestAuthorizer.class);
         openedWith = new AtomicReference<>();
         when(rdsService.listDbInstances(isNull(), any())).thenReturn(List.of());
         when(rdsService.listDbClusters(isNull(), any())).thenReturn(List.of());
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList())).thenReturn(Optional.empty());
+        when(authorizer.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
         RdsBackendConnector connector = new RdsBackendConnector(gate, backendEndpoints,
                 (engine, endpoint, database, username, password) -> {
                     openedWith.set(endpoint.host() + ":" + endpoint.port() + "/" + database + " as " + username
@@ -84,7 +85,8 @@ class DmsEndpointResolverTest {
                     return mock(Connection.class);
                 });
         resolver = new DmsEndpointResolver(new RdsEndpointLocator(rdsService), gate, backendEndpoints, connector,
-                redshiftTargets, new RoleSecretReader(secretsManager, authorizer, JSON));
+                redshiftTargets, new RoleSecretReader(secretsManager, authorizer, JSON,
+                        SecretKeyAuthorizers.unchecked(secretsManager)));
     }
 
     private static ObjectNode endpoint(String json) {
@@ -160,14 +162,14 @@ class DmsEndpointResolverTest {
 
         assertEquals("svc", source.username());
         assertEquals("fromSecret", source.password());
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("dms.amazonaws.com"), isNull(),
-                eq(List.of(new ServiceRoleAuthorizer.Permission("secretsmanager:GetSecretValue", SECRET))));
+        verify(authorizer).refusal(new ServiceRole(ROLE, ACCOUNT, "dms.amazonaws.com", null),
+                "secretsmanager:GetSecretValue", JSON.createObjectNode().put("SecretId", SECRET), ACCOUNT, REGION);
     }
 
     @Test
     void aSecretTheAccessRoleMayNotReadIsRefusedBeforeItIsRead() {
         secret("{\"username\":\"svc\",\"password\":\"pw\"}");
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList()))
+        when(authorizer.refusal(any(), any(), any(), any(), any()))
                 .thenReturn(Optional.of("not authorized to perform secretsmanager:GetSecretValue"));
         Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
                 + "\"DatabaseName\":\"shop\",\"PostgreSQLSettings\":{\"SecretsManagerSecretId\":\"" + SECRET + "\","
@@ -187,8 +189,8 @@ class DmsEndpointResolverTest {
                 + "\"SecretsManagerAccessRoleArn\":\"" + ROLE + "\"}}"), null, endpoint("{}"), null);
 
         assertEquals("svc", resolver.resolvePostgresSource(run).username());
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("dms.amazonaws.com"), isNull(),
-                eq(List.of(new ServiceRoleAuthorizer.Permission("secretsmanager:GetSecretValue", SECRET))));
+        verify(authorizer).refusal(new ServiceRole(ROLE, ACCOUNT, "dms.amazonaws.com", null),
+                "secretsmanager:GetSecretValue", JSON.createObjectNode().put("SecretId", SECRET), ACCOUNT, REGION);
     }
 
     @Test

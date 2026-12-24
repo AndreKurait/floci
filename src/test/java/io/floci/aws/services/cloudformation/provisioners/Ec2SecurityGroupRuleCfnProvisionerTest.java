@@ -3,10 +3,12 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.ReferencedSecurityGroup;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.SecurityGroupRule;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
@@ -17,11 +19,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -35,13 +38,14 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
  * The standalone security-group rule provisioner in isolation: property mapping, the
- * revoke-before-authorize that keeps UpdateStack from duplicating rules, and the delete that keeps a
+ * authorize-before-revoke replacement, and the delete that keeps a
  * rule from outliving its stack on a group that survives it (issue #1992).
  */
 class Ec2SecurityGroupRuleCfnProvisionerTest {
@@ -50,24 +54,21 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     private static final String EGRESS = "AWS::EC2::SecurityGroupEgress";
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
-    private final Ec2SecurityGroupRuleCfnProvisioner provisioner = new Ec2SecurityGroupRuleCfnProvisioner(ec2);
+    private final Ec2SecurityGroupRuleCfnProvisioner provisioner = new Ec2SecurityGroupRuleCfnProvisioner(ec2,
+            CfnResourceAccesses.unchecked());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
+        return ctx(null);
+    }
+
+    private ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);
         });
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
-    }
-
-    private StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
     }
 
     private SecurityGroupRule rule(String id) {
@@ -207,6 +208,149 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
     }
 
+    /** With disableInlineRules CDK declares the rule again that EC2 gives each new group. */
+    @Test
+    void aNewRuleThatAGroupOfTheStackHasAlreadyIsTheStandingOne() {
+        SecurityGroupRule standing = rule("sgr-standing");
+        standing.setIpProtocol("-1");
+        standing.setFromPort(-1);
+        standing.setToPort(-1);
+        standing.setCidrIpv4("0.0.0.0/0");
+        standing.setEgress(true);
+        when(ec2.authorizeSecurityGroupEgress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(standing));
+        StackResource r = resource(EGRESS, "AllTraffic");
+        ObjectNode props = mapper.createObjectNode()
+                .put("GroupId", "sg-123").put("IpProtocol", "-1").put("CidrIp", "0.0.0.0/0")
+                .put("Description", "Allow all outbound traffic by default");
+        ProvisionContext ctx = ctx();
+        when(ctx.engine().attributesOfOtherResources("AllTraffic")).thenReturn(List.of(Map.of("GroupId", "sg-123")));
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx),
+                "a group outside the stack, whose id a custom resource returns");
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+
+        provisioner.provision(r, props, ctx);
+
+        assertEquals("sgr-standing", r.getPhysicalId());
+        assertEquals("sgr-standing", r.getAttributes().get("Id"));
+    }
+
+    /** The second resource starts before the first has its rule, as two that a stack creates side by side may. */
+    @Test
+    void aNewRuleThatAnotherResourceOfTheStackMakesIsTheStandingOne() throws Exception {
+        StackResource second = resource(INGRESS, "FromVpcAgain");
+        Thread secondCreation = new Thread(() -> provisioner.provision(second, https(), ctx()));
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList())).thenAnswer(call -> {
+            secondCreation.start();
+            await().until(() -> secondCreation.getState() == Thread.State.BLOCKED);
+            return List.of(rule("sgr-first"));
+        }).thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(standingHttps()));
+        StackResource first = resource(INGRESS, "FromVpc");
+
+        provisioner.provision(first, https(), ctx());
+        secondCreation.join();
+
+        assertEquals("sgr-first", first.getPhysicalId());
+        assertEquals("sgr-first", second.getPhysicalId());
+    }
+
+    @Test
+    void aRuleThatTheStackMadeBeforeARestartIsTheStandingOne() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(standingHttps()));
+        ProvisionContext ctx = ctx();
+        when(ctx.engine().attributesOfOtherResources("FromVpcAgain")).thenReturn(List.of(Map.of("Id", "sgr-first")));
+        StackResource second = resource(INGRESS, "FromVpcAgain");
+
+        provisioner.provision(second, https(), ctx);
+
+        assertEquals("sgr-first", second.getPhysicalId());
+    }
+
+    @Test
+    void aNewRuleThatSomebodyElseMadeFails() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-first")))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(standingHttps()));
+        ProvisionContext anotherStack = new ProvisionContext(ctx().engine(), "us-east-1", "000000000000", "another-stack", null);
+        provisioner.provision(resource(INGRESS, "FromVpc"), https(), anotherStack);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(INGRESS, "FromVpc"), https(), ctx()));
+
+        assertEquals("InvalidPermission.Duplicate", refused.getErrorCode());
+    }
+
+    @Test
+    void aStandingRuleThatWasTheResourcesOwnIsNotRevoked() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(standingHttps()));
+        ProvisionContext ctx = ctx();
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+        StackResource first = resource(INGRESS, "FromVpc");
+        first.setPhysicalId("sgr-first");
+
+        provisioner.provision(first, https(), ctx);
+
+        assertEquals("sgr-first", first.getPhysicalId());
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+    }
+
+    @Test
+    void aRuleThatAnotherResourceNamesStaysWhenThisOneMovesOn() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-second"))).thenReturn(List.of(rule("sgr-third")));
+        ProvisionContext ctx = ctx("sgr-first");
+        when(ctx.engine().attributesOfOtherResources("FromVpcAgain")).thenReturn(List.of(Map.of("Id", "sgr-first")));
+        StackResource second = resource(INGRESS, "FromVpcAgain");
+        second.setPhysicalId("sgr-first");
+
+        provisioner.provision(second, https().put("FromPort", 8443).put("ToPort", 8443), ctx);
+
+        assertEquals("sgr-second", second.getPhysicalId());
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+
+        provisioner.provision(second, https().put("FromPort", 9443).put("ToPort", 9443), ctx("sgr-second"));
+
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-second");
+    }
+
+    @Test
+    void aRuleGoesWithTheLastResourceThatNamesIt() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-first")));
+        StackResource first = resource(INGRESS, "FromVpc");
+        StackResource second = resource(INGRESS, "FromVpcAgain");
+        provisioner.provision(first, https(), ctx());
+        provisioner.provision(second, https(), ctx());
+
+        provisioner.delete(second, "us-east-1", CfnWrittenPolicy.claimingPeers(second, List.of(first, second)));
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+
+        second.setStatus("DELETE_COMPLETE");
+        provisioner.delete(first, "us-east-1", CfnWrittenPolicy.claimingPeers(first, List.of(first, second)));
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-first");
+    }
+
+    private ObjectNode https() {
+        return mapper.createObjectNode().put("GroupId", "sg-123").put("IpProtocol", "tcp")
+                .put("FromPort", 443).put("ToPort", 443).put("CidrIp", "10.0.0.0/16");
+    }
+
+    private SecurityGroupRule standingHttps() {
+        SecurityGroupRule standing = rule("sgr-first");
+        standing.setIpProtocol("tcp");
+        standing.setFromPort(443);
+        standing.setToPort(443);
+        standing.setCidrIpv4("10.0.0.0/16");
+        return standing;
+    }
+
     @Test
     void anEgressRuleEqualToTheGroupsDefaultTakesItOver() {
         ProvisionContext ctx = ctxWithDefaultEgress(null);
@@ -226,34 +370,80 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         assertDuplicate(ctxWithDefaultEgress(null));
     }
 
+    /** A rule that something else of the stack declares, or somebody described, is shared as it stands. */
     @Test
-    void anAllTrafficRuleWithADescriptionIsNotTheDefault() {
-        ProvisionContext ctx = ctxWithDefaultEgress("added by hand");
-        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+    void anAllTrafficRuleThatIsNotTheDefaultAnyMoreKeepsItsDescription() {
+        ProvisionContext described = ctxWithDefaultEgress("added by hand");
+        when(described.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+        assertSharesTheRuleAsItStands(described);
 
-        assertDuplicate(ctx);
-    }
+        ProvisionContext named = ctxWithDefaultEgress(null);
+        when(named.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+        when(named.engine().attributesOfOtherResources("AllTraffic")).thenReturn(List.of(Map.of("Id", "sgr-default")));
+        assertSharesTheRuleAsItStands(named);
 
-    @Test
-    void aDefaultEgressAnotherResourceOfTheStackHasIsADuplicate() {
-        ProvisionContext ctx = ctxWithDefaultEgress(null);
-        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
-        when(ctx.engine().hasPhysicalId("sgr-default")).thenReturn(true);
-
-        assertDuplicate(ctx);
-    }
-
-    @Test
-    void aDefaultEgressTheGroupDeclaresInlineIsADuplicate() {
-        ProvisionContext ctx = ctxWithDefaultEgress(null);
-        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(
+        ProvisionContext inline = ctxWithDefaultEgress(null);
+        when(inline.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(
                 Map.of(Ec2SecurityGroupCfnProvisioner.EGRESS_RULES_ATTR, "-1|0.0.0.0/0|||")));
+        assertSharesTheRuleAsItStands(inline);
+    }
 
-        assertDuplicate(ctx);
+    private void assertSharesTheRuleAsItStands(ProvisionContext ctx) {
+        StackResource r = resource(EGRESS, "AllTraffic");
+
+        provisioner.provision(r, allTraffic(), ctx);
+
+        assertEquals("sgr-default", r.getPhysicalId());
+        verify(ec2, never()).modifySecurityGroupRules(anyString(), anyString(), anyList());
+    }
+
+    /** The update can still fail, so the rule it leaves goes when it commits, unless another resource has it by then. */
+    @Test
+    void aRuleLeftForTheDefaultIsRevokedWithTheCommitUnlessAnotherResourceNamesIt() {
+        StackResource peer = resource(EGRESS, "Another");
+        CfnWrittenPolicy.claim(peer.getAttributes(), List.of("sgr-old"), null);
+        for (List<StackResource> peers : List.of(List.of(peer), List.<StackResource>of())) {
+            ProvisionContext ctx = ctxWithDefaultEgress(null, "sgr-old");
+            when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+            StackResource r = resource(EGRESS, "AllTraffic");
+            r.setPhysicalId("sgr-old");
+
+            provisioner.provision(r, allTraffic(), ctx);
+
+            assertEquals("sgr-default", r.getPhysicalId());
+            verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+            assertTrue(provisioner.completeUpdate(r, peers).complete());
+            verify(ec2, times(peers.isEmpty() ? 1 : 0)).deleteSecurityGroupRule("us-east-1", "sgr-old");
+        }
+        verify(ec2, never()).deleteSecurityGroupRule("us-east-1", "sgr-default");
+    }
+
+    /** Rolled back, the resource has its rule again: the group's default goes, one that the stack shares stays. */
+    @Test
+    void rollingBackAMoveToAStandingRuleRevokesOnlyTheGroupsDefault() {
+        for (boolean shared : List.of(true, false)) {
+            ProvisionContext ctx = ctxWithDefaultEgress(null, "sgr-old");
+            when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+            when(ctx.engine().attributesOfOtherResources("AllTraffic")).thenReturn(
+                    shared ? List.of(Map.of("Id", "sgr-default")) : List.of());
+            StackResource r = resource(EGRESS, "AllTraffic");
+            r.setPhysicalId("sgr-old");
+            provisioner.provision(r, allTraffic(), ctx);
+
+            assertTrue(provisioner.rollbackUpdate(r));
+
+            assertEquals("sgr-old", r.getPhysicalId());
+            verify(ec2, times(shared ? 0 : 1)).deleteSecurityGroupRule("us-east-1", "sgr-default");
+        }
+        verify(ec2, never()).deleteSecurityGroupRule("us-east-1", "sgr-old");
     }
 
     /** A context for a group whose one rule allows all outbound traffic, and an authorize that repeats it. */
     private ProvisionContext ctxWithDefaultEgress(String description) {
+        return ctxWithDefaultEgress(description, null);
+    }
+
+    private ProvisionContext ctxWithDefaultEgress(String description, String priorPhysicalId) {
         SecurityGroupRule rule = rule("sgr-default");
         rule.setGroupId("sg-123");
         rule.setEgress(true);
@@ -263,7 +453,7 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         when(ec2.authorizeSecurityGroupEgress(eq("us-east-1"), eq("sg-123"), anyList()))
                 .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
         when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(rule));
-        return ctx();
+        return priorPhysicalId == null ? ctx() : ctx(priorPhysicalId);
     }
 
     private ObjectNode allTraffic() {
@@ -411,12 +601,83 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
                 .put("ToPort", 443)
                 .put("CidrIp", "10.0.0.0/16");
 
-        provisioner.provision(r, props, ctx());
+        provisioner.provision(r, props, ctx("sgr-old"));
 
         InOrder order = inOrder(ec2);
         order.verify(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList());
         order.verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-old");
         assertEquals("sgr-new", r.getPhysicalId());
+    }
+
+    /**
+     * An update naming its peer by SourceSecurityGroupName keeps the rule authorize recorded when the Region's default
+     * VPC holds that name, the only VPC authorize resolved it in.
+     */
+    @Test
+    void anUnchangedRuleNamingItsPeerKeepsTheRuleTheDefaultVpcPeerResolvedTo() {
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of("sgr-old")))
+                .thenReturn(List.of(peerRule("sgr-old", "sg-peer")));
+        when(ec2.defaultVpcGroupIdByName("us-east-1", "peer")).thenReturn(Optional.of("sg-peer"));
+        StackResource r = resource(INGRESS, "WebIngress");
+        r.setPhysicalId("sgr-old");
+
+        provisioner.provision(r, peerByName(), ctx("sgr-old"));
+
+        verify(ec2, never()).authorizeSecurityGroupIngress(anyString(), anyString(), anyList());
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+        assertEquals("sgr-old", r.getPhysicalId());
+    }
+
+    /**
+     * A same-named group in the rule's own nondefault VPC is not the peer authorize would resolve, so the recorded rule
+     * that references it is not taken for the declared one: the update goes to authorize, which refuses the name.
+     */
+    @Test
+    void aPeerNameIsNotMatchedInTheGroupsOwnVpc() {
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of("sgr-old")))
+                .thenReturn(List.of(peerRule("sgr-old", "sg-peer")));
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-123");
+        group.setVpcId("vpc-1");
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-123"), List.of(), Map.of()))
+                .thenReturn(List.of(group));
+        SecurityGroup sameNamed = new SecurityGroup();
+        sameNamed.setGroupId("sg-peer");
+        sameNamed.setGroupName("peer");
+        sameNamed.setVpcId("vpc-1");
+        // The lookups the provisioner used to make: the group's VPC, then the same-named peer in it.
+        when(ec2.describeSecurityGroups(eq("us-east-1"), eq(List.of()), eq(List.of("peer")), any()))
+                .thenReturn(List.of(sameNamed));
+        when(ec2.defaultVpcGroupIdByName("us-east-1", "peer")).thenReturn(Optional.empty());
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidGroup.NotFound", "no peer in the default VPC", 400));
+        StackResource r = resource(INGRESS, "WebIngress");
+        r.setPhysicalId("sgr-old");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, peerByName(), ctx("sgr-old")));
+
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+    }
+
+    private ObjectNode peerByName() {
+        return mapper.createObjectNode()
+                .put("GroupId", "sg-123")
+                .put("IpProtocol", "tcp")
+                .put("FromPort", 80)
+                .put("ToPort", 80)
+                .put("SourceSecurityGroupName", "peer");
+    }
+
+    private SecurityGroupRule peerRule(String id, String peerGroupId) {
+        SecurityGroupRule rule = rule(id);
+        rule.setGroupId("sg-123");
+        rule.setIpProtocol("tcp");
+        rule.setFromPort(80);
+        rule.setToPort(80);
+        ReferencedSecurityGroup referenced = new ReferencedSecurityGroup();
+        referenced.setGroupId(peerGroupId);
+        rule.setReferencedGroupInfo(referenced);
+        return rule;
     }
 
     @Test
@@ -429,7 +690,7 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         r.setPhysicalId("sgr-old");
         ObjectNode props = mapper.createObjectNode().put("GroupId", "sg-123").put("CidrIp", "10.0.0.0/16");
 
-        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx("sgr-old")));
 
         verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
         assertEquals("sgr-old", r.getPhysicalId());

@@ -6,6 +6,7 @@ import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import io.floci.aws.services.dms.migration.DmsMigrationWorker.ChangeStep;
 import io.floci.aws.services.dms.migration.MySqlChangeSource.MySqlTransaction;
 import io.floci.aws.services.dms.migration.MySqlChangeSource.RowEvent;
+import io.floci.aws.services.dms.migration.RedshiftChangeApplier.ChangedRow;
 import io.floci.aws.services.dms.migration.RedshiftChangeApplier.TableChange;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -84,6 +86,45 @@ class MySqlChangeFeedTest {
         assertTrue(change.deletedKeys().contains(List.of("1")));
         assertTrue(change.deletedKeys().contains(List.of("2")));
         assertEquals(List.of("mysql-bin.000001:200"), run.checkpoints);
+    }
+
+    // Catches: a task with HandleSourceTableTruncated false whose target table is emptied all the same.
+    @Test
+    void aTruncateEmptiesTheTargetUnlessTheTaskSettingsSayNotTo() throws Exception {
+        TableChange emptied = changeOfATruncateBetweenTwoInserts(TaskSettings.defaults());
+        assertTrue(emptied.truncated());
+        assertEquals(List.of(List.of("2", "after")), emptied.rows().stream().map(ChangedRow::values).toList());
+
+        TableChange kept = changeOfATruncateBetweenTwoInserts(TaskSettings.parse(
+                "{\"ChangeProcessingDdlHandlingPolicy\":{\"HandleSourceTableTruncated\":false}}"));
+        assertFalse(kept.truncated());
+        assertEquals(List.of(List.of("1", "before"), List.of("2", "after")),
+                kept.rows().stream().map(ChangedRow::values).toList());
+        assertEquals(List.of(), kept.deletedKeys());
+    }
+
+    private static TableChange changeOfATruncateBetweenTwoInserts(TaskSettings settings) throws Exception {
+        FakeMigrationRun run = new FakeMigrationRun(settings, Set.of());
+        List<List<TableChange>> applied = new ArrayList<>();
+        RedshiftChangeApplier applier = mock(RedshiftChangeApplier.class);
+        doAnswer(invocation -> {
+            applied.add(invocation.getArgument(3));
+            return Map.of();
+        }).when(applier).apply(any(), any(), any(), anyList(), anyString());
+        MySqlTransaction transaction = new MySqlTransaction(
+                new MySqlBinlogPosition("mysql-bin.000001", 200),
+                Instant.parse("2026-01-01T10:00:00Z"),
+                List.of(new RowEvent.Insert(ORDERS, Map.of("id", 1L, "note", utf8("before"))),
+                        new RowEvent.Truncate(ORDERS),
+                        new RowEvent.Insert(ORDERS, Map.of("id", 2L, "note", utf8("after")))));
+        MySqlChangeSource source = new FakeMySqlChangeSource(List.of(List.of(transaction)));
+        MySqlChangeFeed feed = new MySqlChangeFeed(run, tables(), Map.of(),
+                pos -> source, applier, TARGET, RedshiftEndpointOptions.from(run.targetEndpoint()),
+                null, new MySqlBinlogPosition("mysql-bin.000001", 4), null, 32);
+
+        assertEquals(ChangeStep.APPLIED, feed.applyNext());
+        assertEquals(List.of("mysql-bin.000001:200"), run.checkpoints);
+        return applied.getFirst().getFirst();
     }
 
     @Test

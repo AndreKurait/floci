@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
@@ -48,6 +49,27 @@ class CloudFormationTemplateEngineTest {
         return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
                 "stack/id", Map.of(), Map.of(), attributes, Map.of(), Map.of(), mapper,
                 (Function<String, String>) name -> null);
+    }
+
+    /** CloudFormation's ValidateTemplate accepts each of these forms. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"Fn::Sub": "${Name}"}                          | web
+            {"Fn::Sub": "a ${ Name } b"}                    | a web b
+            {"Fn::Sub": "${Name }"}                         | web
+            {"Fn::Sub": "${ AWS::Region }"}                 | us-east-1
+            {"Fn::Sub": "${ Topic.TopicName }"}             | alerts
+            {"Fn::Sub": ["${ Own }", {"Own": "x"}]}         | x
+            {"Fn::Sub": "${!Name}"}                         | ${Name}
+            {"Fn::Sub": "${! Name }"}                       | ${ Name }
+            """)
+    void spacesMayStandAroundTheNameOfAVariableOfSub(String expression, String value) {
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", Map.of("Name", "web"), Map.of(), Map.of("Topic", Map.of("TopicName", "alerts")), Map.of(),
+                Map.of(), mapper, (Function<String, String>) name -> null);
+
+        assertEquals(value, e.resolve(json(expression)));
+        assertFalse(e.hasUnresolvedIntrinsics());
     }
 
     @Test
@@ -556,6 +578,21 @@ class CloudFormationTemplateEngineTest {
     }
 
     @Test
+    void cidrSplitsAnIpv6BlockIntoCanonicalSubnets() {
+        assertEquals("2600:1f18:abcd:ef00::/64,2600:1f18:abcd:ef01::/64,2600:1f18:abcd:ef02::/64",
+                engine().resolve(json("{\"Fn::Cidr\": [\"2600:1f18:abcd:ef00::/56\", 3, 64]}")));
+        assertEquals("2600:1f18:abcd:ef05::/64", engine().resolve(json(
+                "{\"Fn::Select\": [5, {\"Fn::Cidr\": [\"2600:1f18:abcd:ef00::/56\", 256, 64]}]}")));
+    }
+
+    @Test
+    void cidrOfAnIpv6BlockThatCannotHoldTheSubnetsIsEmpty() {
+        // A /56 holds 256 /64 blocks, and a /64 cannot be split into /56 blocks.
+        assertEquals("", engine().resolve(json("{\"Fn::Cidr\": [\"2600:1f18:abcd:ef00::/56\", 257, 64]}")));
+        assertEquals("", engine().resolve(json("{\"Fn::Cidr\": [\"2600:1f18:abcd:ef00::/64\", 1, 72]}")));
+    }
+
+    @Test
     void selectFromCidrResolvesSubnetByIndex() {
         assertEquals("10.0.2.0/24",
                 engine().resolve(json("{\"Fn::Select\": [2, {\"Fn::Cidr\": [\"10.0.0.0/16\", 4, 8]}]}")));
@@ -1047,20 +1084,43 @@ class CloudFormationTemplateEngineTest {
                 engine().resolveNode(json("\"{{resolve:ssm:/demo/url}}\"")).asString());
     }
 
+    /** What a check read is what is used after it, and nothing is kept for the next resource. */
+    @Test
+    void valuesFromOutsideTheStackAreReadOnceWhileACheckAndItsUseRun() {
+        AtomicInteger reads = new AtomicInteger();
+        CloudFormationTemplateEngine engine = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "id", Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), mapper,
+                (Function<String, String>) name -> name + reads.incrementAndGet(),
+                (UnaryOperator<String>) value -> "value" + reads.incrementAndGet());
+        JsonNode reference = StringNode.valueOf("{{resolve:ssm:/role}}");
+        JsonNode other = StringNode.valueOf("{{resolve:ssm:/other}}");
+        JsonNode export = mapper.readTree("{\"Fn::ImportValue\":\"role\"}");
+
+        engine.readingOnce(() -> {
+            assertEquals("value1", engine.resolve(reference));
+            assertEquals("role2", engine.resolve(export));
+            assertEquals("value1", engine.resolve(reference));
+            assertEquals("role2", engine.resolve(export));
+            assertEquals("value3", engine.resolve(other));
+        });
+
+        assertEquals("value4", engine.resolve(reference));
+    }
+
     /** A custom resource can return a security group's id, and an attribute of any name, as its own. */
     @Test
     void attributesOfReadsOnlyAResourceOfTheAskedType() {
-        Map<String, String> types = Map.of("Lookup", "Custom::Lookup", "Group", "AWS::EC2::SecurityGroup");
+        JsonNode resources = json("""
+                {"Lookup": {"Type": "Custom::Lookup"}, "Group": {"Type": "AWS::EC2::SecurityGroup"}}""");
         Map<String, String> ids = new LinkedHashMap<>();
         ids.put("Lookup", "sg-1");
         Map<String, Map<String, String>> attributes = Map.of(
                 "Lookup", Map.of("GroupId", "sg-1"), "Group", Map.of("GroupId", "sg-1", "VpcId", "vpc-1"));
         CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
                 "stack/id", Map.of(), ids, attributes, Map.of(), Map.of(), mapper, name -> null, null, null, Map.of(),
-                (logicalId, attribute, value) -> StringNode.valueOf(value), types::get);
+                (logicalId, attribute, value) -> StringNode.valueOf(value)).withTemplateResources(resources);
 
         assertEquals(Optional.empty(), e.attributesOf("AWS::EC2::SecurityGroup", "sg-1"));
-        assertTrue(e.hasPhysicalId("sg-1"));
 
         ids.put("Group", "sg-1");
         assertEquals(Optional.of(attributes.get("Group")), e.attributesOf("AWS::EC2::SecurityGroup", "sg-1"));

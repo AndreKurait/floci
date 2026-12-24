@@ -22,7 +22,6 @@ import java.util.stream.Collectors;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * The template CDK writes for a {@code SecurityGroup} with {@code disableInlineRules}: with
@@ -141,29 +140,29 @@ class CloudFormationDefaultEgressRuleIntegrationTest {
         assertEquals(ruleId, CfnStackWaits.output(rolledBack, "Rule"));
     }
 
-    /** Without a description the taken-over rule looks like the default, but the old resource still holds it. */
+    /** Equal rules of a stack are one rule, which goes with the last resource that names it. */
     @Test
-    void renamingTheResourceThatHoldsTheDefaultRuleIsStillADuplicate() {
+    void renamingTheResourceThatHoldsTheDefaultRuleKeepsTheRule() {
         String undescribed = "\"IpProtocol\": \"-1\", \"CidrIp\": \"0.0.0.0/0\"";
         Stack created = stack.create(template("", egress("AllTraffic", undescribed), ""));
         SecurityGroupRule taken = onlyEgressRule(created);
 
-        Stack rolledBack = stack.update(template("", egress("Renamed", undescribed), ""), "UPDATE_ROLLBACK_COMPLETE");
+        Stack updated = stack.update(template("", egress("Renamed", undescribed), ref("Renamed")), "UPDATE_COMPLETE");
 
-        assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString(DUPLICATE));
-        assertEquals(taken, onlyEgressRule(rolledBack));
+        assertEquals(taken, onlyEgressRule(updated));
+        assertEquals(taken.securityGroupRuleId(), CfnStackWaits.output(updated, "Renamed"));
     }
 
     @Test
-    void aSecondResourceForTheDefaultRuleIsStillADuplicate() {
+    void aSecondResourceForTheDefaultRuleSharesItUntilBothAreGone() {
         Stack created = stack.create(template("", egress("AllTraffic", ALL_IPV4), ""));
         SecurityGroupRule taken = onlyEgressRule(created);
 
-        Stack rolledBack = stack.update(template("",
-                egress("AllTraffic", ALL_IPV4) + egress("Again", ALL_IPV4), ""), "UPDATE_ROLLBACK_COMPLETE");
-
-        assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString(DUPLICATE));
-        assertEquals(taken, onlyEgressRule(rolledBack));
+        assertEquals(taken, onlyEgressRule(stack.update(template("",
+                egress("AllTraffic", ALL_IPV4) + egress("Again", ALL_IPV4), ""), "UPDATE_COMPLETE")));
+        assertEquals(taken, onlyEgressRule(stack.update(template("", egress("Again", ALL_IPV4), ""),
+                "UPDATE_COMPLETE")));
+        assertEquals(List.of(), rules(stack.update(template("", "", ""), "UPDATE_COMPLETE")));
     }
 
     @Test
@@ -206,7 +205,21 @@ class CloudFormationDefaultEgressRuleIntegrationTest {
         assertEquals(List.of(), rules(emptied), "the group owns the rules now, so dropping them revokes them");
     }
 
-    /** EC2 here keeps one record per declaration for a rule whose source is a group. */
+    /** The group has the rule now, so the resource leaves it behind when it takes another one in the same update. */
+    @Test
+    void aRuleMovedIntoTheGroupStaysWhenItsResourceTakesAnother() {
+        String https = resource("AWS::EC2::SecurityGroupIngress", "Rule", HTTPS);
+        String ruleId = CfnStackWaits.output(stack.create(template("", https, ref("Rule"))), "Rule");
+
+        Stack updated = stack.update(template(", \"SecurityGroupIngress\": [{" + HTTPS + "}]",
+                https.replace("443", "8443"), ref("Rule")), "UPDATE_COMPLETE");
+
+        Map<String, Integer> ports = rules(updated).stream().filter(rule -> !rule.isEgress()).collect(Collectors.toMap(
+                SecurityGroupRule::securityGroupRuleId, SecurityGroupRule::fromPort));
+        assertEquals(Map.of(ruleId, 443, CfnStackWaits.output(updated, "Rule"), 8443), ports);
+    }
+
+    /** A rule whose source is a group is one rule too, which stays while the group declares it. */
     @Test
     void removingAnIngressResourceKeepsOnlyTheRuleTheGroupDeclaresInline() {
         String peer = "\"IpProtocol\": \"tcp\", \"FromPort\": 3306, \"ToPort\": 3306, \"SourceSecurityGroupName\": \"default\"";
@@ -219,7 +232,10 @@ class CloudFormationDefaultEgressRuleIntegrationTest {
 
         List<SecurityGroupRule> ingress = rules(updated).stream().filter(rule -> !rule.isEgress()).toList();
         assertEquals(1, ingress.size(), () -> "rules: " + ingress);
-        assertNotEquals(proxyRule, ingress.getFirst().securityGroupRuleId());
+        assertEquals(proxyRule, ingress.getFirst().securityGroupRuleId());
+
+        Stack emptied = stack.update(template("", "", ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(), rules(emptied).stream().filter(rule -> !rule.isEgress()).toList());
     }
 
     private SecurityGroupRule onlyEgressRule(Stack current) {

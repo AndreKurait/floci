@@ -29,6 +29,10 @@ another route than the pinned model gives it, has the older route vendored as it
 same action. Reading them needs the network, so a regeneration carries them over from the vendored file,
 `--fetch-legacy` reads them again, and `--verify` checks the vendored ones against the release.
 
+An operation whose request body botocore models as a payload of its own, a blob, a string or an event stream (Lambda's
+Invoke, the IoT data plane's Publish), is marked `rawBody`: its body is whatever its caller sends. Every other
+operation's is a document of the operation's members, so one that is no document is refused.
+
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0,
 https://github.com/boto/botocore), located as `regen_query_services.py` locates them: the latest API version
 of each, and every older one botocore ships (`olderVersions`), whose routes an SDK built on it still sends
@@ -81,7 +85,6 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
@@ -93,6 +96,7 @@ import fetch_glue_catalog_arns
 import fetch_glue_iceberg_rest_translations
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
+import http_fetch
 from regen_partitions import resolve_botocore_data, strip_source
 from regen_query_services import VERSION_MARK, client_of, latest_model_dir, load_model, versioned_models
 
@@ -603,9 +607,7 @@ def documented_route(page_route: str, defined_path: str) -> tuple[str, str, list
 
 
 def fetch_bytes(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-aws-data-generator"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read()
+    return http_fetch.get(url, headers={"User-Agent": "floci-aws-data-generator"}, timeout=60)
 
 
 def fetch_url(url: str) -> str:
@@ -1364,12 +1366,25 @@ def model_routes(name: str, model: dict, signed: dict[str, str], held: dict | No
             # span them or the route matches no tag request at all.
             request_uri = re.sub(r"\{([^}]*[Aa]rn[^}]*)}", r"{\1+}", request_uri)
         route = {"method": http["method"], "requestUri": request_uri}
+        if raw_body(model, operation):
+            route["rawBody"] = True
         if held and operation in held["routes"]:
             route["alternatives"] = [legacy_alternative(each, http["method"]) for each in held["routes"][operation]]
         if operation in shared:
             route.setdefault("alternatives", []).append(bare_tags_route(http["method"]))
         operations[operation] = route
     return operations
+
+
+def raw_body(model: dict, operation: str) -> bool:
+    """Whether the operation's request body is the value of one member, a blob, a string or an event stream, rather
+    than a document of its members: its input names that member its `payload`, as botocore models it."""
+    shapes = model.get("shapes", {})
+    shape = shapes.get(model["operations"][operation].get("input", {}).get("shape", ""), {})
+    if "payload" not in shape:
+        return False
+    payload = shapes[shape["members"][shape["payload"]]["shape"]]
+    return payload["type"] in ("blob", "string") or bool(payload.get("eventstream"))
 
 
 def denial_status(name: str, model: dict, statuses: dict[str, int], entry: dict) -> None:
@@ -1712,4 +1727,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

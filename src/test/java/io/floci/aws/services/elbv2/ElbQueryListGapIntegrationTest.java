@@ -54,6 +54,19 @@ class ElbQueryListGapIntegrationTest {
             query(null, "Action", "DescribeTags", "LoadBalancerNames.member.2", name).statusCode(200)
                     .body("DescribeTagsResponse.DescribeTagsResult.TagDescriptions.member.Tags.member.Key",
                             equalTo("env"));
+
+            query(V1, "Action", "CreateLoadBalancerPolicy", "LoadBalancerName", name, "PolicyName", "custom",
+                    "PolicyTypeName", "SSLNegotiationPolicyType",
+                    "PolicyAttributes.member.2.AttributeName", "Protocol-TLSv1.2",
+                    "PolicyAttributes.member.2.AttributeValue", "true",
+                    "PolicyAttributes.member.4.AttributeName", "ECDHE-RSA-AES128-GCM-SHA256",
+                    "PolicyAttributes.member.4.AttributeValue", "true").statusCode(200);
+            query(V1, "Action", "DescribeLoadBalancerPolicies", "LoadBalancerName", name,
+                    "PolicyNames.member.2", "custom").statusCode(200)
+                    .body("DescribeLoadBalancerPoliciesResponse.DescribeLoadBalancerPoliciesResult"
+                                    + ".PolicyDescriptions.member.PolicyAttributeDescriptions.member"
+                                    + ".findAll { it.AttributeValue == 'true' }.AttributeName",
+                            containsInAnyOrder("Protocol-TLSv1.2", "ECDHE-RSA-AES128-GCM-SHA256"));
         } finally {
             query(V1, "Action", "DeleteLoadBalancer", "LoadBalancerName", name).statusCode(200);
         }

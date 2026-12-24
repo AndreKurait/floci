@@ -9,7 +9,6 @@ import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
-import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -31,6 +30,7 @@ import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.mockito.ArgumentCaptor;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.GrantListEntry;
@@ -49,6 +49,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
@@ -62,6 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -88,9 +91,6 @@ class ApsIamIntegrationTest {
 
     @Inject
     IamService iam;
-
-    @Inject
-    ServicePrincipalKeys keys;
 
     @Inject
     ScraperCollectorManager collectors;
@@ -600,6 +600,7 @@ class ApsIamIntegrationTest {
                 .then().statusCode(200)
                 .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
         Map<String, String> publish = Map.of("TopicArn", topicArn, "Message", "firing");
+        when(cortex.ready()).thenReturn(Optional.of(new CortexSidecarManager.Ready("http://cortex.test:9009", 1)));
         try {
             AwsRequestSigner amp;
             try {
@@ -609,9 +610,12 @@ class ApsIamIntegrationTest {
                 send(admin, "POST", "/workspaces/" + workspaceId + "/alertmanager/definition", "{\"data\":\""
                         + Base64.getEncoder().encodeToString(definition.getBytes(StandardCharsets.UTF_8)) + "\"}")
                         .then().statusCode(202);
-                // The key the definition's receivers sign with, issued for the workspace when the definition was made.
-                ServicePrincipalKeys.Key key = keys.issue("aps", arn, account);
-                amp = AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "sns");
+                // The key the definition's receivers sign with, minted for the workspace as Cortex was handed it.
+                ArgumentCaptor<String> handed = ArgumentCaptor.forClass(String.class);
+                verify(cortex).putAlertManagerDefinition(anyString(), eq(account + "_" + workspaceId),
+                        handed.capture());
+                amp = AwsRequestSigner.signedAs(sigv4(handed.getValue(), "access_key"),
+                        sigv4(handed.getValue(), "secret_key"), "sns");
 
                 // A policy that lets only the topic's account in leaves AMP out: no identity policy speaks for it.
                 setTopicPolicy(topicArn, "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
@@ -639,6 +643,13 @@ class ApsIamIntegrationTest {
         } finally {
             sns(snsAdmin, "DeleteTopic", Map.of("TopicArn", topicArn)).then().statusCode(200);
         }
+    }
+
+    /** The {@code member} the only receiver of {@code definition}, as Cortex was handed it, signs with. */
+    private static String sigv4(String definition, String member) {
+        Matcher value = Pattern.compile(member + ": ['\"]?([^'\"\\s]+)").matcher(definition);
+        assertTrue(value.find(), member);
+        return value.group(1);
     }
 
     /** The statement AMP's guide has a topic's owner add, allowing {@code actions} to AMP acting for a workspace. */
@@ -783,7 +794,8 @@ class ApsIamIntegrationTest {
 
         // The session the collector writes with, as it takes it: the target role's, in the role's own account.
         ScraperCollectorManager.Role writer = ScraperCollectorManager.role(scraper,
-                ScraperCollectorManager.configuredRole(scraper, "targetRoleArn"), "writer");
+                ScraperCollectorManager.configuredRole(scraper, "targetRoleArn"), "writer",
+                ScraperCollectorManager.writerPolicy(false, workspace.getArn()));
         cleanup.register(() -> writer.revoke(sessions));
         SessionCredential session = writer.current(sessions, Instant.now()).orElseThrow();
         AwsRequestSigner signer = AwsRequestSigner.signedAs(session.getAccessKeyId(), session.getSecretAccessKey(),

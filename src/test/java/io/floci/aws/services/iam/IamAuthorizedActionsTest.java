@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.TaggingApiActions;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
@@ -8,6 +9,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -22,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -40,6 +43,39 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(new IamAuthorizedActions.PerEntry("secretsmanager:GetSecretValue", "Secret")),
                 IamAuthorizedActions.perEntry("secretsmanager:BatchGetSecretValue"));
         assertEquals(List.of(), IamAuthorizedActions.perEntry("secretsmanager:GetSecretValue"));
+    }
+
+    /**
+     * Each Resource Groups Tagging API write needs, on each resource it names, the tagging permission of the service
+     * that owns it ("you must also have the tagging permission defined by the service that created the resource"),
+     * an action the entry's resource type chooses from a side of the tagging API action table.
+     */
+    @Test
+    void eachTaggingApiWriteNeedsTheOwningServicesActionChosenByEachEntrysType() {
+        assertEquals(List.of(IamAuthorizedActions.PerEntry.byResourceType("tag")),
+                IamAuthorizedActions.perEntry("tag:TagResources"));
+        assertEquals(List.of(IamAuthorizedActions.PerEntry.byResourceType("untag")),
+                IamAuthorizedActions.perEntry("tag:UntagResources"));
+        assertEquals(List.of(), IamAuthorizedActions.perEntry("tag:GetResources"));
+    }
+
+    /** The handler and the role path read a tagging write's sides of the tagging API action table from one place. */
+    @Test
+    void eachTaggingApiWriteChecksTheSideItsPerEntryRowNames() {
+        assertEquals(List.of(TaggingApiActions.Side.TAG), IamAuthorizedActions.taggingSides("tag:TagResources"));
+        assertEquals(List.of(TaggingApiActions.Side.UNTAG), IamAuthorizedActions.taggingSides("tag:UntagResources"));
+        assertEquals(List.of(), IamAuthorizedActions.taggingSides("tag:GetResources"));
+    }
+
+    /** A per-entry action chosen from no side of the tagging API action table, or with an action beside it, fails. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"byResourceType\": \"both\"}",
+            "{\"byResourceType\": \"tag\", \"action\": \"tag:TagResources\"}"})
+    void aMalformedPerEntryChoiceByResourceTypeIsRefused(String entry) {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                + "\"perEntry\": {\"tag\": {\"TagResources\": [" + entry + "]}}}")));
     }
 
     @Test
@@ -116,6 +152,39 @@ class IamAuthorizedActionsTest {
                         "sts:AWSServiceName", new IamAuthorizedActions.CompanionKey(null, "codeartifact.amazonaws.com"),
                         "sts:DurationSeconds", new IamAuthorizedActions.CompanionKey("?duration", null)))),
                 IamAuthorizedActions.companions("codeartifact:GetAuthorizationToken"));
+    }
+
+    /**
+     * The Data Exports user guide says "To create exports of the COST_AND_USAGE_REPORT or COST_AND_USAGE_DASHBOARD
+     * table resources in Data Exports, IAM users must also have permissions for the respective cur action in IAM", and
+     * its table gives CreateExport alone cur:PutReportDefinition. An UpdateExport needs it by the sentence after that
+     * one: "This means that if an IAM user is blocked from using cur actions for any reason, such as lacking an
+     * explicit allow on cur or a service control policy (SCP) providing an explicit deny on cur, that IAM user will be
+     * blocked from creating or updating exports of these two tables."
+     */
+    @Test
+    void anExportOfACostAndUsageTableNeedsPutReportDefinitionOnAnyResource() {
+        List<IamAuthorizedActions.Companion> needed = IamAuthorizedActions.companions("bcm-data-exports:CreateExport");
+        assertEquals(List.of(IamAuthorizedActions.Companion.onRequestsActingOn(List.of("table/COST_AND_USAGE_DASHBOARD",
+                "table/COST_AND_USAGE_REPORT"), "cur:PutReportDefinition", Map.of())), needed);
+        IamAuthorizedActions.Companion put = needed.getFirst();
+        String tables = "arn:aws:bcm-data-exports:us-east-1:123456789012:table/";
+        assertTrue(put.actsOn(List.of("arn:aws:bcm-data-exports:us-east-1:123456789012:export/*",
+                tables + "COST_AND_USAGE_REPORT")));
+        assertFalse(put.actsOn(List.of(tables + "FOCUS_1_2_AWS")));
+        assertFalse(put.actsOn(List.of("*")));
+        assertEquals(needed, IamAuthorizedActions.companions("bcm-data-exports:UpdateExport"));
+
+        String base = "{\"namespaces\": {}, \"companions\": {\"bcm-data-exports\": {\"CreateExport\": ["
+                + "{\"action\": \"cur:PutReportDefinition\", ";
+        for (String companion : List.of("\"actingOn\": [], \"anyResource\": true, \"keys\": {}",
+                "\"actingOn\": [\"\"], \"anyResource\": true, \"keys\": {}",
+                "\"actingOn\": [\"table/a\"], \"keys\": {}",
+                "\"actingOn\": [\"table/a\"], \"anyResource\": true, \"keys\": {}, \"always\": true",
+                "\"actingOn\": [\"table/a\"], \"anyResource\": true, \"keys\": {}, \"member\": \"Export\"")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(base + companion + "}]}}}")), companion);
+        }
     }
 
     /**
@@ -561,6 +630,21 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * No policy decides an action the file names as needing no permission, an explicit deny included, so the file
+     * names these two alone: one a regeneration adds is refused here until it is read and this set changed with it.
+     */
+    @Test
+    void theFileNamesNoOtherActionAsNeedingNoPermission() throws IOException {
+        Set<String> named = new TreeSet<>();
+        try (InputStream in = IamAuthorizedActions.class.getClassLoader()
+                .getResourceAsStream(IamAuthorizedActions.RESOURCE_NAME)) {
+            new ObjectMapper().readTree(in).path("withoutPermissions").properties()
+                    .forEach(action -> named.add(action.getKey()));
+        }
+        assertEquals(Set.of("sts:GetCallerIdentity", "sts:GetSessionToken"), named);
+    }
+
+    /**
      * The actions botocore documents an operation as needing beside its own on what a member of its request names:
      * RotateSecret's "You also need lambda:InvokeFunction permissions on the rotation function", which its
      * RotationLambdaARN names.
@@ -807,6 +891,20 @@ class IamAuthorizedActionsTest {
         assertEquals(Optional.of("lambda:Invoke"), delivery.call("lambda"));
         assertEquals(Optional.empty(), delivery.call("events"));
         assertEquals("sqs:SendMessage", delivery.deadLetter());
+    }
+
+    /** The lists of the guide's permissions page and the calls its batching page and the API reference give. */
+    @Test
+    void theFileGivesWhatThePipesRoleNeedsOnEachSourceAndTheCallOfEachTarget() {
+        IamAuthorizedActions.PipeRole role = IamAuthorizedActions.pipeRole();
+        assertEquals(Map.of("queue", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
+                role.sourceActions("sqs"));
+        assertEquals(Set.of("stream", "consumer"), role.sourceActions("kinesis").keySet());
+        assertEquals(Map.of(), role.sourceActions("sns"));
+        assertEquals(Optional.of("kinesis:PutRecords"), role.call("kinesis", null));
+        assertEquals(Optional.of("states:StartSyncExecution"), role.call("states", null));
+        assertEquals(Optional.of("states:StartExecution"), role.call("states", "FIRE_AND_FORGET"));
+        assertEquals(Optional.empty(), role.call("firehose", null));
     }
 
     /**
@@ -1121,30 +1219,29 @@ class IamAuthorizedActionsTest {
             assertEquals("key", use.type());
             assertEquals("kms:ViaService", use.viaService());
             assertEquals("aps", use.endpoint());
+            assertEquals("aps.amazonaws.com", use.calledVia());
+            assertEquals(Set.of(), use.given());
         }
-        assertNull(uses.get(0).request());
-        ObjectNode grant = JsonNodeFactory.instance.objectNode().put("RetiringPrincipal", "${ServicePrincipal}")
-                .put("GranteePrincipal", "${ServicePrincipal}");
-        grant.putArray("Operations").add("GenerateDataKey").add("Decrypt").add("DescribeKey");
-        assertEquals(grant, uses.get(1).request());
-        // Sent by AMP, whose principal fills each place the table writes it, the table's own request unchanged.
-        ObjectNode sent = grant.deepCopy().put("RetiringPrincipal", "aps.eu-west-1.amazonaws.com")
+        String workspace = "arn:aws:aps:eu-west-1:111122223333:workspace/ws-1";
+        assertNull(uses.get(0).request(workspace, Map.of()));
+        ObjectNode grant = JsonNodeFactory.instance.objectNode()
+                .put("RetiringPrincipal", "aps.eu-west-1.amazonaws.com")
                 .put("GranteePrincipal", "aps.eu-west-1.amazonaws.com");
-        assertEquals(sent, uses.get(1).requestSentBy("aps.eu-west-1.amazonaws.com", null));
-        assertEquals(grant, uses.get(1).request());
-        assertNull(uses.get(0).requestSentBy("aps.eu-west-1.amazonaws.com", null));
+        grant.putArray("Operations").add("GenerateDataKey").add("Decrypt").add("DescribeKey");
+        assertEquals(grant, uses.get(1).request(workspace, Map.of()));
         assertEquals(List.of(), IamAuthorizedActions.forwarded("aps:UpdateWorkspaceAlias"));
     }
 
     /** A grant Amazon MWAA attaches to an environment's key is named after the environment its creation names. */
     @Test
-    void aForwardedRequestTakesTheMembersOfTheOperationsOwnRequestItNames() {
+    void aForwardedRequestTakesWhatTheTableLeavesToItsService() {
         List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("airflow:CreateEnvironment");
         assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant", "kms:CreateGrant", "kms:CreateGrant",
                 "kms:CreateGrant"), uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
 
-        JsonNode sent = uses.get(1).requestSentBy("airflow.eu-west-1.amazonaws.com",
-                JsonNodeFactory.instance.objectNode().put("Name", "etl$1"));
+        assertEquals(Set.of("<Name>"), uses.get(1).given());
+        JsonNode sent = uses.get(1).request("arn:aws:airflow:eu-west-1:111122223333:environment/etl",
+                Map.of("<Name>", "etl$1"));
 
         assertEquals("mwaa-grant-for-env-mgmt-role-etl$1", sent.path("Name").asString());
         assertEquals("airflow.eu-west-1.amazonaws.com", sent.path("GranteePrincipal").asString());
@@ -1191,6 +1288,10 @@ class IamAuthorizedActionsTest {
             "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"object\"}",
             "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"resource\", "
                     + "\"bucketKeyArn\": \"bucket\"}",
+            "\"context\": {\"member\": \"EncryptionContext\", \"pairs\": {}}",
+            "\"context\": {\"member\": \"EncryptionContext\", \"pairs\": {\"aws:x\": \"region\"}}",
+            "\"context\": {\"pairs\": {\"aws:x\": \"name\"}}",
+            "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"pairs\": {\"aws:x\": \"name\"}}",
             "\"request\": {}", "\"request\": \"GranteePrincipal\"", "\"request\": [\"Decrypt\"]"
     })
     void aForwardedRequestWithHalfAnOptionOrContextIsRefused(String part) {
@@ -1205,6 +1306,240 @@ class IamAuthorizedActionsTest {
                 () -> IamAuthorizedActions.parse(file));
 
         assertTrue(refused.getMessage().contains("forwarded request"), refused.getMessage());
+    }
+
+    /**
+     * A context whose pairs hold no ARN takes each from the resource's: "The value is the name of the table" and "The
+     * value is the account ID" (DynamoDB), "the volume ID" (Amazon EBS).
+     */
+    @Test
+    void aContextOfPairsHoldsTheResourcesNameAndAccount() throws IOException {
+        InputStream file = json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"dynamodb": {"GetItem": [{"action": "kms:Decrypt", "type": "key",
+                   "viaService": "kms:ViaService", "endpoint": "dynamodb", "context": {"member": "EncryptionContext",
+                     "pairs": {"aws:dynamodb:tableName": "name", "aws:dynamodb:subscriberId": "account"}}}]}}}
+                """);
+
+        IamAuthorizedActions.ForwardedContext context = IamAuthorizedActions.parse(file).forwarded()
+                .get("dynamodb:GetItem").get(0).context();
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putObject("EncryptionContext").put("aws:dynamodb:tableName", "Books")
+                .put("aws:dynamodb:subscriberId", "111122223333");
+        assertEquals(expected, context.request("arn:aws:dynamodb:us-west-2:111122223333:table/Books"));
+        assertEquals(new IamAuthorizedActions.ForwardedContext("EncryptionContext", null, null, null, false,
+                Map.of("aws:dynamodb:tableName", "name", "aws:dynamodb:subscriberId", "account")), context);
+    }
+
+    /** Secrets Manager's: the secret's ARN, and the version ID, which its request alone can give. */
+    @Test
+    void aContextOfPairsHoldsTheResourcesArnAndWhatTheServiceGives() {
+        IamAuthorizedActions.ForwardedContext context = new IamAuthorizedActions.ForwardedContext("EncryptionContext",
+                null, null, null, false, Map.of("SecretARN", "arn", "SecretVersionId", "given"));
+        String secret = "arn:aws:secretsmanager:us-west-2:111122223333:secret:a-AbCdEf";
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putObject("EncryptionContext").put("SecretARN", secret).put("SecretVersionId", "v1");
+        assertEquals(expected, context.request(secret, Map.of("SecretVersionId", "v1")));
+        assertEquals(Set.of("SecretVersionId"), context.given());
+        assertThrows(IllegalStateException.class, () -> context.request(secret));
+    }
+
+    /** Lambda's: the source's ARN, which a mapping to a self-managed Kafka cluster has to say it has none of. */
+    @Test
+    void aPairAServiceDoesNotAlwaysSendIsLeftOutWhereItSaysSo() {
+        IamAuthorizedActions.ForwardedContext context = new IamAuthorizedActions.ForwardedContext("EncryptionContext",
+                null, null, null, false,
+                Map.of("aws:lambda:FunctionArn", "arn", "aws:lambda:EventSourceArn", "givenOrNone"));
+        String function = "arn:aws:lambda:us-west-2:111122223333:function:f";
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        ObjectNode pairs = expected.putObject("EncryptionContext").put("aws:lambda:FunctionArn", function);
+        assertEquals(expected, context.request(function, Map.of("aws:lambda:EventSourceArn", "")));
+        pairs.put("aws:lambda:EventSourceArn", "arn:aws:sqs:us-west-2:111122223333:q");
+        assertEquals(expected, context.request(function,
+                Map.of("aws:lambda:EventSourceArn", "arn:aws:sqs:us-west-2:111122223333:q")));
+        assertEquals(Set.of("aws:lambda:EventSourceArn"), context.given());
+        assertThrows(IllegalStateException.class, () -> context.request(function));
+    }
+
+    /** A service's principal is given only where AWS documents that {@code aws:CalledVia} names it. */
+    @Test
+    void aForwardedRequestNamesTheServiceItIsCalledVia() throws IOException {
+        String table = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"dynamodb": {"GetItem": [{"action": "kms:Decrypt", "type": "key",
+                   "viaService": "kms:ViaService", "endpoint": "dynamodb", "calledVia": "%s"}]}}}
+                """;
+
+        assertEquals("dynamodb.amazonaws.com", IamAuthorizedActions.parse(json(table.formatted(
+                "dynamodb.amazonaws.com"))).forwarded().get("dynamodb:GetItem").get(0).calledVia());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(table.formatted("dynamodb"))));
+    }
+
+    /**
+     * The grant DynamoDB creates holds its encryption context in its constraints, and names DynamoDB in the table's
+     * Region: "The parameters include [...] the grantee principal and retiring principal (the DynamoDB service), and
+     * the operations that the grant covers".
+     */
+    @Test
+    void aGrantsBodyHoldsItsContextInItsConstraintsAndTheMembersTheFileGives() throws IOException {
+        InputStream file = json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"dynamodb": {"CreateTable": [{"action": "kms:CreateGrant", "type": "key",
+                   "viaService": "kms:ViaService", "calledVia": "dynamodb.amazonaws.com", "endpoint": "dynamodb",
+                   "context": {"member": "Constraints.EncryptionContextSubset",
+                     "pairs": {"aws:dynamodb:tableName": "name"}},
+                   "request": {"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": ["Decrypt"]}}]}}}
+                """);
+
+        IamAuthorizedActions.Forwarded grant = IamAuthorizedActions.parse(file).forwarded()
+                .get("dynamodb:CreateTable").get(0);
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putObject("Constraints").putObject("EncryptionContextSubset").put("aws:dynamodb:tableName", "Books");
+        expected.put("GranteePrincipal", "dynamodb.us-west-2.amazonaws.com");
+        expected.putArray("Operations").add("Decrypt");
+        assertEquals(expected, grant.request("arn:aws:dynamodb:us-west-2:111122223333:table/Books", Map.of()));
+        assertEquals("dynamodb.amazonaws.com", grant.calledVia());
+        assertNull(new IamAuthorizedActions.Forwarded("kms:DescribeKey", "key", null, "dynamodb", false, null, null, null)
+                .request("arn:aws:dynamodb:us-west-2:111122223333:table/Books", Map.of()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"calledVia\": \" \"", "\"request\": {\"KeyId\": \"\"}", "\"request\": {\"KeyId\": []}",
+            "\"request\": {\"KeyId\": null}"})
+    void aForwardedRequestCalledViaNoServiceOrWithAnEmptyMemberIsRefused(String part) {
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(forwarding("kms:Decrypt", part)));
+    }
+
+    /**
+     * "If the Operations parameter is missing or has a null value, the CreateGrant request fails", and a policy
+     * limiting a grant's operations with {@code ForAllValues} would allow one that did not say them.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"\"source\": false", "\"request\": {\"GranteePrincipal\": \"a\"}",
+            "\"request\": {\"GranteePrincipal\": \"a\", \"Operations\": \"Decrypt\"}",
+            "\"request\": {\"GranteePrincipal\": \"a\", \"Operations\": null}",
+            "\"request\": {\"GranteePrincipal\": \"a\", \"Operations\": []}",
+            "\"request\": {\"GranteePrincipal\": \"\", \"Operations\": [\"Decrypt\"]}",
+            "\"request\": {\"GranteePrincipal\": [\"a\"], \"Operations\": [\"Decrypt\"]}",
+            "\"request\": {\"Operations\": [\"Decrypt\"]}"})
+    void aForwardedGrantThatDoesNotGiveItsOperationsAndItsGranteeIsRefused(String part) {
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.parse(forwarding("kms:CreateGrant", part)));
+    }
+
+    /** S3 builds the body of its request from the context alone, so members would be left out of the check. */
+    @Test
+    void anS3RequestWithMembersOfItsBodyIsRefused() {
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"s3": {"PutObject": [{"action": "kms:GenerateDataKey", "type": "key", "endpoint": "s3",
+                   "request": {"KeySpec": "AES_256"}}]}}}
+                """)));
+    }
+
+    @Test
+    void aForwardedGrantsMembersThatAwsGivesNoValueOfAreUnknown() throws IOException {
+        IamAuthorizedActions.Forwarded grant = IamAuthorizedActions.parse(forwarding("kms:CreateGrant", "\"request\": "
+                        + "{\"GranteePrincipal\": null, \"Constraints\": null, \"Operations\": [\"Decrypt\"]}"))
+                .forwarded().get("dynamodb:CreateTable").getFirst();
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putArray("Operations").add("Decrypt");
+        assertEquals(expected, grant.request("arn:aws:dynamodb:us-west-2:111122223333:table/Books", Map.of()));
+        assertEquals(Set.of("GranteePrincipal", "Constraints"), grant.unknown());
+    }
+
+    private static InputStream forwarding(String action, String part) {
+        return json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"dynamodb": {"CreateTable": [{"action": "%s", "type": "key",
+                   "endpoint": "dynamodb", %s}]}}}
+                """.formatted(action, part));
+    }
+
+    /**
+     * The grant of an attached volume is given to "the assumed-role session specific to that instance", whose ID no
+     * ARN of the request holds, and constrained to the volume's ID.
+     */
+    @Test
+    void anAttachedVolumesGrantIsGivenToItsInstanceInTheGeneratedData() {
+        IamAuthorizedActions.Forwarded grant = IamAuthorizedActions.volumeKey("ec2:Attach").getFirst();
+        String volume = "arn:aws-us-gov:ec2:us-gov-west-1:111122223333:volume/vol-1";
+
+        assertEquals("kms:CreateGrant", grant.action());
+        assertEquals(Set.of("aws:ebs:id", "<InstanceId>"), grant.given());
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putObject("Constraints").putObject("EncryptionContextSubset").put("aws:ebs:id", "vol-1");
+        expected.put("GranteePrincipal",
+                "arn:aws-us-gov:sts::111122223333:assumed-role/aws:ec2-infrastructure/i-1");
+        expected.putArray("Operations").add("Decrypt");
+        assertEquals(expected, grant.request(volume, Map.of("aws:ebs:id", "vol-1", "<InstanceId>", "i-1")));
+        assertThrows(IllegalStateException.class, () -> grant.request(volume, Map.of("aws:ebs:id", "vol-1")));
+    }
+
+    @Test
+    void aVolumesKeyIsUsedByWhatItsSnapshotNeedsInTheGeneratedData() {
+        assertEquals(List.of("kms:GenerateDataKeyWithoutPlaintext"), volumeKeyActions("ec2:Encrypt"));
+        assertEquals(List.of("kms:CreateGrant", "kms:GenerateDataKeyWithoutPlaintext", "kms:Decrypt"),
+                volumeKeyActions("ec2:EncryptUnencryptedSnapshot"));
+        assertEquals(List.of("kms:Decrypt"), volumeKeyActions("ec2:DecryptSnapshot"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.volumeKey("ec2:Other"));
+    }
+
+    /**
+     * The user submitting an EMR Serverless job run needs the key of its logs for a data key and to decrypt, and its
+     * workers' disks' to describe it too, the others with the encryption context the run gives.
+     */
+    @Test
+    void aJobRunsKeysNeedWhatTheirConfigurationsPagesSayInTheGeneratedData() {
+        for (String logs : List.of("s3MonitoringConfiguration", "managedPersistenceMonitoringConfiguration",
+                "cloudWatchLoggingConfiguration")) {
+            List<IamAuthorizedActions.Forwarded> requests = IamAuthorizedActions.jobRunKey(logs, Set.of());
+            assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"),
+                    requests.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+            assertTrue(requests.stream().allMatch(request -> request.context() == null));
+        }
+        String application = "arn:aws:emr-serverless:us-east-1:111122223333:/applications/00app";
+        List<IamAuthorizedActions.Forwarded> disks =
+                IamAuthorizedActions.jobRunKey("diskEncryptionConfiguration", Set.of("team"));
+        ObjectNode context = JsonNodeFactory.instance.objectNode();
+        context.putObject("EncryptionContext").put("team", "data");
+
+        assertEquals(List.of("kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt"),
+                disks.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        assertTrue(disks.stream().allMatch(request -> "emr-serverless".equals(request.endpoint())
+                && "kms:ViaService".equals(request.viaService())));
+        assertNull(disks.getFirst().request(application, Map.of("team", "data")));
+        assertEquals(context, disks.getLast().request(application, Map.of("team", "data")));
+        assertNull(IamAuthorizedActions.jobRunKey("diskEncryptionConfiguration", Set.of()).getLast()
+                .request(application, Map.of()));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.jobRunKey("other", Set.of()));
+    }
+
+    private static List<String> volumeKeyActions(String use) {
+        List<IamAuthorizedActions.Forwarded> requests = IamAuthorizedActions.volumeKey(use);
+        for (IamAuthorizedActions.Forwarded request : requests) {
+            assertEquals("key", request.type());
+            assertEquals("kms:ViaService", request.viaService());
+            assertEquals("ec2", request.endpoint());
+        }
+        return requests.stream().map(IamAuthorizedActions.Forwarded::action).toList();
+    }
+
+    /** kms:GrantIsForAWSResource is of the calls an AWS service makes for the user, on the grant operations alone. */
+    @Test
+    void theGrantOperationsAServiceCallsForItsCallerCarryTheirKeyInTheGeneratedData() {
+        assertEquals(List.of("kms:GrantIsForAWSResource"), IamAuthorizedActions.forwardedKeys("kms:CreateGrant"));
+        assertEquals(List.of(), IamAuthorizedActions.forwardedKeys("kms:Decrypt"));
     }
 
     @Test
@@ -1516,8 +1851,8 @@ class IamAuthorizedActionsTest {
 
     /** What a mapping's execution role needs on its queue as the file gives it. */
     private static final String QUEUE_ROLE = """
-            "eventSourceMappingRoleActions": {"sqs": ["sqs:ReceiveMessage", "sqs:DeleteMessage",
-                                                      "sqs:GetQueueAttributes"]}""";
+            "eventSourceMappingRoleActions": {"sqs": {"queue": ["sqs:ReceiveMessage", "sqs:DeleteMessage",
+                                                                "sqs:GetQueueAttributes"]}}""";
 
     /** What a mapping's execution role needs as the file gives it, for a fixture that needs it. */
     private static final String MAPPING_ROLE = QUEUE_ROLE + "," + DESTINATION_ROLE;
@@ -1702,7 +2037,8 @@ class IamAuthorizedActionsTest {
                     () -> IamAuthorizedActions.vendored(json(actions + "," + incomplete + "}")), incomplete);
         }
         IamAuthorizedActions.Table table = IamAuthorizedActions.vendored(json(actions + "," + MAPPING_ROLE + "}"));
-        assertEquals(Map.of("sqs", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
+        assertEquals(Map.of("sqs", Map.of("queue",
+                        List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"))),
                 table.eventSourceMappingRoleActions());
         assertEquals(Map.of("s3", BUCKET_WRITES), table.onFailureDestinationRoleActions());
     }
@@ -1735,9 +2071,12 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "eventSourceMappingRoleActions": %s}""";
-        for (String malformed : List.of("[\"sqs:ReceiveMessage\"]", "{\"sqs\": []}",
-                "{\"sqs\": \"sqs:ReceiveMessage\"}", "{\"sqs\": [\"sns:Publish\"]}", "{\"sqs\": [\"sqs:\"]}",
-                "{\"sqs\": [\"sqs:ReceiveMessage\", \"sqs:ReceiveMessage\"]}")) {
+        for (String malformed : List.of("[\"sqs:ReceiveMessage\"]", "{\"sqs\": {}}",
+                "{\"sqs\": [\"sqs:ReceiveMessage\"]}", "{\"sqs\": {\"queue\": []}}",
+                "{\"sqs\": {\"queue\": \"sqs:ReceiveMessage\"}}", "{\"sqs\": {\"queue\": [\"sns:Publish\"]}}",
+                "{\"sqs\": {\"queue\": [\"sqs:\"]}}",
+                "{\"sqs\": {\"queue\": [\"sqs:ReceiveMessage\"], \"dead-letter-queue\": []}}",
+                "{\"sqs\": {\"queue\": [\"sqs:ReceiveMessage\", \"sqs:ReceiveMessage\"]}}")) {
             assertThrows(IllegalStateException.class,
                     () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
         }
@@ -1778,12 +2117,18 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.onFailureDestinationRoleActions("events"));
     }
 
-    /** The reads of a queue Lambda checks a mapping's execution role for, in the order it names the first missing. */
+    /** The reads Lambda checks a mapping's execution role for, a queue's in the order it names the first missing. */
     @Test
-    void theShippedFileChecksASqsMappingsRoleForItsQueueReadsInLambdasOrder() {
-        assertEquals(List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"),
+    void theShippedFileChecksAMappingsRoleForTheReadsOfItsSource() {
+        assertEquals(Map.of("queue", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
                 IamAuthorizedActions.eventSourceMappingRoleActions("sqs"));
-        assertEquals(List.of(), IamAuthorizedActions.eventSourceMappingRoleActions("kinesis"));
+        assertEquals(Map.of("stream", List.of("kinesis:DescribeStream", "kinesis:GetRecords",
+                        "kinesis:GetShardIterator", "kinesis:ListShards"),
+                "consumer", List.of("kinesis:SubscribeToShard")),
+                IamAuthorizedActions.eventSourceMappingRoleActions("kinesis"));
+        assertEquals(Map.of("stream", List.of("dynamodb:DescribeStream", "dynamodb:GetRecords",
+                "dynamodb:GetShardIterator")), IamAuthorizedActions.eventSourceMappingRoleActions("dynamodb"));
+        assertEquals(Map.of(), IamAuthorizedActions.eventSourceMappingRoleActions("kafka"));
     }
 
     @Test
@@ -1959,7 +2304,9 @@ class IamAuthorizedActionsTest {
                 assertEquals("KmsKeyId", companion.forwarded().held());
                 assertEquals("kms:Decrypt", companion.forwarded().use().action());
                 assertEquals("secretsmanager", companion.forwarded().use().endpoint());
-                assertEquals("SecretARN", companion.forwarded().use().context().key());
+                assertEquals(Map.of("SecretARN", "arn", "SecretVersionId", "givenOrNone"),
+                        companion.forwarded().use().context().pairs());
+                assertEquals("secretsmanager.amazonaws.com", companion.forwarded().use().calledVia());
             }
         });
     }
