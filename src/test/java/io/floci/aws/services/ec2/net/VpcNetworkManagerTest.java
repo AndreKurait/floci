@@ -852,6 +852,10 @@ class VpcNetworkManagerTest {
         when(docker.execStartCmd("native-device-exec")).thenReturn(start);
         when(start.exec(any())).thenAnswer(call -> {
             ResultCallback.Adapter<Frame> callback = call.getArgument(0);
+            String device = """
+                    [{"ifname":"eth2","ifindex":%d,"address":"%s",
+                      "addr_info":[{"family":"inet","local":"%s","prefixlen":24}]}]
+                    """.formatted(ifindex, mac, address);
             String output;
             if (command.size() == 3 && command.get(0).equals("sh")) {
                 String script = command.get(2);
@@ -864,7 +868,7 @@ class VpcNetworkManagerTest {
                 if (added.find()) {
                     namespace.rules().put(Integer.parseInt(added.group(1)), added.group(2));
                 }
-                output = "";
+                output = script.contains("ip -j address") ? device : "";
             } else if (command.contains("rule")) {
                 // As iproute2 prints them: a /32 source carries no srclen.
                 StringBuilder rules = new StringBuilder("[{\"priority\":0,\"src\":\"all\",\"table\":\"local\"},");
@@ -873,10 +877,7 @@ class VpcNetworkManagerTest {
                 output = rules.append("{\"priority\":32766,\"src\":\"all\",\"table\":\"main\"},"
                         + "{\"priority\":32767,\"src\":\"all\",\"table\":\"default\"}]").toString();
             } else {
-                output = """
-                        [{"ifname":"eth2","ifindex":%d,"address":"%s",
-                          "addr_info":[{"family":"inet","local":"%s","prefixlen":24}]}]
-                        """.formatted(ifindex, mac, address);
+                output = device;
             }
             if (!output.isEmpty()) {
                 callback.onNext(new Frame(StreamType.STDOUT, output.getBytes(StandardCharsets.UTF_8)));
