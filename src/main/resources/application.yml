@@ -1377,6 +1377,7 @@ floci:
     elbv2:
       enabled: true
       mock: false
+      cloudwatch-metrics-enabled: true            # Publish HealthyHostCount and UnHealthyHostCount of target groups once a minute
       backend-keep-alive: true
       backend-keep-alive-timeout-seconds: 60
       access-logs-enabled: true                    # FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED; false = access_logs.s3.* is stored but nothing is delivered

@@ -401,6 +401,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
+    List<TargetGroup> everyAccountsTargetGroups() {
+        return allAccounts(targetGroups, targetGroupStore).stream().flatMap(region -> region.values().stream()).toList();
+    }
+
     /** Every account's region maps; the indexes are keyed by ARN, which already names the account. */
     private static <V> Collection<Map<String, V>> allAccounts(Map<String, Map<String, V>> resources,
                                                               AccountAwareStorageBackend<Map<String, V>> store) {
