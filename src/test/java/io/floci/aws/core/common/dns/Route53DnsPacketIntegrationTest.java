@@ -448,7 +448,13 @@ class Route53DnsPacketIntegrationTest {
         DnsTestQuery.assertAddress(queryUsingServer(request(target, 1), dns), expected, target);
         byte[] query = request(entry, 1);
         byte[] answer = queryUsingServer(query, dns);
-        assertHeader(answer, 0, true, 1, 0);
+        if (origin == null) {
+            assertHeader(answer, 0, true, 1, 0);
+        } else {
+            assertPrivateHeader(answer, 0, 1);
+            // The resolver of a VPC offers recursion and is not authoritative.
+            assertEquals(0x0080, ByteBuffer.wrap(answer).getShort(2) & 0x0480);
+        }
         DnsTestQuery.assertAddress(answer, expected, entry);
         assertTrue(ByteBuffer.wrap(answer).getInt(query.length + 6) <= 30, "CNAME TTL bounds the flattened answer");
     }

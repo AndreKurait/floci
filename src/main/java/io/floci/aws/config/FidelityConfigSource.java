@@ -67,6 +67,7 @@ public class FidelityConfigSource implements ConfigSource {
         aws.put("floci.network.vpc-routing.enabled", "true");
         aws.put("floci.network.vpc-routing.public-aws-api", "true");
         aws.put("floci.dns.spoof-aws-endpoints", "true");
+        aws.put("floci.dns.resolver-cache", "true");
         aws.put("floci.tls.enabled", "true");
         // IAM
         aws.put("floci.services.iam.enforcement-enabled", "true");

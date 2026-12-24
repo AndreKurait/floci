@@ -47,7 +47,6 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A Route 53 alias to a regional API Gateway custom domain, queried over UDP. */
 @QuarkusTest
@@ -207,7 +206,8 @@ class ApiGatewayAliasDnsIntegrationTest {
                 byte[] answer = query(listener, domain, 1);
                 assertEquals(0, rcode(answer));
                 assertEquals(1, ByteBuffer.wrap(answer).getShort(6));
-                assertTrue((ByteBuffer.wrap(answer).getShort(2) & 0x0400) != 0);
+                // Authoritative to a client in no VPC. The resolver of a VPC only offers recursion.
+                assertEquals(managedVpc ? 0x0080 : 0x0400, ByteBuffer.wrap(answer).getShort(2) & 0x0480);
                 String expected = managedVpc ? EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS : "127.0.0.1";
                 assertArrayEquals(InetAddress.getByName(expected).getAddress(), address(answer));
                 assertEquals(0, rcode(query(listener, domain, 28)));

@@ -388,6 +388,11 @@ floci:
     # host listener does; for networks that must show no external resolution.
     forward-enabled: true                         # FLOCI_DNS_FORWARD_ENABLED
 
+    # Whether a name that has been deleted goes on getting its last answer until the TTL of that
+    # answer has passed, as from the cache of a VPC's Amazon-provided resolver. A new or changed
+    # record answers at once either way.
+    resolver-cache: false                         # FLOCI_DNS_RESOLVER_CACHE
+
     # Transparent endpoint injection: answer A queries for every AWS partition's DNS and
     # dual-stack suffix (and every subdomain) with Floci's container IP inside spawned
     # containers, so SDK clients constructed with explicit real-AWS endpoints, which override
