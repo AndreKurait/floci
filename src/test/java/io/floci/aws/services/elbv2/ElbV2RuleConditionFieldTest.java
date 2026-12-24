@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
@@ -10,6 +11,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -18,10 +20,9 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
-/** A rule takes conditions only on the fields that Elastic Load Balancing has: any other one restricts nothing. */
+/** A rule takes conditions only on the fields that Elastic Load Balancing has, and with the values it takes. */
 class ElbV2RuleConditionFieldTest {
 
     private static final String REGION = "us-west-2";
@@ -92,13 +93,87 @@ class ElbV2RuleConditionFieldTest {
         params.putSingle("Conditions.member.1.Values.member.1", "/a/*");
         params.putSingle("Conditions.member.2.SourceIpConfig.Values.member.1", "10.0.0.0/8");
 
+        assertRefused(params, "A condition field must be specified");
+    }
+
+    // Catches: a rule that never applies, or applies to other requests than its author meant, for a value AWS refuses.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+            source-ip|SourceIpConfig.Values.member.1|10.0.0.1|\
+            The specified value '10.0.0.1' is not a valid CIDR block
+            source-ip|SourceIpConfig.Values.member.1|10.0.*.0/24|\
+            The specified value '10.0.*.0/24' is not a valid CIDR block
+            source-ip|SourceIpConfig.Values.member.1|not-an-ip|\
+            The specified value 'not-an-ip' is not a valid CIDR block
+            source-ip|SourceIpConfig.Values.member.1|255.255.255.255/32|\
+            The specified value '255.255.255.255/32' is not a valid CIDR block
+            source-ip|Values.member.1|192.168.0.0/16|\
+            'Values' is not supported for a condition of type 'source-ip'
+            host-header|HostHeaderConfig.Values.member.1|localhost|\
+            Condition value 'localhost' contains a character that is not valid
+            host-header|Values.member.1|a_b.example.com|\
+            Condition value 'a_b.example.com' contains a character that is not valid
+            http-request-method|HttpRequestMethodConfig.Values.member.1|get|\
+            Condition value 'get' contains a character that is not valid
+            http-request-method|HttpRequestMethodConfig.Values.member.1|G*|\
+            Condition value 'G*' contains a character that is not valid
+            http-header|HttpHeaderConfig.HttpHeaderName|Host|\
+            You cannot specify 'host' as an HTTP header name
+            """)
+    void aValueThatAwsRefusesIsRefused(String field, String parameter, String value, String message) {
+        assertRefused(request(field, parameter, value), message);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"source-ip,SourceIpConfig.Values.member.1,203.0.113.0/24",
+            "source-ip,SourceIpConfig.Values.member.1,2001:db8::/32",
+            "host-header,HostHeaderConfig.Values.member.1,example.123",
+            "host-header,Values.member.1,*.example.com",
+            "http-request-method,HttpRequestMethodConfig.Values.member.1,PURGE",
+            "http-header,HttpHeaderConfig.HttpHeaderName,X-*"})
+    void aValueThatAwsTakesIsTaken(String field, String parameter, String value) {
+        assertTaken(request(field, parameter, value));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"path-pattern,PathPatternConfig.Values.member.1,128", "path-pattern,Values.member.1,128",
+            "host-header,HostHeaderConfig.Values.member.1,128", "http-header,HttpHeaderConfig.HttpHeaderName,40",
+            "http-header,HttpHeaderConfig.Values.member.1,128",
+            "http-request-method,HttpRequestMethodConfig.Values.member.1,40",
+            "query-string,QueryStringConfig.Values.member.1.Key,128",
+            "query-string,QueryStringConfig.Values.member.1.Value,128"})
+    void aValueHasALongestLength(String field, String parameter, int longest) {
+        String value = ("host-header".equals(field) ? "A." : "AA") + "A".repeat(longest - 2);
+
+        assertRefused(request(field, parameter, value + "A"),
+                "Condition value for '" + field + "' cannot contain more than " + longest + " characters");
+        assertTaken(request(field, parameter, value));
+    }
+
+    private void assertRefused(MultivaluedMap<String, String> params, String message) {
         for (String action : List.of("CreateRule", "ModifyRule")) {
             Response response = new ElbV2QueryHandler(service).handle(action, params, REGION);
 
             assertEquals(400, response.getStatus(), action);
-            assertTrue(response.getEntity().toString().contains("<Code>ValidationError</Code>"), action);
+            String xml = response.getEntity().toString();
+            assertEquals("ValidationError", XmlParser.extractFirst(xml, "Code", null), action);
+            assertEquals(message, XmlParser.extractFirst(xml, "Message", null), action);
         }
         assertEquals(2, service.describeRules(REGION, listenerArn, null).size());
+    }
+
+    private void assertTaken(MultivaluedMap<String, String> params) {
+        for (String action : List.of("CreateRule", "ModifyRule")) {
+            assertEquals(200, new ElbV2QueryHandler(service).handle(action, params, REGION).getStatus(), action);
+        }
+    }
+
+    /** A CreateRule or ModifyRule with one condition on {@code field}. */
+    private MultivaluedMap<String, String> request(String field, String parameter, String value) {
+        MultivaluedMap<String, String> params = request();
+        params.putSingle("Conditions.member.1.Field", field);
+        params.putSingle("Conditions.member.1." + parameter, value);
+        return params;
     }
 
     /** A CreateRule or ModifyRule without its conditions. */

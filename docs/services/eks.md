@@ -823,7 +823,8 @@ spec:
   the path pattern `/*`, as AWS makes it, another `Prefix` path `/p` is `/p` and `/p/*`, and an `Exact` path is itself;
   a rule's `host` adds a host header condition. The rules are ordered as the AWS Load Balancer Controller orders them:
   the Ingress's rules as listed, and within each, `Exact` paths first, then `Prefix` paths longest first, then
-  `ImplementationSpecific` ones as listed.
+  `ImplementationSpecific` ones as listed. A route for a host that ELBv2 refuses, one without a dot such as
+  `localhost`, is logged and left out, and the others are served.
 - **Target groups.** One per backend Service port, of the Ingress's target type: the class's
   `IngressClassParams.targetType`, else the `alb.ingress.kubernetes.io/target-type` annotation, else `ip`, Auto Mode's
   default. An `ip` group registers the Service's ready endpoints, from its EndpointSlices, at their pod addresses and

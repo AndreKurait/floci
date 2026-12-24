@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -559,7 +560,7 @@ final class EksAutoModeIngresses {
             // A default backend added, changed or dropped since the listener was made.
             elb.modifyListener(region, listener.getListenerArn(), null, null, null, null, List.of(defaultAction), null);
         }
-        setRules(region, listener, ingress, groupArns);
+        setRules(cluster, region, listener, ingress, groupArns);
         groups.forEach((name, group) -> {
             if (!wanted.contains(name)) {
                 elb.deleteTargetGroup(region, group.getTargetGroupArn());
@@ -642,13 +643,18 @@ final class EksAutoModeIngresses {
         return warned.add(warningPrefix(cluster, ingress) + what);
     }
 
-    /** The listener's rules become the Ingress's routes, in order from priority 1, when they differ. */
-    private void setRules(String region, Listener listener, AlbIngress ingress, Map<Backend, String> groupArns) {
+    /**
+     * The listener's rules become the Ingress's routes, in order, when they differ. The old rules go once ELBv2 has
+     * taken all the new ones, which get priorities below or above theirs.
+     */
+    private void setRules(Cluster cluster, String region, Listener listener, AlbIngress ingress,
+                          Map<Backend, String> groupArns) {
         List<Rule> current = elb.describeRules(region, listener.getListenerArn(), null).stream()
                 .filter(rule -> !"default".equals(rule.getPriority())).toList();
         List<String> desired = new ArrayList<>();
-        // A route whose backend has no target group, one Floci can't serve, is left out.
-        List<Route> routes = ingress.routes().stream().filter(route -> groupArns.containsKey(route.backend())).toList();
+        // A route whose backend has no target group, one Floci can't serve, is left out, as is one ELBv2 refuses.
+        List<Route> routes = ingress.routes().stream().filter(route -> groupArns.containsKey(route.backend())
+                && isTaken(cluster, ingress, route)).toList();
         for (Route route : routes) {
             desired.add(route.host() + " " + route.paths() + " " + groupArns.get(route.backend()));
         }
@@ -656,17 +662,42 @@ final class EksAutoModeIngresses {
         if (have.equals(desired)) {
             return;
         }
-        current.forEach(rule -> elb.deleteRule(region, rule.getRuleArn()));
-        int priority = 1;
-        for (Route route : routes) {
-            List<RuleCondition> conditions = new ArrayList<>();
-            if (route.host() != null) {
-                conditions.add(condition("host-header", List.of(route.host())));
+        boolean roomBelow = current.stream().allMatch(rule -> Integer.parseInt(rule.getPriority()) > routes.size());
+        int priority = roomBelow ? 1 : Integer.parseInt(current.getLast().getPriority()) + 1;
+        List<Rule> made = new ArrayList<>();
+        try {
+            for (Route route : routes) {
+                made.add(elb.createRule(region, listener.getListenerArn(), conditions(route), priority++,
+                        List.of(forward(groupArns.get(route.backend()))), Map.of()));
             }
-            conditions.add(condition("path-pattern", route.paths()));
-            elb.createRule(region, listener.getListenerArn(), conditions, priority++,
-                    List.of(forward(groupArns.get(route.backend()))), Map.of());
+        } catch (RuntimeException e) {
+            made.forEach(rule -> elb.deleteRule(region, rule.getRuleArn()));
+            throw e;
         }
+        current.forEach(rule -> elb.deleteRule(region, rule.getRuleArn()));
+    }
+
+    /** Whether ELBv2 takes the route's conditions: it refuses a host without a dot, for one. */
+    private boolean isTaken(Cluster cluster, AlbIngress ingress, Route route) {
+        try {
+            ElbV2Service.requireConditions(conditions(route));
+            return true;
+        } catch (AwsException e) {
+            if (warnOnce(cluster, ingress, "refused-host " + route.host())) {
+                LOG.warnv("Ingress {0} of EKS cluster {1} leaves out a route for host {2}: {3}", ingress.stack(),
+                        cluster.getName(), Objects.toString(route.host(), "*"), e.getMessage());
+            }
+            return false;
+        }
+    }
+
+    private static List<RuleCondition> conditions(Route route) {
+        List<RuleCondition> conditions = new ArrayList<>();
+        if (route.host() != null) {
+            conditions.add(condition("host-header", List.of(route.host())));
+        }
+        conditions.add(condition("path-pattern", route.paths()));
+        return conditions;
     }
 
     /** A rule as {@link #setRules} compares it: its host, its path patterns and the target group it forwards to. */

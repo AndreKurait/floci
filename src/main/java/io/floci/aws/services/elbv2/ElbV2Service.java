@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CertificateReferenceResolver;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -68,6 +69,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class ElbV2Service implements ResourceProvider, ServerCertificateReferenceProvider, VpcDependencyProvider,
@@ -75,6 +77,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     private static final List<String> CONDITION_FIELDS = List.of("http-header", "http-request-method",
             "host-header", "query-string", "path-pattern", "source-ip");
+    /** A host-header value has a dot and, beside letters, digits, dots and hyphens, only wildcards. */
+    private static final Pattern CONDITION_HOST_NAME = Pattern.compile("[A-Za-z0-9.*?-]*\\.[A-Za-z0-9.*?-]*");
+    private static final Pattern CONDITION_METHOD = Pattern.compile("[A-Z_-]+");
     private static final Logger LOG = Logger.getLogger(ElbV2Service.class);
     private static final String ONE_CERTIFICATE_REQUIRED = "You must provide exactly one certificate.";
     private static final String DEFAULT_SSL_POLICY = "ELBSecurityPolicy-2016-08";
@@ -2108,7 +2113,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (priority < 1 || priority > 50000) {
             throw new AwsException("ValidationError", "Priority must be between 1 and 50000.", 400);
         }
-        requireConditionFields(conditions);
+        requireConditions(conditions);
         requireForwardTargetGroups(region, actions);
 
         Map<String, Rule> regionRules = rules.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
@@ -2199,7 +2204,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public Rule modifyRule(String region, String ruleArn, List<RuleCondition> conditions, List<Action> actions) {
         Rule rule = requireRule(region, ruleArn);
-        requireConditionFields(conditions);
+        requireConditions(conditions);
         requireForwardTargetGroups(region, actions);
         String listenerArn = rule.getListenerArn();
         Listener listener = listeners.getOrDefault(region, Map.of()).get(listenerArn);
@@ -2224,21 +2229,83 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return rule;
     }
 
-    /** Refuses a condition on a field that Elastic Load Balancing does not have, or on none. */
-    private static void requireConditionFields(List<RuleCondition> conditions) {
+    /** Refuses a condition on a field or with a value that Elastic Load Balancing does not take, or on no field. */
+    public static void requireConditions(List<RuleCondition> conditions) {
         if (conditions == null) {
             return;
         }
         for (RuleCondition condition : conditions) {
             String field = condition.getField();
             if (field == null || field.isBlank()) {
-                throw new AwsException("ValidationError", "A condition field must be specified", 400);
+                throw invalidCondition("A condition field must be specified");
             }
             if (!CONDITION_FIELDS.contains(field)) {
-                throw new AwsException("ValidationError", "Condition field '" + field + "' must be one of '"
-                        + String.join(",", CONDITION_FIELDS) + "'", 400);
+                throw invalidCondition("Condition field '" + field + "' must be one of '"
+                        + String.join(",", CONDITION_FIELDS) + "'");
+            }
+            requireConditionValues(field, condition);
+        }
+    }
+
+    private static void requireConditionValues(String field, RuleCondition condition) {
+        List<String> values = new ArrayList<>(condition.getValues());
+        if (!values.isEmpty() && !"host-header".equals(field) && !"path-pattern".equals(field)) {
+            throw invalidCondition("'Values' is not supported for a condition of type '" + field + "'");
+        }
+        switch (field) {
+            case "host-header" -> {
+                values.addAll(condition.getHostHeaderValues());
+                requireConditionLength(field, values, 128);
+                requireConditionCharacters(values, CONDITION_HOST_NAME);
+            }
+            case "path-pattern" -> {
+                values.addAll(condition.getPathPatternValues());
+                requireConditionLength(field, values, 128);
+            }
+            case "http-header" -> {
+                String name = condition.getHttpHeaderName();
+                if (name != null) {
+                    requireConditionLength(field, List.of(name), 40);
+                }
+                if ("host".equalsIgnoreCase(name)) {
+                    throw invalidCondition("You cannot specify 'host' as an HTTP header name");
+                }
+                requireConditionLength(field, condition.getHttpHeaderValues(), 128);
+            }
+            case "http-request-method" -> {
+                requireConditionLength(field, condition.getHttpMethodValues(), 40);
+                requireConditionCharacters(condition.getHttpMethodValues(), CONDITION_METHOD);
+            }
+            case "query-string" -> requireConditionLength(field, condition.getQueryStringValues().stream()
+                    .flatMap(pair -> Stream.of(pair.getKey(), pair.getValue())).filter(Objects::nonNull).toList(), 128);
+            default -> {
+                for (String block : condition.getSourceIpValues()) {
+                    if (CidrCanonicalizer.canonicalize(block).isEmpty()
+                            || CidrCanonicalizer.sameBlock(block, "255.255.255.255/32")) {
+                        throw invalidCondition("The specified value '" + block + "' is not a valid CIDR block");
+                    }
+                }
             }
         }
+    }
+
+    private static void requireConditionLength(String field, List<String> values, int longest) {
+        if (values.stream().anyMatch(value -> value.length() > longest)) {
+            throw invalidCondition("Condition value for '" + field + "' cannot contain more than " + longest
+                    + " characters");
+        }
+    }
+
+    private static void requireConditionCharacters(List<String> values, Pattern allowed) {
+        for (String value : values) {
+            if (!allowed.matcher(value).matches()) {
+                throw invalidCondition("Condition value '" + value + "' contains a character that is not valid");
+            }
+        }
+    }
+
+    private static AwsException invalidCondition(String message) {
+        return new AwsException("ValidationError", message, 400);
     }
 
     /** The load balancer {@code listener} belongs to; null when the listener or its load balancer is gone. */

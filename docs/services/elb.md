@@ -322,6 +322,9 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   that allows a range doesn't apply, and one that blocks a range doesn't either.
 - `CreateRule` and `ModifyRule` refuse a condition whose `Field` is missing or isn't one of Elastic Load Balancing's with
   `ValidationError`. A rule stored with one by an earlier version matches no request.
+- They also refuse a value that AWS doesn't take: a `source-ip` block without a prefix length, a host name without a dot, a
+  method that isn't in capitals, the header name `Host`, a value that is too long, and `Values` for a field other than
+  `host-header` and `path-pattern`. Floci doesn't check the characters of a path pattern.
 - Mixed glob and regex values, invalid regex syntax, and excess per-rule match values return AWS's `ValidationError` messages. The syntax error does not echo the submitted pattern.
 - Rule priorities are unique per listener: `CreateRule` and `SetRulePriorities` only reject a priority held by another rule on the same listener. `SetRulePriorities` is atomic: all priority assignments are validated before any change is committed.
 - `DeleteTargetGroup` is rejected with `ResourceInUse` while the target group is referenced by any listener or rule.

@@ -18,6 +18,7 @@ import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -129,6 +131,7 @@ class EksAutoModeIngressesTest {
     private final List<LoadBalancer> lbs = new ArrayList<>();
     private final List<TargetGroup> groups = new ArrayList<>();
     private final AtomicInteger groupsMade = new AtomicInteger();
+    private final AtomicInteger rulesMade = new AtomicInteger();
     /** The VPC prefixes the running node hands its pods: none, k3s's own network, unless a test says otherwise. */
     private List<String> podPrefixes = List.of();
     private final List<Rule> rules = new ArrayList<>();
@@ -467,6 +470,57 @@ class EksAutoModeIngressesTest {
 
         verify(elb).createLoadBalancer(eq(REGION), eq(EksAutoModeElb.resourceName(cluster, EksAutoModeIngresses.KIND, "shop/plain", "")),
                 anyString(), eq("application"), anyString(), anyList(), anyList(), any());
+    }
+
+    // Catches: an Ingress whose other hosts lose their rules to one ELBv2 refuses, or are unserved while rules change.
+    @Test
+    void aHostElbV2RefusesIsLeftOutAndTheOtherHostsStayServed() throws Exception {
+        String ingress = """
+                {"items": [{"metadata": {"namespace": "shop", "name": "store"},
+                  "spec": {"ingressClassName": "alb", "rules": [
+                    {"host": "old.example.com", "http": {"paths": [
+                      {"path": "/", "pathType": "Prefix",
+                       "backend": {"service": {"name": "web", "port": {"number": 80}}}}]}},
+                    {"host": "a.example.com", "http": {"paths": [
+                      {"path": "/", "pathType": "Prefix",
+                       "backend": {"service": {"name": "web", "port": {"number": 80}}}}]}}]}}]}""";
+        Cluster cluster = cluster();
+        objects(cluster, ingress);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        objects(cluster, ingress.replace("old.example.com", "localhost"));
+
+        List<LogRecord> logged = LogCapture.captureFromThisThread(EksAutoModeIngresses.class, () -> {
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+            ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        });
+
+        assertEquals(List.of("a.example.com"), rules.stream()
+                .map(rule -> rule.getConditions().getFirst().getValues().getFirst()).toList());
+        InOrder order = inOrder(elb);
+        order.verify(elb).createRule(any(), any(), any(), eq(3), any(), any());
+        order.verify(elb, times(2)).deleteRule(any(), any());
+        verify(elb, times(3)).createRule(any(), any(), any(), anyInt(), any(), any());
+        assertEquals(List.of("Ingress shop/store of EKS cluster prod leaves out a route for host localhost: Condition "
+                + "value 'localhost' contains a character that is not valid"), LogCapture.warnings(logged));
+    }
+
+    // Catches: the working rules deleted, or some of the new ones left beside them, when ELBv2 refuses one.
+    @Test
+    void aRuleThatElbV2RefusesLeavesTheOldRules() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, INGRESSES);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        List<Rule> old = List.copyOf(rules);
+        objects(cluster, INGRESSES.replace("shop.example.com", "new.example.com"));
+        doThrow(new AwsException("TooManyRules", "refused", 400)).when(elb).createRule(any(), any(), any(), eq(4),
+                any(), any());
+
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+
+        verify(elb).createRule(any(), any(), any(), eq(3), any(), any());
+        assertEquals(old, rules);
     }
 
     @Test
@@ -902,7 +956,7 @@ class EksAutoModeIngressesTest {
                 .thenAnswer(inv -> List.copyOf(listeners.getOrDefault(inv.getArgument(1), List.of())));
         when(elb.createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any())).thenAnswer(inv -> {
             Rule rule = new Rule();
-            rule.setRuleArn("arn:rule-" + (rules.size() + 1));
+            rule.setRuleArn("arn:rule-" + rulesMade.incrementAndGet());
             rule.setListenerArn(inv.getArgument(1));
             rule.setPriority(String.valueOf((int) inv.getArgument(3)));
             rule.setConditions(inv.getArgument(2));
@@ -910,6 +964,8 @@ class EksAutoModeIngressesTest {
             rules.add(rule);
             return rule;
         });
+        doAnswer(inv -> rules.removeIf(rule -> rule.getRuleArn().equals(inv.getArgument(1))))
+                .when(elb).deleteRule(anyString(), anyString());
         when(elb.describeRules(anyString(), anyString(), isNull())).thenAnswer(inv -> rules.stream()
                 .filter(rule -> rule.getListenerArn().equals(inv.getArgument(1))).toList());
     }
