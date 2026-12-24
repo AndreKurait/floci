@@ -247,6 +247,7 @@ controls do not promise that all queued proxy bytes are rejected after recreatio
 | `FLOCI_SERVICES_ECR_REGISTRY_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for the backing registry container; 1024 is one CPU; unset preserves the Docker daemon default. A surviving registry whose limits differ from a configured one is recreated on its existing data volume; with no limit configured it is adopted as is. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
 | `FLOCI_SERVICES_ECR_REGISTRY_CONTAINER_NAME` | `floci-ecr-registry` | Container name used for idempotent reuse across restarts |
 | `FLOCI_SERVICES_ECR_REGISTRY_VOLUME` | _(unset)_ | Docker volume for the registry's data in place of Floci's own; see [Images that outlive Floci](#images-that-outlive-floci) |
+| `FLOCI_SERVICES_ECR_ACCEPT_LOCAL_IMAGES` | `false` | Let `PutImage` take the manifest of an image that the Docker daemon has, although the repository lacks its layers; see [Images that Docker has](#images-that-docker-has) |
 | `FLOCI_SERVICES_ECR_REGISTRY_BASE_PORT` | `5100` | First private loopback port for the backing registry |
 | `FLOCI_SERVICES_ECR_REGISTRY_MAX_PORT` | `5199` | Last private loopback port for the backing registry |
 | `FLOCI_SERVICES_ECR_DATA_PATH` | `./data/ecr` | Bind-mount root for the registry data directory |
@@ -274,6 +275,22 @@ docker run -d -p 4566:4566 -v /var/run/docker.sock:/var/run/docker.sock \
 - Repositories themselves are not taken over from the volume. Until somebody creates one, `DescribeRepositories` does not list it, and a stack that creates it does not find it there already.
 - Floci never removes the volume, also not in `memory` mode or with `prune-volumes-on-delete: true`. Remove it yourself when no Floci uses it: `docker volume rm shared-images`. Docker makes it again at the next start.
 - Give it to one Floci at a time: what one deletes is gone for the others, too.
+
+### Images that Docker has
+
+An image that the Docker daemon has already pulled from elsewhere takes time and space again when it is pushed: Docker compresses each layer once more, and the registry keeps a second copy. With `FLOCI_SERVICES_ECR_ACCEPT_LOCAL_IMAGES=true` its manifest is enough:
+
+```bash
+docker pull "$SOURCE@$DIGEST"
+aws ecr batch-get-image --repository-name "$SOURCE_REPOSITORY" --image-ids "imageDigest=$DIGEST" \
+  --query 'images[0].imageManifest' --output text | head -c -1 > manifest.json
+aws --endpoint-url http://localhost:4566 ecr put-image --repository-name app --image-tag v1 \
+  --image-manifest file://manifest.json
+```
+
+- The daemon has the image if one of its image IDs is the digest of the configuration that the manifest names. That is so with Docker's classic image store, not with the containerd one. For any other manifest whose layers are missing `PutImage` answers `LayersNotFoundException`, as on AWS.
+- `DescribeImages` and `BatchGetImage` report the image as on AWS. Tasks, functions and `docker pull` on this daemon get exactly this image, and ask the registry for no more than its manifest.
+- The repository does not get the layers, and says so: `BatchCheckLayerAvailability` reports them as missing. So a daemon that lacks the image cannot pull it, nor can an EKS node. If you need that, use `docker push`, which sends them.
 
 ### The backing registry
 
