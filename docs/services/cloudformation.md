@@ -3169,8 +3169,9 @@ resources Floci may create at once; the default, `1`, creates them one after ano
 A resource that only waits for a signal, a wait condition or one with a `CreationPolicy`, does
 not count while it waits, also with the default. Custom resources count on their own: the rest of
 the stack is created while the function of one runs, as it may wait for a resource beside it. With
-the default the functions of a stack's custom resources still run one after another; on AWS those
-of independent ones run at the same time.
+the default the functions of a stack's custom resources run one after another. With a higher number
+that many run at once, but never two of one function: one that makes what it does not find fails by
+chance when it runs twice. On AWS independent ones all run at the same time.
 
 A public `AWS::EC2::NatGateway` also waits for the `AWS::EC2::VPCGatewayAttachment` that gives its
 VPC an internet gateway, when both are in the template. AWS creates a NAT gateway in the background,

@@ -4680,10 +4680,15 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 }
 
-                Predicate<String> custom = logicalId ->
-                        dispatcher.isCustomResourceType(JsonNodes.asText(resources.path(logicalId).path("Type")));
+                Function<String, String> customFunction = logicalId -> {
+                    JsonNode resource = resources.path(logicalId);
+                    // As the template names it: two resources of one function name it in the same way.
+                    return dispatcher.isCustomResourceType(JsonNodes.asText(resource.path("Type")))
+                            ? resource.path("Properties").path("ServiceToken").toString() : null;
+                };
                 ResourceCreation<StackResource> creation = new ResourceCreation<>(sortedLogicalIds,
-                        creationDependencies(resources, sortedLogicalIds, conditions), maxConcurrentResources(), custom,
+                        creationDependencies(resources, sortedLogicalIds, conditions), maxConcurrentResources(),
+                        customFunction,
                         () -> isCreate && (deferredDeletes.containsKey(stack.getStackId())
                                 || waitConditionSignals.isCancelled(stack.getStackId())),
                         () -> waitConditionSignals.cancel(stack.getStackId()),
@@ -4920,7 +4925,7 @@ public class CloudFormationService implements ResourceProvider {
                         held = stack.getResources().containsKey(logicalId);
                     }
                     // A wait or a custom resource's function holds up no change, as it may wait for one.
-                    if (!held || custom.test(logicalId) || isWaitCondition(resources, logicalId)) {
+                    if (!held || customFunction.apply(logicalId) != null || isWaitCondition(resources, logicalId)) {
                         return changeFailed.get() ? null : provision.apply(logicalId);
                     }
                     // Changes to what the stack holds go one after another: a service may lose one of two at once.
