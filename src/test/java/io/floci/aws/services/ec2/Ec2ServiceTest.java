@@ -127,6 +127,7 @@ import java.security.interfaces.RSAPrivateCrtKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
@@ -2847,17 +2848,30 @@ class Ec2ServiceTest {
         assertEquals(2000, gp3.getThroughput());
     }
 
-    @ParameterizedTest
-    @CsvSource({"gp3,160,80000,2000,io2,3000,", "io2,256,256000,,gp3,3000,125"})
-    void changingProvisionedVolumeTypeUsesTheTargetsDefaults(String sourceType, int size, int iops,
-                                                            Integer throughput, String targetType,
-                                                            int expectedIops, Integer expectedThroughput) {
+    @Test
+    void changingAProvisionedVolumeToGp3UsesItsBaseline() {
         Ec2Service service = tagTestService(new InMemoryStorageFactory());
-        Volume volume = service.createVolume("us-east-1", "us-east-1a", sourceType, size,
-                false, iops, throughput, null, List.of());
-        service.modifyVolume("us-east-1", volume.getVolumeId(), null, targetType, null, null, null, false);
-        assertEquals(expectedIops, volume.getIops());
-        assertEquals(expectedThroughput, volume.getThroughput());
+        Volume volume = service.createVolume("us-east-1", "us-east-1a", "io2", 256,
+                false, 256000, null, null, List.of());
+        service.modifyVolume("us-east-1", volume.getVolumeId(), null, "gp3", null, null, null, false);
+        assertEquals(3000, volume.getIops());
+        assertEquals(125, volume.getThroughput());
+    }
+
+    /** Measured: a gp3 volume's own IOPS do not stand in for the ones io1, io2 and io2a require. */
+    @ParameterizedTest
+    @ValueSource(strings = {"io1", "io2", "io2a"})
+    void changingAVolumeToAProvisionedTypeRequiresIops(String targetType) {
+        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 160,
+                false, 80000, 2000, null, List.of());
+        for (Integer iops : Arrays.asList(null, 0)) {
+            assertEquals("InvalidParameterCombination", assertThrows(AwsException.class, () -> service.modifyVolume(
+                    "us-east-1", volume.getVolumeId(), null, targetType, iops, null, null, false)).getErrorCode());
+        }
+        assertEquals("gp3", volume.getVolumeType());
+        assertEquals(80000, volume.getIops());
+        assertEquals(2000, volume.getThroughput());
     }
 
     @ParameterizedTest

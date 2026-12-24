@@ -40,7 +40,7 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
     private static final List<String> FIXED = List.of("AvailabilityZone", "AvailabilityZoneId", "Encrypted",
             "KmsKeyId", "SnapshotId");
     /** The types whose IOPS ModifyVolume takes. */
-    private static final Set<String> TYPES_WITH_IOPS = Set.of("gp3", "io1", "io2");
+    private static final Set<String> TYPES_WITH_IOPS = Set.of("gp3", "gp3a", "io1", "io2", "io2a");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final Ec2Service ec2;
