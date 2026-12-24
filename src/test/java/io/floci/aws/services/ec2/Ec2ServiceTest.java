@@ -5042,6 +5042,10 @@ class Ec2ServiceTest {
         assertEquals(0, untyped.getIops());
         assertEquals(500, madeVolume(reader, Map.of("AvailabilityZone", "us-east-1a", "VolumeType", "io1",
                 "Size", "20", "Iops", "500")).getIops());
+        for (String type : List.of("gp3a", "io2a")) {
+            assertEquals(4000, madeVolume(reader, Map.of("AvailabilityZone", "us-east-1a", "VolumeType", type,
+                    "Size", "20", "Iops", "4000")).getIops(), type);
+        }
         String key = "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
         Ec2Service.IamReadVolume keyed = madeVolume(reader, Map.of("AvailabilityZone", "us-east-1a", "Size", "10",
                 "Encrypted", "true", "KmsKeyId", key));

@@ -298,6 +298,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "io2a", new VolumeIopsRange(100, 256000, 1000, Integer.MAX_VALUE),
             "gp3", new VolumeIopsRange(100, 80000, 500, Ec2Service.GP3_BASELINE_IOPS),
             "gp3a", new VolumeIopsRange(100, 80000, 500, 1000));
+    /** The EBS Adaptive Volume types. */
+    private static final Set<String> ADAPTIVE_VOLUME_TYPES = Set.of("gp3a", "io2a");
     /** The volume types CreateVolume refuses without {@code Iops} (measured). */
     static final Set<String> IOPS_REQUIRED_VOLUME_TYPES = Set.of("io1", "io2", "io2a");
     /** The volume types CreateVolume takes {@code Throughput} for, and its most (measured). */
@@ -307,8 +309,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final int VOLUME_IOPS_PER_MIBPS = 4;
     /** The size of a volume that gets neither a size nor a snapshot's. */
     private static final int DEFAULT_VOLUME_SIZE_GIB = 8;
-    /** The volume types whose IOPS are provisioned, and so the only ones a launch keeps Iops for. */
-    private static final Set<String> PROVISIONED_IOPS_VOLUME_TYPES = Set.of("gp3", "io1", "io2");
     /** The accounts behind the two non-self owner aliases DescribeImages accepts. */
     private static final String AMAZON_OWNER_ID = "137112412989";
     private static final String AWS_MARKETPLACE_OWNER_ID = "679593333241";
@@ -7902,21 +7902,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 && ("attached".equals(attachment.getState()) || "attaching".equals(attachment.getState())));
     }
 
-    /** The volume types whose IOPS are provisioned, which ec2:VolumeIops reads. */
-    private static final Set<String> PROVISIONED_IOPS_TYPES = Set.of("io1", "io2", "gp3");
-
     /**
      * A copy of {@code volume} as IAM reads its resource keys, never stored: ec2:VolumeIops is "the number of
      * input/output operations per second (IOPS) provisioned for the volume" (Service Authorization Reference), which
-     * only io1, io2 and gp3 volumes are, a gp3's 3000 baseline included, so a volume of another type is read with
-     * none, while DescribeVolumes keeps reporting a gp2 volume's baseline from the stored record.
+     * only the types that take {@code Iops} are, a gp3's 3000 baseline included, so a volume of another type is read
+     * with none, while DescribeVolumes keeps reporting a gp2 volume's baseline from the stored record.
      */
     static Volume iamReadVolume(Volume volume) {
         IamReadVolume copy = new IamReadVolume(volume.getRegion() == null ? null
                 : AvailabilityZoneIds.forZoneName(volume.getRegion(), volume.getAvailabilityZone()));
         copyManagedVolume(volume, volume.getManagedFilesystem(), copy);
         copy.setGuestVmBacking(volume.isGuestVmBacking());
-        if (!PROVISIONED_IOPS_TYPES.contains(copy.getVolumeType())) {
+        if (copy.getVolumeType() == null || !VOLUME_IOPS_RANGES.containsKey(copy.getVolumeType())) {
             copy.setIops(0);
         }
         return copy;
@@ -17358,9 +17355,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static void setVolumePerformance(EbsBlockDevice ebs, Volume volume) {
         String type = volume.getVolumeType();
         ebs.setVolumeType(type);
-        ebs.setIops(type != null && Set.of("gp3", "io1", "io2").contains(type) && volume.getIops() > 0
+        ebs.setIops(type != null && VOLUME_IOPS_RANGES.containsKey(type) && volume.getIops() > 0
                 ? volume.getIops() : null);
-        ebs.setThroughput("gp3".equals(type) ? volume.getThroughput() : null);
+        ebs.setThroughput(type != null && THROUGHPUT_VOLUME_TYPES.contains(type) ? volume.getThroughput() : null);
     }
 
     /**
@@ -17565,16 +17562,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             String volumeType = ebs.getVolumeType() != null ? ebs.getVolumeType()
                     : root ? DEFAULT_ROOT_VOLUME_TYPE : null;
-            boolean takesIops = volumeType != null && PROVISIONED_IOPS_VOLUME_TYPES.contains(volumeType);
+            // A launch keeps Iops and Throughput only for the types CreateVolume takes them for.
+            boolean takesIops = volumeType != null && VOLUME_IOPS_RANGES.containsKey(volumeType);
             int iops = takesIops && ebs.getIops() != null ? ebs.getIops() : 0;
-            Integer throughput = "gp3".equals(volumeType) ? ebs.getThroughput() : null;
+            boolean takesThroughput = volumeType != null && THROUGHPUT_VOLUME_TYPES.contains(volumeType);
+            Integer throughput = takesThroughput ? ebs.getThroughput() : null;
             if (snapshot != null && snapshot.isEncrypted() && Boolean.FALSE.equals(ebs.getEncrypted())) {
                 throw new AwsException("InvalidBlockDeviceMapping", "An encrypted snapshot cannot be decrypted at launch.", 400);
             }
             String effectiveType = volumeType == null ? "gp2" : volumeType;
-            if (Set.of("io1", "io2").contains(effectiveType) && ebs.getIops() == null) {
+            if (IOPS_REQUIRED_VOLUME_TYPES.contains(effectiveType) && ebs.getIops() == null) {
                 throw new AwsException("InvalidParameterCombination",
                         "The parameter iops must be specified for " + effectiveType + " volumes.", 400);
+            }
+            if (ADAPTIVE_VOLUME_TYPES.contains(effectiveType)) {
+                requireNotNegative("throughput", throughput);
+                requireCreatableVolume(effectiveType, size, ebs.getIops(), throughput);
             }
             validatedVolumeIops(effectiveType, size, iops, throughput);
             planned.add(new LaunchVolume(mapping.getDeviceName(), snapshot, size, volumeType, iops, throughput,
@@ -27482,8 +27485,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private static int validatedVolumeIops(String type, int size, int iops, Integer throughput) {
         requireVolumeSizeInRange(type, size);
-        if ("gp3a".equals(type) || "io2a".equals(type)) {
-            // Only the Adaptive Volume types' sizes were measured: their IOPS and throughput are kept as sent.
+        if (ADAPTIVE_VOLUME_TYPES.contains(type)) {
+            // Checked by requireCreatableVolume where the request comes in, and kept as sent.
             return iops;
         }
         if (throughput != null && !"gp3".equals(type)) {
