@@ -2838,7 +2838,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         Map<String, List<String>> requested = bucketPolicyContext(caller, bucketOwner, action,
                 withRequestKeys(authorization, action, requestConditions), connection, authorization);
         Map<String, List<String>> context = withBucketKeys(requested, resourceArn, bucket);
-        ThroughAccessPoint through = throughAccessPoint(resourceArn, action);
+        ThroughAccessPoint through = throughAccessPoint(resourceArn);
         if (through != null) {
             context = new HashMap<>(context);
             context.putAll(through.keys());
@@ -3169,7 +3169,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 action, bucketName, key, versionId);
         // A resource read through an access point offers the bucket's policy the access point's keys, as S3's own
         // check of it does (#authorizeSignedBucketPolicy).
-        ThroughAccessPoint through = throughAccessPoint(resourceArn, action);
+        ThroughAccessPoint through = throughAccessPoint(resourceArn);
         if (through != null) {
             context = new HashMap<>(context);
             context.putAll(through.keys());
@@ -3189,7 +3189,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     ThroughAccessPointEvaluation signedPrincipalAccessPointDecision(String bucketName, String key, String versionId,
                                                                     String action, String resourceArn,
                                                                     RequestAuthorization authorization) {
-        ThroughAccessPoint through = throughAccessPoint(resourceArn, action);
+        ThroughAccessPoint through = throughAccessPoint(resourceArn);
         if (through == null) {
             return null;
         }
@@ -3274,25 +3274,15 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private S3PublicAccessEvaluator.PublicAccessDecision anonymousPolicyDecision(
             AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket, String action, String resourceArn,
             Map<String, List<String>> requestConditions, RequestAuthorization authorization) {
+        if (accessPointMadeThrough() != null) {
+            // "Access points don't support anonymous access."
+            return S3PublicAccessEvaluator.PublicAccessDecision.DENY;
+        }
         Bucket bucket = ownedBucket.value();
         RequestConnection connection = routedConnection(authorization, action, bucket.getRegion());
         Map<String, List<String>> context = requestContext(ownedBucket.account(), action,
                 withRequestKeys(authorization, action, requestConditions), connection);
         IamConditionContextResolver.putAnonymousPrincipalKeys(context);
-        ThroughAccessPoint through = throughAccessPoint(resourceArn, action);
-        if (through != null) {
-            Map<String, List<String>> pointContext = withAccessPointKeys(context, through, action);
-            context.putAll(through.keys());
-            // The access point must permit the request as well, which for a caller of no account is a public grant of
-            // its policy that RestrictPublicBuckets does not withhold.
-            if (refusedByEndpoint(connection, RequestPrincipal.anonymous(), action, through.resourceArn(), pointContext)
-                    || S3PublicAccessEvaluator.publicPolicyDecision(policyEvaluator,
-                    through.accessPoint().getPolicy(), action, through.resourceArn(), pointContext)
-                    != S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
-                    || accessPointRestrictsPublicPolicy(through.accessPoint())) {
-                return S3PublicAccessEvaluator.PublicAccessDecision.DENY;
-            }
-        }
         Map<String, List<String>> bucketContext = withBucketKeys(Map.copyOf(context), resourceArn, bucket);
         if (refusedByEndpoint(connection, RequestPrincipal.anonymous(), action, resourceArn, bucketContext)) {
             return S3PublicAccessEvaluator.PublicAccessDecision.DENY;
@@ -3311,25 +3301,26 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     /**
-     * The resource through the access point the request was made through that {@code resourceArn} pairs with, for
-     * a check of {@code action} by the operation the request was matched to ({@link AccessPointRequests#through(String,
-     * String, List, String)}); null for a request made through none, or a resource paired with no access point type.
+     * The resource through the access point the request was made through that {@code resourceArn} pairs with, for the
+     * operation the request was matched to ({@link AccessPointRequests#through}); null for a request made through none,
+     * or a resource paired with no access point type. NoSuchAccessPoint for one deleted since the request was routed,
+     * whose policy can no longer be read.
      */
-    private ThroughAccessPoint throughAccessPoint(String resourceArn, String action) {
+    private ThroughAccessPoint throughAccessPoint(String resourceArn) {
         String accessPointArn = S3AccessPointLookup.currentAccessPointArn(requestContextInstance);
         String operation = S3AccessPointLookup.currentAccessPointOperation(requestContextInstance);
         S3AccessPointService service = resolveAccessPointService();
         if (accessPointArn == null || service == null) {
             return null;
         }
-        List<String> checked = AccessPointRequests.through(operation, action, List.of(resourceArn), accessPointArn);
+        List<String> checked = AccessPointRequests.through(operation, List.of(resourceArn), accessPointArn);
         if (checked.size() < 2) {
             return null;
         }
         return service.findByArn(accessPointArn)
-                .map(found -> new ThroughAccessPoint(checked.getFirst(), found,
+                .map(found -> new ThroughAccessPoint(checked.getLast(), found,
                         AccessPointRequests.keys(operation, accessPointArn, service::recorded, member -> false)))
-                .orElse(null);
+                .orElseThrow(S3AccessPointService::noSuchAccessPoint);
     }
 
     /**
@@ -3352,6 +3343,14 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 IamConditionContextResolver.resourceTags(through.resourceArn(), this::storedTags));
     }
 
+    /** The access point the current request, or its read of a copy's source, is made through; null for none. */
+    String accessPointMadeThrough() {
+        return S3AccessPointLookup.currentAccessPointArn(requestContextInstance);
+    }
+
+    boolean madeThrough(String accessPointArn) {
+        return accessPointArn != null && accessPointArn.equals(accessPointMadeThrough());
+    }
 
     /**
      * Refuses a signed request through an access point its policy does not permit on {@code through}'s resource, as

@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import io.floci.aws.services.iam.IamAuthorizedActions;
-
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -20,8 +18,8 @@ import java.util.regex.Pattern;
  * What a request made through an access point is checked on, from the request resource table's
  * {@code accessPoints} (tools/aws/regen_iam_request_resources.py, from the user guide's pages on access points and
  * botocore). The user guide says "both the access point and the underlying bucket [...] must permit the request", so
- * such a request is checked on each resource it names and, before each of a type its operation's action acts on an
- * access point type in place of, on that type's resource through the access point (an object's, "ARNs for objects
+ * such a request is checked on each resource it names and, after each of a type operations act on an access point
+ * type in place of, on that type's resource through the access point (an object's, "ARNs for objects
  * accessed through an access point"), every check with the condition keys of the access point.
  */
 public final class AccessPointRequests {
@@ -38,26 +36,15 @@ public final class AccessPointRequests {
     }
 
     /**
-     * The resources a request of {@code operation} made through the access point {@code accessPoint} is checked on:
-     * each of {@code resources}, after it, for one of a type the operation pairs with an access point type, its
-     * resource through the access point. {@code resources} itself for a request made through none, of an operation
-     * pairing no type, or through an access point whose ARN is not of its namespace's access point type.
+     * The resources a request of {@code operation} made through the access point {@code accessPoint} is checked on,
+     * whichever action it is checked for: each of {@code resources} and, for one of a type paired with an access point
+     * type ({@link #paired}), then its resource through the access point, AWS answering a caller allowed on neither
+     * with the bucket's. {@code resources} itself for a request made through none, of an operation none may be made
+     * through, or through an access point whose ARN is not of its namespace's access point type.
      */
     public static List<String> through(String operation, List<String> resources, String accessPoint) {
-        return through(operation, null, resources, accessPoint);
-    }
-
-    /**
-     * {@link #through(String, List, String)} for a check of {@code action} a request of {@code operation} makes: a
-     * resource of a type the operation pairs with no access point type is paired as the operations served through an
-     * access point and authorized as {@code action} pair it, where they all pair its type with one access point type.
-     * The {@code s3:ListBucket} a read of a missing key is told apart by is so checked on the access point the read is
-     * made through, as a listing through it is.
-     */
-    public static List<String> through(String operation, String action, List<String> resources,
-                                       String accessPoint) {
         RequestResourceMembers.AccessPoints points = accessPoint == null ? null : pointsOf(operation);
-        Map<String, String> paired = points == null ? null : pairedFor(points, operation, action);
+        Map<String, String> paired = points == null ? null : paired(points, operation);
         String namespace = operation == null ? null : operation.substring(0, operation.indexOf(':'));
         Map<String, RequestResourceMembers.ArnFormat> formats = namespace == null ? Map.of()
                 : RequestResourceMembers.table().formats().getOrDefault(namespace, Map.of());
@@ -71,10 +58,10 @@ public final class AccessPointRequests {
             String pointType = type == null ? null : paired.get(type);
             String throughPoint = pointType == null ? null
                     : filled(formats.get(pointType), own, accessPoint, formats.get(type), resource);
+            checked.add(resource);
             if (throughPoint != null) {
                 checked.add(throughPoint);
             }
-            checked.add(resource);
         }
         return List.copyOf(checked);
     }
@@ -170,26 +157,21 @@ public final class AccessPointRequests {
     }
 
     /**
-     * The access point type each resource type is paired with for a check of {@code action} by {@code operation}: the
-     * operation's own pairs, then, for a type it pairs none, the one type every operation authorized as
-     * {@code action} that pairs it pairs it with.
+     * The access point type each resource type is paired with for a request of {@code operation}: the operation's own
+     * pairs, then, for a type it pairs none, the one type every operation that pairs it pairs it with. So both have to
+     * permit a ListMultipartUploads too, which the Service Reference gives the bucket alone, and the
+     * {@code s3:ListBucket} on the bucket a read of a missing key is told apart by.
      */
-    private static Map<String, String> pairedFor(RequestResourceMembers.AccessPoints points, String operation,
-                                                 String action) {
-        Map<String, String> own = points.operations().getOrDefault(operation, Map.of());
-        if (action == null) {
-            return own;
+    private static Map<String, String> paired(RequestResourceMembers.AccessPoints points, String operation) {
+        Map<String, String> own = points.operations().get(operation);
+        if (own == null) {
+            return Map.of();
         }
-        Map<String, Set<String>> byAction = new HashMap<>();
-        points.operations().forEach((served, pairs) -> {
-            int colon = served.indexOf(':');
-            String servedAs = IamAuthorizedActions.actionFor(served.substring(0, colon), served.substring(colon + 1));
-            if (action.equals(servedAs)) {
-                pairs.forEach((type, pointType) -> byAction.computeIfAbsent(type, k -> new HashSet<>()).add(pointType));
-            }
-        });
+        Map<String, Set<String>> byType = new HashMap<>();
+        points.operations().values().forEach(pairs -> pairs.forEach((type, pointType) ->
+                byType.computeIfAbsent(type, k -> new HashSet<>()).add(pointType)));
         Map<String, String> paired = new HashMap<>();
-        byAction.forEach((type, pointTypes) -> {
+        byType.forEach((type, pointTypes) -> {
             if (pointTypes.size() == 1) {
                 paired.put(type, pointTypes.iterator().next());
             }

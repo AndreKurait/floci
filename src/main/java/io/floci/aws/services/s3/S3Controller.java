@@ -2394,7 +2394,7 @@ public class S3Controller {
     }
 
     /**
-     * Evaluates one action on one DeleteObjects entry's object, and first on the object through the access point the
+     * Evaluates one action on one DeleteObjects entry's object, and then on the object through the access point the
      * request is made through ({@link AccessPointRequests#through}), as a single key's delete is checked on both, each
      * with its own tags ({@link IamEnforcementFilter#authorizeEntryResource}); a denial is answered as S3 does per key.
      */
@@ -5729,14 +5729,14 @@ public class S3Controller {
             return;
         }
         // IAM resolves the bucket policy and its owner itself, with the request's global condition keys and the
-        // bucket's tags, as it does for an ordinary listing, first on the access point the read is made through, by
+        // bucket's tags, as it does for an ordinary listing, then on the access point the read is made through, by
         // its policy, as a listing through it is.
         String resource = S3ResourceArns.bucket(s3Service.bucketPartition(bucket), bucket);
         Map<String, List<String>> conditions = new HashMap<>(S3SignatureConditions.request(
                 httpHeaders.getHeaderString("Authorization"), uriInfo.getQueryParameters()));
         conditions.putAll(S3ConditionKeys.listing(key));
         try {
-            for (String checked : throughRequestAccessPoint(resource, listing.get())) {
+            for (String checked : throughRequestAccessPoint(resource)) {
                 iamEnforcementFilter.authorizeEntryResource(credential, listing.get(), checked, conditions);
             }
         } catch (AwsException e) {
@@ -5773,7 +5773,7 @@ public class S3Controller {
 
     /**
      * Whether the caller is allowed {@code action} on the object, as {@link #withoutUnallowedHeaders} asks it, and
-     * first on the object through the access point the request is made through ({@link #throughRequestAccessPoint}),
+     * then on the object through the access point the request is made through ({@link #throughRequestAccessPoint}),
      * which the access point's policy decides.
      */
     private boolean allowsObjectRead(String action, String bucket, String key, String versionId,
@@ -5849,7 +5849,7 @@ public class S3Controller {
 
     /**
      * IAM's check of {@code action} on a copy's destination object for the caller {@code credential} names, against
-     * the caller's policies and the bucket's policy, and first on the object through the access point the copy writes
+     * the caller's policies and the bucket's policy, and then on the object through the access point the copy writes
      * through ({@link #throughRequestAccessPoint}), which the access point's policy decides with the access point's
      * tags ({@link IamEnforcementFilter#authorizeEntryResource}).
      */
@@ -5862,21 +5862,12 @@ public class S3Controller {
     }
 
     /**
-     * {@code resource} and first the resource through the access point the request is made through that it pairs
-     * with for the request's operation ({@link AccessPointRequests#through}); {@code resource} alone for a request
-     * made through none.
+     * {@code resource} and then the resource through the access point the request is made through
+     * ({@link AccessPointRequests#through}); {@code resource} alone for a request made through none.
      */
     private List<String> throughRequestAccessPoint(String resource) {
-        return throughRequestAccessPoint(resource, null);
-    }
-
-    /**
-     * {@link #throughRequestAccessPoint(String)} for a check of {@code action} the request makes besides its own
-     * ({@link AccessPointRequests#through(String, String, List, String)}).
-     */
-    private List<String> throughRequestAccessPoint(String resource, String action) {
         return requestContext == null ? List.of(resource)
-                : AccessPointRequests.through(requestContext.getS3AccessPointOperation(), action, List.of(resource),
+                : AccessPointRequests.through(requestContext.getS3AccessPointOperation(), List.of(resource),
                         requestContext.getS3AccessPointArn());
     }
 

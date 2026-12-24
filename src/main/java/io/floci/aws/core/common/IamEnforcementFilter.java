@@ -3235,7 +3235,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * The resources a check of {@code resource} for the request is made on: {@code resource} and, for a request made
-     * through an access point, first the resource through it ({@link AccessPointRequests#through}).
+     * through an access point, then the resource through it ({@link AccessPointRequests#through}).
      */
     private List<String> throughAccessPoint(String resource) {
         return AccessPointRequests.through(requestContext.getS3AccessPointOperation(), List.of(resource),

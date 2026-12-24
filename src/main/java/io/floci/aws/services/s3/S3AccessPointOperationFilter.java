@@ -90,11 +90,15 @@ public class S3AccessPointOperationFilter implements ContainerRequestFilter {
         }
         S3AccessPointService service = S3AccessPointLookup.resolveService(accessPoints);
         S3AccessPoint accessPoint = service == null ? null : service.findByArn(accessPointArn).orElse(null);
+        if (accessPoint == null) {
+            // Deleted since the request was routed: its policy, which decides the request, is gone.
+            throw S3AccessPointService.noSuchAccessPoint();
+        }
         // The gateway endpoint is found for the action's service, or the operation's for a request IAM checks as no
         // action of its own, as DeleteObjects, whose keys are each checked on the connection as a DeleteObject, or the
         // access point's for a CORS preflight, which runs neither.
         String routedAs = resolved.action() != null ? resolved.action() : operation;
-        if (accessPoint != null && !s3Service.connectionAllowedBy(accessPoint,
+        if (!s3Service.connectionAllowedBy(accessPoint,
                 RequestConnection.ofCurrent(currentVertxRequest), routedAs)) {
             ctx.abortWith(accessDenied());
         }

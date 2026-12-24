@@ -264,6 +264,9 @@ class S3ResourcePolicyProviderTest {
         S3ResourcePolicyProvider provider = new S3ResourcePolicyProvider(s3Service, instance);
 
         List<ResourcePolicy> expected = List.of(new ResourcePolicy("{\"Statement\":[]}", "111111111111"));
+        // An operation on the access point itself, such as DeleteAccessPoint, is decided without its policy.
+        assertEquals(List.of(), provider.getResourcePolicies("s3", point));
+        when(s3Service.madeThrough(point)).thenReturn(true);
         assertEquals(expected, provider.getResourcePolicies("s3", point));
         assertEquals(expected, provider.getResourcePolicies("s3", point + "/object/q1/sales.csv"));
         assertEquals(List.of(), provider.getResourcePolicies("s3",
@@ -296,8 +299,11 @@ class S3ResourcePolicyProviderTest {
         assertTrue(provider.refuses(point, "s3:ListBucket", "222222222222"));
         assertTrue(provider.refuses(point + "/object/a/key.txt", "s3:GetObject", "222222222222"));
         assertFalse(provider.refuses(point + "/object/a/key.txt", "s3:GetObject", "111111111111"));
-        assertFalse(provider.refuses("arn:aws:s3:us-east-1:111111111111:accesspoint/missing", "s3:ListBucket",
-                "222222222222"));
+        String missing = "arn:aws:s3:us-east-1:111111111111:accesspoint/missing";
+        assertFalse(provider.refuses(missing, "s3:ListBucket", "111111111111"));
+        // Deleted once the request was routed through it: the policy that decides the request is gone.
+        when(s3Service.madeThrough(missing)).thenReturn(true);
+        assertTrue(provider.refuses(missing, "s3:ListBucket", "111111111111"));
         verify(s3Service, never()).restrictsAccount(anyString(), anyString());
     }
 

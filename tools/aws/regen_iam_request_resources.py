@@ -690,6 +690,16 @@ MEASURED: dict[str, tuple[list[dict], str]] = {
         "eks:ListClusters on resource: arn:aws:eks:us-east-1:<account>:cluster/* because no identity-based policy "
         "allows the eks:ListClusters action', and a role whose one statement allows the action on cluster/* alone "
         "is allowed it; the Service Reference lists no resource type for the action"),
+    "s3:GetAccessPoint": (
+        [{"type": "accesspoint", "fill": {"AccessPointName": "Name"}}],
+        "AWS's evaluation suite (https://github.com/aws/aws-emulator-evaluation-suite/blob/"
+        "f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/s3control/"
+        "check_access_point_tag_condition_denies_get_of_mismatched_tag_rejected.py), recorded against AWS: a role "
+        "whose one statement allows the action on arn:<partition>:s3:<region>:<account>:accesspoint/* for a tag is "
+        "allowed it on the access point with the tag, and refused the other with '... is not authorized to perform: "
+        "s3:GetAccessPoint on resource: \"arn:<partition>:s3:<region>:<account>:accesspoint/<name>\" because no "
+        "identity-based policy allows the s3:GetAccessPoint action'; the Service Reference lists no resource type "
+        "for the action"),
     "glue:GetTags": (
         [{"types": ["registry", "schema"], "arn": "ResourceArn"}],
         "AWS's managed policy AWSGlueSchemaRegistryFullAccess "
