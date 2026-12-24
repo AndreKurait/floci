@@ -393,7 +393,7 @@ final class CognitoAuthFlowHandler {
         if (state != null) {
             result.put("Session", issueTotpSession(state.userPoolId(), state.username(), state.clientId(),
                     TotpPhase.ASSOCIATED, state.clientMetadata(), state.triggerSource(), state.expiresAt(), secret,
-                    state.authEventId()));
+                    state.authEventId(), state.subject()));
         }
         return result;
     }
@@ -436,7 +436,7 @@ final class CognitoAuthFlowHandler {
             totpSessions.remove(session, state);
             result.put("Session", issueTotpSession(state.userPoolId(), state.username(), state.clientId(),
                     TotpPhase.VERIFIED, state.clientMetadata(), state.triggerSource(), state.expiresAt(),
-                    state.secret(), state.authEventId()));
+                    state.secret(), state.authEventId(), state.subject()));
         }
         return result;
     }
@@ -449,11 +449,11 @@ final class CognitoAuthFlowHandler {
 
     private String issueTotpSession(String poolId, String username, String clientId, TotpPhase phase,
                                     Map<String, String> metadata, String triggerSource, Instant expiresAt,
-                                    String secret, String authEventId) {
+                                    String secret, String authEventId, String subject) {
         purgeExpired(totpSessions, TotpSession::expiresAt);
         String token = buildSessionToken(poolId, username, clientId);
         totpSessions.put(token, new TotpSession(poolId, username, clientId, phase, metadata, triggerSource,
-                expiresAt, secret, new AtomicInteger(), authEventId, service.subjectNamed(poolId, username)));
+                expiresAt, secret, new AtomicInteger(), authEventId, subject));
         return token;
     }
 
@@ -2866,7 +2866,7 @@ final class CognitoAuthFlowHandler {
         result.put("ChallengeName", challengeName);
         result.put("Session", issueTotpSession(pool.getId(), user.getUsername(), client.getClientId(),
                 phase, metadata, triggerSource, sessionExpiry(client, clock.instant()),
-                user.getSoftwareTokenMfaSecret(), authEventId));
+                user.getSoftwareTokenMfaSecret(), authEventId, CognitoService.subjectOf(user)));
         Map<String, String> parameters = new HashMap<>();
         if (phase == TotpPhase.SETUP) {
             parameters.put("USERNAME", user.getUsername());
