@@ -2570,8 +2570,8 @@ class ResourceArnBuilderTest {
         assertEquals(List.of("arn:aws:sagemaker:us-east-1:000000000000:model/churn"),
                 builder.buildResources("sagemaker", "sagemaker:DescribeModel", ctx, "us-east-1", ACCOUNT, "aws"));
         setJsonBody("{\"EndpointName\":\"churn\",\"EndpointConfigName\":\"churn-config\"}");
-        assertEquals(List.of("arn:aws:sagemaker:us-east-1:000000000000:endpoint/churn",
-                        "arn:aws:sagemaker:us-east-1:000000000000:endpoint-config/churn-config"),
+        assertEquals(List.of("arn:aws:sagemaker:us-east-1:000000000000:endpoint-config/churn-config",
+                        "arn:aws:sagemaker:us-east-1:000000000000:endpoint/churn"),
                 builder.buildResources("sagemaker", "sagemaker:CreateEndpoint", ctx, "us-east-1", ACCOUNT, "aws"));
     }
 
