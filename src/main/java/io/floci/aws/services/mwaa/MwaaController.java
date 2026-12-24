@@ -1,5 +1,6 @@
 package io.floci.aws.services.mwaa;
 
+import io.floci.aws.core.common.AuthorizedValues;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
@@ -8,6 +9,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
@@ -57,27 +59,32 @@ public class MwaaController {
     private final IamService iamService;
     private final RegionResolver regionResolver;
     private final RequestContext requestContext;
+    private final IamEnforcementFilter enforcement;
 
     @Inject
     public MwaaController(MwaaService mwaaService, MwaaKmsKey kmsKeys, ObjectMapper objectMapper, IamService iamService,
-                          RegionResolver regionResolver, RequestContext requestContext) {
+                          RegionResolver regionResolver, RequestContext requestContext,
+                          IamEnforcementFilter enforcement) {
         this.mwaaService = mwaaService;
         this.kmsKeys = kmsKeys;
         this.objectMapper = objectMapper;
         this.iamService = iamService;
         this.regionResolver = regionResolver;
         this.requestContext = requestContext;
+        this.enforcement = enforcement;
     }
 
     @PUT
     @Path("/environments/{name}")
-    public Response createEnvironment(@PathParam("name") String name, JsonNode body, @Context HttpHeaders headers,
-                                      @Context UriInfo uriInfo) {
+    public Response createEnvironment(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                      @PathParam("name") String name, JsonNode body) {
         CreateEnvironmentRequest request = checked("CreateEnvironment", name, body, CreateEnvironmentRequest.class);
+        // What the caller needs of a customer managed key is decided as the caller, signed in the Authorization header
+        // or the query string, once the request is valid and before the key is read or anything is stored.
         String authorization = IamEnforcementFilter.requestAuthorization(
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters());
-        kmsKeys.authorize(name, request.getKmsKey(), regionResolver.getRegion(), authorization);
-        Environment environment = mwaaService.createEnvironment(name, request);
+        Environment environment = mwaaService.createEnvironment(name, request,
+                environmentArn -> kmsKeys.authorize(request.getKmsKey(), environmentArn, authorization));
         return Response.ok(Map.of("Arn", environment.getArn())).build();
     }
 
@@ -135,11 +142,22 @@ public class MwaaController {
     @POST
     @Path("/webtoken/{name}")
     public Response createWebLoginToken(@PathParam("name") String name) {
-        return Response.ok(mwaaService.createWebLoginToken(name, callerName(), airflowUser())).build();
+        return Response.ok(mwaaService.createWebLoginToken(name, callerName(), airflowUser("CreateWebLoginToken")))
+                .build();
     }
 
-    private AirflowUser airflowUser() {
-        return AirflowUser.of(callerName(), requestContext.getAuthorizedValues());
+    /**
+     * Whom the caller of {@code operation} is in Airflow. With IAM enforcement on, a caller it decided no role for is
+     * refused rather than made the environment's admin, but for the root key it lets through everywhere.
+     */
+    private AirflowUser airflowUser(String operation) {
+        AuthorizedValues authorized = requestContext.getAuthorizedValues();
+        if (authorized == null && enforcement.enforces()
+                && !SigV4RequestValidator.LEGACY_ACCESS_KEY_ID.equals(requestContext.getAccessKeyId())) {
+            throw new AwsException("AccessDeniedException",
+                    "User is not authorized to perform: airflow:" + operation, 403);
+        }
+        return AirflowUser.of(callerName(), authorized);
     }
 
     /**
@@ -161,6 +179,6 @@ public class MwaaController {
     @POST
     @Path("/restapi/{name}")
     public Response invokeRestApi(@PathParam("name") String name, InvokeRestApiRequest request) {
-        return Response.ok(mwaaService.invokeRestApi(name, request, airflowUser())).build();
+        return Response.ok(mwaaService.invokeRestApi(name, request, airflowUser("InvokeRestApi"))).build();
     }
 }

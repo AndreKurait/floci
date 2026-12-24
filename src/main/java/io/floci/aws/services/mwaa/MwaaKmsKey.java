@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.CallerKeyRequests;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
@@ -13,10 +15,9 @@ import io.floci.aws.services.mwaa.model.Environment;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * The customer managed KMS key of an environment, and the requests Amazon MWAA makes to AWS KMS for it as the
@@ -28,8 +29,10 @@ import java.util.List;
 public class MwaaKmsKey {
 
     private static final Logger LOG = Logger.getLogger(MwaaKmsKey.class);
-    private static final String KEY = "key/";
+    private static final String KEY = KmsResourceType.KEY.prefix();
     private static final String CREATE_ENVIRONMENT = "airflow:CreateEnvironment";
+    /** What the table writes for the environment's name in the name of a grant. */
+    private static final String NAME = "<Name>";
 
     private final CallerKeyRequests requests;
     private final KmsService kmsService;
@@ -43,26 +46,44 @@ public class MwaaKmsKey {
     }
 
     /**
-     * Refuses the creation of the environment {@code name} to a caller, whom {@code authorization} names, whose
-     * policies or the key's do not allow each request made to AWS KMS for {@code kmsKey}.
+     * Checks the caller {@code authorization} names for each request made to AWS KMS for {@code kmsKey}, as
+     * {@link #authorize(String, String, Caller)} does.
      */
-    void authorize(String name, String kmsKey, String region, String authorization) {
+    void authorize(String kmsKey, String environmentArn, String authorization) {
+        authorize(kmsKey, environmentArn, Caller.signer(authorization));
+    }
+
+    /**
+     * Refuses the creation of the environment {@code environmentArn} names to a {@code caller} whose policies or the
+     * key's do not allow each request made to AWS KMS for {@code kmsKey}. Nothing for a request naming no key, and
+     * nothing with IAM enforcement off. No page names the error Amazon MWAA answers such a caller with, so it is the
+     * {@code AccessDeniedException} that AWS KMS's own refusal carries, which the model does not list for
+     * CreateEnvironment: unmeasured against AWS.
+     *
+     * @param kmsKey the {@code KmsKey} member as the request gives it, read in the environment's account and Region
+     * @param caller who creates the environment: the signer of a request, or for a stack the role it runs as or the
+     *               caller of the stack operation
+     * @throws AwsException {@code AccessDeniedException} with AWS KMS's message where one of the requests is refused
+     *         or IAM cannot tell the caller; {@code ValidationException} for an alias, or where AWS KMS holds nothing
+     *         under the key, so that no environment is created on a key nobody could decide
+     */
+    public void authorize(String kmsKey, String environmentArn, Caller caller) {
         if (kmsKey == null) {
             return;
         }
         String id = keyOf(kmsKey);
         refuseAlias(kmsKey, id);
-        requests.authorize(CREATE_ENVIRONMENT, id, AwsArnUtils.isArn(id) ? AwsArnUtils.parse(id).accountId() : null,
-                region, authorization, named(name));
+        requests.authorize(CREATE_ENVIRONMENT, caller, id, environmentArn, named(environmentArn),
+                error -> invalid(kmsKey, "cannot be used: " + error.getMessage()));
     }
 
-    private static ObjectNode named(String name) {
-        return JsonNodeFactory.instance.objectNode().put("Name", name);
+    private static Map<String, String> named(String environmentArn) {
+        return Map.of(NAME, AwsArnUtils.parse(environmentArn).resourceAfterType());
     }
 
     private static void refuseAlias(String kmsKey, String id) {
         String resource = AwsArnUtils.isArn(id) ? AwsArnUtils.parse(id).resource() : id;
-        if (resource.startsWith("alias/")) {
+        if (resource.startsWith(KmsResourceType.ALIAS.prefix())) {
             throw invalid(kmsKey, "is an alias, which Amazon MWAA does not support: name the key by its ID or ARN");
         }
     }
@@ -107,8 +128,7 @@ public class MwaaKmsKey {
         if (kmsKey == null) {
             return List.of();
         }
-        return requests.make(CREATE_ENVIRONMENT, keyOf(kmsKey), MwaaEnvironmentManager.environmentAccount(environment),
-                regionResolver.regionOf(environment.getArn()), named(environment.getName()));
+        return requests.make(CREATE_ENVIRONMENT, keyOf(kmsKey), environment.getArn(), named(environment.getArn()));
     }
 
     /** Takes the environment's grants, {@code grantIds}, off its key. A key that is gone took them with it. */
@@ -155,7 +175,7 @@ public class MwaaKmsKey {
         });
     }
 
-    private static AwsException invalid(String kmsKey, String reason) {
+    static AwsException invalid(String kmsKey, String reason) {
         return new AwsException("ValidationException", "KmsKey " + kmsKey + " " + reason, 400);
     }
 }
