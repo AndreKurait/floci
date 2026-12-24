@@ -51,6 +51,15 @@ public class SnsStoredResourceArns implements StoredResourceArns {
         return StoredResourceArns.withEmptyValues(sns.topicTagsInAccount(account, arn));
     }
 
+    /**
+     * A topic or subscription of another account, which SNS looks up under its whole ARN: never the caller's topic of
+     * that name.
+     */
+    @Override
+    public boolean reachedInItsAccount(String arn, String accountId) {
+        return AwsArnUtils.isArnFor(arn, NAMESPACE);
+    }
+
     /** A subscription is its {@code Owner}'s, the account that subscribed, under the ARN of the topic's account. */
     @Override
     public boolean ownedByCaller(String action, String arn, String accountId) {
