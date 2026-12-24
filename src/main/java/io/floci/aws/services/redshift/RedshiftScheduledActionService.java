@@ -193,6 +193,24 @@ public class RedshiftScheduledActionService implements Resettable {
         });
     }
 
+    public ScheduledAction getScheduledAction(String name) {
+        return mutate(name, () -> new ScheduledAction(require(name)));
+    }
+
+    /**
+     * Gives an action that is there the settings {@code before} has. It counts from now, so that a run which either
+     * settings had until then is not repeated.
+     */
+    public void restoreScheduledAction(ScheduledAction before) {
+        mutate(before.getScheduledActionName(), () -> {
+            require(before.getScheduledActionName());
+            ScheduledAction restored = new ScheduledAction(before);
+            restored.setActivatedAt(clock.instant());
+            actions.put(restored.getScheduledActionName(), restored);
+            return null;
+        });
+    }
+
     public void deleteScheduledAction(String name) {
         mutate(name, () -> {
             require(name);

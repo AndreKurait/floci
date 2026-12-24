@@ -44,6 +44,22 @@ AWS::EC2::TransitGatewayPeeringAttachment	RequesterMultipathResilienceMode	Floci
 AWS::EC2::TransitGatewayPeeringAttachment	Status	Floci keeps no status message of an attachment
 AWS::EC2::VPCEndpoint	NetworkInterfaceIds	endpoint ENIs are not created
 AWS::EC2::VPCGatewayAttachment	AttachmentType	the exact literal AWS returns (internet vs vpn gateway) is not given by the schema
+AWS::ElastiCache::Snapshot	AutoMinorVersionUpgrade	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	AutomaticFailover	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	CacheClusterCreateTime	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	CacheParameterGroupName	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	CacheSubnetGroupName	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	DataTiering	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	NodeSnapshots	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	NumCacheNodes	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	NumNodeGroups	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	Port	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	PreferredAvailabilityZone	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	PreferredMaintenanceWindow	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	SnapshotRetentionLimit	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	SnapshotWindow	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	TopicArn	not published: Floci does not keep it with the snapshot
+AWS::ElastiCache::Snapshot	VpcId	not published: Floci does not keep it with the snapshot
 AWS::IAM::UserToGroupAddition	Id	not published: Ref is a generated name, AWS returns an opaque generated identifier that Floci does not model
 AWS::IdentityStore::User	CreatedBy	not published: Floci does not record who made or changed a user
 AWS::IdentityStore::User	UpdatedBy	not published: Floci does not record who made or changed a user
@@ -91,9 +107,25 @@ AWS::RDS::DBInstance	SecondaryAvailabilityZone	multi-AZ secondary placement is n
 AWS::RDS::DBInstance	StatusInfos	read-replica status detail is not emulated
 AWS::RDS::DBInstance	StorageOperationPercentProgress	storage operations (scaling, type changes) are not emulated; storage changes apply synchronously
 AWS::RDS::DBInstance	StorageOperationStatus	storage operations (scaling, type changes) are not emulated; storage changes apply synchronously
+AWS::RDS::DBSnapshot	Iops	not published: Floci does not keep it with the snapshot
+AWS::RDS::DBSnapshot	LicenseModel	not published: Floci does not keep it with the snapshot
+AWS::RDS::DBSnapshot	StorageThroughput	not published: Floci does not keep it with the snapshot
 AWS::RDS::GlobalCluster	GlobalEndpoint	the global writer endpoint, which follows the primary cluster, is not emulated
 AWS::RDS::Integration	Statistics	the replication lag and table counts AWS gives for an Amazon S3 Tables target, which Floci's integrations do not have
 AWS::Redshift::Cluster	DeferMaintenanceIdentifier	Floci does not emulate deferred maintenance windows
+AWS::Redshift::Snapshot	AvailabilityZone	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	ClusterCreateTime	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	ClusterVersion	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	DBName	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	Encrypted	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	EncryptedWithHSM	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	EngineFullVersion	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	EnhancedVpcRouting	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	KmsKeyId	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	MaintenanceTrackName	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	NodeType	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	NumberOfNodes	not published: Floci does not keep it with the snapshot
+AWS::Redshift::Snapshot	VpcId	not published: Floci does not keep it with the snapshot
 AWS::RedshiftServerless::Namespace	Namespace	the whole Namespace object has no scalar GetAtt form; its members are set under the dotted Namespace.* attributes instead, the form AWS's GetAtt exposes
 AWS::SageMaker::Domain	HomeEfsFileSystemId	Floci creates no file system for a domain
 AWS::SageMaker::Domain	SecurityGroupIdForDomainBoundary	Floci creates no security groups for a domain

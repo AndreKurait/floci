@@ -848,6 +848,11 @@ public class CloudControlService {
             case "AWS::SSO::Application" -> "ApplicationArn";
             case "AWS::SSO::InstanceAccessControlAttributeConfiguration" -> "InstanceArn";
             case "AWS::SSM::ResourcePolicy" -> "PolicyId";
+            case "AWS::ElastiCache::Snapshot", "AWS::Redshift::SnapshotCopyGrant", "AWS::Redshift::SnapshotSchedule" -> "Arn";
+            case "AWS::RDS::ClusterSnapshot" -> "DBClusterSnapshotArn";
+            case "AWS::RDS::DBSnapshot" -> "DBSnapshotArn";
+            case "AWS::Redshift::ScheduledAction" -> "ScheduledActionName";
+            case "AWS::Redshift::Snapshot" -> "SnapshotArn";
             default -> "Id";
         };
     }

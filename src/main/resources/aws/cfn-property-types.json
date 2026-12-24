@@ -109,6 +109,7 @@
     "AWS::EMR::StudioSessionMapping": "AWS::EMR::StudioSessionMapping",
     "AWS::EMRContainers::VirtualCluster": "AWS::EMRContainers::VirtualCluster",
     "AWS::EMRServerless::Application": "AWS::EMRServerless::Application",
+    "AWS::ElastiCache::Snapshot": "AWS::ElastiCache::Snapshot",
     "AWS::ElasticBeanstalk::Application": "AWS::ElasticBeanstalk::Application",
     "AWS::ElasticBeanstalk::ApplicationVersion": "AWS::ElasticBeanstalk::ApplicationVersion",
     "AWS::ElasticBeanstalk::ConfigurationTemplate": "AWS::ElasticBeanstalk::ConfigurationTemplate",
@@ -194,6 +195,12 @@
     "AWS::RAM::PrincipalAssociation": "AWS::RAM::PrincipalAssociation",
     "AWS::RAM::ResourceAssociation": "AWS::RAM::ResourceAssociation",
     "AWS::RAM::ResourceShare": "AWS::RAM::ResourceShare",
+    "AWS::RDS::ClusterSnapshot": "AWS::RDS::ClusterSnapshot",
+    "AWS::RDS::DBSnapshot": "AWS::RDS::DBSnapshot",
+    "AWS::Redshift::ScheduledAction": "AWS::Redshift::ScheduledAction",
+    "AWS::Redshift::Snapshot": "AWS::Redshift::Snapshot",
+    "AWS::Redshift::SnapshotCopyGrant": "AWS::Redshift::SnapshotCopyGrant",
+    "AWS::Redshift::SnapshotSchedule": "AWS::Redshift::SnapshotSchedule",
     "AWS::Route53Resolver::ResolverDNSSECConfig": "AWS::Route53Resolver::ResolverDNSSECConfig",
     "AWS::Route53Resolver::ResolverEndpoint": "AWS::Route53Resolver::ResolverEndpoint",
     "AWS::Route53Resolver::ResolverRule": "AWS::Route53Resolver::ResolverRule",
@@ -12490,6 +12497,87 @@
       "maxLength": 50,
       "pattern": "^[a-zA-Z]+[-_]*[a-zA-Z]+$"
     },
+    "AWS::ElastiCache::Snapshot": {
+      "type": "structure",
+      "members": {
+        "SnapshotName": "String",
+        "CacheClusterId": "String",
+        "ReplicationGroupId": "String",
+        "SnapshotStatus": "String",
+        "SnapshotSource": "String",
+        "KmsKeyId": "String",
+        "Arn": "AWS::ElastiCache::Snapshot.Arn",
+        "CacheNodeType": "String",
+        "Engine": "String",
+        "EngineVersion": "String",
+        "NumCacheNodes": "Integer",
+        "NumNodeGroups": "Integer",
+        "PreferredMaintenanceWindow": "String",
+        "CacheParameterGroupName": "String",
+        "CacheSubnetGroupName": "String",
+        "SnapshotRetentionLimit": "Integer",
+        "SnapshotWindow": "String",
+        "TopicArn": "String",
+        "Port": "Integer",
+        "PreferredAvailabilityZone": "String",
+        "VpcId": "String",
+        "AutoMinorVersionUpgrade": "Boolean",
+        "AutomaticFailover": "String",
+        "ReplicationGroupDescription": "String",
+        "DataTiering": "String",
+        "CacheClusterCreateTime": "String",
+        "NodeSnapshots": "AWS::ElastiCache::Snapshot.NodeSnapshots",
+        "Tags": "AWS::ElastiCache::Snapshot.Tags"
+      },
+      "required": [
+        "SnapshotName"
+      ]
+    },
+    "AWS::ElastiCache::Snapshot.Arn": {
+      "type": "string",
+      "pattern": "^arn:[a-z-]+:elasticache:[a-z0-9-]+:[0-9]{12}:snapshot:.+"
+    },
+    "AWS::ElastiCache::Snapshot.NodeSnapshots": {
+      "type": "list",
+      "member": "AWS::ElastiCache::Snapshot/NodeSnapshot"
+    },
+    "AWS::ElastiCache::Snapshot.Tags": {
+      "type": "list",
+      "member": "AWS::ElastiCache::Snapshot/Tag",
+      "uniqueItems": true
+    },
+    "AWS::ElastiCache::Snapshot/NodeSnapshot": {
+      "type": "structure",
+      "members": {
+        "CacheClusterId": "String",
+        "CacheNodeCreateTime": "String",
+        "CacheNodeId": "String",
+        "CacheSize": "String",
+        "NodeGroupId": "String",
+        "SnapshotCreateTime": "String"
+      }
+    },
+    "AWS::ElastiCache::Snapshot/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::ElastiCache::Snapshot/Tag.Key",
+        "Value": "AWS::ElastiCache::Snapshot/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::ElastiCache::Snapshot/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::ElastiCache::Snapshot/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
     "AWS::ElasticBeanstalk::Application": {
       "type": "structure",
       "members": {
@@ -20910,6 +20998,323 @@
         "Key",
         "Value"
       ]
+    },
+    "AWS::RDS::ClusterSnapshot": {
+      "type": "structure",
+      "members": {
+        "DBClusterSnapshotArn": "String",
+        "DBClusterSnapshotIdentifier": "AWS::RDS::ClusterSnapshot.DBClusterSnapshotIdentifier",
+        "DBClusterIdentifier": "String",
+        "Tags": "AWS::RDS::ClusterSnapshot.Tags",
+        "AvailabilityZones": "AWS::RDS::ClusterSnapshot.AvailabilityZones",
+        "Engine": "String",
+        "EngineVersion": "String",
+        "SnapshotType": "String",
+        "AllocatedStorage": "Integer",
+        "Status": "String",
+        "Port": "Integer",
+        "VpcId": "String",
+        "ClusterCreateTime": "String",
+        "MasterUsername": "String",
+        "EngineMode": "String",
+        "LicenseModel": "String",
+        "StorageEncrypted": "Boolean",
+        "KmsKeyId": "String",
+        "IAMDatabaseAuthenticationEnabled": "Boolean",
+        "DbClusterResourceId": "String",
+        "SnapshotCreateTime": "String"
+      },
+      "required": [
+        "DBClusterSnapshotIdentifier",
+        "DBClusterIdentifier"
+      ]
+    },
+    "AWS::RDS::ClusterSnapshot.AvailabilityZones": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::RDS::ClusterSnapshot.DBClusterSnapshotIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z][a-zA-Z0-9]*(-[a-zA-Z0-9]+)*$"
+    },
+    "AWS::RDS::ClusterSnapshot.Tags": {
+      "type": "list",
+      "member": "AWS::RDS::ClusterSnapshot/Tag"
+    },
+    "AWS::RDS::ClusterSnapshot/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::RDS::ClusterSnapshot/Tag.Key",
+        "Value": "AWS::RDS::ClusterSnapshot/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::RDS::ClusterSnapshot/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::RDS::ClusterSnapshot/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::RDS::DBSnapshot": {
+      "type": "structure",
+      "members": {
+        "DBSnapshotArn": "String",
+        "DBSnapshotIdentifier": "AWS::RDS::DBSnapshot.DBSnapshotIdentifier",
+        "DBInstanceIdentifier": "String",
+        "Tags": "AWS::RDS::DBSnapshot.Tags",
+        "Engine": "String",
+        "EngineVersion": "String",
+        "AllocatedStorage": "Integer",
+        "Status": "String",
+        "Port": "Integer",
+        "AvailabilityZone": "String",
+        "VpcId": "String",
+        "InstanceCreateTime": "String",
+        "MasterUsername": "String",
+        "SnapshotType": "String",
+        "Iops": "Integer",
+        "OptionGroupName": "String",
+        "SnapshotCreateTime": "String",
+        "Encrypted": "Boolean",
+        "KmsKeyId": "String",
+        "StorageType": "String",
+        "LicenseModel": "String",
+        "IAMDatabaseAuthenticationEnabled": "Boolean",
+        "DbiResourceId": "String",
+        "OriginalSnapshotCreateTime": "String",
+        "StorageThroughput": "Integer"
+      },
+      "required": [
+        "DBSnapshotIdentifier",
+        "DBInstanceIdentifier"
+      ]
+    },
+    "AWS::RDS::DBSnapshot.DBSnapshotIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[a-zA-Z][a-zA-Z0-9]*(-[a-zA-Z0-9]+)*$"
+    },
+    "AWS::RDS::DBSnapshot.Tags": {
+      "type": "list",
+      "member": "AWS::RDS::DBSnapshot/Tag"
+    },
+    "AWS::RDS::DBSnapshot/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::RDS::DBSnapshot/Tag.Key",
+        "Value": "AWS::RDS::DBSnapshot/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::RDS::DBSnapshot/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::RDS::DBSnapshot/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Redshift::ScheduledAction": {
+      "type": "structure",
+      "members": {
+        "ScheduledActionDescription": "String",
+        "ScheduledActionName": "String",
+        "EndTime": "AWS::Redshift::ScheduledAction/timestamp",
+        "State": "String",
+        "Schedule": "String",
+        "IamRole": "String",
+        "StartTime": "AWS::Redshift::ScheduledAction/timestamp",
+        "Enable": "Boolean",
+        "TargetAction": "AWS::Redshift::ScheduledAction/ScheduledActionType",
+        "NextInvocations": "AWS::Redshift::ScheduledAction.NextInvocations"
+      },
+      "required": [
+        "ScheduledActionName"
+      ]
+    },
+    "AWS::Redshift::ScheduledAction.NextInvocations": {
+      "type": "list",
+      "member": "AWS::Redshift::ScheduledAction/timestamp"
+    },
+    "AWS::Redshift::ScheduledAction/ScheduledActionType": {
+      "type": "json"
+    },
+    "AWS::Redshift::ScheduledAction/timestamp": {
+      "type": "string"
+    },
+    "AWS::Redshift::Snapshot": {
+      "type": "structure",
+      "members": {
+        "SnapshotArn": "AWS::Redshift::Snapshot.SnapshotArn",
+        "SnapshotIdentifier": "AWS::Redshift::Snapshot.SnapshotIdentifier",
+        "ClusterIdentifier": "AWS::Redshift::Snapshot.ClusterIdentifier",
+        "ManualSnapshotRetentionPeriod": "Integer",
+        "Status": "String",
+        "SnapshotType": "String",
+        "AvailabilityZone": "String",
+        "ClusterCreateTime": "String",
+        "MasterUsername": "String",
+        "ClusterVersion": "String",
+        "EngineFullVersion": "String",
+        "SnapshotCreateTime": "String",
+        "NodeType": "String",
+        "NumberOfNodes": "Integer",
+        "DBName": "String",
+        "Port": "Integer",
+        "VpcId": "String",
+        "Encrypted": "Boolean",
+        "EncryptedWithHSM": "Boolean",
+        "KmsKeyId": "String",
+        "EnhancedVpcRouting": "Boolean",
+        "MaintenanceTrackName": "String",
+        "OwnerAccount": "String",
+        "Tags": "AWS::Redshift::Snapshot.Tags"
+      },
+      "required": [
+        "SnapshotIdentifier",
+        "ClusterIdentifier"
+      ]
+    },
+    "AWS::Redshift::Snapshot.ClusterIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::Redshift::Snapshot.SnapshotArn": {
+      "type": "string",
+      "pattern": "^arn:aws[a-zA-Z-]*:redshift:[a-z0-9-]+:[0-9]{12}:snapshot:[^:]+/[^:]+$"
+    },
+    "AWS::Redshift::Snapshot.SnapshotIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Redshift::Snapshot.Tags": {
+      "type": "list",
+      "member": "AWS::Redshift::Snapshot/Tag"
+    },
+    "AWS::Redshift::Snapshot/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Redshift::Snapshot/Tag.Key",
+        "Value": "AWS::Redshift::Snapshot/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Redshift::Snapshot/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Redshift::Snapshot/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Redshift::SnapshotCopyGrant": {
+      "type": "structure",
+      "members": {
+        "SnapshotCopyGrantName": "AWS::Redshift::SnapshotCopyGrant.SnapshotCopyGrantName",
+        "Arn": "String",
+        "KmsKeyId": "String",
+        "Tags": "AWS::Redshift::SnapshotCopyGrant.Tags"
+      },
+      "required": [
+        "SnapshotCopyGrantName"
+      ]
+    },
+    "AWS::Redshift::SnapshotCopyGrant.SnapshotCopyGrantName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+    },
+    "AWS::Redshift::SnapshotCopyGrant.Tags": {
+      "type": "list",
+      "member": "AWS::Redshift::SnapshotCopyGrant/Tag"
+    },
+    "AWS::Redshift::SnapshotCopyGrant/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Redshift::SnapshotCopyGrant/Tag.Key",
+        "Value": "AWS::Redshift::SnapshotCopyGrant/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Redshift::SnapshotCopyGrant/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 127
+    },
+    "AWS::Redshift::SnapshotCopyGrant/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255
+    },
+    "AWS::Redshift::SnapshotSchedule": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "ScheduleIdentifier": "String",
+        "ScheduleDescription": "String",
+        "ScheduleDefinitions": "AWS::Redshift::SnapshotSchedule.ScheduleDefinitions",
+        "AssociatedClusterCount": "Integer",
+        "Tags": "AWS::Redshift::SnapshotSchedule.Tags"
+      },
+      "required": [
+        "ScheduleIdentifier",
+        "ScheduleDefinitions"
+      ]
+    },
+    "AWS::Redshift::SnapshotSchedule.ScheduleDefinitions": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Redshift::SnapshotSchedule.Tags": {
+      "type": "list",
+      "member": "AWS::Redshift::SnapshotSchedule/Tag"
+    },
+    "AWS::Redshift::SnapshotSchedule/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Redshift::SnapshotSchedule/Tag.Key",
+        "Value": "AWS::Redshift::SnapshotSchedule/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Redshift::SnapshotSchedule/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 127
+    },
+    "AWS::Redshift::SnapshotSchedule/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255
     },
     "AWS::Route53Resolver::ResolverDNSSECConfig": {
       "type": "structure",

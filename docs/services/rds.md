@@ -1347,6 +1347,14 @@ from a replica copies the live source. `StopDBInstanceAutomatedBackupsReplicatio
 source, keeps the replica as `retained`; a stop with nothing replicating to the Region answers
 `InvalidDBInstanceState`.
 
+## Snapshots in a CloudFormation stack
+
+`AWS::RDS::DBSnapshot` and `AWS::RDS::ClusterSnapshot` take a manual snapshot of a DB instance and of a DB cluster, as
+`CreateDBSnapshot` and `CreateDBClusterSnapshot` do. `Ref` returns the ARN, the primary identifier of
+[the](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-rds-dbsnapshot.html)
+[schemas](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-rds-clustersnapshot.html).
+Only `Tags` update in place; another name or source makes a new snapshot. A snapshot is deleted with the stack.
+
 ## Exporting snapshots to Amazon S3
 
 `StartExportTask` exports a DB snapshot or a DB cluster snapshot to an S3 bucket in Floci as Apache

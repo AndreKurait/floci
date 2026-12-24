@@ -110,6 +110,7 @@ AWS::EMRServerless::Application
 AWS::ElastiCache::CacheCluster
 AWS::ElastiCache::ReplicationGroup
 AWS::ElastiCache::ServerlessCache
+AWS::ElastiCache::Snapshot
 AWS::ElastiCache::SubnetGroup
 AWS::ElastiCache::User
 AWS::ElastiCache::UserGroup
@@ -188,6 +189,8 @@ AWS::Redshift::ClusterParameterGroup
 AWS::Redshift::ClusterSecurityGroup
 AWS::Redshift::ClusterSubnetGroup
 AWS::Redshift::EventSubscription
+AWS::Redshift::ScheduledAction
+AWS::Redshift::Snapshot
 AWS::RedshiftServerless::Namespace
 AWS::RedshiftServerless::Workgroup
 AWS::Route53::HealthCheck

@@ -671,6 +671,11 @@ Floci provisions these resource types:
 - `AWS::Redshift::ClusterParameterGroup`
 - `AWS::Redshift::ClusterSubnetGroup`
 - `AWS::Redshift::ClusterSecurityGroup`
+- `AWS::Redshift::EventSubscription`
+- `AWS::Redshift::ScheduledAction`
+- `AWS::Redshift::Snapshot`
+- `AWS::Redshift::SnapshotCopyGrant`
+- `AWS::Redshift::SnapshotSchedule`
 
 ### Cluster Provisioning and References
 
@@ -707,6 +712,19 @@ Warehouse:
 ```
 
 For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyClusterParameterGroup` on both create and update. `Description` and `ParameterGroupFamily` are replacement properties, matching AWS: changing either creates a new parameter group instead of reusing the prior one.
+
+### Snapshots, their grants and schedules, and scheduled actions
+
+`AWS::Redshift::Snapshot` takes a manual snapshot of the cluster, as `CreateClusterSnapshot` does. `Ref` returns its
+ARN, the primary identifier of
+[its schema](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshift-snapshot.html).
+`ManualSnapshotRetentionPeriod` and `Tags` update in place; a dropped retention period stays. The snapshot is deleted
+with the stack. `Ref` of an `AWS::Redshift::SnapshotCopyGrant` or an `AWS::Redshift::SnapshotSchedule` returns the ARN
+too; of a grant only the tags update in place, of a schedule the definitions and tags.
+
+`Ref` of an `AWS::Redshift::ScheduledAction` returns its name. Everything but the name updates in place, a dropped
+setting stays, and `ResizeCluster` is refused, as in the API. With [IAM enforcement](iam.md) on, whoever deploys the
+stack needs `redshift:CreateScheduledAction` or `redshift:ModifyScheduledAction`, and `iam:PassRole` on `IamRole`.
 
 ### Managed passwords under IAM enforcement
 

@@ -154,6 +154,7 @@ import io.floci.aws.services.cloudformation.provisioners.EksPodIdentityAssociati
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheParameterGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheServerlessCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ElastiCacheSnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElasticBeanstalkCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElasticBeanstalkVersionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElbClassicCfnProvisioner;
@@ -244,9 +245,11 @@ import io.floci.aws.services.cloudformation.provisioners.RdsFamilyGroupCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.RdsGlobalClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsIntegrationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsOptionGroupCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsSnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscriptionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RedshiftSnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53ResolverCfnProvisioner;
@@ -409,6 +412,7 @@ import io.floci.aws.services.ram.RamService;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
+import io.floci.aws.services.redshift.RedshiftScheduledActionService;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSharedSnapshots;
@@ -1035,6 +1039,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new RdsDbProxyEndpointCfnProvisioner(rdsService));
                 discovered.add(new RdsDbProxyTargetGroupCfnProvisioner(rdsService));
                 discovered.add(new RdsOptionGroupCfnProvisioner(rdsService));
+                discovered.add(new RdsSnapshotCfnProvisioner(rdsService));
                 discovered.add(new RdsEventSubscriptionCfnProvisioner(rdsService));
                 discovered.add(new RdsGlobalClusterCfnProvisioner(rdsService));
             }
@@ -1120,6 +1125,7 @@ final class CfnProvisionerFixture {
             if (elastiCacheService != null && elastiCacheMemcachedService != null) {
                 discovered.add(new ElastiCacheCfnProvisioner(elastiCacheService, elastiCacheMemcachedService));
                 discovered.add(new ElastiCacheParameterGroupCfnProvisioner(elastiCacheService));
+                discovered.add(new ElastiCacheSnapshotCfnProvisioner(elastiCacheService));
             }
             if (elastiCacheServerlessService != null) {
                 discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
@@ -1135,6 +1141,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
                         mock(RedshiftResourcePolicies.class)));
                 discovered.add(new RedshiftEventSubscriptionCfnProvisioner(redshiftService));
+                discovered.add(new RedshiftSnapshotCfnProvisioner(redshiftService,
+                        mock(RedshiftScheduledActionService.class)));
             }
             if (redshiftServerlessService != null) {
                 discovered.add(new RedshiftServerlessCfnProvisioner(redshiftServerlessService,

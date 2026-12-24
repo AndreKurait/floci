@@ -125,6 +125,7 @@ AWS::ElastiCache::ReplicationGroup	GlobalReplicationGroupId	accepted and ignored
 AWS::ElastiCache::ReplicationGroup	PrimaryClusterId	accepted and ignored, a warning is logged
 AWS::ElastiCache::ReplicationGroup	SnapshottingClusterId	accepted and ignored, a warning is logged
 AWS::ElastiCache::ServerlessCache	FinalSnapshotName	accepted and ignored
+AWS::ElastiCache::Snapshot	KmsKeyId	not read: Floci does not encrypt snapshots
 AWS::ElasticBeanstalk::ApplicationVersion	BuildConfiguration	ignored: Floci builds no version with CodeBuild
 AWS::ElasticBeanstalk::ApplicationVersion	ImageConfiguration	ignored: Floci builds no container image of a version
 AWS::ElasticBeanstalk::ApplicationVersion	Process	ignored: Floci validates no version

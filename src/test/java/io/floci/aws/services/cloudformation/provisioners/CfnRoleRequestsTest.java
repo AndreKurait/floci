@@ -163,6 +163,7 @@ class CfnRoleRequestsTest {
             AWS::RDS::DBProxy | {"RoleArn":"@a"} | a>rds
             AWS::RDS::OptionGroup | {"OptionConfigurations":[{"OptionName":"SQLSERVER_BACKUP_RESTORE","OptionSettings":[{"Name":"IAM_ROLE_ARN","Value":"@a"}]},{"OptionName":"SQLSERVER_AUDIT","OptionSettings":[{"Name":"S3_BUCKET_ARN","Value":"@c"},{"Name":"IAM_ROLE_ARN","Value":"@b"}]}]} | a>rds b>rds
             AWS::Redshift::Cluster | {"IamRoles":["@a","@b"]} | a>redshift b>redshift
+            AWS::Redshift::ScheduledAction | {"IamRole":"@a"} | a>redshift
             AWS::RedshiftServerless::Namespace | {"DefaultIamRoleArn":"@a","IamRoles":["@a","@b"]} | a>redshift-serverless b>redshift-serverless
             AWS::S3::Bucket | {"ReplicationConfiguration":{"Role":"@a"},"MetadataConfiguration":{"AnnotationTableConfiguration":{"ConfigurationState":"ENABLED","Role":"@b"}}} | a>s3 b>metadata.s3
             AWS::SES::ConfigurationSetEventDestination | {"EventDestination":{"KinesisFirehoseDestination":{"IAMRoleARN":"@a"}}} | a>ses

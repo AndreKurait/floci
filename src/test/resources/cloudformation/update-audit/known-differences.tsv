@@ -24,6 +24,10 @@ Database	ba	rds-instances.preferredBackupWindow	AWS keeps it when an update drop
 Database	ba	rds-instances.promotionTier	AWS keeps it when an update drops it
 Cluster	ba	ecs-clusters.configuration	open: no AWS page says what dropping it does
 Cluster	ba	ecs-clusters.configuration.executeCommandConfiguration.logging	open: no AWS page says what dropping it does
+DatabaseClusterSnapshot	both	rds-cluster-snapshots.port	a mocked cluster listens on a port of its own
+DatabaseClusterSnapshot	both	rds-clusters.endpoint.port	a mocked cluster listens on a port of its own
+DatabaseClusterSnapshot	both	rds-clusters.readerEndpoint.port	a mocked cluster listens on a port of its own
+DatabaseSnapshot	both	rds-snapshots.port	a mocked instance listens on a port of its own
 Ec2CapacityReservation	both	ec2-capacity-reservations.creationParameters	the create request, which a repeated ClientToken is compared with
 Ec2CapacityReservation	both	ec2-capacity-reservations.requestParameters	the create request, which a repeated ClientToken is compared with
 EksClusterAuto	ba	eks-access-entries	open: no AWS page says what turning Auto Mode off does to the node role's entry

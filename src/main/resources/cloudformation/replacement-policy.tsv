@@ -260,6 +260,7 @@ AWS::ElastiCache::CacheCluster	engine
 AWS::ElastiCache::ParameterGroup	engine
 AWS::ElastiCache::ReplicationGroup	engine
 AWS::ElastiCache::ServerlessCache	engine
+AWS::ElastiCache::Snapshot	engine
 AWS::ElastiCache::SubnetGroup	engine
 AWS::ElastiCache::User	engine
 AWS::ElastiCache::UserGroup	engine
@@ -416,6 +417,7 @@ AWS::Pipes::Pipe	own:The pipe rename record tracks the prior pipe, region and cl
 AWS::RAM::PrincipalAssociation	engine
 AWS::RAM::ResourceAssociation	engine
 AWS::RAM::ResourceShare	engine
+AWS::RDS::ClusterSnapshot	engine
 AWS::RDS::DBCluster	provisioner
 AWS::RDS::DBClusterEndpoint	engine
 AWS::RDS::DBClusterParameterGroup	provisioner
@@ -424,6 +426,7 @@ AWS::RDS::DBParameterGroup	provisioner
 AWS::RDS::DBProxy	engine
 AWS::RDS::DBProxyEndpoint	engine
 AWS::RDS::DBProxyTargetGroup	engine
+AWS::RDS::DBSnapshot	engine
 AWS::RDS::DBSubnetGroup	provisioner
 AWS::RDS::EventSubscription	engine
 AWS::RDS::GlobalCluster	engine
@@ -434,6 +437,10 @@ AWS::Redshift::ClusterParameterGroup	provisioner
 AWS::Redshift::ClusterSecurityGroup	unchecked:not read yet
 AWS::Redshift::ClusterSubnetGroup	engine
 AWS::Redshift::EventSubscription	provisioner
+AWS::Redshift::ScheduledAction	engine
+AWS::Redshift::Snapshot	engine
+AWS::Redshift::SnapshotCopyGrant	engine
+AWS::Redshift::SnapshotSchedule	engine
 AWS::RedshiftServerless::Namespace	provisioner
 AWS::RedshiftServerless::Workgroup	provisioner
 AWS::Route53::HealthCheck	provisioner

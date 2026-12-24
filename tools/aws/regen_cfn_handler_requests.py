@@ -492,11 +492,13 @@ SECRET = reference("secretsmanager", by("secretsmanager:UpdateSecret", "Generate
 SCALABLE_TARGET = reference("application-autoscaling", by(
     "application-autoscaling:RegisterScalableTarget", "MaxCapacity", "MinCapacity", "RoleARN", "SuspendedState"))
 # "enable logging information, such as queries and connection attempts, for a cluster", "disable [it]", "rotate an
-# encryption key for a cluster", "enable the automatic copy of snapshots for a cluster", "disable [it]".
+# encryption key for a cluster", "enable the automatic copy of snapshots for a cluster", "disable [it]", "Modifies the
+# number of days to retain snapshots in the destination Amazon Web Services Region after they are copied".
 COPIES = ("redshift:EnableSnapshotCopy", "redshift:DisableSnapshotCopy")
 WAREHOUSE = {"LoggingProperties": ("redshift:EnableLogging", "redshift:DisableLogging"),
              "RotateEncryptionKey": ("redshift:RotateEncryptionKey",),
-             "DestinationRegion": COPIES, "SnapshotCopyGrantName": COPIES}
+             "DestinationRegion": COPIES, "SnapshotCopyGrantName": COPIES,
+             "SnapshotCopyRetentionPeriod": ("redshift:ModifySnapshotCopyRetentionPeriod",)}
 # "create stack instances for the specified accounts, within the specified regions", "delete stack instances",
 # "update the parameter values for stack instances".
 STACK_INSTANCES = {"StackInstancesGroup": tuple(
@@ -552,6 +554,14 @@ PAGES = {
         # "SnapshotIdentifier": "The name of the snapshot from which to create the new cluster."
         "with": {"redshift:RestoreFromClusterSnapshot": ("SnapshotIdentifier",)}},
     ("AWS::Redshift::Cluster", UPDATE): NAMESPACE_POLICY | {"writes": WAREHOUSE},
+    # "Creates a scheduled action", "Modifies a scheduled action"; the schema also lists what the action does later,
+    # with its own role.
+    ("AWS::Redshift::ScheduledAction", CREATE): {
+        "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_CreateScheduledAction.html",
+        "needs": "redshift:CreateScheduledAction"},
+    ("AWS::Redshift::ScheduledAction", UPDATE): {
+        "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_ModifyScheduledAction.html",
+        "needs": "redshift:ModifyScheduledAction"},
     ("AWS::RedshiftServerless::Namespace", CREATE): NAMESPACE_POLICY,
     ("AWS::RedshiftServerless::Namespace", UPDATE): NAMESPACE_POLICY,
     # "ecr:UpdateRepositoryCreationTemplate - Grants permission to update a repository creation template", and of

@@ -1238,6 +1238,12 @@
     "NetworkType",
     "ConnectionType"
   ],
+  "AWS::ElastiCache::Snapshot": [
+    "CacheClusterId",
+    "KmsKeyId",
+    "ReplicationGroupId",
+    "SnapshotName"
+  ],
   "AWS::ElastiCache::SubnetGroup": [
     "CacheSubnetGroupName"
   ],
@@ -1913,6 +1919,10 @@
   "AWS::RAM::ResourceShare": [
     "ResourceShareConfiguration/RetainSharingOnAccountLeaveOrganization"
   ],
+  "AWS::RDS::ClusterSnapshot": [
+    "DBClusterIdentifier",
+    "DBClusterSnapshotIdentifier"
+  ],
   "AWS::RDS::DBCluster": [
     "ClusterScalabilityType",
     "DBClusterIdentifier",
@@ -1979,6 +1989,10 @@
     "DBProxyName",
     "TargetGroupName"
   ],
+  "AWS::RDS::DBSnapshot": [
+    "DBInstanceIdentifier",
+    "DBSnapshotIdentifier"
+  ],
   "AWS::RDS::DBSubnetGroup": [
     "DBSubnetGroupName"
   ],
@@ -2024,6 +2038,21 @@
   "AWS::Redshift::ClusterSubnetGroup": [],
   "AWS::Redshift::EventSubscription": [
     "SubscriptionName"
+  ],
+  "AWS::Redshift::ScheduledAction": [
+    "ScheduledActionName"
+  ],
+  "AWS::Redshift::Snapshot": [
+    "ClusterIdentifier",
+    "SnapshotIdentifier"
+  ],
+  "AWS::Redshift::SnapshotCopyGrant": [
+    "KmsKeyId",
+    "SnapshotCopyGrantName"
+  ],
+  "AWS::Redshift::SnapshotSchedule": [
+    "ScheduleDescription",
+    "ScheduleIdentifier"
   ],
   "AWS::RedshiftServerless::Namespace": [
     "NamespaceName"

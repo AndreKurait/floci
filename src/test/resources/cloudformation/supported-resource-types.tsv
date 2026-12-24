@@ -260,6 +260,7 @@ AWS::ElastiCache::CacheCluster	ElastiCacheCfnProvisioner
 AWS::ElastiCache::ParameterGroup	ElastiCacheParameterGroupCfnProvisioner
 AWS::ElastiCache::ReplicationGroup	ElastiCacheCfnProvisioner
 AWS::ElastiCache::ServerlessCache	ElastiCacheServerlessCfnProvisioner
+AWS::ElastiCache::Snapshot	ElastiCacheSnapshotCfnProvisioner
 AWS::ElastiCache::SubnetGroup	ElastiCacheCfnProvisioner
 AWS::ElastiCache::User	ElastiCacheCfnProvisioner
 AWS::ElastiCache::UserGroup	ElastiCacheCfnProvisioner
@@ -416,6 +417,7 @@ AWS::Pipes::Pipe	PipesCfnProvisioner
 AWS::RAM::PrincipalAssociation	RamCfnProvisioner
 AWS::RAM::ResourceAssociation	RamCfnProvisioner
 AWS::RAM::ResourceShare	RamCfnProvisioner
+AWS::RDS::ClusterSnapshot	RdsSnapshotCfnProvisioner
 AWS::RDS::DBCluster	RdsCfnProvisioner
 AWS::RDS::DBClusterEndpoint	RdsDbClusterEndpointCfnProvisioner
 AWS::RDS::DBClusterParameterGroup	RdsCfnProvisioner
@@ -424,6 +426,7 @@ AWS::RDS::DBParameterGroup	RdsCfnProvisioner
 AWS::RDS::DBProxy	RdsDbProxyCfnProvisioner
 AWS::RDS::DBProxyEndpoint	RdsDbProxyEndpointCfnProvisioner
 AWS::RDS::DBProxyTargetGroup	RdsDbProxyTargetGroupCfnProvisioner
+AWS::RDS::DBSnapshot	RdsSnapshotCfnProvisioner
 AWS::RDS::DBSubnetGroup	RdsCfnProvisioner
 AWS::RDS::EventSubscription	RdsEventSubscriptionCfnProvisioner
 AWS::RDS::GlobalCluster	RdsGlobalClusterCfnProvisioner
@@ -434,6 +437,10 @@ AWS::Redshift::ClusterParameterGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterSecurityGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterSubnetGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::EventSubscription	RedshiftEventSubscriptionCfnProvisioner
+AWS::Redshift::ScheduledAction	RedshiftSnapshotCfnProvisioner
+AWS::Redshift::Snapshot	RedshiftSnapshotCfnProvisioner
+AWS::Redshift::SnapshotCopyGrant	RedshiftSnapshotCfnProvisioner
+AWS::Redshift::SnapshotSchedule	RedshiftSnapshotCfnProvisioner
 AWS::RedshiftServerless::Namespace	RedshiftServerlessCfnProvisioner
 AWS::RedshiftServerless::Workgroup	RedshiftServerlessCfnProvisioner
 AWS::Route53::HealthCheck	Route53CfnProvisioner

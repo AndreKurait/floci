@@ -260,6 +260,7 @@ AWS::ElastiCache::CacheCluster	none:an update changes nothing
 AWS::ElastiCache::ParameterGroup	own
 AWS::ElastiCache::ReplicationGroup	own
 AWS::ElastiCache::ServerlessCache	own
+AWS::ElastiCache::Snapshot	own
 AWS::ElastiCache::SubnetGroup	own
 AWS::ElastiCache::User	own
 AWS::ElastiCache::UserGroup	own
@@ -416,6 +417,7 @@ AWS::Pipes::Pipe	own
 AWS::RAM::PrincipalAssociation	own
 AWS::RAM::ResourceAssociation	own
 AWS::RAM::ResourceShare	own
+AWS::RDS::ClusterSnapshot	own
 AWS::RDS::DBCluster	own
 AWS::RDS::DBClusterEndpoint	own
 AWS::RDS::DBClusterParameterGroup	own
@@ -424,6 +426,7 @@ AWS::RDS::DBParameterGroup	own
 AWS::RDS::DBProxy	own
 AWS::RDS::DBProxyEndpoint	own
 AWS::RDS::DBProxyTargetGroup	own
+AWS::RDS::DBSnapshot	own
 AWS::RDS::DBSubnetGroup	replay
 AWS::RDS::EventSubscription	own
 AWS::RDS::GlobalCluster	own
@@ -434,6 +437,10 @@ AWS::Redshift::ClusterParameterGroup	none:the update cannot clear every property
 AWS::Redshift::ClusterSecurityGroup	none:an update changes nothing
 AWS::Redshift::ClusterSubnetGroup	replay
 AWS::Redshift::EventSubscription	own
+AWS::Redshift::ScheduledAction	own
+AWS::Redshift::Snapshot	own
+AWS::Redshift::SnapshotCopyGrant	own
+AWS::Redshift::SnapshotSchedule	own
 AWS::RedshiftServerless::Namespace	own
 AWS::RedshiftServerless::Workgroup	none:the update cannot clear every property
 AWS::Route53::HealthCheck	own

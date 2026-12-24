@@ -477,6 +477,10 @@ cluster is refused with `SnapshotFeatureNotSupportedFault`, as on AWS. Automatic
 `CopySnapshot` and `FinalSnapshotIdentifier` are not modeled; a CloudFormation stack that deletes a
 cache under [`DeletionPolicy: Snapshot`](cloudformation.md#deletion-policies) takes a manual one first.
 
+[`AWS::ElastiCache::Snapshot`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticache-snapshot.html)
+takes one in a CloudFormation stack, with the same limits. `Ref` returns its ARN, only `Tags` update in place, and it
+is deleted with the stack. `KmsKeyId` is ignored: Floci doesn't encrypt snapshots.
+
 A group created from a snapshot starts with the snapshot file already in its backend's data
 directory (the image's working directory, where a server started without `--dir` keeps its data),
 so the server loads it at startup. No backend runs with `--enable-debug-command`, which a Redis

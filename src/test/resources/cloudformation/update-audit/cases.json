@@ -1733,6 +1733,32 @@
     "a": {"Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": {"Fn::Sub": "arn:${AWS::Partition}:iam::111122223333:root"}}, "Action": ["ssm:GetParameter"], "Resource": "*"}]}},
     "b": {"Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": {"Fn::Sub": "arn:${AWS::Partition}:iam::111122223333:root"}}, "Action": ["ssm:GetParameter", "ssm:GetParameters"], "Resource": "*"}]}}
   },
+  "DatabaseClusterSnapshot": {
+    "type": "AWS::RDS::ClusterSnapshot",
+    "extra": {"D": {"Type": "AWS::RDS::DBCluster", "Properties": {"DBClusterIdentifier": "c-{S}", "Engine": "aurora-postgresql", "MasterUsername": "audit", "MasterUserPassword": "password1"}}},
+    "fixed": {"DBClusterSnapshotIdentifier": "s-{S}", "DBClusterIdentifier": {"Ref": "D"}},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DatabaseSnapshot": {
+    "type": "AWS::RDS::DBSnapshot",
+    "extra": {"D": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres", "MasterUsername": "audit", "DBInstanceClass": "db.t3.micro", "MasterUserPassword": "password1", "AllocatedStorage": "20"}}},
+    "fixed": {"DBSnapshotIdentifier": "s-{S}", "DBInstanceIdentifier": {"Ref": "D"}},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "RedshiftSnapshotCopyGrant": {
+    "type": "AWS::Redshift::SnapshotCopyGrant",
+    "fixed": {"SnapshotCopyGrantName": "g-{S}"},
+    "a": {"KmsKeyId": "@{KeyA}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"KmsKeyId": "@{KeyA}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "RedshiftSnapshotSchedule": {
+    "type": "AWS::Redshift::SnapshotSchedule",
+    "fixed": {"ScheduleIdentifier": "s-{S}", "ScheduleDescription": "nightly"},
+    "a": {"ScheduleDefinitions": ["rate(12 hours)"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ScheduleDefinitions": ["rate(24 hours)"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

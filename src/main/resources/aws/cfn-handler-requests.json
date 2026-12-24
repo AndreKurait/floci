@@ -14689,6 +14689,46 @@
         ]
       }
     },
+    "AWS::ElastiCache::Snapshot": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "elasticache:CreateSnapshot",
+            "call": "elasticache:CreateSnapshot",
+            "members": {
+              "CacheClusterId": "CacheClusterId",
+              "ReplicationGroupId": "ReplicationGroupId",
+              "SnapshotName": "SnapshotName"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "elasticache:DeleteSnapshot",
+            "call": "elasticache:DeleteSnapshot",
+            "members": {
+              "SnapshotName": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "elasticache:AddTagsToResource",
+            "call": "elasticache:AddTagsToResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "elasticache:RemoveTagsFromResource",
+            "call": "elasticache:RemoveTagsFromResource"
+          }
+        ]
+      }
+    },
     "AWS::ElastiCache::SubnetGroup": {
       "identifier": [
         "CacheSubnetGroupName"
@@ -23849,6 +23889,51 @@
         ]
       }
     },
+    "AWS::RDS::ClusterSnapshot": {
+      "identifier": [
+        "DBClusterSnapshotArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rds:CreateDBClusterSnapshot",
+            "call": "rds:CreateDBClusterSnapshot",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier",
+              "DBClusterSnapshotIdentifier": "DBClusterSnapshotIdentifier"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "rds:DeleteDBClusterSnapshot",
+            "call": "rds:DeleteDBClusterSnapshot",
+            "members": {
+              "DBClusterSnapshotIdentifier": "DBClusterSnapshotArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rds:AddTagsToResource",
+            "call": "rds:AddTagsToResource",
+            "members": {
+              "ResourceName": "DBClusterSnapshotArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rds:RemoveTagsFromResource",
+            "call": "rds:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "DBClusterSnapshotArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::RDS::DBCluster": {
       "identifier": [
         "DBClusterIdentifier"
@@ -24812,6 +24897,51 @@
         }
       }
     },
+    "AWS::RDS::DBSnapshot": {
+      "identifier": [
+        "DBSnapshotArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rds:CreateDBSnapshot",
+            "call": "rds:CreateDBSnapshot",
+            "members": {
+              "DBInstanceIdentifier": "DBInstanceIdentifier",
+              "DBSnapshotIdentifier": "DBSnapshotIdentifier"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "rds:DeleteDBSnapshot",
+            "call": "rds:DeleteDBSnapshot",
+            "members": {
+              "DBSnapshotIdentifier": "DBSnapshotArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rds:AddTagsToResource",
+            "call": "rds:AddTagsToResource",
+            "members": {
+              "ResourceName": "DBSnapshotArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rds:RemoveTagsFromResource",
+            "call": "rds:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "DBSnapshotArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::RDS::DBSubnetGroup": {
       "identifier": [
         "DBSubnetGroupName"
@@ -25584,6 +25714,182 @@
             "call": "redshift:DeleteTags",
             "members": {
               "ResourceName": "SubscriptionName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Redshift::ScheduledAction": {
+      "identifier": [
+        "ScheduledActionName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "redshift:CreateScheduledAction",
+            "call": "redshift:CreateScheduledAction"
+          }
+        ],
+        "update": [
+          {
+            "action": "redshift:ModifyScheduledAction",
+            "call": "redshift:ModifyScheduledAction"
+          }
+        ],
+        "delete": [
+          {
+            "action": "redshift:DeleteScheduledAction",
+            "call": "redshift:DeleteScheduledAction"
+          }
+        ]
+      }
+    },
+    "AWS::Redshift::Snapshot": {
+      "identifier": [
+        "SnapshotArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "redshift:CreateClusterSnapshot",
+            "call": "redshift:CreateClusterSnapshot",
+            "members": {
+              "ClusterIdentifier": "ClusterIdentifier",
+              "SnapshotIdentifier": "SnapshotIdentifier"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "redshift:ModifyClusterSnapshot",
+            "call": "redshift:ModifyClusterSnapshot",
+            "members": {
+              "SnapshotIdentifier": "SnapshotArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "redshift:DeleteClusterSnapshot",
+            "call": "redshift:DeleteClusterSnapshot",
+            "members": {
+              "SnapshotIdentifier": "SnapshotIdentifier"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "redshift:CreateTags",
+            "call": "redshift:CreateTags",
+            "members": {
+              "ResourceName": "SnapshotArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "redshift:DeleteTags",
+            "call": "redshift:DeleteTags",
+            "members": {
+              "ResourceName": "SnapshotArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Redshift::SnapshotCopyGrant": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "redshift:CreateSnapshotCopyGrant",
+            "call": "redshift:CreateSnapshotCopyGrant",
+            "members": {
+              "SnapshotCopyGrantName": "SnapshotCopyGrantName"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "redshift:DeleteSnapshotCopyGrant",
+            "call": "redshift:DeleteSnapshotCopyGrant",
+            "members": {
+              "SnapshotCopyGrantName": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "redshift:CreateTags",
+            "call": "redshift:CreateTags",
+            "members": {
+              "ResourceName": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "redshift:DeleteTags",
+            "call": "redshift:DeleteTags",
+            "members": {
+              "ResourceName": "Arn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Redshift::SnapshotSchedule": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "redshift:CreateSnapshotSchedule",
+            "call": "redshift:CreateSnapshotSchedule",
+            "members": {
+              "ScheduleIdentifier": "ScheduleIdentifier"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "redshift:ModifySnapshotSchedule",
+            "call": "redshift:ModifySnapshotSchedule",
+            "members": {
+              "ScheduleIdentifier": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "redshift:DeleteSnapshotSchedule",
+            "call": "redshift:DeleteSnapshotSchedule",
+            "members": {
+              "ScheduleIdentifier": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "redshift:CreateTags",
+            "call": "redshift:CreateTags",
+            "members": {
+              "ResourceName": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "redshift:DeleteTags",
+            "call": "redshift:DeleteTags",
+            "members": {
+              "ResourceName": "Arn"
             }
           }
         ]
@@ -31145,6 +31451,7 @@
     "AWS::EKS::IdentityProviderConfig update": "its handler lists no action that changes something",
     "AWS::EMR::Step delete": "its handler lists no action that changes something",
     "AWS::EMRContainers::VirtualCluster update": "its handler lists no action that changes something",
+    "AWS::ElastiCache::Snapshot update": "its handler lists no action that changes something",
     "AWS::ElasticLoadBalancingV2::ListenerCertificate": "AWS publishes no permissions of its handlers",
     "AWS::IAM::AccessKey": "AWS publishes no permissions of its handlers",
     "AWS::IAM::ServerCertificate update": "its handler lists no action that changes something",
@@ -31153,7 +31460,10 @@
     "AWS::LakeFormation::TagAssociation delete": "its handler lists no action that changes something",
     "AWS::Lambda::WebFunction update": "its handler lists no action that changes something",
     "AWS::Organizations::Organization update": "its handler lists no action that changes something",
+    "AWS::RDS::ClusterSnapshot update": "its handler lists no action that changes something",
+    "AWS::RDS::DBSnapshot update": "its handler lists no action that changes something",
     "AWS::Redshift::ClusterSecurityGroup": "AWS publishes no permissions of its handlers",
+    "AWS::Redshift::SnapshotCopyGrant update": "its handler lists no action that changes something",
     "AWS::Route53::RecordSetGroup": "AWS publishes no permissions of its handlers",
     "AWS::SageMaker::EndpointConfig update": "its handler lists no action that changes something",
     "AWS::SageMaker::Model update": "its handler lists no action that changes something",

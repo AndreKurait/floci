@@ -174,6 +174,7 @@ final class CfnRoleRequests {
             entry("AWS::RDS::OptionGroup",
                     new Roles(List.of("OptionConfigurations"), CfnRoleRequests::optionGroup)),
             entry("AWS::Redshift::Cluster", same("redshift:CreateCluster", "IamRoles")),
+            entry("AWS::Redshift::ScheduledAction", same("redshift:CreateScheduledAction", "IamRole")),
             entry("AWS::RedshiftServerless::Namespace",
                     lower("redshift-serverless:CreateNamespace", "DefaultIamRoleArn", "IamRoles")),
             entry("AWS::S3::Bucket",
