@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,19 @@ import static org.hamcrest.Matchers.*;
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class SesV2IntegrationTest {
+
+    /** The tests here clear the account's suppression reasons; other SES classes need the ones a new account has. */
+    @AfterAll
+    static void restoreTheAccountSuppressionReasons() {
+        v2()
+            .body("""
+                {"SuppressedReasons": ["BOUNCE", "COMPLAINT"]}
+                """)
+        .when()
+            .put("/v2/email/account/suppression")
+        .then()
+            .statusCode(200);
+    }
 
     @Test
     @Order(1)

@@ -21,9 +21,14 @@ import static org.hamcrest.Matchers.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class SesIntegrationTest {
 
-    // sender@example.com is deleted at @Order(20), and the domain test after it expects no
-    // identity under example.com, so the later sends use a sender of their own.
+    // sender@example.com is deleted at @Order(20), so the later sends use a sender of their own.
     private static final String INSPECTION_SENDER = "inspection-sender@floci.test";
+
+    /** How often ListIdentities names exactly this identity: other classes leave theirs in the account. */
+    private static String listed(String identity) {
+        return "ListIdentitiesResponse.ListIdentitiesResult.Identities.member.findAll { it.text() == '"
+                + identity + "' }.size()";
+    }
 
     private static void verifySender(String address) {
         given()
@@ -441,7 +446,8 @@ class SesIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(not(containsString("sender@example.com")));
+            .body(listed("sender@example.com"), equalTo(0))
+            .body(listed("example.com"), equalTo(1));
     }
 
     @Test
@@ -558,7 +564,8 @@ class SesIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(not(containsString("example.com")));
+            .body(listed("example.com"), equalTo(0))
+            .body(listed(INSPECTION_SENDER), equalTo(1));
     }
 
     @Test
