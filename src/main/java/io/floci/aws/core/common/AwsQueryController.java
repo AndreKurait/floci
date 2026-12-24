@@ -16,6 +16,7 @@ import io.floci.aws.services.iam.StsCloudTrailEvents;
 import io.floci.aws.services.iam.StsQueryHandler;
 import io.floci.aws.services.neptune.NeptuneQueryHandler;
 import io.floci.aws.services.neptune.NeptuneService;
+import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsQueryHandler;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.redshift.RedshiftQueryHandler;
@@ -78,6 +79,7 @@ public class AwsQueryController {
     private final DocDbQueryHandler docDbQueryHandler;
     private final DocDbService docDbService;
     private final RdsService rdsService;
+    private final RdsFamilyIdentifiers familyIdentifiers;
     /** ARNs already reported as held by both services, so the warning is logged once each. */
     private final Set<String> reportedArnCollisions = ConcurrentHashMap.newKeySet();
     private final SqsQueryHandler sqsQueryHandler;
@@ -107,6 +109,7 @@ public class AwsQueryController {
                               DocDbQueryHandler docDbQueryHandler,
                               DocDbService docDbService,
                               RdsService rdsService,
+                              RdsFamilyIdentifiers familyIdentifiers,
                               SqsQueryHandler sqsQueryHandler, SnsQueryHandler snsQueryHandler,
                               SesQueryHandler sesQueryHandler,
                               IamQueryHandler iamQueryHandler, StsQueryHandler stsQueryHandler,
@@ -130,6 +133,7 @@ public class AwsQueryController {
         this.docDbQueryHandler = docDbQueryHandler;
         this.docDbService = docDbService;
         this.rdsService = rdsService;
+        this.familyIdentifiers = familyIdentifiers;
         this.sqsQueryHandler = sqsQueryHandler;
         this.snsQueryHandler = snsQueryHandler;
         this.sesQueryHandler = sesQueryHandler;
@@ -287,10 +291,7 @@ public class AwsQueryController {
                 String clusterId = formParams.getFirst("DBClusterIdentifier");
                 String instanceId = formParams.getFirst("DBInstanceIdentifier");
 
-                Response identifierClash = rdsAlreadyHoldsIdentifier(action, formParams, region);
-                if (identifierClash != null) {
-                    yield identifierClash;
-                }
+                requireFreeIdentifier(action, formParams, region);
 
                 if ("neptune".equalsIgnoreCase(engine)
                         || neptuneService.hasCluster(clusterId)
@@ -318,10 +319,7 @@ public class AwsQueryController {
                 yield rdsQueryHandler.handle(action, formParams, region, authorization);
             }
             case "neptune" -> {
-                Response clash = rdsAlreadyHoldsIdentifier(action, formParams, region);
-                if (clash != null) {
-                    yield clash;
-                }
+                requireFreeIdentifier(action, formParams, region);
                 yield isFamilyListing(action, formParams)
                         ? rdsQueryHandler.handle(action, formParams, region, authorization)
                         : neptuneQueryHandler.handle(action, formParams);
@@ -329,10 +327,7 @@ public class AwsQueryController {
             case "docdb" -> {
                 // The same check as on the rds scope: DocumentDB is reachable under either, and a
                 // create that skipped it here would put a second record under an ARN RDS owns.
-                Response clash = rdsAlreadyHoldsIdentifier(action, formParams, region);
-                if (clash != null) {
-                    yield clash;
-                }
+                requireFreeIdentifier(action, formParams, region);
                 // The list form answers for the whole RDS family on either endpoint; the RDS
                 // handler assembles it from both stores.
                 if (isFamilyListing(action, formParams)) {
@@ -399,45 +394,36 @@ public class AwsQueryController {
     }
 
     /**
-     * The AlreadyExists answer when a create names an identifier RDS already holds here, or null.
+     * Refuses a create naming an identifier one of the three services already holds here.
      *
      * <p>One identifier space covers the whole RDS family: a live account refuses to create an
      * Aurora cluster named like an existing DocumentDB one. Answering that way is what stops two
      * services holding one identifier in one region, which no ARN could then tell apart — so the
-     * check has to run on every route that reaches DocumentDB, not only the {@code rds} scope.
+     * check has to run on every route that reaches them, not only the {@code rds} scope.
      *
      * <p>Only the identifier being created is checked: {@code CreateDBInstance} names its parent
-     * cluster too, and that cluster existing in RDS is the normal case rather than a clash. The
-     * restores create a cluster and {@code CreateDBClusterSnapshot} a snapshot, so those identifiers
-     * are checked against both stores, which share one cluster and cluster-snapshot ARN space.
+     * cluster too, and that cluster existing in RDS is the normal case rather than a clash.
      */
-    private Response rdsAlreadyHoldsIdentifier(String action,
-                                               MultivaluedMap<String, String> formParams,
-                                               String region) {
-        if ("CreateDBCluster".equals(action) && rdsService.hasClusterOrInstance(
-                formParams.getFirst("DBClusterIdentifier"), null, region)) {
-            return xmlErrorResponse("DBClusterAlreadyExistsFault", "DB Cluster already exists", 400);
-        }
-        if ("CreateDBInstance".equals(action) && rdsService.hasClusterOrInstance(
-                null, formParams.getFirst("DBInstanceIdentifier"), region)) {
-            return xmlErrorResponse("DBInstanceAlreadyExists", "DB Instance already exists", 400);
-        }
-        if ("RestoreDBClusterFromSnapshot".equals(action) || "RestoreDBClusterToPointInTime".equals(action)) {
-            String clusterId = formParams.getFirst("DBClusterIdentifier");
-            if (rdsService.hasClusterOrInstance(clusterId, null, region) || docDbService.hasCluster(clusterId, region)
-                    || neptuneService.hasCluster(clusterId)) {
-                return xmlErrorResponse("DBClusterAlreadyExistsFault", "DB Cluster already exists", 400);
+    private void requireFreeIdentifier(String action, MultivaluedMap<String, String> formParams, String region) {
+        switch (action) {
+            case "CreateDBCluster", "RestoreDBClusterFromSnapshot", "RestoreDBClusterToPointInTime" ->
+                    familyIdentifiers.requireFreeCluster(formParams.getFirst("DBClusterIdentifier"), region);
+            case "CreateDBInstance", "CreateDBInstanceReadReplica", "RestoreDBInstanceFromDBSnapshot" ->
+                    familyIdentifiers.requireFreeInstance(formParams.getFirst("DBInstanceIdentifier"), region);
+            case "RestoreDBInstanceToPointInTime" ->
+                    familyIdentifiers.requireFreeInstance(formParams.getFirst("TargetDBInstanceIdentifier"), region);
+            case "CreateDBClusterSnapshot" -> {
+                String snapshotId = formParams.getFirst("DBClusterSnapshotIdentifier");
+                if (rdsService.hasClusterSnapshot(snapshotId, region)
+                        || docDbService.hasClusterSnapshot(snapshotId, region)
+                        || neptuneService.hasClusterSnapshot(snapshotId)) {
+                    throw new AwsException("DBClusterSnapshotAlreadyExistsFault",
+                            "DB cluster snapshot " + snapshotId + " already exists.", 400);
+                }
+            }
+            default -> {
             }
         }
-        if ("CreateDBClusterSnapshot".equals(action)) {
-            String snapshotId = formParams.getFirst("DBClusterSnapshotIdentifier");
-            if (rdsService.hasClusterSnapshot(snapshotId, region) || docDbService.hasClusterSnapshot(snapshotId, region)
-                    || neptuneService.hasClusterSnapshot(snapshotId)) {
-                return xmlErrorResponse("DBClusterSnapshotAlreadyExistsFault",
-                        "DB cluster snapshot " + snapshotId + " already exists.", 400);
-            }
-        }
-        return null;
     }
 
     /** A shared RDS ARN cannot select a family when legacy stores contain the same snapshot. */

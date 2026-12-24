@@ -8,6 +8,7 @@ import io.floci.aws.services.neptune.model.NeptuneClusterSettings;
 import io.floci.aws.services.neptune.model.NeptuneClusterSnapshot;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.model.NeptuneInstanceSettings;
+import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -30,10 +31,12 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
     private static final int NAME_MAX = 63;
 
     private final NeptuneService neptune;
+    private final RdsFamilyIdentifiers familyIdentifiers;
 
     @Inject
-    public NeptuneCfnProvisioner(NeptuneService neptune) {
+    public NeptuneCfnProvisioner(NeptuneService neptune, RdsFamilyIdentifiers familyIdentifiers) {
         this.neptune = neptune;
+        this.familyIdentifiers = familyIdentifiers;
     }
 
     @Override
@@ -69,7 +72,10 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
             if (!stub) {
                 requireDisplacedSnapshot(r, ctx, name);
             }
-            create(DB_CLUSTER, name, "DBClusterAlreadyExistsFault", () -> createCluster(name, values, logs, tags));
+            create(DB_CLUSTER, name, "DBClusterAlreadyExistsFault", () -> {
+                familyIdentifiers.requireFreeCluster(name, ctx.region());
+                createCluster(name, values, logs, tags);
+            });
             r.setPhysicalId(name);
             roles.forEach(role -> neptune.addRoleToDbCluster(name, role));
         } else {
@@ -209,9 +215,12 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
                 throw new AwsException("InvalidParameterValue",
                         "DBClusterIdentifier is required for Neptune instances.", 400);
             }
-            create(DB_INSTANCE, name, "DBInstanceAlreadyExists", () -> neptune.createDbInstance(name,
-                    neptune.hasCluster(cluster) ? cluster : cluster.toLowerCase(Locale.ROOT),
-                    text(values, "DBInstanceClass"), null, false, instanceSettings(values, true), tags));
+            create(DB_INSTANCE, name, "DBInstanceAlreadyExists", () -> {
+                familyIdentifiers.requireFreeInstance(name, ctx.region());
+                neptune.createDbInstance(name,
+                        neptune.hasCluster(cluster) ? cluster : cluster.toLowerCase(Locale.ROOT),
+                        text(values, "DBInstanceClass"), null, false, instanceSettings(values, true), tags);
+            });
             r.setPhysicalId(name);
         } else {
             String id = r.getPhysicalId();

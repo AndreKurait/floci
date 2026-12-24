@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEngineSettings;
@@ -228,13 +229,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static final Map<String, String> HELD_PASSWORDS = new ConcurrentHashMap<>();
 
     private final RdsService rdsService;
+    private final RdsFamilyIdentifiers familyIdentifiers;
     private final CfnDynamicReferences dynamicReferences;
     private final CfnOperationCaller operationCaller;
 
     @Inject
-    public RdsCfnProvisioner(RdsService rdsService, CfnDynamicReferences dynamicReferences,
-                             CfnOperationCaller operationCaller) {
+    public RdsCfnProvisioner(RdsService rdsService, RdsFamilyIdentifiers familyIdentifiers,
+                             CfnDynamicReferences dynamicReferences, CfnOperationCaller operationCaller) {
         this.rdsService = rdsService;
+        this.familyIdentifiers = familyIdentifiers;
         this.dynamicReferences = dynamicReferences;
         this.operationCaller = operationCaller;
     }
@@ -1070,6 +1073,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean created = instance == null;
         if (created) {
             ctx.requireCreate(r, props);
+            familyIdentifiers.requireFreeInstance(id, region);
             if (requireDisplacedDelete(r, ctx, id, attributesBefore)) {
                 requireDisplacedSnapshot(r, ctx, region);
             }
@@ -1816,6 +1820,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean created = cluster == null;
         if (created) {
             ctx.requireCreate(r, props);
+            familyIdentifiers.requireFreeCluster(id, region);
             if (requireDisplacedDelete(r, ctx, id, attributesBefore)) {
                 requireDisplacedClusterSnapshot(r, ctx, region);
             }

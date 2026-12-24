@@ -8,6 +8,7 @@ import io.floci.aws.services.docdb.model.DocDbClusterSettings;
 import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.docdb.model.DocDbInstanceSettings;
+import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -30,10 +31,12 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
     private static final int NAME_MAX = 63;
 
     private final DocDbService docDb;
+    private final RdsFamilyIdentifiers familyIdentifiers;
 
     @Inject
-    public DocDbCfnProvisioner(DocDbService docDb) {
+    public DocDbCfnProvisioner(DocDbService docDb, RdsFamilyIdentifiers familyIdentifiers) {
         this.docDb = docDb;
+        this.familyIdentifiers = familyIdentifiers;
     }
 
     @Override
@@ -66,7 +69,10 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
             if (!stub) {
                 requireDisplacedSnapshot(r, ctx, name);
             }
-            create(DB_CLUSTER, name, "DBClusterAlreadyExistsFault", () -> createCluster(name, values, tags));
+            create(DB_CLUSTER, name, "DBClusterAlreadyExistsFault", () -> {
+                familyIdentifiers.requireFreeCluster(name, ctx.region());
+                createCluster(name, values, tags);
+            });
             r.setPhysicalId(name);
         } else {
             DocDbCluster cluster = docDb.getDbCluster(r.getPhysicalId());
@@ -207,10 +213,13 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
             if (cluster == null) {
                 throw invalid("The parameter DBClusterIdentifier must be provided and must not be blank.");
             }
-            create(DB_INSTANCE, name, "DBInstanceAlreadyExists", () -> docDb.createDbInstance(name,
-                    docDb.hasCluster(cluster) ? cluster : cluster.toLowerCase(Locale.ROOT),
-                    text(values, "DBInstanceClass"), null, false, text(values, "AvailabilityZone"),
-                    instanceSettings(values), tags));
+            create(DB_INSTANCE, name, "DBInstanceAlreadyExists", () -> {
+                familyIdentifiers.requireFreeInstance(name, ctx.region());
+                docDb.createDbInstance(name,
+                        docDb.hasCluster(cluster) ? cluster : cluster.toLowerCase(Locale.ROOT),
+                        text(values, "DBInstanceClass"), null, false, text(values, "AvailabilityZone"),
+                        instanceSettings(values), tags);
+            });
             r.setPhysicalId(name);
         } else {
             change(r, docDb.getDbInstance(r.getPhysicalId()).getDbInstanceArn(), tags, ctx,

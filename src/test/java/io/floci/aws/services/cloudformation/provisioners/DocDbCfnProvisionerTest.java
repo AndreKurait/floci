@@ -10,6 +10,7 @@ import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbCluster;
 import io.floci.aws.services.docdb.model.DocDbClusterSettings;
 import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
+import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -49,7 +50,8 @@ class DocDbCfnProvisionerTest {
             {"DBClusterIdentifier":"new-name","MasterUsername":"admin","MasterUserPassword":"Secret123"}""";
 
     private final DocDbService service = mock(DocDbService.class);
-    private final DocDbCfnProvisioner provisioner = new DocDbCfnProvisioner(service);
+    private final DocDbCfnProvisioner provisioner = new DocDbCfnProvisioner(service,
+            mock(RdsFamilyIdentifiers.class));
 
     @BeforeEach
     void clustersOnFile() {

@@ -81,6 +81,13 @@ finds the resource whatever letters it gives. One saved by an older build under 
 it, in its ARN too, and is found, changed and deleted by exactly it; the identifier in lower case is another
 resource. Policies are checked against the ARN of the resource found.
 
+RDS, DocumentDB and Neptune share these identifiers, as they share the ARNs made of them: a cluster's "must be
+unique for all clusters (across Amazon RDS, Amazon Neptune, and Amazon DocumentDB) per AWS account, per Region"
+([Creating an Amazon DocumentDB cluster](https://docs.aws.amazon.com/documentdb/latest/developerguide/db-cluster-create.html)),
+and an instance's for all instances. Creating or restoring a cluster or an instance, a read replica included, under
+one that any of the three holds is refused with `DBClusterAlreadyExistsFault` or `DBInstanceAlreadyExists`, by the
+API and in a stack.
+
 ## CloudFormation
 
 A stack makes `AWS::Neptune::DBCluster`, `DBInstance`, `DBSubnetGroup`, `DBParameterGroup` and

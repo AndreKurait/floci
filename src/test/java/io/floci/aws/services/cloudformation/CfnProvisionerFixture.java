@@ -461,6 +461,7 @@ import io.floci.aws.services.paymentcryptography.PaymentCryptographyJsonHandler;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.ram.RamService;
+import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.redshift.RedshiftResourcePolicies;
@@ -834,7 +835,7 @@ final class CfnProvisionerFixture {
             }
             discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
                     mock(AthenaJsonHandler.class)));
-            discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class)));
+            discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class), mock(RdsFamilyIdentifiers.class)));
             discovered.add(new MskCfnProvisioner(mock(MskService.class), mock(MskScramSecretsService.class),
                     mock(CfnResourceAccess.class)));
             discovered.add(new DlmCfnProvisioner(mock(DlmService.class)));
@@ -902,7 +903,7 @@ final class CfnProvisionerFixture {
                     mock(ResolverConfigService.class), CfnResourceAccesses.unchecked(), mock(RegionResolver.class)));
             discovered.add(new BudgetsCfnProvisioner(mock(BudgetsService.class), mock(BudgetsJsonHandler.class),
                     mock(RegionResolver.class)));
-            discovered.add(new NeptuneCfnProvisioner(mock(NeptuneService.class)));
+            discovered.add(new NeptuneCfnProvisioner(mock(NeptuneService.class), mock(RdsFamilyIdentifiers.class)));
             discovered.add(new GlueSchemaRegistryCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueCatalogCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new RumCfnProvisioner(mock(RumService.class)));
@@ -1125,7 +1126,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new BatchSchedulingPolicyCfnProvisioner(batchService));
             }
             if (rdsService != null) {
-                discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences, rdsOperationCaller));
+                discovered.add(new RdsCfnProvisioner(rdsService, mock(RdsFamilyIdentifiers.class), dynamicReferences,
+                        rdsOperationCaller));
                 discovered.add(new RdsDbClusterEndpointCfnProvisioner(rdsService));
                 discovered.add(new RdsFamilyGroupCfnProvisioner(rdsService));
                 discovered.add(new RdsDbProxyCfnProvisioner(rdsService));

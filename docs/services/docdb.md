@@ -74,6 +74,13 @@ archive returns `InvalidRestoreFault` and attempts to remove the newly created t
 deletion protection was requested. The source cluster and stored snapshot remain unchanged.
 Mock mode snapshots and restores contain metadata only.
 
+RDS, DocumentDB and Neptune share these identifiers, as they share the ARNs made of them: a cluster's "must be
+unique for all clusters (across Amazon RDS, Amazon Neptune, and Amazon DocumentDB) per AWS account, per Region"
+([Creating an Amazon DocumentDB cluster](https://docs.aws.amazon.com/documentdb/latest/developerguide/db-cluster-create.html)),
+and an instance's for all instances. Creating or restoring a cluster or an instance, a read replica included, under
+one that any of the three holds is refused with `DBClusterAlreadyExistsFault` or `DBInstanceAlreadyExists`, by the
+API and in a stack.
+
 ## CloudFormation
 
 A stack makes `AWS::DocDB::DBCluster`, `DBInstance`, `DBSubnetGroup` and `DBClusterParameterGroup`; `Ref` is

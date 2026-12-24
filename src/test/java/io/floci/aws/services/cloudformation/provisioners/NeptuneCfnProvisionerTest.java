@@ -10,6 +10,7 @@ import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.model.NeptuneClusterSettings;
 import io.floci.aws.services.neptune.model.NeptuneClusterSnapshot;
+import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -48,7 +49,8 @@ class NeptuneCfnProvisionerTest {
             {"DBClusterIdentifier":"new-name"}""";
 
     private final NeptuneService service = mock(NeptuneService.class);
-    private final NeptuneCfnProvisioner provisioner = new NeptuneCfnProvisioner(service);
+    private final NeptuneCfnProvisioner provisioner = new NeptuneCfnProvisioner(service,
+            mock(RdsFamilyIdentifiers.class));
 
     @BeforeEach
     void clustersOnFile() {
