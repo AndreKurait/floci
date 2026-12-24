@@ -51,7 +51,8 @@ import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
  * <p>Records use the AWS VPC Flow Logs <b>default format</b> (version 5, the
  * full 29-field space-delimited layout with a header line) and are written
  * under the exact AWS S3 key prefix
- * {@code AWSLogs/{account}/vpcflowlogs/{region}/{yyyy}/{MM}/{dd}/{HH}/...log.gz}.
+ * {@code AWSLogs/{account}/vpcflowlogs/{region}/{yyyy}/{MM}/{dd}/...log.gz}, or the one the flow
+ * log's Hive-compatible and per-hour partitions give.
  * This is the exact layout AWS uses, so any tool that lists and parses VPC flow
  * logs can ingest the emulated traffic with no real cloud spend.</p>
  *
@@ -108,8 +109,14 @@ public class FlowLogService {
      */
     static final List<String> DEFAULT_FIELDS = tokensOf(DEFAULT_LOG_FORMAT);
 
-    private static final DateTimeFormatter PATH_FMT =
-            DateTimeFormatter.ofPattern("yyyy/MM/dd/HH").withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter DAY_FMT =
+            DateTimeFormatter.ofPattern("yyyy/MM/dd/").withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter HOUR_FMT =
+            DateTimeFormatter.ofPattern("HH/").withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter HIVE_DAY_FMT =
+            DateTimeFormatter.ofPattern("'year='yyyy'/month='MM'/day='dd/").withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter HIVE_HOUR_FMT =
+            DateTimeFormatter.ofPattern("'hour='HH/").withZone(ZoneOffset.UTC);
     private static final DateTimeFormatter FILE_TS_FMT =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmm'Z'").withZone(ZoneOffset.UTC);
 
@@ -689,13 +696,21 @@ public class FlowLogService {
 
     // ─── Helpers ────────────────────────────────────────────────────────────
 
-    private String s3Key(FlowLog fl, Instant when) {
-        String datePath = PATH_FMT.format(when);
-        String ts = FILE_TS_FMT.format(when);
-        String file = fl.getAccountId() + "_vpcflowlogs_" + fl.getRegion() + "_" + fl.getFlowLogId()
-                + "_" + ts + "_" + randomHex(8) + ".log.gz";
-        return String.format("%sAWSLogs/%s/vpcflowlogs/%s/%s/%s",
-                keyPrefixFromArn(fl.getLogDestination()), fl.getAccountId(), fl.getRegion(), datePath, file);
+    private static String s3Key(FlowLog fl, Instant when) {
+        boolean hive = Boolean.TRUE.equals(fl.getHiveCompatiblePartitions());
+        String folder = (hive ? HIVE_DAY_FMT : DAY_FMT).format(when);
+        if (Boolean.TRUE.equals(fl.getPerHourPartition())) {
+            folder += (hive ? HIVE_HOUR_FMT : HOUR_FMT).format(when);
+        }
+        return s3Folder(fl) + folder + fl.getAccountId() + "_vpcflowlogs_" + fl.getRegion() + "_" + fl.getFlowLogId()
+                + "_" + FILE_TS_FMT.format(when) + "_" + randomHex(8) + ".log.gz";
+    }
+
+    /** The folder of a flow log's files, ahead of their date, with its closing slash. */
+    static String s3Folder(FlowLog fl) {
+        return keyPrefixFromArn(fl.getLogDestination()) + (Boolean.TRUE.equals(fl.getHiveCompatiblePartitions())
+                ? "AWSLogs/aws-account-id=%s/aws-service=vpcflowlogs/aws-region=%s/" : "AWSLogs/%s/vpcflowlogs/%s/")
+                .formatted(fl.getAccountId(), fl.getRegion());
     }
 
     /**

@@ -9,6 +9,8 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
@@ -303,6 +305,30 @@ class FlowLogServiceTest {
                 any(Map.class));
         assertTrue(atTheRoot.getValue().startsWith("AWSLogs/000000000000/vpcflowlogs/us-east-1/"),
                 atTheRoot.getValue());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "false, false, 'AWSLogs/000000000000/vpcflowlogs/us-east-1/\\d{4}/\\d\\d/\\d\\d/'",
+            "false, true, 'AWSLogs/000000000000/vpcflowlogs/us-east-1/\\d{4}/\\d\\d/\\d\\d/\\d\\d/'",
+            "true, false, 'AWSLogs/aws-account-id=000000000000/aws-service=vpcflowlogs/aws-region=us-east-1/"
+                    + "year=\\d{4}/month=\\d\\d/day=\\d\\d/'",
+            "true, true, 'AWSLogs/aws-account-id=000000000000/aws-service=vpcflowlogs/aws-region=us-east-1/"
+                    + "year=\\d{4}/month=\\d\\d/day=\\d\\d/hour=\\d\\d/'"})
+    void theFilesGoWhereTheDestinationOptionsPutThem(boolean hive, boolean perHour, String folder) {
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        when(ec2Service.callerAccountId()).thenReturn("000000000000");
+        when(ec2Service.describeInstances(any(), any(), anyMap())).thenReturn(List.of(reservation("us-east-1")));
+        when(ec2Service.endpointNetworkInterfaces(any())).thenReturn(List.of());
+        S3Service s3Service = mock(S3Service.class);
+
+        FlowLog log = new FlowLogService(ec2Service, s3Service, new InMemoryStorage<>()).createFlowLog("us-east-1",
+                "vpc-123", "VPC", "ALL", "s3", "arn:aws:s3:::bkt", null, null, null, 600, null, hive, perHour);
+
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        verify(s3Service).putObject(eq("bkt"), key.capture(), any(byte[].class), anyString(), anyMap());
+        assertTrue(key.getValue().matches(folder + "000000000000_vpcflowlogs_us-east-1_" + log.getFlowLogId()
+                + "_\\d{8}T\\d{4}Z_[0-9a-f]{8}\\.log\\.gz"), key.getValue());
     }
 
     @Test
