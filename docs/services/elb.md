@@ -125,7 +125,8 @@ A target of a Network Load Balancer sees the client's address and port as the pe
 group has `preserve_client_ip.enabled`: by default for targets registered by instance ID, and not for those registered by
 IP address. The target's security groups then decide on the client, not on the load balancer; a rule that names a security
 group of the load balancer admits every client. This holds for IPv4 connections that reach a node of the load balancer
-in a VPC, with security group enforcement, VPC routing and TLS on, as [below](#security-groups-and-privatelink). For
+in a VPC, with security group enforcement, VPC routing and TLS on, as [below](#security-groups-and-privatelink). A client
+in another VPC that comes to a node of an internet-facing load balancer from its public address appears with that one. For
 connections through PrivateLink, on Floci's own address and over IPv6, and wherever one of these settings is off, the
 target sees the load balancer's address, as it does for health checks. The port is another one where the target has the
 client's port in use itself. So a target that reaches itself through the load balancer is served; on AWS that connection
