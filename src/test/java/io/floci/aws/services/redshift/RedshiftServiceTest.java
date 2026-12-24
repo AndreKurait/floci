@@ -5062,6 +5062,8 @@ class RedshiftServiceTest {
         SnapshotCopyGrant grant = new SnapshotCopyGrant("res", "key");
         SnapshotSchedule schedule = new SnapshotSchedule();
         cluster.setTags(current);
+        snapshot.setClusterIdentifier("res-cluster");
+        snapshot.setSnapshotIdentifier("res");
         snapshot.setTags(current);
         parameterGroup.setTags(current);
         subnetGroup.setTags(current);

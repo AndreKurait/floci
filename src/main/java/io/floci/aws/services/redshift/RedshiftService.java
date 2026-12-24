@@ -4408,8 +4408,8 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String resource = parsed.resource();
         int sep = resource.indexOf(':');
-        if (sep < 0 || !arn.equals(AwsArnUtils.Arn.of("redshift", parsed.region(), parsed.accountId(), resource)
-                .toString())) {
+        if (sep < 0 || parsed.region().isBlank() || !arn.equals(AwsArnUtils.Arn.of("redshift", parsed.region(),
+                parsed.accountId(), resource).toString())) {
             return Map.of();
         }
         String account = parsed.accountId();
@@ -4451,17 +4451,18 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
      * before snapshots did, when it is of that cluster).
      */
     private Optional<Snapshot> storedSnapshot(String arn, String account, String region, String id) {
-        int slash = id.indexOf('/');
-        if (slash < 0) {
-            return Optional.empty();
-        }
-        String cluster = id.substring(0, slash);
-        String name = id.substring(slash + 1);
-        Predicate<Snapshot> named = snapshot -> snapshot.getSnapshotArn() == null
-                ? cluster.equals(snapshot.getClusterIdentifier()) : arn.equals(snapshot.getSnapshotArn());
+        String name = id.substring(id.indexOf('/') + 1);
+        Predicate<Snapshot> named = isNamed(arn, id);
         return AccountAwareStorageBackend.readInAccount(snapshotCopies, account, regionalKey(region, name))
                 .filter(named)
                 .or(() -> AccountAwareStorageBackend.readInAccount(snapshots, account, name).filter(named));
+    }
+
+    /** Whether {@code arn}, whose resource ends in {@code id}, a {@code <cluster>/<name>}, is a snapshot's own ARN. */
+    private static Predicate<Snapshot> isNamed(String arn, String id) {
+        return snapshot -> snapshot.getSnapshotArn() == null
+                ? id.equals(snapshot.getClusterIdentifier() + "/" + snapshot.getSnapshotIdentifier())
+                : arn.equals(snapshot.getSnapshotArn());
     }
 
     public synchronized void createTags(String resourceName, Map<String, String> tags) {
@@ -4507,7 +4508,8 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         }
         if (resourceType == null || RedshiftResourceType.SNAPSHOT.stem().equalsIgnoreCase(resourceType)) {
             for (Snapshot s : snapshots.scan(k -> true)) {
-                if (snapshotCopies.get(regionalKey(s.getSnapshotIdentifier())).isPresent()) {
+                if (!isInRequestRegion(s)
+                        || snapshotCopies.get(regionalKey(s.getSnapshotIdentifier())).isPresent()) {
                     continue;
                 }
                 addTaggedResources(result, snapshotArn(s.getClusterIdentifier(), s.getSnapshotIdentifier()),
@@ -4623,12 +4625,12 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             throw new AwsException("InvalidParameterValue", "Invalid resource name: " + resourceName, 400);
         }
         // Resources here are stored per caller account and their ARNs minted in the caller's
-        // partition and region, so an ARN naming another partition, account or region cannot be
-        // a local resource. ResourceNotFoundFault (404) is the not-found fault
+        // partition and region, so an ARN naming another partition, account or region, or leaving
+        // one out, cannot be a local resource. ResourceNotFoundFault (404) is the not-found fault
         // CreateTags/DeleteTags/DescribeTags all model; resolving by id alone would tag the
         // local resource of the same name.
-        if (AwsArnUtils.isForeignPartition(arn, regionResolver.getPartition())
-                || AwsArnUtils.isForeignAccount(arn, regionResolver.getAccountId())
+        if (!regionResolver.getPartition().equals(arn.partition())
+                || !regionResolver.getAccountId().equals(arn.accountId())
                 || !regionResolver.getRegion().equals(arn.region())) {
             throw new AwsException("ResourceNotFoundFault", "Resource " + resourceName + " not found", 404);
         }
@@ -4670,9 +4672,9 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                 }, cluster::setTags);
             }
             case SNAPSHOT -> {
-                String snapshotId = id.contains("/") ? id.substring(id.lastIndexOf('/') + 1) : id;
+                String snapshotId = id.substring(id.indexOf('/') + 1);
                 String copyKey = regionalKey(arn.region(), snapshotId);
-                Snapshot copy = snapshotCopies.get(copyKey).orElse(null);
+                Snapshot copy = snapshotCopies.get(copyKey).filter(isNamed(resourceName, id)).orElse(null);
                 if (copy != null) {
                     yield new TagHandle(copy.getTags(), updated -> {
                         copy.setTags(updated);
@@ -4680,7 +4682,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                         snapshotCopies.flush();
                     }, copy::setTags);
                 }
-                Snapshot snapshot = snapshots.get(snapshotId)
+                Snapshot snapshot = snapshots.get(snapshotId).filter(isNamed(resourceName, id))
                         .orElseThrow(() -> new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotId + " not found", 404));
                 yield new TagHandle(snapshot.getTags(), updated -> {
                     snapshot.setTags(updated);

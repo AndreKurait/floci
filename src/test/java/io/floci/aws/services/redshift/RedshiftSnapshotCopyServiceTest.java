@@ -303,6 +303,33 @@ class RedshiftSnapshotCopyServiceTest {
     }
 
     @Test
+    void theTagCallsFindASnapshotByItsOwnArnAlone() {
+        Fixture fixture = fixture();
+        seedCluster(fixture, "warehouse", Instant.now().minusSeconds(60));
+        RedshiftService source = fixture.service(SOURCE);
+        source.createSnapshot("nightly", "warehouse");
+        String owned = SOURCE + ":" + ACCOUNT + ":snapshot:";
+        String arn = "arn:aws:redshift:" + owned + "warehouse/nightly";
+        source.createTags(arn, Map.of("env", "prod"));
+
+        for (String altered : List.of("arn:aws:redshift:" + owned + "other/nightly",
+                "arn:aws:redshift:" + owned + "*/nightly", "arn:aws:redshift:" + owned + "nightly",
+                "arn:aws:redshift:" + owned + "warehouse/more/nightly", "arn::redshift:" + owned + "warehouse/nightly",
+                "arn:aws:redshift:" + SOURCE + "::snapshot:warehouse/nightly")) {
+            assertThrows(AwsException.class, () -> source.createTags(altered, Map.of("env", "test")), altered);
+            assertThrows(AwsException.class, () -> source.deleteTags(altered, List.of("env")), altered);
+            assertThrows(AwsException.class, () -> source.describeTags(altered, null, null), altered);
+        }
+        RedshiftService elsewhere = fixture.service(DESTINATION);
+        String arnElsewhere = arn.replace(SOURCE, DESTINATION);
+        assertThrows(AwsException.class, () -> elsewhere.createTags(arnElsewhere, Map.of("env", "test")));
+
+        assertEquals(List.of(), elsewhere.describeTags(null, "snapshot", null));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "snapshot", "env", "prod")),
+                source.describeTags(null, "snapshot", null));
+    }
+
+    @Test
     void describeTagsListsOnlyTheCopyTagsForASnapshotItShadows() {
         Fixture fixture = fixture();
         seedCluster(fixture, "warehouse", Instant.now().minusSeconds(60));

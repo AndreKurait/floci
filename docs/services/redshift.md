@@ -380,6 +380,10 @@ See AWS's [COPY JOB](https://docs.aws.amazon.com/redshift/latest/dg/r_COPY-JOB.h
   what Terraform reads back.
 - **Tag limits are not validated.** The 50-tag count and the AWS key/value length limits are not
   enforced on grants, as elsewhere in Floci's Redshift tagging.
+- **The tag calls find a resource by its own ARN alone.** A `ResourceName` of another account,
+  Region or partition, or that leaves one out, answers `ResourceNotFoundFault`, and a snapshot's
+  must name the cluster the snapshot was taken of. `DescribeTags` lists the snapshots of the
+  request's Region.
 - **A missing grant reports different faults on different actions**, because AWS models them
   that way. `DescribeSnapshotCopyGrants` and `DeleteSnapshotCopyGrant` return
   `SnapshotCopyGrantNotFoundFault`, which the Redshift model pins at HTTP 400.

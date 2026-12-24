@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.QueryRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -168,6 +169,31 @@ class AlteredResourceArnIamIntegrationTest {
                 named("StreamName", name)) + kinesis.asRoot("DescribeStreamSummary",
                 named("StreamName", name)).then().statusCode(200).extract()
                 .path("StreamDescriptionSummary.RetentionPeriodHours"));
+    }
+
+    @Test
+    void aRedshiftResourceAnswersToItsOwnArnAlone() {
+        int port = endpoint.getPort();
+        String name = "altered-" + suffix();
+        redshift(port, ACCOUNT, "CreateClusterParameterGroup", "ParameterGroupName", name, "ParameterGroupFamily",
+                "redshift-1.0", "Description", "tagged", "Tags.Tag.1.Key", "team", "Tags.Tag.1.Value", "blue")
+                .then().statusCode(200);
+        cleanup.register(() -> redshift(port, ACCOUNT, "DeleteClusterParameterGroup", "ParameterGroupName", name));
+        String group = "arn:aws:redshift:" + REGION + ":" + ACCOUNT + ":parametergroup:" + name;
+        List<Call> calls = List.of(
+                new Call("DescribeTags", (key, arn) -> redshift(port, key, "DescribeTags", "ResourceName", arn)),
+                new Call("CreateTags", (key, arn) -> redshift(port, key, "CreateTags", "ResourceName", arn,
+                        "Tags.Tag.1.Key", "team", "Tags.Tag.1.Value", "red")),
+                new Call("DeleteTags", (key, arn) -> redshift(port, key, "DeleteTags", "ResourceName", arn,
+                        "TagKeys.TagKey.1", "team")));
+
+        assertAnswersToItsArnAlone("redshift", group, calls, () -> redshift(port, ACCOUNT, "DescribeTags",
+                "ResourceName", group).then().statusCode(200).extract().path("DescribeTagsResponse.DescribeTagsResult")
+                .toString());
+    }
+
+    private static Response redshift(int port, String accessKeyId, String action, String... parameters) {
+        return QueryRequests.request(accessKeyId, "redshift", action, parameters).port(port).post("/");
     }
 
     /** Makes each call with each altered ARN, as a user allowed all but on {@code arn}: all fail and change nothing. */
