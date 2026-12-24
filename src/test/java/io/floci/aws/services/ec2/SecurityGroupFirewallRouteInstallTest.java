@@ -32,8 +32,6 @@ import static org.mockito.Mockito.when;
 class SecurityGroupFirewallRouteInstallTest extends SecurityGroupFirewallPeerFixture {
 
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
-    /** How often the firewall has read the public addresses. */
-    private final AtomicInteger published = new AtomicInteger();
 
     @AfterEach
     void stopThreads() {
@@ -104,9 +102,13 @@ class SecurityGroupFirewallRouteInstallTest extends SecurityGroupFirewallPeerFix
         manager.register(endpoint(1), helper(1), Map.of(), false);
         manager.awaitPeers("eni-1");
         AtomicBoolean attached = new AtomicBoolean();
+        AtomicInteger readWithTheAddress = new AtomicInteger();
         when(routing.publicInstanceAddresses()).thenAnswer(ignored -> {
-            published.incrementAndGet();
-            return attached.get() ? Set.of("172.18.0.3") : Set.of();
+            if (!attached.get()) {
+                return Set.of();
+            }
+            readWithTheAddress.incrementAndGet();
+            return Set.of("172.18.0.3");
         });
         doAnswer(ignored -> {
             attached.set(true);
@@ -115,8 +117,9 @@ class SecurityGroupFirewallRouteInstallTest extends SecurityGroupFirewallPeerFix
 
         manager.publishStartingAddress("eni-1", "172.18.0.3");
 
-        int asked = published.get();
-        await().atMost(10, TimeUnit.SECONDS).until(() -> published.get() > asked);
+        // The call itself reads the addresses once more after the attachment, to see that they changed. The refresh of the
+        // others may already have read them, too, when the call returns.
+        await().atMost(10, TimeUnit.SECONDS).until(() -> readWithTheAddress.get() > 1);
     }
 
     @Test
