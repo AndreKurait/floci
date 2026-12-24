@@ -371,13 +371,14 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
             closeWalWriter();
             try {
                 Files.deleteIfExists(walPath);
-                Files.deleteIfExists(snapshotPath);
+                // Kept as an empty snapshot: a ready dataset without one is refused at the next start as lost.
+                StorageFiles.writeAtomically(snapshotPath, tempFile -> snapshotMapper.writeValue(tempFile.toFile(), store));
                 unloggedRemovals.clear();
                 compactionRequested = false;
                 dirty = false;
                 walFailure = null;
-            } catch (IOException e) {
-                LOG.errorv(e, "Failed to delete WAL/snapshot files");
+            } catch (JacksonException | IOException e) {
+                LOG.errorv(e, "Failed to empty WAL/snapshot files");
                 // A snapshot that survived must be overwritten by the next compaction.
                 dirty = true;
             }

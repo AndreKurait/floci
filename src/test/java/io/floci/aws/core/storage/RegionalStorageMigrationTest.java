@@ -616,6 +616,35 @@ class RegionalStorageMigrationTest {
         assertEquals(before, files(dataset()));
     }
 
+    /** A reset leaves a dataset that opens again, with nothing written since or with a journal that a kill left. */
+    @ParameterizedTest
+    @CsvSource({"persistent, DEFAULT", "persistent, APPEND_HEAVY", "wal, DEFAULT"})
+    void aDatasetOpensAgainAfterAReset(String mode, WriteProfile profile) {
+        StorageFactory first = StorageFactories.open(directory, mode, ACCOUNT);
+        try {
+            store(first, profile).put("item", "before");
+            first.flushAll();
+            first.clearAll();
+        } finally {
+            first.shutdownAll();
+        }
+        StorageFactory second = StorageFactories.open(directory, mode, ACCOUNT);
+        try {
+            RegionScopedStorage<String> store = store(second, profile);
+            assertTrue(store.isEmpty());
+            second.clearAll();
+            store.put("item", "after");
+        } finally {
+            second.releaseDataDirectory();
+        }
+        StorageFactory third = StorageFactories.open(directory, mode, ACCOUNT);
+        try {
+            assertEquals(Optional.of("after"), store(third, profile).get("item"));
+        } finally {
+            third.shutdownAll();
+        }
+    }
+
     /** A record written after the factory's last flush is in the files once its dataset is shut down. */
     @ParameterizedTest
     @CsvSource({"persistent, data.json", "hybrid, data.json", "wal, data-snapshot.json"})
@@ -672,6 +701,10 @@ class RegionalStorageMigrationTest {
     private static RegionalStorageDataset.Mapping mapping(String sourceRegion, String sourceKey,
                                                           String targetRegion, String targetKey) {
         return new RegionalStorageDataset.Mapping(FILE, ACCOUNT, sourceRegion, sourceKey, targetRegion, targetKey);
+    }
+
+    private static RegionScopedStorage<String> store(StorageFactory factory, WriteProfile profile) {
+        return new RegionScopedStorage<>(factory, RegionalStores.resolver("us-east-1"), "appconfig", FILE, TYPE, profile);
     }
 
     private static RegionScopedStorage<String> store(StorageFactory factory, String region) {
