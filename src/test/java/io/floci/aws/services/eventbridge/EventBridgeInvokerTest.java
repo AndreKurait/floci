@@ -488,14 +488,22 @@ class EventBridgeInvokerTest {
         assertEquals("{\"bucket\": \"my-bucket\", \"key\": \"photos/cat.jpg\"}", result);
     }
 
+    /** A path the event does not have gives an empty string, so that the output stays JSON. */
     @Test
-    void applyInputTransformer_missingPath_substituteEmpty() {
-        String eventJson = "{\"source\":\"aws.s3\"}";
+    void applyInputTransformer_missingPath_givesAnEmptyString() {
         InputTransformer transformer = new InputTransformer(
-                Map.of("bucket", "$.detail.bucket.name"),
-                "bucket=<bucket>"
-        );
-        assertEquals("bucket=", invoker.applyInputTransformer(transformer, eventJson));
+                Map.of("who", "$.detail.who", "deep", "$.detail.user.name", "beyond", "$.detail.items[7]"),
+                "{\"who\": <who>, \"deep\": <deep>, \"beyond\": <beyond>, \"text\": \"by <who>\"}");
+        assertEquals("{\"who\": \"\", \"deep\": \"\", \"beyond\": \"\", \"text\": \"by \"}",
+                invoker.applyInputTransformer(transformer, "{\"detail\":{\"items\":[1]}}"));
+    }
+
+    @Test
+    void applyInputTransformer_nullValue_staysNull() {
+        InputTransformer transformer = new InputTransformer(
+                Map.of("nul", "$.detail.nul"), "{\"nul\": <nul>, \"nulText\": \"<nul>\"}");
+        assertEquals("{\"nul\": null, \"nulText\": \"null\"}",
+                invoker.applyInputTransformer(transformer, "{\"detail\":{\"nul\":null}}"));
     }
 
     @Test
@@ -520,14 +528,6 @@ class EventBridgeInvokerTest {
                 Map.of("c", "$.detail.count", "o", "$.detail.ok", "p", "$.detail.payload"),
                 "{\"c\":<c>,\"o\":<o>,\"p\":<p>}");
         assertEquals("{\"c\":42,\"o\":true,\"p\":{\"id\":\"abc\"}}", invoker.applyInputTransformer(t, event));
-    }
-
-    @Test
-    void applyInputTransformer_valuePosition_missingIsEmpty() {
-        String event = "{\"detail\":{}}";
-        InputTransformer t = new InputTransformer(
-                Map.of("e", "$.detail.nope"), "prefix:<e>:suffix");
-        assertEquals("prefix::suffix", invoker.applyInputTransformer(t, event));
     }
 
     @Test

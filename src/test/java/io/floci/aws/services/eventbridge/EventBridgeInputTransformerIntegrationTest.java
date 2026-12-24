@@ -2,12 +2,14 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class EventBridgeInputTransformerIntegrationTest {
@@ -74,5 +76,53 @@ class EventBridgeInputTransformerIntegrationTest {
         .when().post("/")
         .then().statusCode(200)
             .body(containsString("{&quot;e&quot;:&quot;site.created&quot;}"));
+    }
+
+    /** A member that the event does not have and one that is null, as a value and inside a string. */
+    @Test
+    void aPathWithoutAValueKeepsTheInputJson() {
+        String queueUrl = createQueue("eb-it-missing");
+        routeEventsTo("eb-it-missing", """
+                "InputTransformer":{"InputPathsMap":{"gone":"$.detail.gone","none":"$.detail.none"},
+                 "InputTemplate":"{\\"gone\\":<gone>,\\"none\\":<none>,\\"text\\":\\"<gone>|<none>\\"}"}
+                """);
+
+        call("AWSEvents.PutEvents", """
+                {"Entries":[{"Source":"eb-it-missing","DetailType":"t","Detail":"{\\"none\\":null}"}]}
+                """);
+
+        assertEquals("{\"gone\":\"\",\"none\":null,\"text\":\"|null\"}",
+                receive(queueUrl).getString("Messages[0].Body"));
+    }
+
+    private static String createQueue(String name) {
+        return call("AmazonSQS.CreateQueue", "{\"QueueName\":\"%s\"}".formatted(name)).getString("QueueUrl");
+    }
+
+    /** A rule that sends the events of the source {@code name} to the queue {@code name}; gives the rule's ARN. */
+    private static String routeEventsTo(String name, String targetMembers) {
+        String ruleArn = call("AWSEvents.PutRule", """
+                {"Name":"%1$s","EventPattern":"{\\"source\\":[\\"%1$s\\"]}"}
+                """.formatted(name)).getString("RuleArn");
+        assertEquals(0, call("AWSEvents.PutTargets", """
+                {"Rule":"%1$s","Targets":[{"Id":"T0","Arn":"arn:aws:sqs:us-east-1:000000000000:%1$s",%2$s}]}
+                """.formatted(name, targetMembers)).getInt("FailedEntryCount"));
+        return ruleArn;
+    }
+
+    private static JsonPath receive(String queueUrl) {
+        return call("AmazonSQS.ReceiveMessage",
+                "{\"QueueUrl\":\"%s\",\"MessageAttributeNames\":[\"All\"]}".formatted(queueUrl));
+    }
+
+    private static JsonPath call(String operation, String body) {
+        return given()
+            .contentType(operation.startsWith("AmazonSQS")
+                    ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1")
+            .header("X-Amz-Target", operation)
+            .body(body)
+        .when().post("/")
+        .then().statusCode(200)
+            .extract().jsonPath();
     }
 }

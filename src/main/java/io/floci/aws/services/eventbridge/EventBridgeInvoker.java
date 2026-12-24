@@ -791,17 +791,14 @@ public class EventBridgeInvoker {
     }
 
     // JSON representation for a value-position placeholder: strings quoted+escaped, objects/arrays/
-    // numbers/bools literal JSON, missing/null empty.
+    // numbers/bools/null literal JSON. A path the event lacks gives an empty string, which keeps the output JSON.
     private String jsonValue(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return "";
-        }
-        return node.toString();
+        return node == null || node.isMissingNode() ? "\"\"" : node.toString();
     }
 
     // Raw value for a placeholder inside a quoted string: JSON-escaped, no surrounding quotes.
     private String rawValue(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
+        if (node == null || node.isMissingNode()) {
             return "";
         }
         String raw = node.isValueNode() ? JsonNodes.asText(node) : node.toString();

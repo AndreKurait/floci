@@ -209,6 +209,14 @@ identify an SQS queue with a region. Both require a published AWS partition and 
 12-digit account ID. Queue names are limited to 80 characters, including a FIFO
 suffix when present. These checks do not verify resource existence or permissions.
 
+## Input Transformers
+
+Floci fills the variables of an `InputTemplate` as EventBridge does. A variable used as a JSON value is written as JSON,
+a string with its quotes, and a variable inside a quoted string as the string's escaped text.
+
+- A path the event does not have gives an empty string: `""` as a value, nothing inside a string.
+- A JSON `null` stays `null` as a value, and is the text `null` inside a string.
+
 ## Default Event Bus
 
 EventBridge includes a default event bus (`default`) that accepts events from AWS services. Custom buses are for your own application events.
