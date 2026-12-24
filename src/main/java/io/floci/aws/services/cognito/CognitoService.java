@@ -2735,7 +2735,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             requireUnusedSub(pool, resolvedAttributes.get("sub"));
         }
 
-        validateCustomAttributes(pool, resolvedAttributes);
+        validateSchemaAttributes(pool, resolvedAttributes);
         validateEmailAttribute(resolvedAttributes, false);
 
         CognitoUser user = new CognitoUser();
@@ -2855,6 +2855,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
         Map<String, String> resolvedAttributes = attributes == null
                 ? new HashMap<>() : new HashMap<>(attributes);
+        String answeredUsername = resolvedAttributes.remove("username");
+        boolean hasAliasAttributes = pool.getAliasAttributes() != null && !pool.getAliasAttributes().isEmpty();
+        if (answeredUsername != null && !hasAliasAttributes && !answeredUsername.equals(username)) {
+            throw new AwsException("InvalidParameterException",
+                    "Invalid user attributes: username: must match the username of the request.", 400);
+        }
+        validateSchemaAttributes(pool, resolvedAttributes);
 
         CognitoUser existing;
         String canonicalUsername;
@@ -3144,7 +3151,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             Map<String, String> clientMetadata, List<AttributeCodeMessage> messages) {
         CognitoUser currentUser = adminGetUser(userPoolId, username);
         UserPool pool = describeUserPool(userPoolId);
-        validateCustomAttributes(pool, attributes);
+        validateSchemaAttributes(pool, attributes);
         boolean stagesContactUpdate = attributes.entrySet().stream()
                 .anyMatch(attribute -> isVerifiableContactAttribute(attribute.getKey())
                         && shouldVerifyAttribute(pool, attribute.getKey())
@@ -4318,7 +4325,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             resolvedAttributes.put("sub", canonicalUsername);
         }
 
-        validateCustomAttributes(pool, resolvedAttributes);
+        validateSchemaAttributes(pool, resolvedAttributes);
         validateEmailAttribute(resolvedAttributes, false);
 
         String key = userKey(userPoolId, canonicalUsername);
@@ -5676,7 +5683,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             Map<String, String> clientMetadata, List<AttributeCodeMessage> messages) {
         UserPool pool = describeUserPool(poolId);
         CognitoUser currentUser = adminGetUser(poolId, username);
-        validateCustomAttributes(pool, attributes);
+        validateSchemaAttributes(pool, attributes);
         validateEmailAttribute(attributes, true);
 
         // Validate every entry (alias availability) before mutating the user or issuing any
@@ -5776,11 +5783,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return deliveryDetails;
     }
 
-    static void validateCustomAttributes(UserPool pool, Map<String, String> attributes) {
-        List<Map<String, Object>> schema = pool.getSchemaAttributes();
+    static void validateSchemaAttributes(UserPool pool, Map<String, String> attributes) {
+        List<Map<String, Object>> schema = CognitoStandardAttributes.merge(pool.getSchemaAttributes());
         for (String name : attributes.keySet()) {
-            if (name != null && name.startsWith("custom:")
-                    && (schema == null || schema.stream().noneMatch(attribute -> name.equals(attribute.get("Name"))))) {
+            if (name != null && schema.stream().noneMatch(attribute -> name.equals(attribute.get("Name")))) {
                 throw new AwsException("InvalidParameterException", "Attributes did not conform to the schema: "
                         + name + ": Attribute does not exist in the schema.", 400);
             }
@@ -6279,7 +6285,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             claims.put("cognito:groups", new ArrayList<>(user.getGroupNames()));
         }
         if ("id".equals(type)) {
-            addUserAttributeClaims(claims, user, client);
+            addUserAttributeClaims(claims, user, client, pool);
         }
 
         applyClaimsOverride(claims, override, type);
@@ -6288,15 +6294,20 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     private static void addUserAttributeClaims(Map<String, Object> claims, CognitoUser user,
-            UserPoolClient client) {
+            UserPoolClient client, UserPool pool) {
         // AWS: "Your user's ID token only contains claims that correspond to the readable
         // attributes." An unset/empty ReadAttributes list means all attributes are readable.
         List<String> readable = client == null ? null : client.getReadAttributes();
         boolean filterByReadable = readable != null && !readable.isEmpty();
+        Set<String> schemaNames = new HashSet<>();
+        for (Map<String, Object> attribute : CognitoStandardAttributes.merge(pool.getSchemaAttributes())) {
+            schemaNames.add((String) attribute.get("Name"));
+        }
         for (Map.Entry<String, String> e : user.getAttributes().entrySet()) {
             String name = e.getKey();
             String value = e.getValue();
             if (name == null || name.isEmpty() || value == null) continue;
+            if (!schemaNames.contains(name) && !IDENTITIES_ATTRIBUTE.equals(name)) continue;
             if (claims.containsKey(name)) continue;
             if (filterByReadable && !isReadableAttribute(name, readable)) continue;
             switch (name) {

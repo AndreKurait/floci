@@ -164,6 +164,32 @@ class CognitoServiceTest {
         assertFalse(service.adminGetUser(pool.getId(), "alice").getAttributes().containsKey("custom:undeclared"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"cognito:groups", "cognito:roles", "cognito:preferred_role", "identities"})
+    @SuppressWarnings("unchecked")
+    void attributesOutsideThePoolSchemaAreRefusedOnEveryUserRequest(String name) {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "schema-client", false);
+        Map<String, Object> auth = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"));
+        String token = (String) ((Map<String, Object>) auth.get("AuthenticationResult")).get("AccessToken");
+        Map<String, String> attributes = Map.of(name, "must-not-be-saved");
+        for (Runnable operation : List.<Runnable>of(
+                () -> service.adminCreateUser(pool.getId(), "invalid-admin", attributes, "TempPass1!"),
+                () -> service.signUp(client.getClientId(), "invalid-signup", "Pass1234!", attributes,
+                        Map.of(), Map.of()),
+                () -> service.adminUpdateUserAttributes(pool.getId(), "alice", attributes),
+                () -> service.updateUserAttributes(token, attributes),
+                () -> service.adminCreateMigratedUser(pool.getId(), "migrated", "Pass1234!", attributes,
+                        "CONFIRMED"))) {
+            AwsException error = assertThrows(AwsException.class, operation::run);
+            assertEquals("InvalidParameterException", error.getErrorCode());
+            assertTrue(error.getMessage().contains("Attribute does not exist in the schema"));
+        }
+        assertEquals(1, userStore.keys().size());
+        assertFalse(service.adminGetUser(pool.getId(), "alice").getAttributes().containsKey(name));
+    }
+
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** What AWS's DescribeUserPool reports for a pool created without a SignInPolicy. */
     private static final Map<String, Object> DEFAULT_SIGN_IN_POLICY =
@@ -2572,7 +2598,7 @@ class CognitoServiceTest {
     @Test
     void adminLinkProviderForUserReplacesMalformedIdentities() {
         UserPool pool = createPoolAndUser();
-        service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("identities", "not-json-at-all"));
+        storeAttribute(pool, "alice", "identities", "not-json-at-all");
 
         service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "google-sub-123");
 
@@ -2647,9 +2673,9 @@ class CognitoServiceTest {
     @Test
     void idTokenIdentitiesClaimHasStringFieldsForAnAttributeStoredWithBooleanAndNumber() throws Exception {
         UserPool pool = createPoolAndUser();
-        service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("identities", """
+        storeAttribute(pool, "alice", "identities", """
                 [{"userId":"google-sub-123","issuer":null,"primary":false,"dateCreated":1642699117273}]
-                """));
+                """);
 
         assertEquals(MAPPER.readTree("""
                 [{"userId":"google-sub-123","issuer":null,"primary":"false","dateCreated":"1642699117273"}]
@@ -2666,9 +2692,35 @@ class CognitoServiceTest {
         UserPool pool = createPoolAndUser();
 
         for (String malformed : List.of("not-json-at-all", "{\"userId\":\"google-sub-123\"}")) {
-            service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("identities", malformed));
+            storeAttribute(pool, "alice", "identities", malformed);
             assertEquals(MAPPER.createArrayNode(), idTokenIdentities(pool, "alice"), malformed);
         }
+    }
+
+    @Test
+    void idTokenDoesNotCopyAttributesOutsideThePoolSchema() throws Exception {
+        UserPool pool = createPoolAndUser();
+        storeAttribute(pool, "alice", "cognito:groups", "admins");
+        storeAttribute(pool, "alice", "cognito:roles", "arn:aws:iam::000000000000:role/Admin");
+        storeAttribute(pool, "alice", "cognito:preferred_role", "arn:aws:iam::000000000000:role/Admin");
+        storeAttribute(pool, "alice", "scope", "admin/write");
+        storeAttribute(pool, "alice", "scp", "admin/write");
+        UserPoolClient client = openClient(service, pool.getId(), "claims-client", false);
+        String idToken = service.generateSignedJwt(
+                service.adminGetUser(pool.getId(), "alice"), pool, "id", client, null);
+
+        JsonNode claims = CognitoCustomDomainFixtures.jwtPayload(idToken);
+        assertFalse(claims.has("cognito:groups"));
+        assertFalse(claims.has("cognito:roles"));
+        assertFalse(claims.has("cognito:preferred_role"));
+        assertFalse(claims.has("scope"));
+        assertFalse(claims.has("scp"));
+    }
+
+    private void storeAttribute(UserPool pool, String username, String name, String value) {
+        CognitoUser user = service.adminGetUser(pool.getId(), username);
+        user.getAttributes().put(name, value);
+        userStore.put(pool.getId() + "::" + user.getUsername(), user);
     }
 
     private JsonNode idTokenIdentities(UserPool pool, String username) throws Exception {

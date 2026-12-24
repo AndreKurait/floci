@@ -1984,6 +1984,71 @@ class CognitoLambdaTriggersTest {
         assertTrue(user.isEnabled());
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void userMigrationAnswerRepeatingTheRequestUsernameCreatesTheUserWithoutStoringIt() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPoolClient client = createClient(pool);
+        Map<String, Object> migrationResp = Map.of(
+                "userAttributes", Map.of("username", "newcomer", "email", "newcomer@example.com"),
+                "finalUserStatus", "CONFIRMED",
+                "messageAction", "SUPPRESS");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(ok(migrationResp));
+
+        Map<String, Object> result = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "newcomer", "PASSWORD", "MyPassword1!"));
+
+        assertNotNull(((Map<String, Object>) result.get("AuthenticationResult")).get("AccessToken"));
+        CognitoUser user = service.adminGetUser(pool.getId(), "newcomer");
+        assertEquals("newcomer@example.com", user.getAttributes().get("email"));
+        assertFalse(user.getAttributes().containsKey("username"));
+    }
+
+    @Test
+    void userMigrationAnswerNamingAnotherUsernameIsRefusedInAPoolWithoutAliases() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPoolClient client = createClient(pool);
+        Map<String, Object> migrationResp = Map.of(
+                "userAttributes", Map.of("username", "someone-else", "email", "newcomer@example.com"),
+                "finalUserStatus", "CONFIRMED",
+                "messageAction", "SUPPRESS");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(ok(migrationResp));
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                        Map.of("USERNAME", "newcomer", "PASSWORD", "MyPassword1!")));
+
+        assertEquals("UserNotFoundException", ex.getErrorCode());
+        assertThrows(AwsException.class, () -> service.adminGetUser(pool.getId(), "newcomer"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void userMigrationAnswerWithAnotherUsernameIsAcceptedInAPoolWithAliasAttributes() {
+        Map<String, Object> req = new HashMap<>();
+        req.put("PoolName", "alias-trigger-pool");
+        req.put("AliasAttributes", List.of("email"));
+        req.put("LambdaConfig", Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPool pool = service.createUserPool(req, "us-east-1");
+        UserPoolClient client = createClient(pool);
+        Map<String, Object> migrationResp = Map.of(
+                "userAttributes", Map.of("username", "newcomer", "email", "newcomer@example.com"),
+                "finalUserStatus", "CONFIRMED",
+                "messageAction", "SUPPRESS");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(ok(migrationResp));
+
+        Map<String, Object> result = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "newcomer@example.com", "PASSWORD", "MyPassword1!"));
+
+        assertNotNull(((Map<String, Object>) result.get("AuthenticationResult")).get("AccessToken"));
+        CognitoUser user = service.adminGetUser(pool.getId(), "newcomer@example.com");
+        assertEquals("newcomer@example.com", user.getAttributes().get("email"));
+        assertFalse(user.getAttributes().containsKey("username"));
+    }
+
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = {"ENABLED", "LEGACY"})
