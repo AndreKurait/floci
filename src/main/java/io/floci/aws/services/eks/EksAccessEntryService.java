@@ -65,8 +65,6 @@ public class EksAccessEntryService {
 
     EksAccessEntryService(StorageBackend<String, StoredEntry> entries, IamService iam, Clock clock) {
         this.entries = entries;
-        // A key starts with the cluster's ARN, which names the owner of one saved before stores kept accounts apart.
-        AccountAwareStorageBackend.registerLegacyOwnerByKey(entries, key -> AwsArnUtils.accountOrDefault(key, null));
         this.iam = iam;
         this.clock = clock;
     }

@@ -41,8 +41,10 @@ class EksAccessEntryUpdateOwnershipTest {
         AccessEntry original = create(fixture, "STANDARD");
         String savedKey = rawEntries.keys().iterator().next();
         EksAccessEntryService.StoredEntry stored = rawEntries.get(savedKey).orElseThrow();
-        // Where each start finds or puts it: in the account of the cluster ARN its key begins with.
+        // Where each start finds it: in the account of the cluster ARN its key begins with.
         String key = ACCOUNT + "/" + savedKey;
+        rawEntries.delete(savedKey);
+        rawEntries.put(key, stored);
         InMemoryStorage<String, Cluster> rawClusters = new InMemoryStorage<>();
         String clusterKey = EksService.clusterKey("us-east-1", fixture.cluster().getName());
         rawClusters.put(clusterKey, fixture.cluster());

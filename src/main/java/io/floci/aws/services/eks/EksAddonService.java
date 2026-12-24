@@ -89,10 +89,6 @@ public class EksAddonService {
         this.storage = storage;
         this.updatesStorage = updatesStorage;
         this.deletedArns = deletedArns;
-        // Keys start with the cluster's ARN, which names the owner of what was saved before stores kept accounts apart.
-        List.of(storage, updatesStorage, deletedArns).forEach(store ->
-                AccountAwareStorageBackend.registerLegacyOwnerByKey(store,
-                        key -> AwsArnUtils.accountOrDefault(key, null)));
         this.catalog = catalog;
         this.iam = iam;
         this.podIdentityAssociations = podIdentityAssociations;
