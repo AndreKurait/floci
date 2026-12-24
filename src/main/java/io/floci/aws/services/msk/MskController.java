@@ -29,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -106,8 +107,19 @@ public class MskController {
     @GET
     @Path("/v1/clusters/{clusterArn}/bootstrap-brokers")
     public Response getBootstrapBrokers(@PathParam("clusterArn") String clusterArn) {
+        // AWS names each string by how its clients sign in, and returns none for a way the cluster does not take.
+        // There is none at all while the brokers have not started, or did not start.
+        Map<String, String> strings = new LinkedHashMap<>();
         String bootstrapBrokers = mskService.getBootstrapBrokers(clusterArn);
-        return Response.ok(Map.of("bootstrapBrokerString", bootstrapBrokers)).build();
+        if (bootstrapBrokers != null) {
+            strings.put(mskService.requiresScram(clusterArn) ? "bootstrapBrokerStringSaslScram"
+                    : "bootstrapBrokerString", bootstrapBrokers);
+        }
+        String forIam = mskService.getBootstrapBrokersSaslIam(clusterArn);
+        if (forIam != null) {
+            strings.put("bootstrapBrokerStringSaslIam", forIam);
+        }
+        return Response.ok(strings).build();
     }
 
     @GET

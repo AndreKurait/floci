@@ -1,11 +1,18 @@
+AWS::ACMPCA::CertificateAuthority	own
+AWS::ACMPCA::Permission	own
+AWS::AccessAnalyzer::Analyzer	own
+AWS::AmazonMQ::Broker	own
+AWS::AmazonMQ::Configuration	own
 AWS::ApiGateway::Account	none:the update keeps a property the template drops
 AWS::ApiGateway::ApiKey	own
 AWS::ApiGateway::Authorizer	own
 AWS::ApiGateway::BasePathMapping	none:the update keeps a property the template drops
 AWS::ApiGateway::Deployment	none:no property is updated in place
+AWS::ApiGateway::DocumentationPart	own
+AWS::ApiGateway::DocumentationVersion	own
 AWS::ApiGateway::DomainName	none:the update cannot clear every property
-AWS::ApiGateway::GatewayResponse	unchecked:replaying the previous properties is not checked yet
-AWS::ApiGateway::Method	unchecked:replaying the previous properties is not checked yet
+AWS::ApiGateway::GatewayResponse	replay
+AWS::ApiGateway::Method	own
 AWS::ApiGateway::Model	own
 AWS::ApiGateway::RequestValidator	own
 AWS::ApiGateway::Resource	own
@@ -13,68 +20,111 @@ AWS::ApiGateway::RestApi	own
 AWS::ApiGateway::Stage	own
 AWS::ApiGateway::UsagePlan	own
 AWS::ApiGateway::UsagePlanKey	none:no property is updated in place
-AWS::ApiGatewayV2::Api	none:the update keeps a property the template drops
+AWS::ApiGateway::VpcLink	own
+AWS::ApiGatewayV2::Api	own
 AWS::ApiGatewayV2::ApiMapping	own
 AWS::ApiGatewayV2::Authorizer	own
-AWS::ApiGatewayV2::Deployment	none:an update changes nothing
+AWS::ApiGatewayV2::Deployment	own
 AWS::ApiGatewayV2::DomainName	own
 AWS::ApiGatewayV2::Integration	own
-AWS::ApiGatewayV2::Route	unchecked:replaying the previous properties is not checked yet
-AWS::ApiGatewayV2::Stage	unchecked:replaying the previous properties is not checked yet
+AWS::ApiGatewayV2::IntegrationResponse	own
+AWS::ApiGatewayV2::Route	own
+AWS::ApiGatewayV2::RouteResponse	own
+AWS::ApiGatewayV2::Stage	own
 AWS::ApiGatewayV2::VpcLink	own
 AWS::AppConfig::Application	own
 AWS::AppConfig::ConfigurationProfile	own
+AWS::AppConfig::Deployment	own
 AWS::AppConfig::DeploymentStrategy	own
 AWS::AppConfig::Environment	own
+AWS::AppConfig::HostedConfigurationVersion	own
 AWS::AppSync::ApiKey	own
 AWS::AppSync::DataSource	own
+AWS::AppSync::DomainName	own
+AWS::AppSync::DomainNameApiAssociation	own
 AWS::AppSync::FunctionConfiguration	own
 AWS::AppSync::GraphQLApi	own
 AWS::AppSync::GraphQLSchema	unchecked:replaying the previous properties is not checked yet
 AWS::AppSync::Resolver	own
 AWS::ApplicationAutoScaling::ScalableTarget	none:the update cannot clear every property
-AWS::ApplicationAutoScaling::ScalingPolicy	unchecked:replaying the previous properties is not checked yet
+AWS::ApplicationAutoScaling::ScalingPolicy	replay
+AWS::Athena::DataCatalog	own
+AWS::Athena::NamedQuery	own
+AWS::Athena::PreparedStatement	own
+AWS::Athena::WorkGroup	own
 AWS::AutoScaling::AutoScalingGroup	own
 AWS::AutoScaling::LaunchConfiguration	own
 AWS::AutoScaling::LifecycleHook	none:the update cannot clear every property
 AWS::AutoScaling::ScalingPolicy	replay
-AWS::Backup::BackupVault	unchecked:replaying the previous properties is not checked yet
+AWS::AutoScaling::ScheduledAction	own
+AWS::AutoScaling::WarmPool	own
+AWS::Backup::BackupPlan	own
+AWS::Backup::BackupSelection	own
+AWS::Backup::BackupVault	own
+AWS::Backup::Framework	own
+AWS::Backup::ReportPlan	own
 AWS::Batch::ComputeEnvironment	own
 AWS::Batch::JobDefinition	own
 AWS::Batch::JobQueue	own
 AWS::Bedrock::ApplicationInferenceProfile	own
+AWS::Bedrock::Guardrail	own
+AWS::Bedrock::GuardrailVersion	none:no property is updated in place
+AWS::Bedrock::ResourcePolicy	own
 AWS::BedrockAgentCore::Memory	own
+AWS::BedrockAgentCore::ResourcePolicy	own
 AWS::BedrockAgentCore::Runtime	own
 AWS::BedrockAgentCore::RuntimeEndpoint	own
+AWS::Budgets::Budget	own
+AWS::Budgets::BudgetsAction	own
 AWS::CDK::Metadata	none:an update changes nothing
-AWS::CertificateManager::Certificate	unchecked:replaying the previous properties is not checked yet
+AWS::CE::AnomalyMonitor	own
+AWS::CE::AnomalySubscription	own
+AWS::CertificateManager::Certificate	replay
 AWS::CloudFormation::CustomResource	own
 AWS::CloudFormation::StackSet	own
 AWS::CloudFormation::WaitCondition	own
 AWS::CloudFormation::WaitConditionHandle	own
 AWS::CloudFront::CachePolicy	replay
+AWS::CloudFront::CloudFrontOriginAccessIdentity	own
 AWS::CloudFront::ConnectionGroup	none:the update cannot clear every property
+AWS::CloudFront::ContinuousDeploymentPolicy	own
 AWS::CloudFront::Distribution	replay
-AWS::CloudFront::DistributionTenant	unchecked:replaying the previous properties is not checked yet
-AWS::CloudFront::Function	unchecked:replaying the previous properties is not checked yet
+AWS::CloudFront::DistributionTenant	replay
+AWS::CloudFront::FieldLevelEncryptionConfig	own
+AWS::CloudFront::FieldLevelEncryptionProfile	own
+AWS::CloudFront::Function	replay
 AWS::CloudFront::KeyGroup	replay
+AWS::CloudFront::KeyValueStore	own
+AWS::CloudFront::MonitoringSubscription	own
 AWS::CloudFront::OriginAccessControl	replay
 AWS::CloudFront::OriginRequestPolicy	replay
 AWS::CloudFront::PublicKey	replay
+AWS::CloudFront::RealtimeLogConfig	own
 AWS::CloudFront::ResponseHeadersPolicy	replay
 AWS::CloudTrail::Trail	none:the update keeps a property the template drops
 AWS::CloudWatch::Alarm	replay
 AWS::CloudWatch::CompositeAlarm	own
 AWS::CloudWatch::Dashboard	own
+AWS::CloudWatch::InsightRule	own
+AWS::CloudWatch::MetricStream	own
 AWS::CloudWatch::OTelEnrichment	own
 AWS::CloudWatch::ResourceMetricsConfiguration	own
+AWS::CodeArtifact::Domain	own
+AWS::CodeArtifact::PackageGroup	own
+AWS::CodeArtifact::Repository	own
 AWS::CodeBuild::Project	none:the update keeps a property the template drops
+AWS::CodeBuild::ReportGroup	own
+AWS::CodeBuild::SourceCredential	own
 AWS::CodeDeploy::Application	own
 AWS::CodeDeploy::DeploymentConfig	own
 AWS::CodeDeploy::DeploymentGroup	own
 AWS::CodePipeline::CustomActionType	none:no property is updated in place
-AWS::CodePipeline::Pipeline	unchecked:replaying the previous properties is not checked yet
-AWS::CodePipeline::Webhook	unchecked:replaying the previous properties is not checked yet
+AWS::CodePipeline::Pipeline	replay
+AWS::CodePipeline::Webhook	replay
+AWS::Cognito::IdentityPool	own
+AWS::Cognito::IdentityPoolPrincipalTag	own
+AWS::Cognito::IdentityPoolRoleAttachment	own
+AWS::Cognito::ManagedLoginBranding	own
 AWS::Cognito::UserPool	own
 AWS::Cognito::UserPoolClient	own
 AWS::Cognito::UserPoolDomain	none:the update keeps a property the template drops
@@ -83,20 +133,37 @@ AWS::Cognito::UserPoolIdentityProvider	own
 AWS::Cognito::UserPoolResourceServer	own
 AWS::Cognito::UserPoolUser	own
 AWS::Cognito::UserPoolUserToGroupAttachment	own
+AWS::Config::AggregationAuthorization	own
 AWS::Config::ConfigRule	replay
+AWS::Config::ConfigurationAggregator	own
+AWS::Config::ConfigurationRecorder	own
+AWS::Config::ConformancePack	own
+AWS::Config::DeliveryChannel	own
+AWS::DLM::LifecyclePolicy	own
 AWS::DSQL::Cluster	none:the update cannot clear every property
-AWS::DynamoDB::GlobalTable	unchecked:replaying the previous properties is not checked yet
+AWS::DocDB::DBCluster	own
+AWS::DocDB::DBClusterParameterGroup	own
+AWS::DocDB::DBInstance	own
+AWS::DocDB::DBSubnetGroup	own
+AWS::DynamoDB::GlobalTable	own
 AWS::DynamoDB::Table	own
+AWS::EC2::CustomerGateway	own
+AWS::EC2::DHCPOptions	own
 AWS::EC2::EIP	own
+AWS::EC2::EIPAssociation	own
 AWS::EC2::EgressOnlyInternetGateway	own
 AWS::EC2::FlowLog	own
 AWS::EC2::Instance	own
+AWS::EC2::InstanceConnectEndpoint	own
 AWS::EC2::InternetGateway	own
 AWS::EC2::KeyPair	own
 AWS::EC2::LaunchTemplate	own
 AWS::EC2::NatGateway	own
-AWS::EC2::NetworkAcl	none:no property is updated in place
-AWS::EC2::NetworkAclEntry	unchecked:replaying the previous properties is not checked yet
+AWS::EC2::NetworkAcl	own
+AWS::EC2::NetworkAclEntry	replay
+AWS::EC2::NetworkInterface	own
+AWS::EC2::NetworkInterfaceAttachment	own
+AWS::EC2::PlacementGroup	none:no property is updated in place
 AWS::EC2::PrefixList	own
 AWS::EC2::Route	own
 AWS::EC2::RouteTable	own
@@ -104,22 +171,47 @@ AWS::EC2::SecurityGroup	own
 AWS::EC2::SecurityGroupEgress	none:no property is updated in place
 AWS::EC2::SecurityGroupIngress	none:no property is updated in place
 AWS::EC2::Subnet	own
-AWS::EC2::SubnetNetworkAclAssociation	unchecked:replaying the previous properties is not checked yet
+AWS::EC2::SubnetNetworkAclAssociation	own
 AWS::EC2::SubnetRouteTableAssociation	own
+AWS::EC2::TransitGateway	own
+AWS::EC2::TransitGatewayAttachment	own
+AWS::EC2::TransitGatewayPeeringAttachment	own
+AWS::EC2::TransitGatewayRoute	own
+AWS::EC2::TransitGatewayRouteTable	own
+AWS::EC2::TransitGatewayRouteTableAssociation	own
+AWS::EC2::TransitGatewayRouteTablePropagation	own
+AWS::EC2::TransitGatewayVpcAttachment	own
 AWS::EC2::VPC	own
+AWS::EC2::VPCCidrBlock	own
+AWS::EC2::VPCDHCPOptionsAssociation	own
 AWS::EC2::VPCEndpoint	none:no property is updated in place
-AWS::EC2::VPCGatewayAttachment	none:no property is updated in place
+AWS::EC2::VPCEndpointService	replay
+AWS::EC2::VPCEndpointServicePermissions	replay
+AWS::EC2::VPCGatewayAttachment	own
+AWS::EC2::VPCPeeringConnection	own
+AWS::EC2::Volume	own
+AWS::EC2::VolumeAttachment	none:no property is updated in place
+AWS::ECR::PullThroughCacheRule	none:no property is updated in place
+AWS::ECR::RegistryPolicy	own
+AWS::ECR::RegistryScanningConfiguration	own
+AWS::ECR::ReplicationConfiguration	own
 AWS::ECR::Repository	own
-AWS::ECS::CapacityProvider	unchecked:replaying the previous properties is not checked yet
+AWS::ECR::RepositoryCreationTemplate	own
+AWS::ECS::CapacityProvider	replay
 AWS::ECS::Cluster	own
-AWS::ECS::ClusterCapacityProviderAssociations	unchecked:replaying the previous properties is not checked yet
+AWS::ECS::ClusterCapacityProviderAssociations	replay
 AWS::ECS::Service	none:the update cannot clear every property
 AWS::ECS::TaskDefinition	own
 AWS::EFS::AccessPoint	own
 AWS::EFS::FileSystem	own
 AWS::EFS::MountTarget	own
+AWS::EKS::AccessEntry	own
+AWS::EKS::Addon	own
 AWS::EKS::Cluster	own
+AWS::EKS::FargateProfile	own
+AWS::EKS::IdentityProviderConfig	own
 AWS::EKS::Nodegroup	own
+AWS::EKS::PodIdentityAssociation	own
 AWS::EMR::Cluster	own
 AWS::EMR::InstanceFleetConfig	own
 AWS::EMR::InstanceGroupConfig	own
@@ -130,121 +222,229 @@ AWS::EMR::StudioSessionMapping	own
 AWS::EMRContainers::VirtualCluster	own
 AWS::EMRServerless::Application	own
 AWS::ElastiCache::CacheCluster	none:an update changes nothing
-AWS::ElastiCache::ReplicationGroup	none:an update changes nothing
+AWS::ElastiCache::ParameterGroup	own
+AWS::ElastiCache::ReplicationGroup	own
 AWS::ElastiCache::ServerlessCache	own
 AWS::ElastiCache::SubnetGroup	own
 AWS::ElastiCache::User	own
 AWS::ElastiCache::UserGroup	own
+AWS::ElasticLoadBalancing::LoadBalancer	own
 AWS::ElasticLoadBalancingV2::Listener	none:the update cannot clear every property
 AWS::ElasticLoadBalancingV2::ListenerCertificate	own
-AWS::ElasticLoadBalancingV2::ListenerRule	unchecked:replaying the previous properties is not checked yet
+AWS::ElasticLoadBalancingV2::ListenerRule	replay
 AWS::ElasticLoadBalancingV2::LoadBalancer	own
 AWS::ElasticLoadBalancingV2::TargetGroup	own
 AWS::Events::ApiDestination	own
 AWS::Events::Archive	own
 AWS::Events::Connection	own
 AWS::Events::EventBus	own
-AWS::Events::EventBusPolicy	unchecked:replaying the previous properties is not checked yet
+AWS::Events::EventBusPolicy	replay
 AWS::Events::Rule	own
 AWS::EventsV2::EventBus	own
 AWS::EventsV2::ResourcePolicy	own
 AWS::EventsV2::Subscriber	own
+AWS::GlobalAccelerator::Accelerator	own
+AWS::GlobalAccelerator::EndpointGroup	own
+AWS::GlobalAccelerator::Listener	own
+AWS::Glue::Classifier	own
+AWS::Glue::Connection	own
+AWS::Glue::Crawler	own
+AWS::Glue::CustomEntityType	own
+AWS::Glue::DataCatalogEncryptionSettings	own
+AWS::Glue::DataQualityRuleset	own
+AWS::Glue::Database	own
+AWS::Glue::Job	own
+AWS::Glue::Partition	own
+AWS::Glue::Registry	own
+AWS::Glue::Schema	own
+AWS::Glue::SchemaVersion	own
+AWS::Glue::SchemaVersionMetadata	own
+AWS::Glue::SecurityConfiguration	own
+AWS::Glue::Table	own
+AWS::Glue::Trigger	own
+AWS::Glue::UserDefinedFunction	own
+AWS::Glue::Workflow	own
+AWS::GuardDuty::Detector	own
 AWS::GuardDuty::MalwareProtectionPlan	own
+AWS::GuardDuty::Member	own
+AWS::GuardDuty::PublishingDestination	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops
-AWS::IAM::InstanceProfile	unchecked:replaying the previous properties is not checked yet
+AWS::IAM::Group	own
+AWS::IAM::GroupPolicy	own
+AWS::IAM::InstanceProfile	replay
 AWS::IAM::ManagedPolicy	own
+AWS::IAM::OIDCProvider	own
 AWS::IAM::Policy	own
 AWS::IAM::Role	own
+AWS::IAM::RolePolicy	own
+AWS::IAM::SAMLProvider	own
+AWS::IAM::ServerCertificate	own
 AWS::IAM::ServiceLinkedRole	own
-AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
+AWS::IAM::User	own
+AWS::IAM::UserPolicy	own
+AWS::IAM::UserToGroupAddition	own
+AWS::IdentityStore::Group	own
+AWS::IdentityStore::GroupMembership	own
+AWS::IdentityStore::User	own
 AWS::IoT::Authorizer	own
 AWS::IoT::DomainConfiguration	none:the update cannot clear every property
 AWS::IoT::Policy	replay
 AWS::IoT::Thing	replay
 AWS::IoT::TopicRule	replay
-AWS::KMS::Alias	unchecked:replaying the previous properties is not checked yet
+AWS::KMS::Alias	own
 AWS::KMS::Key	own
+AWS::KMS::ReplicaKey	own
+AWS::Kinesis::ResourcePolicy	own
 AWS::Kinesis::Stream	none:the update cannot clear every property
+AWS::Kinesis::StreamConsumer	none:no property is updated in place
 AWS::KinesisFirehose::DeliveryStream	none:the update cannot clear every property
-AWS::Lambda::Alias	unchecked:replaying the previous properties is not checked yet
+AWS::Lambda::Alias	own
 AWS::Lambda::CodeSigningConfig	own
 AWS::Lambda::EventInvokeConfig	own
 AWS::Lambda::EventSourceMapping	none:the update cannot clear every property
-AWS::Lambda::Function	unchecked:replaying the previous properties is not checked yet
+AWS::Lambda::Function	replay
 AWS::Lambda::LayerVersion	none:no property is updated in place
-AWS::Lambda::MicrovmImage	unchecked:replaying the previous properties is not checked yet
+AWS::Lambda::LayerVersionPermission	none:no property is updated in place
+AWS::Lambda::MicrovmImage	replay
 AWS::Lambda::NetworkConnector	own
-AWS::Lambda::Permission	unchecked:replaying the previous properties is not checked yet
+AWS::Lambda::Permission	own
 AWS::Lambda::ResourcePolicy	own
 AWS::Lambda::Url	none:the update cannot clear every property
 AWS::Lambda::Version	none:an update changes nothing
 AWS::Lambda::WebFunction	own
 AWS::Lambda::WebFunctionEndpoint	own
 AWS::Lambda::WebFunctionRevision	none:no property is updated in place
-AWS::Logs::LogGroup	unchecked:replaying the previous properties is not checked yet
+AWS::Logs::AccountPolicy	own
+AWS::Logs::Delivery	own
+AWS::Logs::DeliveryDestination	own
+AWS::Logs::DeliverySource	own
+AWS::Logs::Destination	own
+AWS::Logs::LogGroup	own
 AWS::Logs::LogStream	own
 AWS::Logs::MetricFilter	own
+AWS::Logs::QueryDefinition	own
+AWS::Logs::ResourcePolicy	own
+AWS::Logs::SubscriptionFilter	own
+AWS::MSK::BatchScramSecret	own
+AWS::MSK::Cluster	own
+AWS::MSK::Configuration	own
+AWS::MSK::ServerlessCluster	own
 AWS::MWAA::Environment	own
+AWS::Neptune::DBCluster	own
+AWS::Neptune::DBClusterParameterGroup	own
+AWS::Neptune::DBInstance	own
+AWS::Neptune::DBParameterGroup	own
+AWS::Neptune::DBSubnetGroup	own
+AWS::NetworkFirewall::Firewall	own
+AWS::NetworkFirewall::FirewallPolicy	own
+AWS::NetworkFirewall::LoggingConfiguration	own
+AWS::NetworkFirewall::RuleGroup	own
 AWS::ObservabilityAdmin::TelemetryEnrichment	own
-AWS::Organizations::Account	none:the update keeps a property the template drops
+AWS::OpenSearchService::Domain	own
+AWS::Organizations::Account	own
 AWS::Organizations::Organization	none:the update keeps a property the template drops
 AWS::Organizations::OrganizationalUnit	none:the update cannot clear every property
 AWS::Organizations::Policy	none:the update cannot clear every property
 AWS::Organizations::ResourcePolicy	none:the update cannot clear every property
 AWS::Pipes::Pipe	own
-AWS::RDS::DBCluster	unchecked:replaying the previous properties is not checked yet
-AWS::RDS::DBClusterParameterGroup	none:an update changes nothing
+AWS::RAM::PrincipalAssociation	own
+AWS::RAM::ResourceAssociation	own
+AWS::RAM::ResourceShare	own
+AWS::RDS::DBCluster	own
+AWS::RDS::DBClusterEndpoint	own
+AWS::RDS::DBClusterParameterGroup	own
 AWS::RDS::DBInstance	own
-AWS::RDS::DBParameterGroup	none:an update changes nothing
-AWS::RDS::DBProxy	unchecked:replaying the previous properties is not checked yet
-AWS::RDS::DBProxyTargetGroup	unchecked:replaying the previous properties is not checked yet
-AWS::RDS::DBSubnetGroup	unchecked:replaying the previous properties is not checked yet
+AWS::RDS::DBParameterGroup	own
+AWS::RDS::DBProxy	own
+AWS::RDS::DBProxyEndpoint	own
+AWS::RDS::DBProxyTargetGroup	own
+AWS::RDS::DBSubnetGroup	replay
+AWS::RDS::EventSubscription	own
+AWS::RDS::GlobalCluster	own
+AWS::RDS::Integration	own
+AWS::RDS::OptionGroup	own
 AWS::Redshift::Cluster	none:the update cannot clear every property
 AWS::Redshift::ClusterParameterGroup	none:the update cannot clear every property
 AWS::Redshift::ClusterSecurityGroup	none:an update changes nothing
-AWS::Redshift::ClusterSubnetGroup	unchecked:replaying the previous properties is not checked yet
+AWS::Redshift::ClusterSubnetGroup	replay
 AWS::Redshift::EventSubscription	own
 AWS::RedshiftServerless::Namespace	own
 AWS::RedshiftServerless::Workgroup	none:the update cannot clear every property
 AWS::Route53::HealthCheck	own
-AWS::Route53::HostedZone	none:the update keeps a property the template drops
+AWS::Route53::HostedZone	none:the update makes several calls and clears by the previous template
 AWS::Route53::RecordSet	own
 AWS::Route53::RecordSetGroup	own
+AWS::Route53Resolver::ResolverDNSSECConfig	own
+AWS::Route53Resolver::ResolverEndpoint	own
+AWS::Route53Resolver::ResolverRule	own
+AWS::Route53Resolver::ResolverRuleAssociation	own
 AWS::S3::Bucket	own
-AWS::S3::BucketPolicy	unchecked:replaying the previous properties is not checked yet
+AWS::S3::BucketPolicy	replay
 AWS::S3Tables::Namespace	own
 AWS::S3Tables::TableBucket	own
 AWS::S3Vectors::Index	own
 AWS::S3Vectors::VectorBucket	own
+AWS::S3Vectors::VectorBucketPolicy	own
 AWS::SES::ConfigurationSet	own
 AWS::SES::ConfigurationSetEventDestination	own
+AWS::SES::ContactList	own
 AWS::SES::EmailIdentity	own
 AWS::SES::ReceiptRule	own
-AWS::SNS::Subscription	unchecked:replaying the previous properties is not checked yet
-AWS::SNS::Topic	unchecked:replaying the previous properties is not checked yet
-AWS::SNS::TopicPolicy	unchecked:replaying the previous properties is not checked yet
+AWS::SES::ReceiptRuleSet	none:no property is updated in place
+AWS::SES::Template	own
+AWS::SNS::Subscription	replay
+AWS::SNS::Topic	replay
+AWS::SNS::TopicInlinePolicy	own
+AWS::SNS::TopicPolicy	own
 AWS::SQS::Queue	own
+AWS::SQS::QueueInlinePolicy	own
 AWS::SQS::QueuePolicy	own
+AWS::SSM::Association	own
+AWS::SSM::Document	own
 AWS::SSM::Parameter	own
+AWS::SSM::PatchBaseline	own
+AWS::SSM::ResourceDataSync	own
+AWS::SSO::Assignment	none:no property is updated in place
 AWS::SSO::Instance	replay
+AWS::SSO::PermissionSet	own
+AWS::SageMaker::Endpoint	own
+AWS::SageMaker::EndpointConfig	own
+AWS::SageMaker::Model	own
 AWS::Scheduler::Schedule	own
 AWS::Scheduler::ScheduleGroup	own
+AWS::SecretsManager::ResourcePolicy	own
+AWS::SecretsManager::RotationSchedule	own
 AWS::SecretsManager::Secret	none:the update cannot clear every property
-AWS::SecretsManager::SecretTargetAttachment	unchecked:replaying the previous properties is not checked yet
+AWS::SecretsManager::SecretTargetAttachment	replay
+AWS::SecurityHub::ConfigurationPolicy	own
+AWS::SecurityHub::DelegatedAdmin	own
+AWS::SecurityHub::FindingAggregator	own
+AWS::SecurityHub::Hub	own
+AWS::SecurityHub::OrganizationConfiguration	own
+AWS::SecurityHub::PolicyAssociation	own
+AWS::SecurityHub::Standard	own
 AWS::ServiceDiscovery::HttpNamespace	own
+AWS::ServiceDiscovery::Instance	own
 AWS::ServiceDiscovery::PrivateDnsNamespace	own
 AWS::ServiceDiscovery::PublicDnsNamespace	own
 AWS::ServiceDiscovery::Service	own
+AWS::Signer::ProfilePermission	none:no property is updated in place
 AWS::Signer::SigningProfile	own
 AWS::StepFunctions::Activity	own
 AWS::StepFunctions::StateMachine	own
+AWS::StepFunctions::StateMachineAlias	own
+AWS::StepFunctions::StateMachineVersion	own
 AWS::Transfer::Server	own
 AWS::Transfer::User	own
+AWS::VerifiedPermissions::IdentitySource	own
 AWS::VerifiedPermissions::Policy	own
 AWS::VerifiedPermissions::PolicyStore	own
 AWS::VerifiedPermissions::PolicyTemplate	own
 AWS::WAFv2::IPSet	replay
 AWS::WAFv2::LoggingConfiguration	own
+AWS::WAFv2::RegexPatternSet	replay
+AWS::WAFv2::RuleGroup	replay
 AWS::WAFv2::WebACL	replay
 AWS::WAFv2::WebACLAssociation	own
+AWS::XRay::SamplingRule	own
 Custom::DynamoDBReplica	none:no property is updated in place

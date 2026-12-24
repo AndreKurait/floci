@@ -789,6 +789,10 @@ final class CognitoAuthFlowHandler {
         }
         CognitoUser user = service.adminGetUser(pool.getId(), state.username());
         requirePasswordlessEligible(user);
+        if (!allowedUserAuthChallenges(pool, user).contains("EMAIL_OTP")) {
+            // The pool came to require MFA, or the user turned a factor on, after the code was sent.
+            throw new AwsException("NotAuthorizedException", "This user cannot sign in with an emailed code.", 400);
+        }
         if (user.isTemporaryPassword() || "FORCE_CHANGE_PASSWORD".equals(user.getUserStatus())) {
             throw new AwsException("NotAuthorizedException", MANAGED_LOGIN_NEW_PASSWORD, 400);
         }
@@ -1623,8 +1627,21 @@ final class CognitoAuthFlowHandler {
      * The pool's {@code SignInPolicy.AllowedFirstAuthFactors} without duplicates, or {@code PASSWORD} alone
      * when it names none: AWS's DescribeUserPool reports {@code ["PASSWORD"]} for a pool created without a
      * sign-in policy. Floci now stores that default too, but a pool it persisted earlier may have none.
+     * One-time passwords are left out where MFA is required: a pool can't be given both, but one persisted
+     * before that was refused may have them.
      */
     static List<String> allowedFirstAuthFactors(UserPool pool) {
+        List<String> factors = signInPolicyFactors(pool);
+        return "ON".equals(pool.getMfaConfiguration())
+                ? factors.stream().filter(factor -> !isOneTimePassword(factor)).toList() : factors;
+    }
+
+    /** Whether the pool's sign-in policy names EMAIL_OTP or SMS_OTP. */
+    static boolean signInPolicyHasOneTimePassword(UserPool pool) {
+        return signInPolicyFactors(pool).stream().anyMatch(CognitoAuthFlowHandler::isOneTimePassword);
+    }
+
+    private static List<String> signInPolicyFactors(UserPool pool) {
         Map<String, Object> policies = pool.getPolicies();
         if (policies == null || !(policies.get("SignInPolicy") instanceof Map<?, ?> signInPolicy)
                 || !(signInPolicy.get("AllowedFirstAuthFactors") instanceof List<?> factors) || factors.isEmpty()) {
@@ -1814,7 +1831,7 @@ final class CognitoAuthFlowHandler {
         }
 
         String challengeName = (String) defineResp.getOrDefault("challengeName", "CUSTOM_CHALLENGE");
-        state.currentChallengeName = challengeName;
+        state.currentChallengeName = customResponseChallengeName(challengeName);
         if (srpAuth && "PASSWORD_VERIFIER".equals(challengeName)) {
             return buildSrpChallenge(pool, client, user, authParameters.get("SRP_A"), state.clientMetadata, state,
                     false);
@@ -1885,7 +1902,7 @@ final class CognitoAuthFlowHandler {
         }
 
         String nextChallenge = (String) defineResp.getOrDefault("challengeName", "CUSTOM_CHALLENGE");
-        state.currentChallengeName = nextChallenge;
+        state.currentChallengeName = customResponseChallengeName(nextChallenge);
         Map<String, String> publicParams = new HashMap<>();
         publicParams.put("USERNAME", state.username);
         applyCreateResponse(state, nextChallenge,
@@ -1950,7 +1967,7 @@ final class CognitoAuthFlowHandler {
         }
 
         String nextChallenge = (String) defineResp.getOrDefault("challengeName", "CUSTOM_CHALLENGE");
-        state.currentChallengeName = nextChallenge;
+        state.currentChallengeName = customResponseChallengeName(nextChallenge);
         Map<String, String> publicParams = new HashMap<>();
         publicParams.put("USERNAME", state.username);
         applyCreateResponse(state, nextChallenge,
@@ -1965,6 +1982,15 @@ final class CognitoAuthFlowHandler {
         result.put("Session", newSession);
         result.put("ChallengeParameters", publicParams);
         return result;
+    }
+
+    /** Custom trigger labels stay in responses/history; clients answer them with CUSTOM_CHALLENGE. */
+    private static String customResponseChallengeName(String challengeName) {
+        if (challengeName == null || "PASSWORD_VERIFIER".equals(challengeName)
+                || "NEW_PASSWORD_REQUIRED".equals(challengeName)) {
+            return challengeName;
+        }
+        return "CUSTOM_CHALLENGE";
     }
 
     private CustomAuthSession requireCustomSession(UserPool pool, UserPoolClient client,
@@ -2667,7 +2693,8 @@ final class CognitoAuthFlowHandler {
     /**
      * Ends a successful first factor with tokens, or with the MFA challenge the pool and user call for:
      * the user's preferred factor, the only one, or SELECT_MFA_TYPE between several. A pool that requires
-     * MFA sets up an authenticator for a user with no factor it can use, when it offers software-token MFA.
+     * MFA sets up an authenticator for a user with no factor it can use, when it offers software-token MFA,
+     * and lets nobody else without a factor sign in.
      */
     private Map<String, Object> completePrimaryAuth(UserPool pool, UserPoolClient client, CognitoUser user,
                                                      String triggerSource, Map<String, String> clientMetadata) {
@@ -2688,8 +2715,9 @@ final class CognitoAuthFlowHandler {
             if ("ON".equals(mode) && Boolean.TRUE.equals(pool.getSoftwareTokenMfaEnabled())) {
                 return totpChallenge(pool, client, user, TotpPhase.SETUP, triggerSource, metadata, authEventId);
             }
-            if ("ON".equals(mode) && MANAGED_LOGIN.equals(triggerSource)) {
-                throw new AwsException("NotAuthorizedException", "No usable second factor", 400);
+            if ("ON".equals(mode)) {
+                throw new AwsException("MFAMethodNotFoundException",
+                        "No MFA mechanism registered in the account.", 400);
             }
             return authenticationResult(pool, client, user, triggerSource, clientMetadata, authEventId, false);
         }
@@ -2716,9 +2744,8 @@ final class CognitoAuthFlowHandler {
      */
     private List<String> mfaFactors(UserPool pool, CognitoUser user) {
         List<String> factors = mfaFactors(pool, user, true);
-        // Leaving the recovery attribute out must never leave a pool that requires MFA with no factor at
-        // all: completePrimaryAuth would then issue tokens without a code. When software-token setup is not
-        // available as the alternative, offer the factors the filter dropped.
+        // AWS refuses a user whose only factor goes to the recovery attribute in a pool that requires MFA and
+        // offers no software-token setup. Floci asks for that factor instead.
         if (factors.isEmpty() && "ON".equals(pool.getMfaConfiguration())
                 && !Boolean.TRUE.equals(pool.getSoftwareTokenMfaEnabled())) {
             return mfaFactors(pool, user, false);

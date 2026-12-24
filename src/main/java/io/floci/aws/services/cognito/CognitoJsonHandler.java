@@ -347,7 +347,8 @@ public class CognitoJsonHandler {
                 request.has("EnableTokenRevocation")
                         ? JsonNodes.asBoolean(request.path("EnableTokenRevocation"), false)
                         : null,
-                authSessionValidity(request)
+                authSessionValidity(request),
+                enablePropagateAdditionalUserContextData(request)
         );
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPoolClient", clientToNode(client));
@@ -414,7 +415,8 @@ public class CognitoJsonHandler {
                         new TypeReference<Map<String, Object>>() {})
                         : null,
                 request.has("EnableTokenRevocation") ? JsonNodes.asBoolean(request.path("EnableTokenRevocation"), false) : null,
-                authSessionValidity(request)
+                authSessionValidity(request),
+                enablePropagateAdditionalUserContextData(request)
         );
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPoolClient", clientToNode(client));
@@ -1339,9 +1341,16 @@ public class CognitoJsonHandler {
         if (c.getEnableTokenRevocation() != null) {
             node.put("EnableTokenRevocation", c.getEnableTokenRevocation());
         }
+        node.put("EnablePropagateAdditionalUserContextData", c.isEnablePropagateAdditionalUserContextData());
         node.put("CreationDate", c.getCreationDate());
         node.put("LastModifiedDate", c.getLastModifiedDate());
         return node;
+    }
+
+    private static Boolean enablePropagateAdditionalUserContextData(JsonNode request) {
+        return request.has("EnablePropagateAdditionalUserContextData")
+                ? JsonNodes.asBoolean(request.path("EnablePropagateAdditionalUserContextData"), false)
+                : null;
     }
 
     private static Integer authSessionValidity(JsonNode request) {

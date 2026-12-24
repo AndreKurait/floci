@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -89,7 +90,8 @@ class IamLegacyQuotaRollbackTest {
         JsonNode props = mapper.readTree("{\"PolicyName\":\"shared\",\"PolicyDocument\":"
                 + policy(1100) + ",\"" + kind + "s\":[\"first\",\"second\"]}");
         AwsException error = assertThrows(AwsException.class,
-                () -> new IamPolicyCfnProvisioner(iam).provision(resource, props, context("shared")));
+                () -> new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam))
+                        .provision(resource, props, context("shared")));
         assertEquals("LimitExceeded", error.getErrorCode());
         assertEquals(original, get(kind, "first", "shared"));
         assertEquals("true", resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
@@ -110,7 +112,7 @@ class IamLegacyQuotaRollbackTest {
         resource.getAttributes().put("Inline" + kind + "Targets", "first");
         JsonNode props = mapper.readTree("{\"PolicyName\":\"shared\",\"PolicyDocument\":"
                 + policy(500) + ",\"" + kind + "s\":[\"first\"]}");
-        IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(iam);
+        IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam));
         provisioner.provision(resource, props, context("shared"));
         if (roomTaken) {
             put(kind, "first", "other", policy(200));
@@ -147,7 +149,7 @@ class IamLegacyQuotaRollbackTest {
         attempted.getAttributes().putAll(previous.getAttributes());
         JsonNode props = mapper.readTree("{\"PolicyName\":\"shared\",\"PolicyDocument\":"
                 + policy(500) + ",\"" + kind + "s\":[\"first\",\"second\"]}");
-        IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(failing);
+        IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(failing));
         assertThrows(AwsException.class, () -> provisioner.provision(attempted, props, context("shared")));
         provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
         assertEquals("LimitExceeded", assertThrows(AwsException.class,
@@ -173,7 +175,8 @@ class IamLegacyQuotaRollbackTest {
         JsonNode props = mapper.readTree("{\"PolicyName\":\"new\",\"PolicyDocument\":"
                 + policy(limit) + ",\"" + kind + "s\":[\"first\",\"second\"]}");
         AwsException error = assertThrows(AwsException.class,
-                () -> new IamPolicyCfnProvisioner(iam).provision(resource, props, context("shared")));
+                () -> new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam))
+                        .provision(resource, props, context("shared")));
         assertEquals("LimitExceeded", error.getErrorCode());
         assertEquals(original, get(kind, "first", "shared"));
         assertEquals("NoSuchEntity", assertThrows(AwsException.class,
@@ -182,7 +185,8 @@ class IamLegacyQuotaRollbackTest {
         reload();
         assertEquals(original, get(kind, "first", "shared"));
         delete(kind, "second", "other");
-        new IamPolicyCfnProvisioner(iam).provision(resource, props, context("shared"));
+        new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam))
+                .provision(resource, props, context("shared"));
         reload();
         assertEquals(policy(limit), get(kind, "first", "new"));
         assertEquals(policy(limit), get(kind, "second", "new"));
@@ -202,7 +206,7 @@ class IamLegacyQuotaRollbackTest {
         JsonNode props = mapper.readTree("{\"UserName\":\"first\",\"Policies\":[{\"PolicyName\":\"shared\",\"PolicyDocument\":"
                 + policy(2050) + "}]}");
         AwsException error = assertThrows(AwsException.class,
-                () -> new IamUserCfnProvisioner(iam)
+                () -> new IamUserCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam))
                         .provision(resource, props, context("first")));
         assertEquals("LimitExceeded", error.getErrorCode());
         assertEquals(original, iam.getUser("first").getInlinePolicies().get("shared"));
@@ -225,6 +229,7 @@ class IamLegacyQuotaRollbackTest {
     private ProvisionContext context(String previous) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> ((JsonNode) inv.getArgument(0)).asString());
+        when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> inv.getArgument(0).toString());
         return new ProvisionContext(engine, "us-east-1", "000000000000", "stack", previous);
     }
