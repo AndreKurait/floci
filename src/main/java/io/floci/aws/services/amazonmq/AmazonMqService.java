@@ -90,9 +90,6 @@ public class AmazonMqService implements ResourceProvider, Resettable, AccountPur
 
     @PostConstruct
     public void init() {
-        // A broker saved before stores kept accounts apart goes to the account its ARN names.
-        storage.registerLegacyOwner(broker ->
-                AwsArnUtils.accountOrDefault(broker.getBrokerArn(), broker.getAccountId()));
         migrateLegacyKeys();
         startReadinessPoller();
     }
