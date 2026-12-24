@@ -2390,8 +2390,10 @@ public class IotService {
         String roleArn = JsonNodes.asText(action.path("roleArn"), null);
         switch (type) {
             case "republish" -> {
-                String targetTopic = JsonNodes.asText(action.path("topic"), null);
-                if (targetTopic != null && !targetTopic.isBlank()) {
+                String topic = JsonNodes.asText(action.path("topic"), null);
+                if (topic != null && !topic.isBlank()) {
+                    // "To republish to a reserved topic, which begins with $, use $$ instead."
+                    String targetTopic = topic.startsWith("$$") ? topic.substring(1) : topic;
                     ruleActions.requireRole(rule, roleArn, "iot:Publish", request().put("topic", targetTopic), region);
                     handlePublish(targetTopic, payload, false, region, null, Runnable::run);
                     mqttBrokerService.publish(targetTopic, payload);

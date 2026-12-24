@@ -415,6 +415,19 @@ class IotServiceTest {
     }
 
     @Test
+    void republishAction_toAReservedTopicWrittenWithTwoDollarSigns_publishesToTheReservedTopic() throws Exception {
+        createRule("metricsRule", """
+                {"sql":"SELECT * FROM '%s'","actions":[{"republish":{"topic":"$$aws/things/one/shadow/update",
+                "roleArn":"%s"}}]}""".formatted(TOPIC, RULE_ROLE_ARN));
+
+        publish("{\"v\":1}");
+
+        verify(ruleActions).requireRole(any(), eq(RULE_ROLE_ARN), eq("iot:Publish"),
+                eq(json("{\"topic\":\"$aws/things/one/shadow/update\"}")), eq(REGION));
+        verify(broker).publish(eq("$aws/things/one/shadow/update"), any(byte[].class));
+    }
+
+    @Test
     void sqsAction_isCheckedOnTheQueuesKeyAsTheRoleItNames() throws Exception {
         createRule("metricsRule", sqsThenLambdaRule(null));
 

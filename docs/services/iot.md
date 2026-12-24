@@ -608,7 +608,9 @@ Supported rule behavior:
 - Publishes that carry no region (MQTT, or an IoT Data `Publish` whose `Authorization` header is absent or not SigV4) are evaluated against every region's rules.
 - Device shadow events on the `$aws/things/...` response topics reach rules as well, evaluated only against the rules of the shadow's region; see [Shadow Events](#shadow-events).
 - Actions receive the projected document, which is the payload itself for a statement that selects only `*`.
-- `republish` action republishes to another MQTT topic through `IotMqttBrokerService`.
+- `republish` action republishes to another MQTT topic through `IotMqttBrokerService`. A reserved topic is written with
+  `$$`, as the [Republish action page](https://docs.aws.amazon.com/iot/latest/developerguide/republish-rule-action.html)
+  says: `$$aws/things/MyThing/shadow/update` republishes to `$aws/things/MyThing/shadow/update`.
 - `sqs` action sends to an SQS queue through Floci's SQS service boundary.
 - `sns` action publishes to an SNS topic through Floci's SNS service boundary.
 - With IAM enforcement on, every action runs as the role its `roleArn` names, as the developer guide says
