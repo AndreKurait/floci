@@ -224,6 +224,8 @@ a string with its quotes. Inside a quoted string it is written as text:
 
 - when the template is not JSON with each variable read as `null`, so text needs its quotes: `"order <id>"`;
 - when the template has a variable that is not in `InputPathsMap` and is not one of the variables below;
+- when it has more than 100 paths, a name other than 1 to 256 letters, digits, `_` and `-`, a path of more than 256
+  characters, or a template that is missing, empty or longer than 8,192 characters;
 - when a path does not start with `$`, or has something else in brackets than an index or `*`.
 
 Of the variables:

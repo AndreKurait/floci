@@ -932,6 +932,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public int putTargets(String ruleName, String busName, List<Target> newTargets, String region) {
         validateTargetSettings(newTargets);
+        InputTransformerValidation.requireModel(newTargets);
         newTargets.forEach(InputTransformerValidation::validate);
         newTargets.forEach(appSyncTargetValidator::validate);
         return upsertTargets(ruleName, busName, newTargets, region);

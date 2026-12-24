@@ -9,18 +9,22 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class EventBridgeInputTransformerIntegrationTest {
@@ -221,6 +225,44 @@ class EventBridgeInputTransformerIntegrationTest {
             .body("message", equalTo(message));
 
         assertEquals(List.of(), call("AWSEvents.ListTargetsByRule", "{\"Rule\":\"eb-it-refused\"}").getList("Targets"));
+    }
+
+    @Test
+    void aTransformerOverTheLimitsOfTheApiIsRefused() {
+        String template = "\"" + "x".repeat(8191) + "\"";
+        assertRefused(Map.of("InputPathsMap", Map.of("order.id", "$.detail.order.id"), "InputTemplate", template),
+                "2 validation errors detected: Value '{order.id=$.detail.order.id}' at "
+                        + "'targets.1.member.inputTransformer.inputPathsMap' failed to satisfy constraint: "
+                        + "Map keys must satisfy constraint: [Member must have length less than or equal to 256, "
+                        + "Member must have length greater than or equal to 1, "
+                        + "Member must satisfy regular expression pattern: [A-Za-z0-9\\_\\-]+]; Value '" + template
+                        + "' at 'targets.1.member.inputTransformer.inputTemplate' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 8192");
+        String path = "$." + "p".repeat(255);
+        assertRefused(Map.of("InputPathsMap", Map.of("v", path), "InputTemplate", "<v>"),
+                "1 validation error detected: Value '{v=" + path + "}' at "
+                        + "'targets.1.member.inputTransformer.inputPathsMap' failed to satisfy constraint: Map value "
+                        + "must satisfy constraint: [Member must have length less than or equal to 256, "
+                        + "Member must have length greater than or equal to 0]");
+        Map<String, String> paths = IntStream.rangeClosed(0, 100).boxed()
+                .collect(Collectors.toMap(i -> "v" + i, i -> "$.detail"));
+        String message = refusal(Map.of("InputPathsMap", paths, "InputTemplate", "<v1>"));
+        assertTrue(message.startsWith("1 validation error detected: Value '{v"), message);
+        assertTrue(message.endsWith("}' at 'targets.1.member.inputTransformer.inputPathsMap' failed to satisfy "
+                + "constraint: Member must have length less than or equal to 100"), message);
+    }
+
+    private static void assertRefused(Map<String, Object> transformer, String message) {
+        assertEquals(message, refusal(transformer));
+    }
+
+    private static String refusal(Map<String, Object> transformer) {
+        return request("AWSEvents.PutTargets", new ObjectMapper().writeValueAsString(Map.of("Rule", "eb-it-limits",
+                "Targets", List.of(Map.of("Id", "T0", "Arn", "arn:aws:sqs:us-east-1:000000000000:eb-it-limits",
+                        "InputTransformer", transformer)))))
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .extract().path("message");
     }
 
     private static String attribute(JsonPath messages, String name) {
