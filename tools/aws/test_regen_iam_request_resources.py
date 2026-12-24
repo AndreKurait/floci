@@ -10931,7 +10931,7 @@ def recorded(monkeypatch):
     """What AWS is recorded to refuse each action on, given by its resource part."""
     def of(**refusals: list[str]):
         monkeypatch.setattr(r, "_RECORDED", {
-            f"svc:{action}": [{"resource": "arn:${Partition}:svc:${Region}:${Account}:" + part} for part in parts]
+            f"svc:{action.lower()}": [{"resource": "arn:${Partition}:svc:${Region}:${Account}:" + part} for part in parts]
             for action, parts in refusals.items()})
     return of
 
@@ -10959,6 +10959,10 @@ def test_a_list_is_checked_on_the_resource_aws_is_recorded_to_refuse_it_on(recor
     assert r.recorded_formats("svc:ListThings", RECORDED_FORMATS) == {}
     every = {"type": "thing", "fill": {}}
     assert read_recorded("ListThings", {}, [every], ["thing"]) == [every]
+    # AWS writes the action of SQS's ListQueues in lower case, and names nothing after the account.
+    recorded(listqueues=[""])
+    assert read_recorded("ListQueues", {}, [], []) == [{"type": "", "fill": {}}]
+    assert r.recorded_formats("svc:ListQueues", RECORDED_FORMATS) == {"": "arn:${Partition}:svc:${Region}:${Account}:"}
 
 
 @pytest.mark.parametrize("naming, member", [

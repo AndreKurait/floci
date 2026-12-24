@@ -95,6 +95,9 @@ def test_the_newest_record_counts_once_every_one_since_the_first_naming_its_reso
                                ("2020-01-01T00:00:00Z", EVERY))) == {}
     assert f.log_refusals(logs(("2018-01-01T00:00:00Z", EVERY), ("2019-01-01T00:00:00Z", "*"))) == {}
     assert f.log_refusals(logs(("2020-01-01T00:00:00Z", "arn:aws:svc:us-west-2:111122223333:thing/one"))) == {}
+    # Nothing after the account names none either.
+    assert f.log_refusals(logs(("2020-01-01T00:00:00Z", "arn:aws:svc:us-west-2:111122223333:"))) == {
+        "svc:ListThings": ("arn:${Partition}:svc:${Region}:${Account}:", "2020-01-01")}
 
 
 def test_the_suites_word_replaces_the_logs():
@@ -119,3 +122,4 @@ def test_the_vendored_file_names_what_the_suite_has_each_list_refused_on():
     refusals = json.loads(f.OUTPUT.read_text(encoding="utf-8"))["refusals"]
     assert {each["resource"].split(":", 5)[5] for each in refusals["iam:ListUsers"]} == {"user/", "user${PathPrefix}"}
     assert [each["resource"].split(":", 5)[5] for each in refusals["states:ListStateMachines"]] == ["stateMachine:*"]
+    assert [each["resource"].split(":", 5)[5] for each in refusals["sqs:listqueues"]] == [""]

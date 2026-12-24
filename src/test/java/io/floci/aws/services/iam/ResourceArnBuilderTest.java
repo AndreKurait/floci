@@ -2585,6 +2585,7 @@ class ResourceArnBuilderTest {
             "dynamodb, ListGlobalTables, {}, arn:aws:dynamodb::000000000000:global-table/*",
             "ssm, DescribeParameters, {}, arn:aws:ssm:us-east-1:000000000000:*",
             "ssm, PutInventory, '{\"InstanceId\":\"i-1\"}', arn:aws:ec2:us-east-1:000000000000:instance/i-1",
+            "sqs, ListQueues, '{\"QueueNamePrefix\":\"mine\"}', arn:aws:sqs:us-east-1:000000000000:",
             "kinesis, DescribeLimits, {}, arn:aws:kinesis:us-east-1:000000000000:stream/null",
             "states, ListStateMachines, {}, arn:aws:states:us-east-1:000000000000:stateMachine:*",
             "codedeploy, ListDeployments, {}, arn:aws:codedeploy:us-east-1:000000000000:deploymentgroup:*",

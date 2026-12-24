@@ -1430,6 +1430,12 @@
         "newest": "2020-10-07"
       }
     ],
+    "sqs:listqueues": [
+      {
+        "resource": "arn:${Partition}:sqs:${Region}:${Account}:",
+        "check": "behavioral/iam__sqs__sts/check_list_queues_granted_only_by_queue_policy_denied.py"
+      }
+    ],
     "ssm-guiconnect:GetConnectionRecordingPreferences": [
       {
         "resource": "arn:${Partition}:ec2:${Region}:${Account}:instance/*",

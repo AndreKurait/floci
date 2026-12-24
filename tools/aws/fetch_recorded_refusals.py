@@ -22,7 +22,8 @@ visitors made in its account from 2017 to 2020, with the message AWS refused eac
     https://summitroute.com/blog/2020/10/09/public_dataset_of_cloudtrail_logs_from_flaws_cloud/
 
 A log's record gives no request, so a resource is read from it only where it names no single one: it ends in `*`, in the
-`:` or `/` a name would follow, or in the `null` AWS writes for one. The newest record of an action counts, and only
+`:` or `/` a name would follow, or in the `null` AWS writes for one, or is nothing after the account
+(`arn:aws:sqs:us-east-1:123456789012:`, of ListQueues). The newest record of an action counts, and only
 where every record since the first naming its resource names the same: AWS names a resource where it once named `*`, and
 a resource that comes and goes is one the request decides. The suite's word, the newer one, replaces the logs'. Nothing
 in the output is written by hand.
@@ -117,7 +118,7 @@ def resource(action: str, arn: str) -> str | None:
     where it names them, and in its resource each value the check passes the operation's own call as the variable of
     that member. None where the resource holds another value."""
     parts = arn.split(":", 5)
-    if len(parts) != 6 or not parts[5]:
+    if len(parts) != 6:
         return None
 
     def member(found: re.Match) -> str:
@@ -125,7 +126,7 @@ def resource(action: str, arn: str) -> str | None:
         return f"${{{passed.pop()}}}" if len(passed) == 1 else VALUE
 
     named = re.sub(PASSED + "([^\x01]*)" + PASSED, member, parts[5])
-    if not (EVERY_RE.fullmatch(named) or "${" in named and NAMED_RE.fullmatch(named)):
+    if named and not (EVERY_RE.fullmatch(named) or "${" in named and NAMED_RE.fullmatch(named)):
         return None
     return ":".join(("arn", "${Partition}", parts[2], "${Region}" if parts[3] else "", "${Account}" if parts[4] else "",
                      named))

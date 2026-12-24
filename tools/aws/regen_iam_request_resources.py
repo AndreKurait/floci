@@ -6571,11 +6571,13 @@ NAMED_PART_RE = re.compile(r"\$\{(\w+)}|\*")
 
 def recorded_refusals(action: str) -> list[str]:
     """The resources AWS is recorded to refuse the action on (`RECORDED_SOURCE`), each an ARN with a variable for each
-    member of the request naming it."""
+    member of the request naming it. The action is read whatever case AWS wrote it in: SQS refuses
+    `sqs:listqueues`."""
     global _RECORDED
     if _RECORDED is None:
-        _RECORDED = json.loads(RECORDED_SOURCE.read_text(encoding="utf-8"))["refusals"]
-    return [refusal["resource"] for refusal in _RECORDED.get(action, [])]
+        _RECORDED = {recorded.lower(): refusals for recorded, refusals
+                     in json.loads(RECORDED_SOURCE.read_text(encoding="utf-8"))["refusals"].items()}
+    return [refusal["resource"] for refusal in _RECORDED.get(action.lower(), [])]
 
 
 def every_one_of(arn: str) -> str:
