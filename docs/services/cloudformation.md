@@ -212,6 +212,14 @@ and deletion events produced by the operation.
 `ClientRequestToken` remains absent, including on legacy stored events. This
 support does not add token generation, request deduplication, or token expiry.
 
+## IAM role description
+
+`AWS::IAM::Role` applies a change to `Description` to the existing role. An update that removes the
+property clears the description, which `GetRole` then returns as an empty string. A description set
+outside the stack stays when the template never declared one. When the update fails, the rollback puts
+the previous description back, unless it was changed again after the update: then the later value stays
+and the stack ends in `UPDATE_ROLLBACK_FAILED`. A role that had no description ends with an empty one.
+
 ## IAM managed policy updates
 
 `AWS::IAM::ManagedPolicy` applies a change to `PolicyDocument`, `Roles`, `Users` or `Groups` in place,
