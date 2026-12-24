@@ -128,7 +128,7 @@ class CloudFormationDeleteIdentityTest {
                 when(s.s3().listBuckets()).thenReturn(List.of());
             }
         },
-        SQS_QUEUE("AWS::SQS::Queue", "http://localhost:4566/" + ACCOUNT + "/the-queue") {
+        SQS_QUEUE("AWS::SQS::Queue", "http://localhost/" + ACCOUNT + "/the-queue") {
             @Override
             void exists(Services s, int generation) {
                 Queue queue = new Queue("the-queue", physicalId);
