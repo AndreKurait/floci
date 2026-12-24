@@ -53,8 +53,10 @@ public class RdsDbProxyTargetGroupCfnProvisioner extends RdsCfnLifecycle impleme
             throw new AwsException("InvalidParameterValue",
                     "AWS::RDS::DBProxyTargetGroup TargetGroupName must be default.", 400);
         }
-        List<String> clusters = ctx.resolveStringList(props, "DBClusterIdentifiers");
-        List<String> instances = ctx.resolveStringList(props, "DBInstanceIdentifiers");
+        List<String> clusters = ctx.resolveStringList(props, "DBClusterIdentifiers").stream()
+                .map(cluster -> StoredNames.rds(rds, "DBClusterIdentifier", cluster, ctx.engine())).toList();
+        List<String> instances = ctx.resolveStringList(props, "DBInstanceIdentifiers").stream()
+                .map(instance -> StoredNames.rds(rds, "DBInstanceIdentifier", instance, ctx.engine())).toList();
         JsonNode pool = props.path("ConnectionPoolConfigurationInfo");
         Integer maxConnections = ctx.resolveOptionalInt(pool, "MaxConnectionsPercent");
         Integer maxIdle = ctx.resolveOptionalInt(pool, "MaxIdleConnectionsPercent");

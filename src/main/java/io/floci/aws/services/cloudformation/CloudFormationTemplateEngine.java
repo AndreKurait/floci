@@ -1189,6 +1189,16 @@ public class CloudFormationTemplateEngine {
         return getAtt.isString() ? getAtt.stringValue(null).split("\\.", 2) : null;
     }
 
+    /** The Region of the stack. */
+    public String region() {
+        return region;
+    }
+
+    /** The account of the stack. */
+    public String accountId() {
+        return accountId;
+    }
+
     /** The attribute a GetAtt reads by the rule of {@link #getAttParts}, empty when the node names none. */
     public String getAttAttributeName(JsonNode getAtt) {
         String[] parts = getAttOperands(getAtt);

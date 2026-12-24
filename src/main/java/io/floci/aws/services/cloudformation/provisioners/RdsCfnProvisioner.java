@@ -875,7 +875,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String priorPhysicalId = r.getPhysicalId();
         String name;
         if (explicitName != null && !explicitName.isBlank()) {
-            name = explicitName;
+            name = StoredNames.kept(rdsService, "DBParameterGroupName", explicitName, priorPhysicalId, engine);
         } else if (priorPhysicalId != null) {
             name = priorPhysicalId;
         } else {
@@ -919,7 +919,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String priorPhysicalId = r.getPhysicalId();
         String name;
         if (explicitName != null && !explicitName.isBlank()) {
-            name = explicitName;
+            name = StoredNames.kept(rdsService, "DBClusterParameterGroupName", explicitName, priorPhysicalId, engine);
         } else if (priorPhysicalId != null) {
             name = priorPhysicalId;
         } else {
@@ -1007,7 +1007,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean customNamed = explicitId != null && !explicitId.isBlank();
         String id;
         if (customNamed) {
-            id = explicitId;
+            id = StoredNames.kept(rdsService, "DBInstanceIdentifier", explicitId, priorPhysicalId, engine);
         } else if (priorPhysicalId != null) {
             id = priorPhysicalId;
         } else {
@@ -1746,7 +1746,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean customNamed = explicitId != null && !explicitId.isBlank();
         String id;
         if (customNamed) {
-            id = explicitId;
+            id = StoredNames.kept(rdsService, "DBClusterIdentifier", explicitId, priorPhysicalId, engine);
         } else if (priorPhysicalId != null) {
             id = priorPhysicalId;
         } else {
@@ -2708,7 +2708,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (props == null || !props.has(name) || props.get(name).isNull()) {
             return null;
         }
-        return engine.resolve(props.get(name));
+        return StoredNames.rds(rdsService, name, engine.resolve(props.get(name)), engine);
     }
 
     private List<String> resolveStringList(JsonNode props, String field, CloudFormationTemplateEngine engine) {

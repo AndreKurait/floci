@@ -69,7 +69,9 @@ public class RdsGlobalClusterCfnProvisioner extends RdsCfnLifecycle implements C
                     snapshot -> snapshot.put("deletionProtection", before.isDeletionProtection()),
                     () -> rds.modifyGlobalCluster(id, null, deletionProtection, upgrade, true));
         } else {
-            create(r, ctx, stub, () -> rds.createGlobalCluster(id, text(props, "SourceDBClusterIdentifier", ctx.engine()),
+            create(r, ctx, stub, () -> rds.createGlobalCluster(id,
+                    StoredNames.rds(rds, "SourceDBClusterIdentifier",
+                            text(props, "SourceDBClusterIdentifier", ctx.engine()), ctx.engine()),
                     text(props, "Engine", ctx.engine()), engineVersion, null, storageEncrypted, deletionProtection,
                     lifecycleSupport, tags, ctx.region()));
             r.setPhysicalId(id);

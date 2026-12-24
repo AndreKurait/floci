@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
@@ -8,6 +9,7 @@ import io.floci.aws.services.rds.model.DbSnapshot;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Locale;
@@ -57,7 +59,7 @@ public class RdsSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             ctx.requireCreate(r, props);
         }
-        JsonNode values = values(r, props, ctx);
+        JsonNode values = named(values(r, props, ctx), ctx.engine());
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (!creates) {
             change(r, r.getPhysicalId(), tags, ctx, () -> { });
@@ -68,6 +70,18 @@ public class RdsSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
             default -> throw new IllegalArgumentException("Unhandled resource type " + r.getResourceType());
         }
         settle(r, tags, digest);
+    }
+
+    /** {@code values}, each name in them as RDS stores it. */
+    private JsonNode named(JsonNode values, CloudFormationTemplateEngine engine) {
+        ObjectNode named = values.deepCopy().asObject();
+        for (String property : List.of("DBSnapshotIdentifier", "DBInstanceIdentifier", "DBClusterSnapshotIdentifier",
+                "DBClusterIdentifier")) {
+            if (named.hasNonNull(property)) {
+                named.put(property, StoredNames.rds(rds, property, text(values, property), engine));
+            }
+        }
+        return named;
     }
 
     private void instance(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,

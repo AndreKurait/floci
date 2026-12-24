@@ -75,10 +75,11 @@ for a cluster, [as on AWS](https://docs.aws.amazon.com/neptune/latest/userguide/
 the calls that take an ARN name them so, letter by letter. A cluster or instance saved by a Floci that gave
 `neptune` in place of `rds` has the RDS form from its next start.
 
-Floci keeps the letter case of a cluster or instance identifier, in its ARN too, while Neptune stores it
-["as a lowercase string"](https://docs.aws.amazon.com/neptune/latest/apiref/API_CreateDBCluster.html). A call finds
-the one of exactly the identifier it gives, and policies are checked against that one's ARN.
-`CreateDBClusterSnapshot` in another letter case takes the cluster of that identifier in lower case.
+Identifiers and names are stored in lower case, as Neptune stores them
+["as a lowercase string"](https://docs.aws.amazon.com/neptune/latest/apiref/API_CreateDBCluster.html), and a call
+finds the resource whatever letters it gives. One saved by an older build under an identifier with capitals keeps
+it, in its ARN too, and is found, changed and deleted by exactly it; the identifier in lower case is another
+resource. Policies are checked against the ARN of the resource found.
 
 ## CloudFormation
 

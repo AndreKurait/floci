@@ -3,6 +3,7 @@ package io.floci.aws.services.neptune;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.OlderBuildRecords;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -265,7 +266,7 @@ class NeptuneClusterSnapshotAuthorizationTest {
         }
     }
 
-    /** A name kept with capitals is checked as the resource stored under it, which the name in lower case is not. */
+    /** A name an older build kept with capitals is checked as the resource stored under it, which the name in lower case is not. */
     @Test
     void aNameWithCapitalsIsCheckedAsTheResourceStoredUnderIt() {
         String name = "Neptune-Stored-" + UUID.randomUUID().toString().substring(0, 8);
@@ -273,7 +274,7 @@ class NeptuneClusterSnapshotAuthorizationTest {
         String snapshot = lowerCase + "-snapshot";
         int port = RestAssured.port;
         try (NeptuneClient admin = client(credentials("000000000000", "test"))) {
-            String cluster = create(admin, name);
+            String cluster = createAsAnOlderBuild(name);
             String iam = EnforcementFixtures.auth("000000000000", "us-east-1", "iam");
             EnforcementFixtures.UserCredentials user = EnforcementFixtures.createUser(cleanup, port, iam, lowerCase);
             EnforcementFixtures.putUserPolicy(port, iam, lowerCase, "all-but-one", """
@@ -317,6 +318,17 @@ class NeptuneClusterSnapshotAuthorizationTest {
                         .map(DBClusterSnapshot::dbClusterSnapshotIdentifier).toList());
             }
         }
+    }
+
+    /** A cluster and an instance under the letters of the name; gives the cluster's ARN. */
+    private String createAsAnOlderBuild(String name) {
+        OlderBuildRecords.create("neptune", "000000000000", "us-east-1", "CreateDBCluster",
+                "DBClusterIdentifier", name, "Engine", "neptune");
+        cleanup.register(() -> service.deleteDbCluster(name));
+        OlderBuildRecords.create("neptune", "000000000000", "us-east-1", "CreateDBInstance", "DBInstanceIdentifier",
+                name, "DBClusterIdentifier", name, "Engine", "neptune", "DBInstanceClass", "db.r5.large");
+        cleanup.register(() -> service.deleteDbInstance(name));
+        return "arn:aws:rds:us-east-1:000000000000:cluster:" + name;
     }
 
     /** A cluster and an instance of the name; gives the cluster's ARN. */

@@ -304,6 +304,14 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The members of the service's requests that name a resource without the authorization table saying so, each with a
+     * member of the table naming the same kind: a name either gives is read in the letter case it is stored in.
+     */
+    default Map<String, String> namedAlike() {
+        return Map.of();
+    }
+
+    /**
      * Whether the service holds the resource stored under {@code arn}, in the account and Region the ARN names, tagged
      * or not; empty when it cannot tell. Only an exact "no" lets the tags the Resource Groups Tagging API's store keeps
      * ({@link TaggingStoreTags}) stand for the resource's own, so an ARN the service does not read, of a type it keeps

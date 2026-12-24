@@ -23,6 +23,7 @@ import io.floci.aws.services.ses.SesQueryHandler;
 import io.floci.aws.services.sns.SnsQueryHandler;
 import io.floci.aws.services.sqs.SqsQueryHandler;
 import io.smallrye.common.annotation.RunOnVirtualThread;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
@@ -33,11 +34,13 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -93,6 +96,7 @@ public class AwsQueryController {
     private final RedshiftQueryHandler redshiftQueryHandler;
     private final AwsQueryServiceResolver serviceResolver;
     private final RegionResolver regionResolver;
+    private final Instance<StoredResourceArns> storedResourceArns;
 
     @Inject
     public AwsQueryController(CloudFormationQueryHandler cloudFormationQueryHandler,
@@ -116,7 +120,8 @@ public class AwsQueryController {
                               ElasticBeanstalkQueryHandler elasticBeanstalkQueryHandler,
                               RedshiftQueryHandler redshiftQueryHandler,
                               AwsQueryServiceResolver serviceResolver,
-                              RegionResolver regionResolver) {
+                              RegionResolver regionResolver,
+                              Instance<StoredResourceArns> storedResourceArns) {
         this.cloudFormationQueryHandler = cloudFormationQueryHandler;
         this.elastiCacheQueryHandler = elastiCacheQueryHandler;
         this.rdsQueryHandler = rdsQueryHandler;
@@ -141,6 +146,7 @@ public class AwsQueryController {
         this.redshiftQueryHandler = redshiftQueryHandler;
         this.serviceResolver = serviceResolver;
         this.regionResolver = regionResolver;
+        this.storedResourceArns = storedResourceArns;
     }
 
     @POST
@@ -193,9 +199,35 @@ public class AwsQueryController {
         return response;
     }
 
+    /**
+     * The request with each name its service stores in lower case given as it is stored, so that every handler finds
+     * the resource whatever letters the request names it in ({@link RequestResources#storedNames}).
+     */
+    private MultivaluedMap<String, String> withStoredNames(String service, MultivaluedMap<String, String> formParams,
+                                                           String region) {
+        String namespace = switch (service) {
+            case "rds", "docdb", "neptune" -> "rds";
+            case "elasticache" -> service;
+            default -> null;
+        };
+        if (namespace == null) {
+            return formParams;
+        }
+        Map<String, String> form = new HashMap<>();
+        formParams.keySet().forEach(parameter -> form.put(parameter, formParams.getFirst(parameter)));
+        StoredResourceArns stored = storedResourceArns.stream()
+                .filter(candidate -> namespace.equals(candidate.namespace())).findFirst().orElse(null);
+        MultivaluedMap<String, String> named = new MultivaluedHashMap<>();
+        named.putAll(formParams);
+        RequestResources.storedNames(namespace, form, regionResolver.partitionForRegion(region), region,
+                regionResolver.getAccountId(), stored).forEach(named::putSingle);
+        return named;
+    }
+
     private Response dispatchToHandler(String service, String action,
-                                       MultivaluedMap<String, String> formParams,
+                                       MultivaluedMap<String, String> request,
                                        String authorization, String region) {
+        MultivaluedMap<String, String> formParams = withStoredNames(service, request, region);
         if (Set.of("rds", "docdb", "neptune").contains(service)) {
             String member = switch (action) {
                 case "CreateDBClusterSnapshot" -> "DBClusterSnapshotIdentifier";

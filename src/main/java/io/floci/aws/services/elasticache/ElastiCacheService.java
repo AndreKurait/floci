@@ -2870,7 +2870,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     }
 
     /** Whether {@code arn} is the ARN of a cluster of a replication group, which has no record of its own. */
-    boolean holdsMemberCluster(String arn) {
+    public boolean holdsMemberCluster(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "elasticache", ElastiCacheResourceType.CLUSTER.stem())) {
             return false;
         }

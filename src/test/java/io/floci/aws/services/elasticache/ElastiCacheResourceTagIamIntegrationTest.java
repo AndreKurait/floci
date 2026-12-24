@@ -3,6 +3,7 @@ package io.floci.aws.services.elasticache;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.OlderBuildRecords;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -188,7 +189,7 @@ class ElastiCacheResourceTagIamIntegrationTest {
         }
     }
 
-    /** Floci keeps the letters of a name, so one with capitals is checked as the resource stored under it. */
+    /** A resource an older build stored under a name with capitals is checked under that name. */
     @ParameterizedTest
     @CsvSource({"user, UserId, User", "parametergroup, CacheParameterGroupName, CacheParameterGroup",
             "subnetgroup, CacheSubnetGroupName, CacheSubnetGroup"})
@@ -198,17 +199,14 @@ class ElastiCacheResourceTagIamIntegrationTest {
         // The same name in lower case is another resource, which the Deny does not cover.
         String other = name.toLowerCase(Locale.ROOT);
         for (String id : List.of(name, other)) {
-            RequestSpecification create = query("Create" + kind, admin).formParam(member, id);
-            switch (type) {
-                case "user" -> create.formParam("UserName", id).formParam("Engine", "redis")
-                        .formParam("AccessString", "on ~* +@all")
-                        .formParam("AuthenticationMode.Type", "no-password-required");
-                case "parametergroup" -> create.formParam("CacheParameterGroupFamily", "redis7")
-                        .formParam("Description", "named");
-                default -> create.formParam("CacheSubnetGroupDescription", "named")
-                        .formParam("SubnetIds.SubnetIdentifier.1", subnet());
-            }
-            create.when().post("/").then().statusCode(200);
+            OlderBuildRecords.create("elasticache", ACCOUNT, REGION, "Create" + kind, switch (type) {
+                case "user" -> new String[]{member, id, "UserName", id, "Engine", "redis", "AccessString",
+                        "on ~* +@all", "AuthenticationMode.Type", "no-password-required"};
+                case "parametergroup" -> new String[]{member, id, "CacheParameterGroupFamily", "redis7",
+                        "Description", "named"};
+                default -> new String[]{member, id, "CacheSubnetGroupDescription", "named",
+                        "SubnetIds.SubnetIdentifier.1", subnet()};
+            });
             cleanup.register(() -> query("Delete" + kind, admin).formParam(member, id).when().post("/"));
         }
         String user = "tags-" + suffix();

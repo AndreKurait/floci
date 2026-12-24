@@ -38,6 +38,12 @@ The management API shares the RDS Query endpoint (`POST /` with an `Action=` par
 | `RemoveTagsFromResource` | Remove tags by key from a cluster or instance |
 <!-- floci:actions:end -->
 
+Identifiers are stored in lower case, as DocumentDB stores them
+["as a lowercase string"](https://docs.aws.amazon.com/documentdb/latest/APIReference/API_CreateDBCluster.html), and
+a call finds the resource whatever letters it gives. One saved by an older build under an identifier with
+capitals keeps it, in its ARN too, and is found, changed and deleted by exactly it; the identifier in lower case
+is another resource.
+
 `CreateDBCluster` stores `DBSubnetGroupName`, `DBClusterParameterGroupName`, `VpcSecurityGroupIds`,
 `StorageEncrypted`, `KmsKeyId` (resolved to the key ARN), `BackupRetentionPeriod`, both windows,
 `Port`, `DeletionProtection` and `Tags`, and `DescribeDBClusters` returns them; `ModifyDBCluster`

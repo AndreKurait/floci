@@ -5,6 +5,9 @@ import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -86,6 +89,23 @@ class RequestScopesRegionIntegrationTest {
         assertEquals("111122223333|true", own.get());
         assertEquals("444455556666|false", other.get());
         assertEquals("111122223333|true", after.get());
+    }
+
+    /** A check and its handler go by one answer; a stack's next call sees what the one before it changed. */
+    @Test
+    void onceKeepsAnAnswerInAnApiRequestAlone() {
+        AtomicInteger state = new AtomicInteger();
+        List<Integer> answers = new CopyOnWriteArrayList<>();
+        Runnable ask = () -> answers.add(RequestScopes.once("held", state::incrementAndGet));
+        runOffRequestThread(() -> RequestScopes.runAs("111122223333", () -> {
+            ask.run();
+            ask.run();
+            requestContext.setApiRequest(true);
+            ask.run();
+            ask.run();
+            RequestScopes.runAs("111122223333", ask);
+        }));
+        assertEquals(List.of(1, 2, 3, 3, 4), answers);
     }
 
     @Test

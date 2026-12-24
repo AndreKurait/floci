@@ -41,7 +41,8 @@ public class RdsDbClusterEndpointCfnProvisioner extends RdsCfnLifecycle {
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         begin(r, ctx);
         String region = ctx.region();
-        String cluster = required(ctx, props, "DBClusterIdentifier");
+        String cluster = StoredNames.rds(rds, "DBClusterIdentifier", required(ctx, props, "DBClusterIdentifier"),
+                ctx.engine());
         String identifier = required(ctx, props, "DBClusterEndpointIdentifier");
         String customType = required(ctx, props, "CustomEndpointType");
         List<String> statics = members(props, ctx, "StaticMembers");
@@ -76,8 +77,9 @@ public class RdsDbClusterEndpointCfnProvisioner extends RdsCfnLifecycle {
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
     }
 
-    private static List<String> members(JsonNode props, ProvisionContext ctx, String name) {
-        List<String> members = ctx.resolveStringList(props, name);
+    private List<String> members(JsonNode props, ProvisionContext ctx, String name) {
+        List<String> members = ctx.resolveStringList(props, name).stream()
+                .map(instance -> StoredNames.rds(rds, "DBInstanceIdentifier", instance, ctx.engine())).toList();
         return members.isEmpty() ? null : members;
     }
 

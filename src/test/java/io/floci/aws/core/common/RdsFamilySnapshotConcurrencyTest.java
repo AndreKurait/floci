@@ -6,6 +6,7 @@ import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.rds.RdsQueryHandler;
 import io.floci.aws.services.rds.RdsService;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -23,6 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -51,6 +53,8 @@ class RdsFamilySnapshotConcurrencyTest {
     @Mock
     RegionResolver regions;
     @Mock
+    Instance<StoredResourceArns> stored;
+    @Mock
     UriInfo uriInfo;
     @InjectMocks
     AwsQueryController controller;
@@ -60,6 +64,7 @@ class RdsFamilySnapshotConcurrencyTest {
         when(services.resolve(anyString(), anyString(), any())).thenReturn("rds");
         when(regions.resolveRegionFromAuth(anyString())).thenReturn("us-east-1");
         when(regions.getAccountId()).thenReturn("111111111111");
+        when(stored.stream()).thenAnswer(invocation -> Stream.empty());
         when(neptune.hasCluster("graph")).thenReturn(true);
         when(neptune.findSnapshotSource("graph")).thenReturn(Optional.of(new NeptuneCluster()));
         AtomicBoolean exists = new AtomicBoolean();
@@ -97,6 +102,7 @@ class RdsFamilySnapshotConcurrencyTest {
         when(services.resolve(anyString(), anyString(), any())).thenReturn("rds");
         when(regions.resolveRegionFromAuth(anyString())).thenReturn("us-east-1");
         when(regions.getAccountId()).thenReturn("111111111111");
+        when(stored.stream()).thenAnswer(invocation -> Stream.empty());
         when(neptune.hasCluster("graph")).thenReturn(true);
         when(neptune.findSnapshotSource("graph")).thenReturn(Optional.of(new NeptuneCluster()));
         when(neptuneHandler.handle(eq("CreateDBClusterSnapshot"), any()))

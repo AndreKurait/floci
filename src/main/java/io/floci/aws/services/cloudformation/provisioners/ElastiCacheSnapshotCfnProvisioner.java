@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.elasticache.ElastiCacheResourceType;
 import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.model.ElastiCacheSnapshot;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -44,10 +45,11 @@ public class ElastiCacheSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
         }
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        String name = text(values, "SnapshotName");
+        String name = named(values, "SnapshotName", ElastiCacheResourceType.SNAPSHOT, ctx);
         if (creates) {
             create(TYPE, name, "SnapshotAlreadyExistsFault", () -> r.setPhysicalId(elastiCache.createSnapshot(name,
-                    text(values, "ReplicationGroupId"), text(values, "CacheClusterId"), tags).getArn()));
+                    named(values, "ReplicationGroupId", ElastiCacheResourceType.REPLICATION_GROUP, ctx),
+                    named(values, "CacheClusterId", ElastiCacheResourceType.CLUSTER, ctx), tags).getArn()));
         } else {
             change(r, r.getPhysicalId(), tags, ctx, () -> { });
         }
@@ -61,6 +63,10 @@ public class ElastiCacheSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
         r.getAttributes().put("ReplicationGroupDescription",
                 Objects.toString(snapshot.getReplicationGroupDescription(), ""));
         settle(r, tags, digest);
+    }
+
+    private String named(JsonNode values, String property, ElastiCacheResourceType type, ProvisionContext ctx) {
+        return StoredNames.elastiCache(elastiCache, type, text(values, property), ctx.engine());
     }
 
     @Override

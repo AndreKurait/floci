@@ -37,6 +37,11 @@ public class ElastiCacheStoredResourceArns implements StoredResourceArns {
         return Optional.empty();
     }
 
+    @Override
+    public Map<String, String> namedAlike() {
+        return Map.of("SnapshottingClusterId", "CacheClusterId", "UserGroupIdsToRemove", "UserGroupIdsToAdd");
+    }
+
     /** Whether the caller holds the resource; unknown for an ARN ElastiCache finds nothing under. */
     @Override
     public Optional<Boolean> holds(String arn) {

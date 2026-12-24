@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -2498,13 +2499,82 @@ public final class RequestResources {
 
     /**
      * A name filling a variable whose service stores names in lower case: in lower case, unless {@code stored} holds a
-     * resource under the name as given, which is then the one the operation acts on.
+     * resource under the name as given, as an older build stored it, which is then the one the operation acts on.
+     * Decided once in a request, so its handler ({@link #storedNames}) acts on the resource it is checked on.
      */
     private static String inStoredCase(RequestResourceMembers.ArnFormat format, String variable, String name,
                                        String partition, String region, String account, StoredResourceArns stored) {
         String lowerCase = name.toLowerCase(Locale.ROOT);
-        return lowerCase.equals(name) || stored == null || !stored.holds(render(format.format(),
-                Map.of(variable, name), partition, region, account)).orElse(false) ? lowerCase : name;
+        if (lowerCase.equals(name) || stored == null) {
+            return lowerCase;
+        }
+        String arn = render(format.format(), Map.of(variable, name), partition, region, account);
+        return RequestScopes.once(arn, () -> stored.holds(arn).orElse(false)) ? name : lowerCase;
+    }
+
+    /**
+     * The parameters of a Query request of the namespace that give a name its service stores in lower case in other
+     * letters, each with the name it is stored under ({@link #inStoredCase}): the members the table fills such a name
+     * from in whichever operation, so a member names the same resource in each. An ARN stays as it is given.
+     */
+    static Map<String, String> storedNames(String namespace, Map<String, String> form, String partition,
+                                           String region, String account, StoredResourceArns stored) {
+        Map<String, Named> members = LOWERCASED_MEMBERS.computeIfAbsent(namespace, RequestResources::lowercasedMembers);
+        Map<String, String> alike = stored == null ? Map.of() : stored.namedAlike();
+        Map<String, String> names = new HashMap<>();
+        form.forEach((parameter, value) -> {
+            int list = parameter.indexOf('.');
+            String member = list < 0 ? parameter : parameter.substring(0, list);
+            Named named = members.get(alike.getOrDefault(member, member));
+            if (named != null && value != null && !AwsArnUtils.looksLikeArn(value)) {
+                String name = named.found() ? foundName(named.type(), value, region, stored)
+                        : inStoredCase(named.format(), named.variable(), value, partition, region, account, stored);
+                if (!name.equals(value)) {
+                    names.put(parameter, name);
+                }
+            }
+        });
+        return names;
+    }
+
+    /** The name of the resource {@code stored} finds by the name given, or else that name in lower case. */
+    private static String foundName(String type, String name, String region, StoredResourceArns stored) {
+        return (stored == null ? Optional.<String>empty() : stored.find(type, List.of(name), region))
+                .map(arn -> AwsArnUtils.parse(arn).resourceAfterType()).filter(name::equalsIgnoreCase)
+                .orElseGet(() -> name.toLowerCase(Locale.ROOT));
+    }
+
+    /** What a member names: the type and its variable, and whether its service finds it by the name ({@code find}). */
+    private record Named(String type, RequestResourceMembers.ArnFormat format, String variable, boolean found) {
+    }
+
+    private static final Map<String, Map<String, Named>> LOWERCASED_MEMBERS = new ConcurrentHashMap<>();
+
+    private static Map<String, Named> lowercasedMembers(String namespace) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, RequestResourceMembers.ArnFormat> formats = table.formats().getOrDefault(namespace, Map.of());
+        Map<String, Named> members = new HashMap<>();
+        table.operations().forEach((operation, resources) -> {
+            if (!operation.startsWith(namespace + ":")) {
+                return;
+            }
+            for (RequestResourceMembers.Resource resource : resources) {
+                String type = resource.types().getFirst();
+                RequestResourceMembers.ArnFormat format = formats.get(type);
+                if (format == null || format.lowercased().isEmpty()) {
+                    continue;
+                }
+                resource.fill().forEach((variable, member) -> {
+                    if (format.lowercased().contains(variable) && member.field() == null && !member.map()) {
+                        members.put(member.name(), new Named(type, format, variable, false));
+                    }
+                });
+                if (resource.fill().isEmpty() && resource.find().size() == 1 && resource.find().getFirst().field() == null) {
+                    members.putIfAbsent(resource.find().getFirst().name(), new Named(type, format, null, true));
+                }
+            }
+        });
+        return members;
     }
 
     /**

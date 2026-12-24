@@ -134,6 +134,20 @@ public final class RequestScopes {
     }
 
     /**
+     * What {@code lookup} gives, looked up once for {@code question} in an API request: its permission check and its
+     * handler then go by one answer, though the state it is read from changes in between. Looked up anew in other work,
+     * as a stack's, which makes many calls and changes what the next one finds.
+     */
+    public static <T> T once(Object question, Supplier<T> lookup) {
+        ArcContainer container = Arc.container();
+        if (container == null || !container.isRunning() || !container.requestContext().isActive()) {
+            return lookup.get();
+        }
+        RequestContext context = container.instance(RequestContext.class).get();
+        return context.isApiRequest() ? context.once(question, lookup) : lookup.get();
+    }
+
+    /**
      * {@code body}, to be run later on another thread as the caller of the request now being served: a check of what
      * that caller may do, asked after the request was answered, reads the credentials, account and Region of the
      * request scope, which a background worker does not have. The values are read now ({@link #callAsCaller}), so the

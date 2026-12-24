@@ -374,9 +374,11 @@ a user group by its `UserGroupId` (and, for `ModifyUserGroup`, each user its `Us
 calls are checked on the resource whose ARN their `ResourceName` gives, and find it by that whole ARN
 alone. A Describe action naming no resource is checked on `*`.
 
-Floci keeps the letter case of a name, which AWS stores
+Names are stored in lower case, as AWS stores them
 ["as a lowercase string"](https://docs.aws.amazon.com/AmazonElastiCache/latest/APIReference/API_CreateReplicationGroup.html),
-and checks a request that names such a resource on the ARN with those letters.
+and a request finds the resource whatever letters it gives. One saved by an older build under a name with
+capitals keeps it, in its ARN, its container and a stack that made it, and is found, changed and deleted by
+exactly it; the name in lower case is another resource. A request is checked on the ARN of the resource it finds.
 
 A user whose authentication mode is IAM signs in only when the credential that signed its token may
 connect, as the ElastiCache guide says: "The IAM identity needs an associated policy to grant the

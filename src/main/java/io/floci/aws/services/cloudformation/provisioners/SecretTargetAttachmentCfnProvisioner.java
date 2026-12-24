@@ -114,7 +114,8 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
         String targetId = requireSecretTargetProperty(props, "TargetId", ctx);
         String targetType = requireSecretTargetProperty(props, "TargetType", ctx);
         validateSecretTargetType(targetType);
-        SecretTargetConnection connection = resolveSecretTargetConnection(targetType, targetId, region);
+        SecretTargetConnection connection = resolveSecretTargetConnection(targetType,
+                storedTarget(targetType, targetId, ctx), region);
 
         String previousSecretId = r.getPhysicalId();
         String previousManagedKeys = r.getAttributes().get(SECRET_TARGET_MANAGED_KEYS_ATTR);
@@ -258,6 +259,14 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
             case "AWS::DocDB::DBInstance" -> docDbInstanceConnection(targetId, region);
             case "AWS::DocDB::DBCluster" -> docDbClusterConnection(targetId, region);
             default -> throw new IllegalStateException("Validated target type was not handled: " + targetType);
+        };
+    }
+
+    private String storedTarget(String targetType, String targetId, ProvisionContext ctx) {
+        return switch (targetType) {
+            case "AWS::RDS::DBInstance" -> StoredNames.rds(rdsService, "DBInstanceIdentifier", targetId, ctx.engine());
+            case "AWS::RDS::DBCluster" -> StoredNames.rds(rdsService, "DBClusterIdentifier", targetId, ctx.engine());
+            default -> targetId;
         };
     }
 

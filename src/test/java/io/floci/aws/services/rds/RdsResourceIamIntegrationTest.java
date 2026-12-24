@@ -5,6 +5,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
+import io.floci.aws.testing.OlderBuildRecords;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -619,10 +620,10 @@ class RdsResourceIamIntegrationTest {
         String name = "Iam-Stored-" + UUID.randomUUID().toString().substring(0, 8);
         try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
             if ("snapshot".equals(type)) {
-                create(root, "db", name, "us-east-1", "team-a");
+                olderBuild("db", name);
                 deleteAfterwards(client -> delete(client, "db", name));
             }
-            String arn = create(root, type, name, "us-east-1", "team-a");
+            String arn = olderBuild(type, name);
             deleteAfterwards(client -> delete(client, type, name));
             // The same name in lower case is another resource, which the Deny does not cover.
             String other = name.toLowerCase(Locale.ROOT);
@@ -676,9 +677,9 @@ class RdsResourceIamIntegrationTest {
         String name = "Iam-Describe-" + UUID.randomUUID().toString().substring(0, 8);
         String lowerCase = name.toLowerCase(Locale.ROOT);
         try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
-            String instance = create(root, "db", name, "us-east-1", "team-a");
+            String instance = olderBuild("db", name);
             deleteAfterwards(client -> delete(client, "db", name));
-            String cluster = create(root, "cluster", name, "us-east-1", "team-a");
+            String cluster = olderBuild("cluster", name);
             deleteAfterwards(client -> delete(client, "cluster", name));
             try (RdsClient limited = deniedOn(instance, cluster)) {
                 for (String given : List.of(name, lowerCase, name.toUpperCase(Locale.ROOT))) {
@@ -702,6 +703,34 @@ class RdsResourceIamIntegrationTest {
                 denied(() -> instanceFound(limited, name.toUpperCase(Locale.ROOT)));
             }
         }
+    }
+
+    /** Makes the resource as a build did that kept the letters of its name; gives its ARN. */
+    private static String olderBuild(String type, String name) {
+        String[] parameters = switch (type) {
+            case "db" -> new String[]{"DBInstanceIdentifier", name, "Engine", "postgres", "DBInstanceClass",
+                    "db.t3.micro", "AllocatedStorage", "20", "MasterUsername", "admin", "MasterUserPassword",
+                    "Password12345"};
+            case "cluster" -> new String[]{"DBClusterIdentifier", name, "Engine", "aurora-postgresql",
+                    "MasterUsername", "admin", "MasterUserPassword", "Password12345"};
+            case "docdb" -> new String[]{"DBClusterIdentifier", name, "Engine", "docdb", "MasterUsername", "admin",
+                    "MasterUserPassword", "Password12345"};
+            case "pg" -> new String[]{"DBParameterGroupName", name, "DBParameterGroupFamily", "postgres16",
+                    "Description", "IAM regression"};
+            case "cluster-pg" -> new String[]{"DBClusterParameterGroupName", name, "DBParameterGroupFamily",
+                    "aurora-postgresql16", "Description", "IAM regression"};
+            case "snapshot" -> new String[]{"DBSnapshotIdentifier", name, "DBInstanceIdentifier", name};
+            default -> throw new IllegalArgumentException(type);
+        };
+        String action = switch (type) {
+            case "db" -> "CreateDBInstance";
+            case "pg" -> "CreateDBParameterGroup";
+            case "cluster-pg" -> "CreateDBClusterParameterGroup";
+            case "snapshot" -> "CreateDBSnapshot";
+            default -> "CreateDBCluster";
+        };
+        OlderBuildRecords.create("docdb".equals(type) ? "docdb" : "rds", ACCOUNT, "us-east-1", action, parameters);
+        return "arn:aws:rds:us-east-1:" + ACCOUNT + ":" + ("docdb".equals(type) ? "cluster" : type) + ":" + name;
     }
 
     private static String instanceFound(RdsClient client, String identifier) {

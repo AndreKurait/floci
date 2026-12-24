@@ -3,6 +3,8 @@ package io.floci.aws.core.common;
 import jakarta.enterprise.context.RequestScoped;
 
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -46,6 +48,7 @@ public class RequestContext {
      */
     private RequestMfaClaim mfaClaim;
     private AuthorizedValues authorizedValues;
+    private final Map<Object, Object> answers = new HashMap<>();
     /** Dispatch must keep the service snapshot that passed this request's permission checks. */
     private AuthorizedRequestSnapshot authorizedSnapshot;
 
@@ -236,5 +239,14 @@ public class RequestContext {
 
     public void setServedScopes(Set<String> servedScopes) {
         this.servedScopes = servedScopes == null ? null : Set.copyOf(servedScopes);
+    }
+
+    /** What {@code lookup} gives, looked up once for {@code question} in this request ({@link RequestScopes#once}). */
+    @SuppressWarnings("unchecked")
+    <T> T once(Object question, Supplier<T> lookup) {
+        if (!answers.containsKey(question)) {
+            answers.put(question, lookup.get());
+        }
+        return (T) answers.get(question);
     }
 }

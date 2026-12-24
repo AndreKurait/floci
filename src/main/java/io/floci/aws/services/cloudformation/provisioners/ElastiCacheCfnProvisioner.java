@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
+import io.floci.aws.services.elasticache.ElastiCacheResourceType;
 import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.UserAuthentication;
 import io.floci.aws.services.elasticache.model.AuthMode;
@@ -227,12 +228,12 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         if (explicitNodes == null || explicitNodes.isBlank()) {
             throw new AwsException("ValidationException", "NumCacheNodes is required", 400);
         }
-        String explicitName = ctx.resolveOptional(props, "ClusterName");
+        String explicitName = named(props, "ClusterName", ElastiCacheResourceType.CLUSTER, ctx);
         if (explicitName != null && explicitName.length() > CLUSTER_ID_MAX_LENGTH) {
             throw new AwsException("ValidationException",
                     "ClusterName exceeds maximum length of " + CLUSTER_ID_MAX_LENGTH, 400);
         }
-        String subnetGroup = ctx.resolveOptional(props, "CacheSubnetGroupName");
+        String subnetGroup = named(props, "CacheSubnetGroupName", ElastiCacheResourceType.SUBNET_GROUP, ctx);
         Integer port = optionalInt(ctx.resolveOptional(props, "Port"));
 
         CacheCluster prior = ctx.isUpdate() ? findCluster(ctx.priorPhysicalId()) : null;
@@ -345,8 +346,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 port,
                 AuthMode.NO_AUTH,
                 null,
-                ctx.resolveOptional(props, "CacheParameterGroupName"),
-                ctx.resolveOptional(props, "CacheSubnetGroupName"),
+                named(props, "CacheParameterGroupName", ElastiCacheResourceType.PARAMETER_GROUP, ctx),
+                named(props, "CacheSubnetGroupName", ElastiCacheResourceType.SUBNET_GROUP, ctx),
                 optionalInt(ctx.resolveOptional(props, "SnapshotRetentionLimit")),
                 ctx.resolveOptional(props, "SnapshotWindow"),
                 ctx.resolveOptional(props, "PreferredMaintenanceWindow"),
@@ -363,7 +364,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 logDeliveryConfigurations(props, ctx),
                 ctx.resolveOptional(props, "AZMode"),
                 ctx.resolveStringList(props, "PreferredAvailabilityZones"),
-                ctx.resolveOptional(props, "SnapshotName"),
+                named(props, "SnapshotName", ElastiCacheResourceType.SNAPSHOT, ctx),
                 ctx.resolveStringList(props, "SnapshotArns"));
         return "memcached".equalsIgnoreCase(engine)
                 ? memcachedService.createCacheCluster(request)
@@ -385,6 +386,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 ? "ConfigurationEndpoint" : "RedisEndpoint";
         r.getAttributes().put(prefix + ".Address", endpoint.address());
         r.getAttributes().put(prefix + ".Port", String.valueOf(endpoint.port()));
+    }
+
+    private String named(JsonNode props, String property, ElastiCacheResourceType type, ProvisionContext ctx) {
+        return StoredNames.elastiCache(elastiCacheService, type, ctx.resolveOptional(props, property), ctx.engine());
     }
 
     private CacheCluster findCluster(String clusterId) {
@@ -410,7 +415,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         if (description == null || description.isBlank()) {
             throw new AwsException("ValidationException", "ReplicationGroupDescription is required", 400);
         }
-        String explicitId = ctx.resolveOptional(props, "ReplicationGroupId");
+        String explicitId = named(props, "ReplicationGroupId", ElastiCacheResourceType.REPLICATION_GROUP, ctx);
         if (explicitId != null && explicitId.length() > REPLICATION_GROUP_ID_MAX_LENGTH) {
             throw new AwsException("ValidationException",
                     "ReplicationGroupId exceeds maximum length of " + REPLICATION_GROUP_ID_MAX_LENGTH, 400);
@@ -605,8 +610,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "Engine"),
                 ctx.resolveOptional(props, "EngineVersion"),
                 ctx.resolveOptional(props, "CacheNodeType"),
-                ctx.resolveOptional(props, "CacheParameterGroupName"),
-                ctx.resolveOptional(props, "CacheSubnetGroupName"),
+                named(props, "CacheParameterGroupName", ElastiCacheResourceType.PARAMETER_GROUP, ctx),
+                named(props, "CacheSubnetGroupName", ElastiCacheResourceType.SUBNET_GROUP, ctx),
                 ctx.resolveOptional(props, "ClusterMode"),
                 ctx.resolveOptionalInt(props, "NumNodeGroups"),
                 ctx.resolveOptionalInt(props, "ReplicasPerNodeGroup"),
@@ -622,7 +627,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptionalBoolean(props, "DataTieringEnabled"),
                 ctx.resolveStringList(props, "PreferredCacheClusterAZs"),
                 nodeGroupConfiguration(props, ctx));
-        String snapshotName = ctx.resolveOptional(props, "SnapshotName");
+        String snapshotName = named(props, "SnapshotName", ElastiCacheResourceType.SNAPSHOT, ctx);
         if (snapshotName != null && !snapshotName.isBlank()) {
             return elastiCacheService.createReplicationGroupFromSnapshot(request, snapshotName);
         }
@@ -717,7 +722,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         if (description == null || description.isBlank()) {
             throw new AwsException("ValidationException", "Description is required", 400);
         }
-        String explicitName = ctx.resolveOptional(props, "CacheSubnetGroupName");
+        String explicitName = named(props, "CacheSubnetGroupName", ElastiCacheResourceType.SUBNET_GROUP, ctx);
         if (explicitName != null && explicitName.length() > SUBNET_GROUP_NAME_MAX_LENGTH) {
             throw new AwsException("ValidationException",
                     "CacheSubnetGroupName exceeds maximum length of " + SUBNET_GROUP_NAME_MAX_LENGTH, 400);
@@ -753,7 +758,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void provisionUser(StackResource r, JsonNode props, ProvisionContext ctx) {
-        String userId = ctx.resolveOptional(props, "UserId");
+        String userId = named(props, "UserId", ElastiCacheResourceType.USER, ctx);
         String userName = ctx.resolveOptional(props, "UserName");
         String engine = ctx.resolveOptional(props, "Engine");
         if (userId == null || userId.isBlank() || userName == null || userName.isBlank()
@@ -813,7 +818,9 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         }
         // The service stores the id in lowercase, so the prior physical id only matches in that form.
         groupId = groupId.toLowerCase(Locale.ROOT);
-        List<String> userIds = ctx.resolveStringList(props, "UserIds");
+        List<String> userIds = ctx.resolveStringList(props, "UserIds").stream()
+                .map(id -> StoredNames.elastiCache(elastiCacheService, ElastiCacheResourceType.USER,
+                        id, ctx.engine())).toList();
         if (!ctx.resolveTags(props, "Tags").isEmpty()) {
             LOG.warnv("ElastiCache user group {0}: Tags are ignored, the emulator does not tag user groups", groupId);
         }

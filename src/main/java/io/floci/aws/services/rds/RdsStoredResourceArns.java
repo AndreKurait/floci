@@ -1,6 +1,8 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.neptune.NeptuneService;
@@ -10,6 +12,7 @@ import jakarta.inject.Inject;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -17,6 +20,16 @@ import java.util.Optional;
 @ApplicationScoped
 public class RdsStoredResourceArns implements StoredResourceArns {
     private static final String CLUSTER_MEMBERS = "DBClusterMembers.DBInstanceIdentifier";
+
+    private static final Map<String, String> NAMED_ALIKE = Map.of(
+            "TargetDBParameterGroupIdentifier", "DBParameterGroupName",
+            "TargetDBClusterParameterGroupIdentifier", "DBClusterParameterGroupName",
+            "TargetDBSnapshotIdentifier", "DBSnapshotIdentifier",
+            "TargetDBClusterSnapshotIdentifier", "DBClusterSnapshotIdentifier",
+            "TargetDbClusterIdentifier", "DBClusterIdentifier",
+            "DbClusterIdentifier", "DBClusterIdentifier",
+            "StaticMembers", "DBInstanceIdentifier",
+            "ExcludedMembers", "DBInstanceIdentifier");
 
     private final RdsService rds;
     private final DocDbService documentDb;
@@ -41,12 +54,26 @@ public class RdsStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        if (RdsResourceType.DB_SNAPSHOT.stem().equals(type) && names.size() == 1) {
-            return neptune.findStoredSnapshotArn(names.getFirst())
-                    .or(() -> documentDb.findStoredSnapshotArn(names.getFirst(), region))
-                    .or(() -> rds.findStoredArn(type, names, region));
+        if (!RdsResourceType.DB_SNAPSHOT.stem().equals(type) || names.size() != 1) {
+            return rds.findStoredArn(type, names, region);
         }
-        return rds.findStoredArn(type, names, region);
+        String name = names.getFirst();
+        String lowerCase = name.toLowerCase(Locale.ROOT);
+        return lowerCase.equals(name) || AwsArnUtils.looksLikeArn(name) ? snapshot(name, region)
+                // A name in other letters than it is stored in; an older build stored a name with its capitals.
+                : RequestScopes.once(List.of(regionResolver.getAccountId(), type, name, region),
+                        () -> snapshot(name, region).or(() -> snapshot(lowerCase, region)));
+    }
+
+    private Optional<String> snapshot(String name, String region) {
+        return neptune.findStoredSnapshotArn(name)
+                .or(() -> documentDb.findStoredSnapshotArn(name, region))
+                .or(() -> rds.findStoredArn(RdsResourceType.DB_SNAPSHOT.stem(), List.of(name), region));
+    }
+
+    @Override
+    public Map<String, String> namedAlike() {
+        return NAMED_ALIKE;
     }
 
     /** A name that fills a DB snapshot's ARN is a DB snapshot's; {@link #find} looks for a cluster's snapshot too. */
