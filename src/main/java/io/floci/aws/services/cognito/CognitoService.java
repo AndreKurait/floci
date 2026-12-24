@@ -3062,15 +3062,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         deleteUserRecordAndGroups(userPoolId, user);
     }
 
-    /** The {@code sub} of a user, which a token, code, session or code a user is sent names. */
+    /** The {@code sub} of a user: the attribute, else the username. */
     static String subjectOf(CognitoUser user) {
         return user.getAttributes().getOrDefault("sub", user.getUsername());
     }
 
-    /**
-     * AWS fixes a user's sub: a write or a delete of it is refused with its own error, so a token never carries a sub
-     * the user chose. AWS's recorded answer is for DeleteUserAttributes; the other writes take the same answer.
-     */
+    /** A user's sub is fixed: a write or a delete of it is refused. */
     static void requireMutableAttributes(Iterable<String> attributeNames) {
         for (String name : attributeNames) {
             if ("sub".equals(name)) {
@@ -4991,7 +4988,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("LimitExceededException",
                     "A user can register at most " + CognitoWebAuthn.MAX_CREDENTIALS_PER_USER + " passkeys.", 400);
         }
-        String userHandle = user.getAttributes().getOrDefault("sub", user.getUsername());
+        String userHandle = subjectOf(user);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("CredentialCreationOptions", webAuthn.startRegistration(pool.getId(), user.getUsername(),
                 userHandle, token.clientId(), relyingPartyId, webAuthnUserVerification(pool),
@@ -6510,7 +6507,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         long lifetimeSeconds = resolveTokenLifetimeSeconds(client, type);
 
         Map<String, Object> claims = new LinkedHashMap<>();
-        String sub = user.getAttributes().getOrDefault("sub", user.getUsername());
+        String sub = subjectOf(user);
         claims.put("sub", sub);
         claims.put("event_id", UUID.randomUUID().toString());
         claims.put("token_use", type);
@@ -7628,7 +7625,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      */
     private void requireTokenUserExists(String poolId, String username, String subject) {
         CognitoUser user = username == null ? null : userStore.get(userKey(poolId, username)).orElse(null);
-        if (user == null || !subject.equals(user.getAttributes().getOrDefault("sub", user.getUsername()))) {
+        if (user == null || !subject.equals(subjectOf(user))) {
             throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_ACCESS_TOKEN, 400);
         }
     }
@@ -7712,7 +7709,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             validateUserNotGloballySignedOut(username, userPoolId, "id", requiredNumericClaim(claims, "iat"));
             CognitoUser user = userStore.get(userKey(userPoolId, username)).orElse(null);
             return user == null || !user.isEnabled()
-                    || !subject.equals(user.getAttributes().getOrDefault("sub", user.getUsername()));
+                    || !subject.equals(subjectOf(user));
         } catch (Exception e) {
             LOG.debug("ID token not live in its user pool", e);
             return true;

@@ -2829,7 +2829,7 @@ class CognitoServiceTest {
                 "adminCreateUser should not overwrite an explicitly provided sub");
     }
 
-    /** An administrator or a migration trigger cannot make a user whose tokens pass for another user's. */
+    /** A sub names one user of the pool. */
     @Test
     void aNewUserCannotTakeTheSubOfAUserOfThePool() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "SubTaken"), "us-east-1");
