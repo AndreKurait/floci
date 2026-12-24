@@ -2,8 +2,10 @@ package io.floci.aws.services.route53;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.route53.Route53Service.CreateZoneResult;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ChangeInfo;
@@ -13,6 +15,8 @@ import io.floci.aws.services.route53.model.GeoLocation;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
+import io.floci.aws.services.route53.model.HostedZoneSigning;
+import io.floci.aws.services.route53.model.KeySigningKey;
 import io.floci.aws.services.route53.model.QueryLoggingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
@@ -26,6 +30,7 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 
@@ -41,6 +46,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 @Path("/2013-04-01")
 public class Route53Controller {
@@ -66,6 +72,9 @@ public class Route53Controller {
 
     @Inject
     Route53Service service;
+
+    @Inject
+    Route53DnssecService dnssec;
 
     @GET
     @Path("/testdnsanswer")
@@ -917,18 +926,100 @@ public class Route53Controller {
     @Path("/hostedzone/{Id}/dnssec")
     public Response getDnssec(@PathParam("Id") String id) {
         try {
-            service.getHostedZone(id);
+            HostedZone zone = service.getHostedZone(id);
+            HostedZoneSigning signing = dnssec.signing(id);
+            XmlBuilder keys = new XmlBuilder().start("KeySigningKeys");
+            String serves = signing.enabled() ? "SIGNING" : "NOT_SIGNING";
+            for (KeySigningKey key : signing.keys()) {
+                Route53DnssecService.Health health = dnssec.healthOf(id, key);
+                if (signing.enabled() && health.message() != null) {
+                    serves = health.status();
+                }
+                keys.raw(xmlKeySigningKey("member", zone, key, health));
+            }
             String xml = new XmlBuilder()
                     .start("GetDNSSECResponse", NS)
-                    .start("Status")
-                    .elem("ServeSignature", "NOT_SIGNING")
-                    .elem("StatusMessage", "Zone is not signing")
-                    .end("Status")
-                    .start("KeySigningKeys")
-                    .end("KeySigningKeys")
+                    .start("Status").elem("ServeSignature", serves).end("Status")
+                    .raw(keys.end("KeySigningKeys").build())
                     .end("GetDNSSECResponse")
                     .build();
             return Response.ok(xml, XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @POST
+    @Path("/hostedzone/{Id}/enable-dnssec")
+    public Response enableHostedZoneDnssec(@PathParam("Id") String id, @Context HttpHeaders headers,
+                                           @Context UriInfo uri) {
+        return changed("EnableHostedZoneDNSSECResponse", () -> dnssec.enable(id, caller(headers, uri)));
+    }
+
+    @POST
+    @Path("/hostedzone/{Id}/disable-dnssec")
+    public Response disableHostedZoneDnssec(@PathParam("Id") String id) {
+        return changed("DisableHostedZoneDNSSECResponse", () -> dnssec.disable(id));
+    }
+
+    @POST
+    @Path("/keysigningkey")
+    public Response createKeySigningKey(String body, @Context HttpHeaders headers, @Context UriInfo uri) {
+        try {
+            String zoneId = trimHostedZonePrefix(XmlParser.extractFirst(body, "HostedZoneId", null));
+            if (zoneId == null || zoneId.isBlank()) {
+                throw new AwsException("InvalidInput", "HostedZoneId is required.", 400);
+            }
+            Route53DnssecService.CreatedKey created = dnssec.createKey(zoneId,
+                    XmlParser.extractFirst(body, "Name", null),
+                    XmlParser.extractFirst(body, "KeyManagementServiceArn", null),
+                    XmlParser.extractFirst(body, "Status", null),
+                    XmlParser.extractFirst(body, "CallerReference", null), caller(headers, uri));
+            KeySigningKey key = created.key();
+            String xml = new XmlBuilder()
+                    .start("CreateKeySigningKeyResponse", NS)
+                    .raw(xmlChangeInfo(created.change()))
+                    .raw(xmlKeySigningKey("KeySigningKey", created.zone(), key,
+                            new Route53DnssecService.Health(key.status(), null)))
+                    .end("CreateKeySigningKeyResponse")
+                    .build();
+            return Response.created(URI.create("/2013-04-01/keysigningkey/" + zoneId + "/" + key.name()))
+                    .type(XML).entity(xml).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @POST
+    @Path("/keysigningkey/{HostedZoneId}/{Name}/activate")
+    public Response activateKeySigningKey(@PathParam("HostedZoneId") String zoneId, @PathParam("Name") String name,
+                                          @Context HttpHeaders headers, @Context UriInfo uri) {
+        return changed("ActivateKeySigningKeyResponse",
+                () -> dnssec.activateKey(zoneId, name, caller(headers, uri)));
+    }
+
+    @POST
+    @Path("/keysigningkey/{HostedZoneId}/{Name}/deactivate")
+    public Response deactivateKeySigningKey(@PathParam("HostedZoneId") String zoneId, @PathParam("Name") String name) {
+        return changed("DeactivateKeySigningKeyResponse", () -> dnssec.deactivateKey(zoneId, name));
+    }
+
+    @DELETE
+    @Path("/keysigningkey/{HostedZoneId}/{Name}")
+    public Response deleteKeySigningKey(@PathParam("HostedZoneId") String zoneId, @PathParam("Name") String name) {
+        return changed("DeleteKeySigningKeyResponse", () -> dnssec.deleteKey(zoneId, name));
+    }
+
+    /** The request's caller, whom AWS KMS is asked for as well. */
+    private static Caller caller(HttpHeaders headers, UriInfo uri) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uri.getQueryParameters()));
+    }
+
+    private Response changed(String response, Supplier<ChangeInfo> change) {
+        try {
+            return Response.ok(new XmlBuilder().start(response, NS).raw(xmlChangeInfo(change.get())).end(response)
+                    .build(), XML).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
@@ -974,6 +1065,31 @@ public class Route53Controller {
                 .end("Config")
                 .elem("ResourceRecordSetCount", zone.getResourceRecordSetCount())
                 .end("HostedZone")
+                .build();
+    }
+
+    private static String xmlKeySigningKey(String element, HostedZone zone, KeySigningKey key,
+                                           Route53DnssecService.Health health) {
+        DnssecRecords records = DnssecRecords.of(zone.getName(), key.publicKey());
+        return new XmlBuilder()
+                .start(element)
+                .elem("Name", key.name())
+                .elem("KmsArn", key.kmsArn())
+                .elem("Flag", DnssecRecords.FLAGS)
+                .elem("SigningAlgorithmMnemonic", DnssecRecords.ALGORITHM_MNEMONIC)
+                .elem("SigningAlgorithmType", DnssecRecords.ALGORITHM)
+                .elem("DigestAlgorithmMnemonic", DnssecRecords.DIGEST_MNEMONIC)
+                .elem("DigestAlgorithmType", DnssecRecords.DIGEST_TYPE)
+                .elem("KeyTag", records.keyTag())
+                .elem("DigestValue", records.digest())
+                .elem("PublicKey", records.publicKey())
+                .elem("DSRecord", records.ds())
+                .elem("DNSKEYRecord", records.dnskey())
+                .elem("Status", health.status())
+                .elem("StatusMessage", health.message())
+                .elem("CreatedDate", key.createdDate())
+                .elem("LastModifiedDate", key.lastModifiedDate())
+                .end(element)
                 .build();
     }
 

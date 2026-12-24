@@ -2288,6 +2288,9 @@
   "AWS::ResourceGroups::Group": [
     "Name"
   ],
+  "AWS::Route53::DNSSEC": [
+    "HostedZoneId"
+  ],
   "AWS::Route53::DelegationSet": [],
   "AWS::Route53::HealthCheck": [
     "HealthCheckConfig/Type",
@@ -2298,6 +2301,11 @@
   "AWS::Route53::HostedZone": [
     "Name",
     "DelegationSetId"
+  ],
+  "AWS::Route53::KeySigningKey": [
+    "HostedZoneId",
+    "KeyManagementServiceArn",
+    "Name"
   ],
   "AWS::Route53::QueryLoggingConfig": [
     "CloudWatchLogsLogGroupArn",

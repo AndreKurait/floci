@@ -6277,6 +6277,22 @@ def test_a_log_anomaly_detectors_key_needs_what_its_create_handler_does() -> Non
         r.logs_forwarded(documents, source, LOGS_KMS_REQUESTS, handlers)
 
 
+def test_signing_a_hosted_zone_needs_what_the_handler_and_the_consoles_policy_both_have() -> None:
+    key = {"Resources": [{"Name": "key"}]}
+    documents = [{"Name": "route53", "Operations": [{"Name": name} for name in r.ROUTE53_SIGNING]},
+                 {"Name": "kms", "Actions": [{"Name": name, **key} for name in ("DescribeKey", "GetPublicKey", "Sign")]}]
+    use = {"type": "key", "endpoint": "route53"}
+    needed = [{"action": "kms:DescribeKey", **use}, {"action": "kms:Sign", **use}]
+    assert r.route53_forwarded(documents) == {"route53": {name: needed for name in r.ROUTE53_SIGNING}}
+    assert r.route53_forwarded(documents[1:]) == {}
+    grants = r.service_grants(documents, r.with_route53_signer({"grants": []}))
+    assert grants["dnssec-route53"] == {"kms": ["kms:DescribeKey", "kms:GetPublicKey", "kms:Sign"]}
+    lists = {kind: {"handlers": {handler: ["kms:DescribeKey"] for _, handler in r.ROUTE53_SIGNING.values()}}
+             for kind, _ in r.ROUTE53_SIGNING.values()}
+    with pytest.raises(ValueError, match="needs no kms:Sign any more"):
+        r.route53_forwarded(documents, lists)
+
+
 def dynamodb_documents(**changed: dict) -> list[dict]:
     """The Service Reference's DynamoDB operations of each kind and the AWS KMS actions the guide lists."""
     def action(name: str, kind: str, data: bool) -> dict:

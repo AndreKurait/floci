@@ -440,6 +440,8 @@ services:
       ListVpcAssociationAuthorizations: ListVPCAssociationAuthorizations
       ListHostedZonesByVpc: ListHostedZonesByVPC
       GetDnssec: GetDNSSEC
+      EnableHostedZoneDnssec: EnableHostedZoneDNSSEC
+      DisableHostedZoneDnssec: DisableHostedZoneDNSSEC
       TestDnsAnswer: TestDNSAnswer
   - service: route53resolver
     doc: docs/services/route53resolver.md

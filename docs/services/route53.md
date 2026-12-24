@@ -41,7 +41,13 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 | `ChangeTagsForResource` | `POST /2013-04-01/tags/{ResourceType}/{ResourceId}` |
 | `GetAccountLimit` | `GET /2013-04-01/accountlimit/{Type}` |
 | `GetHealthCheckStatus` | `GET /2013-04-01/healthcheck/{HealthCheckId}/status` |
-| `GetDNSSEC` | `GET /2013-04-01/hostedzone/{Id}/dnssec`. Always reports signing as `NOT_SIGNING`. |
+| `GetDNSSEC` | `GET /2013-04-01/hostedzone/{Id}/dnssec`. See [DNSSEC signing](#dnssec-signing). |
+| `EnableHostedZoneDNSSEC` | `POST /2013-04-01/hostedzone/{Id}/enable-dnssec` |
+| `DisableHostedZoneDNSSEC` | `POST /2013-04-01/hostedzone/{Id}/disable-dnssec` |
+| `CreateKeySigningKey` | `POST /2013-04-01/keysigningkey` |
+| `ActivateKeySigningKey` | `POST /2013-04-01/keysigningkey/{HostedZoneId}/{Name}/activate` |
+| `DeactivateKeySigningKey` | `POST /2013-04-01/keysigningkey/{HostedZoneId}/{Name}/deactivate` |
+| `DeleteKeySigningKey` | `DELETE /2013-04-01/keysigningkey/{HostedZoneId}/{Name}` |
 | `GetHostedZoneLimit` | `GET /2013-04-01/hostedzonelimit/{HostedZoneId}/{Type}` |
 <!-- floci:actions:end -->
 
@@ -49,7 +55,7 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 
 - All changes return status `INSYNC` immediately (no async propagation simulation).
 - Every new hosted zone automatically gets SOA and NS records at the zone apex. These records cannot be deleted.
-- `DeleteHostedZone` fails with `HostedZoneNotEmpty` if the zone contains records other than the apex SOA and NS.
+- `DeleteHostedZone` fails with `HostedZoneNotEmpty` if the zone contains records other than the apex SOA and NS, or has DNSSEC signing enabled.
 - `ChangeResourceRecordSets` validates all changes atomically before applying any.
 - Supported change actions: `CREATE`, `UPSERT`, `DELETE`.
 - Alias deletion treats target DNS names without regard to ASCII letter case and accepts an optional trailing dot. The target hosted-zone ID, health-evaluation setting, and other record values must still match; a rejected change batch does not apply its other changes.
@@ -202,6 +208,39 @@ what a request takes. Deleting one that a hosted zone uses fails.
 A stack makes `AWS::Route53::QueryLoggingConfig`, whose `Ref` is its ARN. A hosted zone has one configuration, so a
 changed one is made after the earlier one is deleted, and a rollback puts the earlier one back.
 
+## DNSSEC signing
+
+A public hosted zone has up to two key-signing keys, each made from a customer managed KMS key, and can be enabled for
+signing once one of them is `ACTIVE`. `GetDNSSEC` returns the DNSKEY and DS records of each key, computed from the
+public key AWS KMS gives, so the DS record can be put into the parent zone. **Floci's DNS server doesn't sign its
+answers**, whatever the state is.
+
+The KMS key must be an enabled `ECC_NIST_P256` key for `SIGN_VERIFY` in the Region that
+[Route 53 signs from](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-configuring-dnssec-cmk-requirements.html),
+`us-east-1` for the commercial Regions. Anything else is refused with `InvalidKMSArn`. When IAM enforcement is on:
+
+- The key's policy must let `dnssec-route53.amazonaws.com` make the requests `kms:DescribeKey`, `kms:GetPublicKey` and
+  `kms:Sign`, as [AWS says](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/access-control-managing-permissions-dnssec.html).
+  `aws:SourceArn` is the hosted zone's ARN and `aws:SourceAccount` its account. A key whose policy doesn't is refused
+  with `InvalidKMSArn`.
+- Whoever creates or activates a key-signing key, or enables signing, needs `kms:DescribeKey` and `kms:Sign` on the KMS
+  key too, those that the handlers of the two CloudFormation types list. AWS's pages name no error for a caller without
+  them: Floci answers `AccessDenied`. Deactivating, deleting and disabling ask nothing of AWS KMS.
+
+| State | Answer |
+| --- | --- |
+| An active key-signing key whose KMS key is disabled, deleted or no longer lets Route 53 use it | `ACTION_NEEDED` for the key, and for the zone when it is signing |
+| Enabling signing with no active key-signing key | `KeySigningKeyWithActiveStatusNotFound`, or `DNSSECNotFound` when the zone has no key at all |
+| Deactivating the only active key-signing key of a zone that is signing | `KeySigningKeyInUse` |
+| Deactivating a key-signing key, or disabling signing, while a DS record in the parent zone names the key | `KeySigningKeyInParentDSRecord`. Floci looks only at parent zones it holds itself |
+| Deleting an active key-signing key | `InvalidKeySigningKeyStatus` |
+| A second key-signing key with the same name or KMS key | `KeySigningKeyAlreadyExists`, also for a repeated `CallerReference` |
+
+A stack makes a key-signing key with `AWS::Route53::KeySigningKey`, whose `Ref` is the hosted zone's ID and the key's
+name joined by `|`, and enables signing with `AWS::Route53::DNSSEC`, whose `Ref` is the hosted zone's ID. Only the
+key's `Status` can change in place. Deleting an active key deactivates it first. `AWS::Route53::DNSSEC` fails for a zone
+that is signing already. Nothing in it refers to the key, so give it a `DependsOn`.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -296,6 +335,6 @@ the record. DELETE still requires matching record values and routing properties.
 
 - Traffic policies and traffic policy instances
 - Delivery of DNS query logs
-- DNSSEC (key signing keys, enabling/disabling)
+- Signed DNS answers: DNSSEC signing has its state and its records, but no `RRSIG` or `DNSKEY` is served
 - Public authoritative record types other than A, AAAA, TXT, NS, and SOA; routing policies other than the weighted selection above; delegation referrals
 

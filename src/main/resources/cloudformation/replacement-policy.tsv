@@ -495,9 +495,11 @@ AWS::ResourceExplorer2::DefaultViewAssociation	engine
 AWS::ResourceExplorer2::Index	engine
 AWS::ResourceExplorer2::View	engine
 AWS::ResourceGroups::Group	engine
+AWS::Route53::DNSSEC	engine
 AWS::Route53::DelegationSet	engine
 AWS::Route53::HealthCheck	provisioner
 AWS::Route53::HostedZone	own:Recreating a missing zone changes its id without displacing a zone.
+AWS::Route53::KeySigningKey	engine
 AWS::Route53::QueryLoggingConfig	own:The earlier configuration is deleted before the new one is made, as a zone has room for one.
 AWS::Route53::RecordSet	own:Rollback restores the prior record in its hosted zone.
 AWS::Route53::RecordSetGroup	own:A zone move keeps the group Ref and records all prior records for cleanup.

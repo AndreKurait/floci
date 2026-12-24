@@ -6816,6 +6816,44 @@
           "endpoint": "glue"
         }
       ]
+    },
+    "route53": {
+      "ActivateKeySigningKey": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "endpoint": "route53"
+        },
+        {
+          "action": "kms:Sign",
+          "type": "key",
+          "endpoint": "route53"
+        }
+      ],
+      "CreateKeySigningKey": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "endpoint": "route53"
+        },
+        {
+          "action": "kms:Sign",
+          "type": "key",
+          "endpoint": "route53"
+        }
+      ],
+      "EnableHostedZoneDNSSEC": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "endpoint": "route53"
+        },
+        {
+          "action": "kms:Sign",
+          "type": "key",
+          "endpoint": "route53"
+        }
+      ]
     }
   },
   "forwardedKeys": {
@@ -7045,6 +7083,13 @@
       "ses": [
         "ses:SendEmail",
         "ses:SendRawEmail"
+      ]
+    },
+    "dnssec-route53": {
+      "kms": [
+        "kms:DescribeKey",
+        "kms:GetPublicKey",
+        "kms:Sign"
       ]
     },
     "iam": {

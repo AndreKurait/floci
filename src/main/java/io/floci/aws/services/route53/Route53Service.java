@@ -19,6 +19,7 @@ import io.floci.aws.services.route53.model.GeoLocation;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
+import io.floci.aws.services.route53.model.HostedZoneSigning;
 import io.floci.aws.services.route53.model.QueryLoggingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
@@ -47,6 +48,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
@@ -364,6 +366,10 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         if (nonDefault > 0) {
             throw new AwsException("HostedZoneNotEmpty",
                     "The hosted zone contains resource record sets in addition to the default NS and SOA records.", 400);
+        }
+        if (signingOf(zone).enabled()) {
+            throw new AwsException("HostedZoneNotEmpty",
+                    "The hosted zone has DNSSEC signing enabled. Disable it before you delete the hosted zone.", 400);
         }
         zoneStore.delete(id);
         recordStore.delete(id);
@@ -854,6 +860,32 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
                 .toList());
         all.sort(Comparator.comparing(QueryLoggingConfig::getId));
         return Route53Pagination.page(all, nextToken, maxResults, QueryLoggingConfig::getId);
+    }
+
+    // ── DNSSEC signing ────────────────────────────────────────────────────────
+
+    static HostedZoneSigning signingOf(HostedZone zone) {
+        return zone.getSigning() == null ? new HostedZoneSigning(false, List.of()) : zone.getSigning();
+    }
+
+    /** Stores what {@code change} makes of the signing of a hosted zone; one it refuses changes nothing. */
+    synchronized ChangeInfo changeSigning(String hostedZoneId, UnaryOperator<HostedZoneSigning> change) {
+        HostedZone zone = getHostedZoneOwnedByCaller(hostedZoneId);
+        zone.setSigning(change.apply(signingOf(zone)));
+        zoneStore.put(hostedZoneId, zone);
+        return newChange(null);
+    }
+
+    /** The values of the DS records that the public hosted zone above {@code zoneName} has for it, in any account. */
+    List<String> parentDsRecords(String zoneName) {
+        String name = normalizeRecordName(zoneName);
+        List<PublicDnsZone> parents = publicDnsZones(name.substring(name.indexOf('.') + 1));
+        return parents.size() != 1 ? List.of() : parents.getFirst().records().stream()
+                .filter(record -> "DS".equals(record.getType()) && record.getRecords() != null
+                        && name.equals(normalizeRecordName(record.getName())))
+                .flatMap(record -> record.getRecords().stream())
+                .map(ResourceRecord::getValue)
+                .toList();
     }
 
     // ── Tags ──────────────────────────────────────────────────────────────────

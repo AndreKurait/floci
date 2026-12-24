@@ -283,7 +283,7 @@ public class CloudControlService {
             "AWS::LakeFormation::PrincipalPermissions", "AWS::LakeFormation::Tag",
             "AWS::LakeFormation::TagAssociation",
             "AWS::Logs::AccountPolicy", "AWS::RAM::PrincipalAssociation", "AWS::RAM::ResourceAssociation",
-            "AWS::Route53Resolver::ResolverConfig",
+            "AWS::Route53::DNSSEC", "AWS::Route53::KeySigningKey", "AWS::Route53Resolver::ResolverConfig",
             "AWS::S3Tables::Namespace", "AWS::SSO::ApplicationAssignment", "AWS::SageMaker::UserProfile",
             "AWS::ServiceCatalog::PortfolioPrincipalAssociation", "AWS::ServiceCatalog::PortfolioProductAssociation",
             "AWS::ServiceCatalog::PortfolioShare", "AWS::ServiceCatalog::ServiceActionAssociation",

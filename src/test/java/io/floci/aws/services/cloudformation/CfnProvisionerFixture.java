@@ -290,6 +290,7 @@ import io.floci.aws.services.cloudformation.provisioners.ResourceGroupsCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53DelegationCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Route53DnssecCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53ResolverCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RumCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
@@ -478,6 +479,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopySe
 import io.floci.aws.services.rekognition.RekognitionCollectionService;
 import io.floci.aws.services.resourceexplorer2.ResourceExplorer2Service;
 import io.floci.aws.services.resourcegroups.ResourceGroupsService;
+import io.floci.aws.services.route53.Route53DnssecService;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53resolver.DnsFirewallService;
 import io.floci.aws.services.route53resolver.ResolverConfigService;
@@ -901,6 +903,8 @@ final class CfnProvisionerFixture {
                     mock(AmazonMqConfigurationService.class)));
             discovered.add(new CodeArtifactCfnProvisioner(mock(CodeArtifactService.class),
                     mock(RegionResolver.class), mock(CfnResourceAccess.class)));
+            discovered.add(new Route53DnssecCfnProvisioner(mock(Route53DnssecService.class),
+                    mock(CfnOperationCaller.class), CfnResourceAccesses.unchecked()));
             discovered.add(new Route53ResolverCfnProvisioner(mock(Route53ResolverService.class),
                     mock(RegionResolver.class)));
             discovered.add(new DnsFirewallCfnProvisioner(mock(Route53ResolverService.class),

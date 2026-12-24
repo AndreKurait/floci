@@ -495,9 +495,11 @@ AWS::ResourceExplorer2::DefaultViewAssociation	ResourceExplorer2CfnProvisioner
 AWS::ResourceExplorer2::Index	ResourceExplorer2CfnProvisioner
 AWS::ResourceExplorer2::View	ResourceExplorer2CfnProvisioner
 AWS::ResourceGroups::Group	ResourceGroupsCfnProvisioner
+AWS::Route53::DNSSEC	Route53DnssecCfnProvisioner
 AWS::Route53::DelegationSet	Route53DelegationCfnProvisioner
 AWS::Route53::HealthCheck	Route53CfnProvisioner
 AWS::Route53::HostedZone	Route53CfnProvisioner
+AWS::Route53::KeySigningKey	Route53DnssecCfnProvisioner
 AWS::Route53::QueryLoggingConfig	Route53DelegationCfnProvisioner
 AWS::Route53::RecordSet	Route53CfnProvisioner
 AWS::Route53::RecordSetGroup	Route53CfnProvisioner

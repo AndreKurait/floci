@@ -4710,6 +4710,54 @@ KMS_CONTEXT_MEMBERS = {"ReEncryptFrom": ("ReEncrypt", "SourceEncryptionContext")
                        "ReEncryptTo": ("ReEncrypt", "DestinationEncryptionContext")}
 
 
+# The operations that have Route 53 start to sign a hosted zone with a customer managed key, each with the CloudFormation
+# type and handler that make it, and the principal that signs. The key's policy "must give permission for the following
+# actions" and "include the Amazon Route 53 service in the principal":
+# https://docs.aws.amazon.com/Route53/latest/APIReference/API_CreateKeySigningKey.html
+ROUTE53_SIGNING = {
+    "ActivateKeySigningKey": ("AWS::Route53::KeySigningKey", "update"),
+    "CreateKeySigningKey": ("AWS::Route53::KeySigningKey", "create"),
+    "EnableHostedZoneDNSSEC": ("AWS::Route53::DNSSEC", "create"),
+}
+ROUTE53_SIGNER = {"page": "https://docs.aws.amazon.com/Route53/latest/APIReference/API_CreateKeySigningKey.html",
+                  "service": "dnssec-route53", "actions": ["kms:DescribeKey", "kms:GetPublicKey", "kms:Sign"]}
+# What the policy that gives "full access to the Amazon Route 53 console", which makes these requests, has of the
+# actions on a key the handlers list:
+# https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/access-control-managing-permissions.html
+ROUTE53_SIGNING_CALLER = ("kms:DescribeKey", "kms:Sign")
+
+
+def route53_forwarded(documents: list[dict], handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a `ROUTE53_SIGNING` operation has Route 53 make as the caller on the key it signs with.
+
+    No page says what the caller of the API needs. The create and update handlers of the CloudFormation types
+    (`handlers`, the vendored registry permissions) list four actions, and the console's policy has two of them, which
+    are enough to make the same requests: so those two, and a handler that no longer lists one fails the generation.
+    The AWS KMS developer guide names no kms:ViaService value for Route 53, so the requests carry none."""
+    by_name = {document.get("Name"): document for document in documents}
+    listed = {operation.get("Name") for operation in by_name.get("route53", {}).get("Operations") or []}
+    if "kms" not in by_name or not listed & set(ROUTE53_SIGNING):
+        return {}
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    found = {}
+    for operation, (kind, handler) in ROUTE53_SIGNING.items():
+        needed = handlers[kind]["handlers"][handler]
+        for action in ROUTE53_SIGNING_CALLER:
+            if action not in needed:
+                raise ValueError(f"the {handler} handler of {kind} needs no {action} any more")
+            if _action_and_types(by_name, action)[1] != ["key"]:
+                raise ValueError(f"the Service Reference does not give {action} a key alone")
+        found[operation] = [{"action": action, "type": "key", "endpoint": "route53"}
+                            for action in ROUTE53_SIGNING_CALLER]
+    return {"route53": found}
+
+
+def with_route53_signer(grants: dict | None) -> dict | None:
+    """The service principal grants with what a signing key's policy has to allow Route 53 (`ROUTE53_SIGNER`)."""
+    return None if grants is None else {**grants, "grants": grants["grants"] + [ROUTE53_SIGNER]}
+
+
 def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None = None,
                        requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                        ) -> dict[str, dict[str, list[dict]]]:
@@ -7444,7 +7492,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **events_forwarded(documents, load_eventbridge_kms_permissions(), load_via_services()),
                       **aps_forwarded(documents, load_aps_kms_permissions()),
                       **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
-                      **glue_forwarded(documents, load_via_services())},
+                      **glue_forwarded(documents, load_via_services()),
+                      **route53_forwarded(documents)},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
@@ -7455,8 +7504,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
         **({"postObjectTaggingHeader": post_tagging_header} if post_tagging_header else {}),
         **({"aclGrants": grants} if grants else {}),
-        "serviceGrants": service_grants(documents, with_logs_grant(load_service_principal_grants(),
-                                                                   load_logs_kms_permissions())),
+        "serviceGrants": service_grants(documents, with_route53_signer(
+            with_logs_grant(load_service_principal_grants(), load_logs_kms_permissions()))),
         "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
         "serviceOperationGrants": service_operation_grants(documents, load_service_principal_grants()),
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
@@ -9040,7 +9089,8 @@ def main(argv: list[str] | None = None) -> int:
                                   **events_forwarded(documents, load_eventbridge_kms_permissions(), load_via_services()),
                                   **aps_forwarded(documents, aps_permissions),
                                   **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
-                                  **glue_forwarded(documents, load_via_services())},
+                                  **glue_forwarded(documents, load_via_services()),
+                                  **route53_forwarded(documents)},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
@@ -9051,8 +9101,8 @@ def main(argv: list[str] | None = None) -> int:
                     **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
                     **({"postObjectTaggingHeader": post_tagging_header} if post_tagging_header else {}),
                     **({"aclGrants": grants} if grants else {}),
-                    "serviceGrants": service_grants(documents, with_logs_grant(load_service_principal_grants(),
-                                                                               load_logs_kms_permissions())),
+                    "serviceGrants": service_grants(documents, with_route53_signer(
+                        with_logs_grant(load_service_principal_grants(), load_logs_kms_permissions()))),
                     "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
                     "serviceOperationGrants": service_operation_grants(documents, load_service_principal_grants()),
                     "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),

@@ -2209,6 +2209,13 @@
     "a": {"CSS": ".banner-customizable { background-color: red; }"},
     "b": {"CSS": ".banner-customizable { background-color: blue; }"}
   },
+  "KeySigningKey": {
+    "type": "AWS::Route53::KeySigningKey",
+    "extra": {"Z": {"Type": "AWS::Route53::HostedZone", "Properties": {"Name": "dnssec-{S}.example"}}, "K": {"Type": "AWS::KMS::Key", "Properties": {"KeySpec": "ECC_NIST_P256", "KeyUsage": "SIGN_VERIFY", "KeyPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}]}}}},
+    "fixed": {"HostedZoneId": {"Ref": "Z"}, "Name": "signs", "KeyManagementServiceArn": {"Fn::GetAtt": ["K", "Arn"]}},
+    "a": {"Status": "ACTIVE"},
+    "b": {"Status": "INACTIVE"}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

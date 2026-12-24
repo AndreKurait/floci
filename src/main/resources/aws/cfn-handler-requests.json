@@ -29268,6 +29268,31 @@
         ]
       }
     },
+    "AWS::Route53::DNSSEC": {
+      "identifier": [
+        "HostedZoneId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53:EnableHostedZoneDNSSEC",
+            "call": "route53:EnableHostedZoneDNSSEC",
+            "members": {
+              "HostedZoneId": "HostedZoneId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53:DisableHostedZoneDNSSEC",
+            "call": "route53:DisableHostedZoneDNSSEC",
+            "members": {
+              "HostedZoneId": "HostedZoneId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Route53::DelegationSet": {
       "identifier": [
         "Arn"
@@ -29483,6 +29508,49 @@
             "call": "route53:UpdateHostedZoneFeatures",
             "members": {
               "HostedZoneId": "Id"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Route53::KeySigningKey": {
+      "identifier": [
+        "HostedZoneId",
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53:CreateKeySigningKey",
+            "call": "route53:CreateKeySigningKey",
+            "members": {
+              "KeyManagementServiceArn": "KeyManagementServiceArn",
+              "HostedZoneId": "HostedZoneId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "route53:ActivateKeySigningKey",
+            "call": "route53:ActivateKeySigningKey",
+            "members": {
+              "HostedZoneId": "HostedZoneId"
+            }
+          },
+          {
+            "action": "route53:DeactivateKeySigningKey",
+            "call": "route53:DeactivateKeySigningKey",
+            "members": {
+              "HostedZoneId": "HostedZoneId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53:DeleteKeySigningKey",
+            "call": "route53:DeleteKeySigningKey",
+            "members": {
+              "HostedZoneId": "HostedZoneId"
             }
           }
         ]

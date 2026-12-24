@@ -1,5 +1,6 @@
 package io.floci.aws.services.route53.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -18,6 +19,8 @@ public class HostedZone {
     private boolean privateZone;
     private int resourceRecordSetCount;
     private List<VpcAssociation> vpcAssociations = new ArrayList<>();
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private HostedZoneSigning signing;
 
     public HostedZone() {}
 
@@ -74,4 +77,8 @@ public class HostedZone {
     public void setVpcAssociations(List<VpcAssociation> vpcAssociations) {
         this.vpcAssociations = vpcAssociations != null ? vpcAssociations : new ArrayList<>();
     }
+
+    /** Its DNSSEC signing, null for a zone that has had none. */
+    public HostedZoneSigning getSigning() { return signing; }
+    public void setSigning(HostedZoneSigning signing) { this.signing = signing; }
 }

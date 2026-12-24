@@ -3265,6 +3265,17 @@ public class KmsService implements ResourceProvider {
     }
 
     /**
+     * The public key, as {@code GetPublicKey} returns it, of the customer managed signing key {@code keyArn} names, read
+     * in the account and Region of the ARN, whoever is calling. Empty unless KMS signs with the key: when there is none,
+     * for one of another spec than {@code spec}, for another use, or not enabled.
+     */
+    public Optional<String> findSigningPublicKey(String keyArn, KmsKeySpec spec) {
+        return keyAt(keyArn).filter(key -> key.getKeySpec() == spec && key.getKeyUsage() == KmsKeyUsage.SIGN_VERIFY
+                && "Enabled".equals(key.getKeyState()) && !AWS_KEY_MANAGER.equals(key.getKeyManager()))
+                .map(KmsKey::getPublicKeyEncoded);
+    }
+
+    /**
      * Records a successful use of the key {@code keyArn} by {@code operation}, a KMS request of its own, such as one
      * another service makes on the caller's behalf, as {@link #recordUses} records one, with its own request ID.
      */

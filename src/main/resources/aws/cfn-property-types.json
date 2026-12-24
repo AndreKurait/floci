@@ -253,7 +253,9 @@
     "AWS::ResourceExplorer2::Index": "AWS::ResourceExplorer2::Index",
     "AWS::ResourceExplorer2::View": "AWS::ResourceExplorer2::View",
     "AWS::ResourceGroups::Group": "AWS::ResourceGroups::Group",
+    "AWS::Route53::DNSSEC": "AWS::Route53::DNSSEC",
     "AWS::Route53::DelegationSet": "AWS::Route53::DelegationSet",
+    "AWS::Route53::KeySigningKey": "AWS::Route53::KeySigningKey",
     "AWS::Route53::QueryLoggingConfig": "AWS::Route53::QueryLoggingConfig",
     "AWS::Route53Resolver::FirewallConfig": "AWS::Route53Resolver::FirewallConfig",
     "AWS::Route53Resolver::FirewallDomainList": "AWS::Route53Resolver::FirewallDomainList",
@@ -27949,6 +27951,19 @@
       "type": "list",
       "member": "String"
     },
+    "AWS::Route53::DNSSEC": {
+      "type": "structure",
+      "members": {
+        "HostedZoneId": "AWS::Route53::DNSSEC.HostedZoneId"
+      },
+      "required": [
+        "HostedZoneId"
+      ]
+    },
+    "AWS::Route53::DNSSEC.HostedZoneId": {
+      "type": "string",
+      "pattern": "^[A-Z0-9]{1,32}$"
+    },
     "AWS::Route53::DelegationSet": {
       "type": "structure",
       "members": {
@@ -27978,6 +27993,34 @@
     "AWS::Route53::DelegationSet.NameServers[]": {
       "type": "string",
       "maxLength": 1024
+    },
+    "AWS::Route53::KeySigningKey": {
+      "type": "structure",
+      "members": {
+        "HostedZoneId": "AWS::Route53::KeySigningKey.HostedZoneId",
+        "Status": "String",
+        "Name": "AWS::Route53::KeySigningKey.Name",
+        "KeyManagementServiceArn": "AWS::Route53::KeySigningKey.KeyManagementServiceArn"
+      },
+      "required": [
+        "Status",
+        "HostedZoneId",
+        "Name",
+        "KeyManagementServiceArn"
+      ]
+    },
+    "AWS::Route53::KeySigningKey.HostedZoneId": {
+      "type": "string",
+      "pattern": "^[A-Z0-9]{1,32}$"
+    },
+    "AWS::Route53::KeySigningKey.KeyManagementServiceArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::Route53::KeySigningKey.Name": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_]{3,128}$"
     },
     "AWS::Route53::QueryLoggingConfig": {
       "type": "structure",
