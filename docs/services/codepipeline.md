@@ -67,7 +67,7 @@ The following providers execute against local Floci services:
 | Source | S3 | Reads the configured object and publishes the output artifact |
 | Source | GitHub (ThirdParty, v1) | Downloads the configured branch archive from github.com and publishes it with the repo contents at the artifact root |
 | Build/Test | CodeBuild | Starts and monitors the configured local CodeBuild project |
-| Deploy | S3 | Writes the input artifact to the configured bucket and key |
+| Deploy | S3 | Writes the input artifact to the configured bucket and key, with SSE-KMS under a [`KMSEncryptionKeyARN`](https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-S3Deploy.html) |
 | Deploy | CodeDeploy | Starts and monitors a local CodeDeploy deployment |
 | Invoke | Lambda | Invokes the configured local Lambda function |
 | Invoke | CodePipeline | Starts a nested local pipeline execution |
@@ -84,7 +84,7 @@ the request each call sends:
 | Call | Permission |
 |---|---|
 | Source S3 | `s3:GetObject`, or `s3:GetObjectVersion` for a version a source revision override names |
-| Deploy S3 | `s3:PutObject` |
+| Deploy S3 | `s3:PutObject`, and `kms:GenerateDataKey` on the key the object is encrypted with |
 | CodeBuild | `codebuild:StartBuild` and `codebuild:BatchGetBuilds` |
 | CodeDeploy | `codedeploy:CreateDeployment` and `codedeploy:GetDeployment` |
 | Lambda, and the `LambdaInvoke` rule | `lambda:InvokeFunction` |

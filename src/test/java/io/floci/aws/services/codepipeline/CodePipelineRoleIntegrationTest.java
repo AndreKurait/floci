@@ -1,7 +1,9 @@
 package io.floci.aws.services.codepipeline;
 
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -87,6 +89,9 @@ class CodePipelineRoleIntegrationTest {
     @Inject
     S3Service s3;
 
+    @Inject
+    KmsService kms;
+
     @InjectSpy
     SnsService sns;
 
@@ -148,6 +153,31 @@ class CodePipelineRoleIntegrationTest {
         assertEquals("", failureOf("Source", version));
         refusal = failureOf("Source");
         assertTrue(refusal.contains("is not authorized to perform: s3:GetObject on"), refusal);
+    }
+
+    @Test
+    void anObjectIsEncryptedWithTheKeyOfItsActionOnlyByARoleThatMayUseIt() {
+        String key = kms.createKey(target, REGION).getArn();
+        createPipeline("Deploy", "S3", Action.S3.configuration.formatted(target)
+                + ",\"KMSEncryptionKeyARN\":\"" + key + "\"");
+        String put = """
+                {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/out.zip",
+                 "Condition":{"StringEquals":{"s3:x-amz-server-side-encryption-aws-kms-key-id":"%s"}}}""";
+        String use = "{\"Effect\":\"Allow\",\"Action\":\"kms:GenerateDataKey\",\"Resource\":\"" + key + "\"}";
+
+        allowStatements(target, put.formatted(target, key + "0"), use);
+        String refusal = failureOf("Next");
+        assertTrue(refusal.contains("is not authorized to perform: s3:PutObject"), refusal);
+
+        allowStatements(target, put.formatted(target, key));
+        refusal = failureOf("Next");
+        assertTrue(refusal.contains("is not authorized to perform: kms:GenerateDataKey"), refusal);
+
+        allowStatements(target, put.formatted(target, key), use);
+        assertEquals("", failureOf("Next"));
+        S3Object written = s3.headObject(target, "out.zip");
+        assertEquals("aws:kms", written.getServerSideEncryption());
+        assertEquals(key, written.getSseKmsKeyId());
     }
 
     @Test
@@ -255,8 +285,11 @@ class CodePipelineRoleIntegrationTest {
     }
 
     private void allow(String role, String action, String resource) {
-        iam.putRolePolicy(role, "Calls", """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"%s","Resource":"%s"}]}"""
-                .formatted(action, resource));
+        allowStatements(role, "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"" + resource + "\"}");
+    }
+
+    private void allowStatements(String role, String... statements) {
+        iam.putRolePolicy(role, "Calls",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}");
     }
 }

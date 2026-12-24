@@ -2299,9 +2299,15 @@ public class CodePipelineService implements StoredResourceArns {
             throw new AwsException("InvalidJobStateException", "Input artifact is not available", 400);
         }
         ObjectNode request = mapper.createObjectNode().put("Bucket", bucket).put("Key", objectKey);
+        PutObjectOptions options = new PutObjectOptions()
+                .withCallerRole(CodePipelineRoleAccess.roleOf(pipeline, action));
+        String kmsKey = JsonNodes.asText(config.path("KMSEncryptionKeyARN"), "");
+        if (!kmsKey.isBlank()) {
+            request.put("ServerSideEncryption", "aws:kms").put("SSEKMSKeyId", kmsKey);
+            options.withServerSideEncryption("aws:kms").withSseKmsKeyId(kmsKey);
+        }
         callAsRole(pipeline, action, "s3:PutObject", request, () ->
-                s3Service.putObject(bucket, objectKey, data, "application/zip", Map.of(),
-                        new PutObjectOptions().withCallerRole(CodePipelineRoleAccess.roleOf(pipeline, action))));
+                s3Service.putObject(bucket, objectKey, data, "application/zip", Map.of(), options));
         state.setExternalExecutionId("s3://" + bucket + "/" + objectKey);
     }
 
