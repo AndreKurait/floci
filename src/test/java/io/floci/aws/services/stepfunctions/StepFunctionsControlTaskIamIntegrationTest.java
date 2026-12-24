@@ -808,6 +808,78 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 "SecretsManager.ResourceNotFoundException");
     }
 
+    /** The task's request gives {@code secretsmanager:SecretId} as the same request made directly does. */
+    @Test
+    void aSecretIsCheckedWithTheSecretTheRequestNames() throws Exception {
+        String own = "sfn-control-own-" + UUID.randomUUID();
+        String other = "sfn-control-other-" + UUID.randomUUID();
+        String ownArn = secret(own);
+        String otherArn = secret(other);
+        Map<String, Object> named = Map.of("StringEquals", Map.of("secretsmanager:SecretId", ownArn));
+        String allowed = role(STATES_TRUST, policy(List.of(Map.of("Effect", "Allow",
+                "Action", "secretsmanager:DescribeSecret", "Resource", "*", "Condition", named))));
+        String denied = role(STATES_TRUST, policy(List.of(
+                Map.of("Effect", "Allow", "Action", "secretsmanager:DescribeSecret", "Resource", "*"),
+                Map.of("Effect", "Deny", "Action", "secretsmanager:DescribeSecret", "Resource", "*",
+                        "Condition", named))));
+
+        for (String secret : List.of(own, ownArn)) {
+            assertEquals("SUCCEEDED", describeSecret(secret, allowed).getString("status"), secret);
+            assertEquals("SecretsManager.AccessDeniedException", describeSecret(secret, denied).getString("error"),
+                    secret);
+        }
+        for (String secret : List.of(other, otherArn)) {
+            assertEquals("SecretsManager.AccessDeniedException", describeSecret(secret, allowed).getString("error"),
+                    secret);
+            assertEquals("SUCCEEDED", describeSecret(secret, denied).getString("status"), secret);
+        }
+    }
+
+    private JsonPath describeSecret(String secret, String role) throws Exception {
+        return terminal(start(machine("sfn-control-" + UUID.randomUUID(), Map.of("Type", "Task",
+                "Resource", "arn:aws:states:::aws-sdk:secretsmanager:describeSecret",
+                "Parameters", Map.of("SecretId", secret), "End", true), role), "{}")).jsonPath();
+    }
+
+    /**
+     * A task starting a version of a state machine is checked on the state machine, with the version as
+     * {@code states:StateMachineQualifier}, whichever role its calls run as.
+     */
+    @ParameterizedTest
+    @CsvSource({"states:startExecution,false", "states:startExecution,true", "states:startExecution.sync,false",
+            "states:startExecution.sync:2,true", "aws-sdk:sfn:startExecution,false", "aws-sdk:sfn:startExecution,true",
+            "aws-sdk:sfn:startSyncExecution,false", "aws-sdk:sfn:startSyncExecution,true"})
+    void aStartIsCheckedWithTheVersionTheRequestNames(String integration, boolean credentials) throws Exception {
+        Target target = target(integration);
+        String child = target.resourceArn();
+        String first = publish(child, "first");
+        String second = publish(child, "second");
+        Map<String, Object> version = Map.of("ForAnyValue:StringEquals", Map.of("states:StateMachineQualifier",
+                first.substring(first.lastIndexOf(':') + 1)));
+        String allowed = policy(List.of(Map.of("Effect", "Allow", "Action", target.action(), "Resource", child,
+                "Condition", version)));
+        String denied = policy(List.of(
+                Map.of("Effect", "Allow", "Action", target.action(), "Resource", child),
+                Map.of("Effect", "Deny", "Action", target.action(), "Resource", child, "Condition", version)));
+
+        assertEquals("SUCCEEDED", startChild(integration, first, allowed, credentials).getString("status"));
+        assertEquals("SUCCEEDED", startChild(integration, second, denied, credentials).getString("status"));
+        assertEquals("SUCCEEDED", startChild(integration, child, denied, credentials).getString("status"));
+        for (JsonPath refused : List.of(startChild(integration, second, allowed, credentials),
+                startChild(integration, child, allowed, credentials),
+                startChild(integration, first, denied, credentials))) {
+            assertEquals("FAILED", refused.getString("status"), refused.prettify());
+            assertEquals(startRefusal(target, credentials), refused.getString("error"), refused.prettify());
+        }
+    }
+
+    private String publish(String machine, String comment) {
+        Response updated = request("UpdateStateMachine", Map.of("stateMachineArn", machine, "publish", true,
+                "definition", CHILD_DEFINITION.replace("{\"StartAt\"", "{\"Comment\":\"" + comment + "\",\"StartAt\"")));
+        updated.then().statusCode(200);
+        return updated.jsonPath().getString("stateMachineVersionArn");
+    }
+
     static Stream<Arguments> startsNamingTwoMachines() {
         return Stream.of("states:startExecution", "states:startExecution.sync:2", "aws-sdk:sfn:startExecution",
                         "aws-sdk:sfn:startSyncExecution")
@@ -853,6 +925,10 @@ class StepFunctionsControlTaskIamIntegrationTest {
         }
         return target.integration().startsWith("aws-sdk:") ? "Sfn.SfnException"
                 : "StepFunctions.AWSStepFunctionsException";
+    }
+
+    private JsonPath startChild(String integration, String child, String policy, boolean credentials) throws Exception {
+        return startChild(integration, Map.of("StateMachineArn", child), policy, credentials);
     }
 
     /** Runs a task starting the state machine {@code arguments} name, whose calls run as a role with {@code policy}. */

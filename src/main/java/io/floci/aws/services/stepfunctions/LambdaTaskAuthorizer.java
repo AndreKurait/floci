@@ -203,7 +203,11 @@ public class LambdaTaskAuthorizer {
     private record TaskRoleRefusal(boolean assumption, String reason) {
     }
 
-    private Optional<String> firstRefusal(String roleArn, String region, List<Permission> permissions) {
+    /**
+     * Why {@code roleArn} may not make a task's calls in {@code region} needing {@code permissions}: the refusal of the
+     * first it is not allowed, each decided with its condition keys. Empty when it may.
+     */
+    Optional<String> firstRefusal(String roleArn, String region, List<Permission> permissions) {
         for (Permission permission : permissions) {
             Optional<String> refusal = refusal(roleArn, permission.action(), evaluatedOn(permission.resourceArn()),
                     region, permission.conditionKeys());

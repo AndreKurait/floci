@@ -1443,7 +1443,7 @@ class TaskPermissionsTest {
     /**
      * The check a direct {@code DescribeSecret} gets: the secret Secrets Manager stores a name under, random suffix
      * included; a name it stores nothing under, with the suffix open; and another account's ARN as given and as the
-     * caller's own of that name.
+     * caller's own of that name, each with the ARN the request names as {@code secretsmanager:SecretId}.
      */
     @Test
     void aSecretIsCheckedAsADirectRequestChecksIt() throws Exception {
@@ -1465,9 +1465,10 @@ class TaskPermissionsTest {
                 null, false);
         assertEquals("SecretsManager.AccessDeniedException", named.deniedError());
         assertEquals(List.of(new Permission("secretsmanager:DescribeSecret", stored)), named.permissions());
-        assertEquals(List.of(new Permission("secretsmanager:DescribeSecret", foreign),
+        Map<String, List<String>> givesForeign = Map.of("secretsmanager:SecretId", List.of(foreign));
+        assertEquals(List.of(new Permission("secretsmanager:DescribeSecret", foreign, givesForeign),
                         new Permission("secretsmanager:DescribeSecret",
-                                "arn:aws:secretsmanager:eu-west-1:" + ACCOUNT + ":secret:o-AbCdEf")),
+                                "arn:aws:secretsmanager:eu-west-1:" + ACCOUNT + ":secret:o-AbCdEf", givesForeign)),
                 control("aws-sdk:secretsmanager:describeSecret", "{\"SecretId\":\"" + foreign + "\"}", null, secrets,
                         null, false).permissions());
         assertEquals(List.of(new Permission("secretsmanager:DescribeSecret",
@@ -1503,10 +1504,32 @@ class TaskPermissionsTest {
     @Test
     void aStartNamingAVersionIsCheckedOnTheStateMachineAndOneNamingNothingNeedsNoPermission() throws Exception {
         String child = "arn:aws:states:eu-west-1:" + ACCOUNT + ":stateMachine:c";
-        assertEquals(List.of(new Permission("states:StartExecution", child)),
+        assertEquals(List.of(new Permission("states:StartExecution", child,
+                        Map.of("states:StateMachineQualifier", List.of("3")))),
                 control("states:startExecution", "{\"StateMachineArn\":\"" + child + ":3\"}").permissions());
         assertEquals(List.of(), control("states:startExecution", "{}").permissions());
         assertEquals(List.of(), control("aws-sdk:sfn:startExecution", "{\"StateMachineArn\":\"not-an-arn\"}").permissions());
+    }
+
+    /**
+     * A {@code Credentials} role starting a nested execution is checked as a direct request is: on the state machine,
+     * with the version named, and on any resource for an ARN of anything else, which Step Functions then refuses.
+     */
+    @Test
+    void aCredentialsRolesStartIsCheckedAsADirectRequestIs() throws Exception {
+        String states = "arn:aws:states:eu-west-1:" + ACCOUNT + ":";
+        assertEquals(List.of(new Permission("states:StartSyncExecution", states + "stateMachine:c",
+                        Map.of("states:StateMachineQualifier", List.of("PROD")))),
+                startingNested("aws-sdk:sfn:startSyncExecution", states + "stateMachine:c:PROD"));
+        assertEquals(List.of(new Permission("states:StartExecution", states + "stateMachine:c")),
+                startingNested("states:startExecution.sync:2", states + "stateMachine:c"));
+        assertEquals(List.of(new Permission("states:StartExecution", "*")),
+                startingNested("states:startExecution", states + "activity:a"));
+    }
+
+    private static List<Permission> startingNested(String tail, String target) throws Exception {
+        return TaskPermissions.startingNested(integration(tail), json("{\"StateMachineArn\":\"" + target + "\"}"),
+                machine("aws"), TaskPermissions.RequestLookups.NONE);
     }
 
     @ParameterizedTest

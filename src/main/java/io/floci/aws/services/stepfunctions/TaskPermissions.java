@@ -257,21 +257,22 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             return Optional.of(httpInvoke(input, machine, control.events()));
         }
         if (integration.isSdk("ec2", "describeRegions")) {
-            return Optional.of(ec2DescribeRegions(input, machine));
+            return Optional.of(ec2DescribeRegions(input, machine, lookups));
         }
         if (integration.isSdkService("lambda") && SdkManagementTaskInvoker.supports(integration)) {
             return Optional.of(lambdaSdk(integration.api(), input, machine, lookups));
         }
         if (integration.isSdkService("secretsmanager") && SdkManagementTaskInvoker.supports(integration)) {
             return Optional.of(accessDenied(SECRETS_MANAGER_PREFIX,
-                    requestPermissions("secretsmanager", AslExecutor.capitalizeFirst(integration.api()), input,
-                            machine, control.secrets())));
+                    namedChecks("secretsmanager:" + AslExecutor.capitalizeFirst(integration.api()), input,
+                            machine, control.secrets(), lookups)));
         }
         if (integration.isSdkService("sfn") && SFN_SDK.contains(integration.api())) {
-            return Optional.of(sfnSdk(AslExecutor.capitalizeFirst(integration.api()), input, machine, control.states()));
+            return Optional.of(sfnSdk(AslExecutor.capitalizeFirst(integration.api()), input, machine, control.states(),
+                    lookups));
         }
         if (integration.isAnySuffix("states", "startExecution")) {
-            return Optional.of(nestedStartExecution(input, machine));
+            return Optional.of(nestedStartExecution(input, machine, lookups));
         }
         if (integration.isAnySuffix("ecs", "runTask")
                 && (integration.suffix().isEmpty() || ".sync".equals(integration.suffix()))) {
@@ -618,11 +619,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      */
     private static TaskPermissions rdsData(String operation, JsonNode input, StateMachine machine,
                                            RequestLookups lookups) {
-        JsonNode request = AslExecutor.recaseKeys(MAPPER, input, false);
-        if (requestPermissions("rds-data", operation, request, machine, null).isEmpty()) {
-            return accessDenied(RDS_DATA_PREFIX, List.of());
-        }
-        return accessDenied(RDS_DATA_PREFIX, requestChecks("rds-data:" + operation, request, machine, null, lookups));
+        return accessDenied(RDS_DATA_PREFIX, namedChecks("rds-data:" + operation,
+                AslExecutor.recaseKeys(MAPPER, input, false), machine, null, lookups));
     }
 
     /**
@@ -637,11 +635,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      */
     private static List<Permission> ecs(String operation, JsonNode input, StateMachine machine,
                                         StoredResourceArns ecs, RequestLookups lookups) {
-        JsonNode request = AslExecutor.recaseKeys(MAPPER, input, false);
-        if (requestPermissions("ecs", operation, request, machine, ecs).isEmpty()) {
-            return List.of();
-        }
-        return requestChecks("ecs:" + operation, request, machine, ecs, lookups);
+        return namedChecks("ecs:" + operation, AslExecutor.recaseKeys(MAPPER, input, false), machine, ecs, lookups);
     }
 
     /**
@@ -664,24 +658,22 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The check the vendored request resources give the same call made directly, in the state machine's partition,
-     * Region and account: the operation's action on each resource the request names, {@code stored} finding the ones
-     * only its service knows, or on any resource for an operation that acts on no resource type. A request that is no
-     * object, or an operation the table does not read, needs nothing here: the service answers it.
+     * {@link #requestChecks}, for a request its service answers where it names nothing to check: one that is no
+     * object, one naming no resource its operation acts on, {@code stored} finding the ones only its service knows,
+     * and one of an operation the table does not read need nothing here. An operation that acts on no resource type is
+     * checked on any resource.
      */
-    private static List<Permission> requestPermissions(String namespace, String operation, JsonNode request,
-                                                       StateMachine machine, StoredResourceArns stored) {
-        String namedAs = namespace + ":" + operation;
-        String action = IamAuthorizedActions.actionFor(namespace, operation);
-        if (!request.isObject() || !RequestResources.reads(namedAs)) {
+    private static List<Permission> namedChecks(String operation, JsonNode request, StateMachine machine,
+                                                StoredResourceArns stored, RequestLookups lookups) {
+        if (!request.isObject() || !RequestResources.reads(operation)) {
             return List.of();
         }
-        if (RequestResources.actsOnNoResource(namedAs)) {
-            return List.of(new Permission(action, ANY_RESOURCE));
-        }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        return RequestResources.ofBody(namedAs, request, owner.partition(), owner.region(), owner.accountId(), stored)
-                .stream().map(resource -> new Permission(action, resource)).toList();
+        if (!RequestResources.actsOnNoResource(operation) && RequestResources.ofBody(operation, request,
+                owner.partition(), owner.region(), owner.accountId(), stored).isEmpty()) {
+            return List.of();
+        }
+        return requestChecks(operation, request, machine, stored, lookups);
     }
 
     /**
@@ -725,8 +717,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * {@code DescribeRegions}, checked as the vendored request resources check the same call made directly: it acts
      * on no resource type, so on any resource.
      */
-    private static TaskPermissions ec2DescribeRegions(JsonNode input, StateMachine machine) {
-        return accessDenied("Ec2.", requestPermissions("ec2", "DescribeRegions", input, machine, null));
+    private static TaskPermissions ec2DescribeRegions(JsonNode input, StateMachine machine, RequestLookups lookups) {
+        return accessDenied("Ec2.", namedChecks("ec2:DescribeRegions", input, machine, null, lookups));
     }
 
     /**
@@ -859,36 +851,45 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      */
     private static TaskPermissions lambdaSdk(String api, JsonNode input, StateMachine machine,
                                              RequestLookups lookups) {
-        String operation = AslExecutor.capitalizeFirst(api);
-        JsonNode request = SdkManagementTaskInvoker.lambdaRequest(input);
-        return accessDenied(LAMBDA_PREFIX, requestPermissions("lambda", operation, request, machine, null).isEmpty()
-                ? List.of() : requestChecks("lambda:" + operation, request, machine, null, lookups));
+        return accessDenied(LAMBDA_PREFIX, namedChecks("lambda:" + AslExecutor.capitalizeFirst(api),
+                SdkManagementTaskInvoker.lambdaRequest(input), machine, null, lookups));
     }
 
     /**
-     * The check a direct request of the operation gets, on what it names: the state machine it starts, the Map Run it
-     * describes, or the activity or state machine waiting on the callback's token. A token naming no task, or anything
-     * that is not the ARN the request needs, names nothing, so Step Functions answers it.
+     * The check a direct request of the operation gets, on what it names: the state machine it starts, checked with the
+     * version or alias it names as {@code states:StateMachineQualifier}, the Map Run it describes, or the activity or
+     * state machine waiting on the callback's token. A token naming no task, or anything that is not the ARN the
+     * request needs, names nothing, so Step Functions answers it.
      */
     private static TaskPermissions sfnSdk(String operation, JsonNode input, StateMachine machine,
-                                          StoredResourceArns stored) {
-        return accessDenied(SFN_SDK_PREFIX, statesPermissions(operation, input, machine, stored));
+                                          StoredResourceArns stored, RequestLookups lookups) {
+        return accessDenied(SFN_SDK_PREFIX, statesPermissions(operation, input, machine, stored, lookups));
     }
 
     /**
      * {@code states:StartExecution} on the child, without the execution role checks the other integrations make, which
      * a nested execution has never had. A request naming no state machine is refused by the integration.
      */
-    private static TaskPermissions nestedStartExecution(JsonNode input, StateMachine machine) {
+    private static TaskPermissions nestedStartExecution(JsonNode input, StateMachine machine, RequestLookups lookups) {
         return new TaskPermissions(NESTED_PREFIX + "AccessDeniedException",
-                statesPermissions("StartExecution", input, machine, null), false);
+                statesPermissions("StartExecution", input, machine, null, lookups), false);
+    }
+
+    /**
+     * What a nested execution's {@code Credentials} role needs to start it, {@code StartExecution} or
+     * {@code StartSyncExecution}, as the same call made directly does ({@link #requestChecks}).
+     */
+    static List<Permission> startingNested(StatesIntegration integration, JsonNode input, StateMachine machine,
+                                           RequestLookups lookups) {
+        return requestChecks("states:" + AslExecutor.capitalizeFirst(integration.api()),
+                AslExecutor.recaseKeys(MAPPER, input, false), machine, null, lookups);
     }
 
     private static List<Permission> statesPermissions(String operation, JsonNode input, StateMachine machine,
-                                                      StoredResourceArns stored) {
+                                                      StoredResourceArns stored, RequestLookups lookups) {
         try {
-            return requestPermissions("states", operation, AslExecutor.recaseKeys(MAPPER, input, false), machine,
-                    stored);
+            return namedChecks("states:" + operation, AslExecutor.recaseKeys(MAPPER, input, false), machine, stored,
+                    lookups);
         } catch (AwsException expected) {
             LOG.debugv("The {0} request names no task: {1}", operation, expected.getMessage());
             return List.of();

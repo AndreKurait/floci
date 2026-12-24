@@ -4,7 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -12,6 +12,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -96,8 +97,10 @@ public class NestedTaskCredentials {
         String target = JsonNodes.asText(input.path("StateMachineArn"), null);
         if (AwsArnUtils.isArn(target)) {
             // The operation the task calls, StartExecution or StartSyncExecution, checked as a direct call of it.
-            String action = IamAuthorizedActions.actionFor("states", AslExecutor.capitalizeFirst(integration.api()));
-            Optional<String> refusal = authorizer.refusal(roleArn, action, target);
+            Optional<String> refusal = authorizer.firstRefusal(roleArn, owner.region(),
+                    TaskPermissions.startingNested(integration, input, inAccount(machine, role.accountId()),
+                            new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()), null,
+                                    authorizer::requestConditionSpellingFor, authorizer::checkContexts)));
             if (refusal.isPresent()) {
                 throw accessDenied(integration, refusal.get());
             }

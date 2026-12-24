@@ -108,7 +108,8 @@ Use `states:StateMachineQualifier` to restrict these calls to a version or alias
 as in the [AWS authorization examples](https://docs.aws.amazon.com/step-functions/latest/dg/auth-version-alias.html).
 The condition contains the requested version number or alias name; an alias does
 not become its selected version number. An unqualified call has no qualifier key.
-Other qualifier-aware management operations do not yet populate this condition.
+[Versions and aliases under IAM enforcement](#versions-and-aliases-under-iam-enforcement) lists the other operations
+that carry it. A task starting a nested execution is checked the same way.
 
 ## Testing a single pure state
 
@@ -1288,7 +1289,9 @@ been verified against AWS; a nested task with `Credentials` reports a refused ac
 `StepFunctions.AWSStepFunctionsException` or `Sfn.SfnException` instead, so a state machine catching this should
 name both. Each call is checked with the condition keys the same request made directly carries, from the generated
 request condition key table, such as the service role a `createStack` names as `cloudformation:RoleArn`, beside the
-condition keys above, `iam:PassedToService` and global ones. With enforcement off nothing here is evaluated.
+condition keys above, `iam:PassedToService` and global ones: a `describeSecret` carries the secret it names as
+`secretsmanager:SecretId`, and a start of a version or an alias, with `Credentials` or without, its number or name as
+`states:StateMachineQualifier`. With enforcement off nothing here is evaluated.
 
 ## Distributed Map S3 calls under IAM enforcement
 
