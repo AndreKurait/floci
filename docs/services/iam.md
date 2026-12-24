@@ -4718,7 +4718,8 @@ A policy that denies everyone doesn't lock the root out. It still calls `GetBuck
 `GetQueueAttributes` and `SetQueueAttributes` on its account's queue, the actions that AWS's
 `S3UnlockBucketPolicy` and `SQSUnlockQueuePolicy` leave it for that. An SCP or a VPC endpoint
 policy can still refuse them. The same holds wherever one of these calls is decided, including a
-check a service makes for the signed caller or for a second resource of the request.
+check a service makes for the signed caller or for a second resource of the request. A KMS key has
+no such way back: a key policy that denies everyone `kms:*` refuses the root's `PutKeyPolicy` as well.
 
 ### Bypass rules
 
@@ -5142,6 +5143,9 @@ floci populates:
   the setting that allows that header are on. Name the proxy's address in
   `QUARKUS_HTTP_PROXY_TRUSTED_PROXIES` then: without it Floci takes the header from every client,
   so any client can set this key, and Floci logs a warning about that when it starts.
+  A proxy on a port other than 443 has to forward that port as well, with the host in `Forwarded`'s
+  `host` or in `X-Forwarded-Port`: a scheme alone takes the port off `Host`, and a signature made
+  for the host with its port then doesn't match.
   Signed S3 bucket-policy checks receive the same TLS
   state, including copy sources and browser POST uploads. Internal service calls
   retain their own condition context rather than inheriting the outer connection's TLS state.
