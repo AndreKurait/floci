@@ -21,10 +21,14 @@ import java.util.Set;
  * @param controlSchema {@code ControlTablesSettings.ControlSchema}, the schema DMS keeps its own tables in on the
  *                      target, or {@code null} for the target's default schema
  * @param recoverableErrors the {@code ErrorBehavior} members on trying again after a recoverable error
+ * @param handleSourceTableTruncated {@code ChangeProcessingDdlHandlingPolicy.HandleSourceTableTruncated}, whether a
+ *                      truncate of a source table empties its target table. The DMS User Guide
+ *                      (CHAP_Tasks.CustomizingTasks.TaskSettings.DDLHandling) gives no default; its example has
+ *                      {@code true}
  */
 public record TaskSettings(String targetTablePrepMode, String targetSchema, int maxFullLoadSubTasks,
                            int commitRate, int lobMaxSizeKb, String controlSchema,
-                           RecoverableErrors recoverableErrors) {
+                           RecoverableErrors recoverableErrors, boolean handleSourceTableTruncated) {
 
     /**
      * How often and after what pause a task tries again after a recoverable error such as a lost connection.
@@ -85,7 +89,7 @@ public record TaskSettings(String targetTablePrepMode, String targetSchema, int 
 
     public static TaskSettings defaults() {
         return new TaskSettings(DROP_AND_CREATE, null, DEFAULT_MAX_FULL_LOAD_SUB_TASKS, DEFAULT_COMMIT_RATE,
-                DEFAULT_LOB_MAX_SIZE_KB, null, RecoverableErrors.defaults());
+                DEFAULT_LOB_MAX_SIZE_KB, null, RecoverableErrors.defaults(), true);
     }
 
     /**
@@ -138,7 +142,13 @@ public record TaskSettings(String targetTablePrepMode, String targetSchema, int 
             controlSchema = null;
         }
         return new TaskSettings(prepMode, targetSchema, subTasks, commitRate, lobMaxSizeKb, controlSchema,
-                recoverableErrors(root));
+                recoverableErrors(root), handleSourceTableTruncated(root));
+    }
+
+    private static boolean handleSourceTableTruncated(JsonNode root) {
+        String owner = "ChangeProcessingDdlHandlingPolicy";
+        JsonNode policy = JsonMembers.optionalObject(root, owner, "ReplicationTaskSettings");
+        return policy == null || JsonMembers.optionalBoolean(policy, "HandleSourceTableTruncated", true, owner);
     }
 
     private static RecoverableErrors recoverableErrors(JsonNode root) {

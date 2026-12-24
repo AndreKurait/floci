@@ -279,6 +279,8 @@ From `ReplicationTaskSettings` the run reads these members:
   `RecoverableErrorThrottling` (default `true`), `RecoverableErrorThrottlingMax` (default 1800 seconds)
   and `RecoverableErrorStopRetryAfterThrottlingMax` (default `true`), for a lost binary log connection
   of a MySQL or MariaDB source.
+- `ChangeProcessingDdlHandlingPolicy.HandleSourceTableTruncated`, whether a truncate of a source table empties its
+  target table. The DMS User Guide gives no default; Floci uses `true`, as its example has.
 
 `DescribeTableStatistics` returns the statistics of each table the latest run selected, ordered
 by schema and table name. It takes the `schema-name`, `table-name` and `table-state` filters and
@@ -345,7 +347,8 @@ target replicates the changes made to the source, after the full load for `full-
 - A table without a primary key on the source is loaded but its changes are not replicated, which
   is logged: PostgreSQL refuses updates and deletes of a published table that has no key. A table
   whose key column a transformation rule removes is treated the same way.
-- `TRUNCATE` empties the target table. DDL changes are not replicated, so `Ddls` stays 0.
+- `TRUNCATE` empties the target table unless `HandleSourceTableTruncated` is `false`. DDL changes are not replicated,
+  so `Ddls` stays 0.
 - A table that failed its full load is skipped by the changes. A partitioned table is published through its root.
   Each task owns a publication named after the task, so tasks sharing a `SlotName` do not drop each other's tables.
 - A TOASTed value an update leaves unchanged is taken from the target row the update replaces, never from the
@@ -445,9 +448,10 @@ load for `full-load-and-cdc`:
   written as its new type reads, so a `CHAR` column changed to an `ENUM` still replicates labels. A new
   source column is not added to the target. Set `binlog_row_metadata = FULL` so a column renamed
   without a type change is detected exactly.
-- `TRUNCATE TABLE` empties the target table. Other DDL statements are not replicated, so `Ddls`
-  stays 0. A table without a primary key on the source (or whose key column a transformation rule
-  removes) is loaded but its changes are skipped and logged.
+- `TRUNCATE TABLE` empties the target table unless `HandleSourceTableTruncated` is `false`. Other
+  DDL statements are not replicated, so `Ddls` stays 0. A table without a primary key on the
+  source (or whose key column a transformation rule removes) is loaded but its changes are skipped
+  and logged.
 
 ### Transformation rules
 

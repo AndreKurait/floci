@@ -89,20 +89,24 @@ final class NetChanges {
     private final Map<Integer, Relation> relations = new HashMap<>();
     private final Map<TableName, Table> changes = new LinkedHashMap<>();
     private final Function<TableName, String> countedThrough;
+    private final boolean handleTruncates;
     private String commitLsn;
     private boolean applied;
 
     NetChanges(Map<TableName, ChangeTable> tables) {
-        this(tables, ignored -> null);
+        this(tables, ignored -> null, true);
     }
 
     /**
      * @param countedThrough for each table, the end of the last transaction whose changes its statistics count, or
      *                       {@code null}; the changes of a transaction that ends there or before are not counted again
+     * @param handleTruncates whether a truncate of a source table empties its target table; it changes nothing if not
      */
-    NetChanges(Map<TableName, ChangeTable> tables, Function<TableName, String> countedThrough) {
+    NetChanges(Map<TableName, ChangeTable> tables, Function<TableName, String> countedThrough,
+               boolean handleTruncates) {
         this.tables = tables;
         this.countedThrough = countedThrough;
+        this.handleTruncates = handleTruncates;
     }
 
     /**
@@ -147,7 +151,7 @@ final class NetChanges {
             case Truncate truncate -> {
                 for (int relationId : truncate.relationIds()) {
                     Table table = table(relationId);
-                    if (table != null && !applied) {
+                    if (table != null && !applied && handleTruncates) {
                         table.truncated = true;
                         table.upserts.clear();
                         table.priorKeys.clear();

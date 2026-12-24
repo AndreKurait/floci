@@ -11,6 +11,7 @@ import java.util.Map;
 
 import static io.floci.aws.services.dms.migration.PgOutputFixtures.UNCHANGED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -150,6 +151,22 @@ class NetChangesTest {
         Table orders = orders();
         assertTrue(orders.truncated);
         assertEquals(List.of(List.of("2")), List.copyOf(orders.upserts.keySet()));
+    }
+
+    // Catches: a target table emptied by a truncate the task's settings say not to handle.
+    @Test
+    void aTruncateTheTaskDoesNotHandleChangesNothing() {
+        NetChanges kept = new NetChanges(Map.of(ORDERS, ordersTable()), ignored -> null, false);
+        for (byte[] message : List.of(PgOutputFixtures.relation(ORDERS_ID, "public", "orders", "id", "note"),
+                PgOutputFixtures.insert(ORDERS_ID, "1", "first"),
+                PgOutputFixtures.truncate(ORDERS_ID),
+                PgOutputFixtures.insert(ORDERS_ID, "2", "second"))) {
+            kept.add(PgOutputMessages.decode(message));
+        }
+
+        Table orders = kept.tables().getFirst();
+        assertFalse(orders.truncated);
+        assertEquals(List.of(List.of("1"), List.of("2")), List.copyOf(orders.upserts.keySet()));
     }
 
     @Test

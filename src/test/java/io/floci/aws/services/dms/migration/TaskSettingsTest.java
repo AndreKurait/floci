@@ -9,8 +9,10 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TaskSettingsTest {
 
@@ -101,6 +103,19 @@ class TaskSettingsTest {
             pause = errors.pauseBefore(pauses.size() + 1);
         }
         return pauses;
+    }
+
+    @Test
+    void aSourceTruncateIsHandledUnlessTheDdlHandlingPolicySaysNotTo() {
+        assertTrue(TaskSettings.parse(null).handleSourceTableTruncated());
+        assertTrue(TaskSettings.parse("{\"ChangeProcessingDdlHandlingPolicy\":{\"HandleSourceTableDropped\":false}}")
+                .handleSourceTableTruncated());
+        assertTrue(TaskSettings.parse("{\"ChangeProcessingDdlHandlingPolicy\":{\"HandleSourceTableTruncated\":true}}")
+                .handleSourceTableTruncated());
+        assertFalse(TaskSettings.parse("{\"ChangeProcessingDdlHandlingPolicy\":{\"HandleSourceTableTruncated\":false}}")
+                .handleSourceTableTruncated());
+        assertThrows(IllegalArgumentException.class, () -> TaskSettings.parse(
+                "{\"ChangeProcessingDdlHandlingPolicy\":{\"HandleSourceTableTruncated\":\"no\"}}"));
     }
 
     @Test

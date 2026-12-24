@@ -100,7 +100,8 @@ final class PostgresChangeFeed implements ChangeFeed {
             }
             return ChangeStep.IDLE;
         }
-        NetChanges net = new NetChanges(tables, run::changesCountedThrough);
+        NetChanges net = new NetChanges(tables, run::changesCountedThrough,
+                run.settings().handleSourceTableTruncated());
         for (List<Message> transaction : transactions) {
             Commit commit = (Commit) transaction.getLast();
             // A transaction the target committed before a restart is counted, if it is not yet, but not applied again.

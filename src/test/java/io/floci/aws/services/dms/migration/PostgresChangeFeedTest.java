@@ -202,6 +202,23 @@ class PostgresChangeFeedTest {
         assertEquals(List.of("2", ""), rows.get(1));
     }
 
+    // Catches: a task with HandleSourceTableTruncated false whose target table is emptied all the same.
+    @Test
+    void aTruncateEmptiesTheTargetUnlessTheTaskSettingsSayNotTo() throws Exception {
+        source.batches.add(transaction(0x200, NOON, PgOutputFixtures.truncate(ORDERS_ID)));
+        assertEquals(ChangeStep.APPLIED, feed(null).applyNext());
+        assertTrue(applied().getFirst().truncated());
+
+        applier = mock(RedshiftChangeApplier.class);
+        run = new FakeMigrationRun(TaskSettings.parse(
+                "{\"ChangeProcessingDdlHandlingPolicy\":{\"HandleSourceTableTruncated\":false}}"), Set.of());
+        source.batches.add(transaction(0x300, NOON, PgOutputFixtures.truncate(ORDERS_ID)));
+        assertEquals(ChangeStep.APPLIED, feed(null).applyNext());
+
+        verify(applier, never()).apply(any(), any(), any(), anyList(), any());
+        assertEquals(List.of("0/200", "0/300"), source.advanced, "the slot moves past it all the same");
+    }
+
     @Test
     void aTransactionOfATableThatIsNotReplicatedStillAdvancesTheSlot() throws Exception {
         source.batches.add(List.of(PgOutputFixtures.begin(),
