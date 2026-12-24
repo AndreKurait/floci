@@ -152,7 +152,7 @@ public class ElbV2Authentication {
             respond(req, 401, "Unauthorized");
             return false;
         }
-        Settings settings = settingsOf(action);
+        Settings settings = settingsOf(listener, action);
         if (settings == null) {
             respond(req, 500, "Internal Server Error");
             return false;
@@ -177,7 +177,7 @@ public class ElbV2Authentication {
 
     /**
      * Completes the sign-in an identity provider answers to at {@code /oauth2/idpresponse}. {@code authenticating}
-     * holds the authenticate action of each rule of the listener that has one, by rule ARN.
+     * holds the authenticate action of each rule of the listener that signs users in, by rule ARN.
      */
     void completeSignIn(HttpServerRequest req, ListenerRef listener, Map<String, Action> authenticating) {
         IDENTITY_HEADERS.forEach(req.headers()::remove);
@@ -188,7 +188,7 @@ public class ElbV2Authentication {
         // Taken whatever comes next: a sign-in is answered once.
         ElbV2AuthSessions.Pending pending = sessions.takePending(req.getParam("state"));
         Action action = pending == null ? null : authenticating.get(pending.ruleArn());
-        Settings settings = action == null ? null : settingsOf(action);
+        Settings settings = action == null ? null : settingsOf(listener, action);
         String code = req.getParam("code");
         String host = hostOf(req);
         if (pending == null || settings == null || !pending.listenerArn().equals(listener.arn())
@@ -393,11 +393,12 @@ public class ElbV2Authentication {
 
     /**
      * The checked settings of an authenticate action, or null for one that cannot be served: no client, a user pool
-     * that is not a user pool's ARN, a cookie name that is not a cookie name.
+     * that is not a user pool's ARN or not one of the load balancer's account, a cookie name that is not a cookie
+     * name, a listener whose load balancer is not known.
      */
-    private static Settings settingsOf(Action action) {
+    private static Settings settingsOf(ListenerRef listener, Action action) {
         boolean cognito = "authenticate-cognito".equals(action.getType());
-        if (!cognito && !"authenticate-oidc".equals(action.getType())) {
+        if (!cognito && !"authenticate-oidc".equals(action.getType()) || listener.loadBalancerArn() == null) {
             return null;
         }
         String clientId = cognito ? action.getCognitoUserPoolClientId() : action.getOidcClientId();
@@ -423,6 +424,11 @@ public class ElbV2Authentication {
                 return null;
             }
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(poolArn);
+            if (!parsed.accountId().equals(AwsArnUtils.parse(listener.loadBalancerArn()).accountId())) {
+                // The pool and its client's secret are read as the pool's account, which the load balancer may only
+                // do in its own.
+                return null;
+            }
             return new Settings(true, binding("cognito", poolArn, clientId, action.getCognitoUserPoolDomain(), scope,
                     cookieName), clientId, null, null, null, null, null, poolId, parsed.accountId(), parsed.region(),
                     scope, cookieName, lifetime, normalized, extraParameters);
