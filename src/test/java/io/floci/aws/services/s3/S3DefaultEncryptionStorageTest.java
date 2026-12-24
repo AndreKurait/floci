@@ -16,6 +16,7 @@ import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ParallelLocks;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -95,6 +96,32 @@ class S3DefaultEncryptionStorageTest {
             try (InputStream stream = service.openObjectStream(BUCKET, "stream", versionId)) {
                 assertArrayEquals(expected, stream.readAllBytes());
             }
+        } finally {
+            factory.shutdownAll();
+        }
+    }
+
+    /** What is stored has other bytes than the file then, so the object cannot share it. */
+    @Test
+    void anObjectFromAFileIsEncryptedUnderTheBucketsDefault() throws IOException {
+        EmulatorConfig config = storageConfig("persistent");
+        ServiceConfigAccess access = mock(ServiceConfigAccess.class);
+        when(access.storageMode(anyString())).thenReturn("persistent");
+        when(access.storageFlushInterval(anyString())).thenReturn(3_600_000L);
+        StorageFactory factory = new StorageFactory(config, access);
+        try {
+            S3Service service = service(factory, config);
+            String keyArn = new KmsService(factory, new RegionResolver("us-east-1", "000000000000"))
+                    .createKey("package wrapping key", "us-east-1").getArn();
+            service.createBucket(BUCKET, "us-east-1");
+            service.putBucketEncryption(BUCKET, kmsDefault(keyArn));
+            Path file = Files.write(directory.resolve("package.zip"), DATA);
+
+            S3Object stored = service.putObjectFromFile(BUCKET, "package", file, "application/zip", Map.of());
+
+            assertEquals("aws:kms", stored.getServerSideEncryption());
+            assertEquals(1, Files.getAttribute(file, "unix:nlink"));
+            assertArrayEquals(DATA, service.getObject(BUCKET, "package").getData());
         } finally {
             factory.shutdownAll();
         }

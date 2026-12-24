@@ -105,6 +105,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -1531,6 +1532,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     /**
+     * Stores what is in {@code file}, which nobody changes any more. The object and {@code file} become two names of
+     * one file where the filesystem has hard links, so the bytes are not written another time.
+     */
+    public S3Object putObjectFromFile(String bucketName, String key, Path file, String contentType,
+                                      Map<String, String> metadata) throws IOException {
+        try (InputStream body = Files.newInputStream(file)) {
+            return putObject(bucketName, key, body, UploadChecksums.NONE, contentType, metadata,
+                    new PutObjectOptions(), -1, file);
+        }
+    }
+
+    /**
      * Stores an object streamed from {@code body}, checked against {@code checksums}, without holding
      * it in memory in the disk-backed modes. Everything the request alone decides is checked before
      * any of the body is read, so a write that cannot succeed fails without transferring it. The body
@@ -1546,6 +1559,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     S3Object putObject(String bucketName, String key, InputStream body, UploadChecksums checksums,
                        String contentType, Map<String, String> metadata, PutObjectOptions options,
                        long declaredSize) {
+        return putObject(bucketName, key, body, checksums, contentType, metadata, options, declaredSize, null);
+    }
+
+    /** @param file what {@code body} reads, for an object that can share it; null when its bytes have to be written */
+    private S3Object putObject(String bucketName, String key, InputStream body, UploadChecksums checksums,
+                               String contentType, Map<String, String> metadata, PutObjectOptions options,
+                               long declaredSize, Path file) {
         requirePublicObjectKey(key);
         PutObjectOptions effectiveOptions = options != null ? options : new PutObjectOptions();
         checksums.requireWellFormedContentMd5();
@@ -1584,7 +1604,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
         DigestingInputStream digests = new DigestingInputStream(body,
                 digestAlgorithms(checksums, computed), MAX_PUT_OBJECT_SIZE);
-        AssembledBody stagedBody = stageEncryptedObject(digests, checkedBucket.value(), bucketName, key, effectiveOptions);
+        AssembledBody stagedBody = stageEncryptedObject(digests, file, checkedBucket.value(), bucketName, key,
+                effectiveOptions);
         Path staged = stagedBody.file();
         try {
             checksums.verify(digests.md5(), digests::checksum);
@@ -2010,28 +2031,30 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return kmsEncryption;
     }
 
-    private AssembledBody stageEncryptedObject(DigestingInputStream plaintext, Bucket bucket,
+    private AssembledBody stageEncryptedObject(DigestingInputStream plaintext, Path file, Bucket bucket,
                                                 String bucketName, String key, PutObjectOptions options) {
-        return stageEncryptedObject(plaintext, bucket, bucketName, key, options,
+        return stageEncryptedObject(plaintext, file, bucket, bucketName, key, options,
                 S3ObjectEncryption.resolve(bucket.getEncryptionConfiguration(),
                         normalizeServerSideEncryption(options.getServerSideEncryption()), options.getSseKmsKeyId(),
                         options.getSseCustomerKey() != null));
     }
 
-    /** Stages {@code plaintext} under {@code encryption}, the encryption the request already selected. */
-    private AssembledBody stageEncryptedObject(DigestingInputStream plaintext, Bucket bucket,
+    /**
+     * Stages {@code plaintext} under {@code encryption}, the encryption the request already selected. Unencrypted it
+     * shares {@code file}, which it reads, unless that is null.
+     */
+    private AssembledBody stageEncryptedObject(DigestingInputStream plaintext, Path file, Bucket bucket,
                                                 String bucketName, String key, PutObjectOptions options,
                                                 S3ObjectEncryption encryption) {
         if (!"aws:kms".equals(encryption.algorithm())) {
-            Path file = stageBody(plaintext);
-            return new AssembledBody(file, plaintext.size(), null, encryption);
+            Path staged = file == null ? stageBody(plaintext) : stageFile(file, plaintext);
+            return new AssembledBody(staged, plaintext.size(), null, encryption);
         }
         try (S3KmsEncryption.Material material = kms().generate(bucketName, key, encryption.kmsKeyId(), bucket.getRegion(),
                 usesBucketKey(bucket, encryption, options.getBucketKeyEnabled()),
                 keptEncryptionContext(encryption, options.getSseKmsEncryptionContext()), options.getCallerRole());
                 InputStream encrypted = kms().encrypt(plaintext, material)) {
-            Path file = stageBody(encrypted);
-            return new AssembledBody(file, plaintext.size(), material.envelope(),
+            return new AssembledBody(stageBody(encrypted), plaintext.size(), material.envelope(),
                     new S3ObjectEncryption(encryption.algorithm(), material.envelope().keyArn()));
         } catch (IOException error) {
             throw new UncheckedIOException("Failed to stage encrypted object", error);
@@ -4638,12 +4661,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private Path pinFile(Path file) {
         Path pinned = file.resolveSibling(tempSiblingName());
         try {
-            try {
-                Files.createLink(pinned, file);
-            } catch (UnsupportedOperationException | FileSystemException e) {
-                LOG.debugv(e, "No hard link for {0}, copying it to pin a copy source", file);
-                Files.copy(file, pinned);
-            }
+            linkOrCopy(file, pinned);
             return pinned;
         } catch (IOException e) {
             deleteQuietly(pinned, "partly pinned copy source");
@@ -4679,8 +4697,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                         .withSseCustomerAlgorithm(options.getSseCustomerAlgorithm())
                         .withSseCustomerKey(options.getSseCustomerKey())
                         .withSseCustomerKeyMd5(options.getSseCustomerKeyMd5());
-                AssembledBody body = stageEncryptedObject(digests, bucket, destinationBucket, destinationKey, destination,
-                        encryption);
+                AssembledBody body = stageEncryptedObject(digests, null, bucket, destinationBucket, destinationKey,
+                        destination, encryption);
                 staged = body.file();
                 moveIntoPlace(staged, source.pinnedFile());
                 return new CopyBody(new AssembledBody(source.pinnedFile(), body.size(), body.envelope(), body.encryption()),
@@ -7237,10 +7255,28 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * deleted if the body fails partway, so on return the caller owns it.
      */
     private Path stageBody(InputStream body) {
+        return stage(staged -> Files.copy(body, staged));
+    }
+
+    /** As {@link #stageBody}, with {@code file} itself staged: {@code body} reads it for its digests alone. */
+    private Path stageFile(Path file, InputStream body) {
+        return stage(staged -> {
+            linkOrCopy(file, staged);
+            body.transferTo(OutputStream.nullOutputStream());
+        });
+    }
+
+    /** Makes the file at a path that has none yet. */
+    @FunctionalInterface
+    private interface FileMaker {
+        void make(Path file) throws IOException;
+    }
+
+    private Path stage(FileMaker maker) {
         Path staged = dataRoot.resolve(".multipart").resolve(INCOMING_BODIES).resolve(UUID.randomUUID().toString());
         try {
             Files.createDirectories(staged.getParent());
-            Files.copy(body, staged);
+            maker.make(staged);
             return staged;
         } catch (IOException e) {
             deleteQuietly(staged, "partly staged upload body");
@@ -12344,6 +12380,15 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
     }
 
+    private static void linkOrCopy(Path source, Path target) throws IOException {
+        try {
+            Files.createLink(target, source);
+        } catch (UnsupportedOperationException | FileSystemException e) {
+            LOG.debugv(e, "No hard link for {0}, copying it to {1} instead", source, target);
+            Files.copy(source, target);
+        }
+    }
+
     // A name derived from the target's, like the earlier "<target>.tmp-<uuid>", would run past
     // the 255-byte file-name limit for a target at that limit. This one is constant-length and
     // still unique per call, and never collides with an object file (those end in ".s3data").
@@ -12382,12 +12427,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         Path tmp = target.resolveSibling(tempSiblingName());
         try {
             Files.createDirectories(target.getParent());
-            try {
-                Files.createLink(tmp, source);
-            } catch (UnsupportedOperationException | FileSystemException e) {
-                LOG.debugv(e, "No hard link for {0}, copying {1} instead", target, source);
-                Files.copy(source, tmp);
-            }
+            linkOrCopy(source, tmp);
             replaceAtomically(tmp, target);
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to link S3 object file into place", e);
