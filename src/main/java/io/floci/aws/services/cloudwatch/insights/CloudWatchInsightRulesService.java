@@ -62,7 +62,6 @@ public class CloudWatchInsightRulesService implements Resettable {
         this.regions = regions;
         this.clock = clock;
         this.storedSchemas = storedSchemas.stream().map(String::strip).toList();
-        AccountAwareStorageBackend.registerLegacyOwner(rules, rule -> AwsArnUtils.accountOrDefault(rule.arn(), null));
     }
 
     public synchronized InsightRule put(String name, String definition, String state, Boolean transformed,

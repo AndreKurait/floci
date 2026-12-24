@@ -52,7 +52,6 @@ public class CloudWatchMetricStreamsService {
         this.streamStore = storageFactory.create("cloudwatchmetrics", "cwmetricstreams.json",
                 new TypeReference<Map<String, MetricStream>>() {});
         this.regionResolver = regionResolver;
-        registerLegacyOwner();
     }
 
     // Public rather than package-private so handler tests in the metrics package can build
@@ -61,13 +60,6 @@ public class CloudWatchMetricStreamsService {
                                           RegionResolver regionResolver) {
         this.streamStore = streamStore;
         this.regionResolver = regionResolver;
-        registerLegacyOwner();
-    }
-
-    /** A stream saved before accounts kept their own belongs to the account its ARN names. */
-    private void registerLegacyOwner() {
-        AccountAwareStorageBackend.registerLegacyOwner(streamStore,
-                stream -> AwsArnUtils.accountOrDefault(stream.getArn(), null));
     }
 
     /**

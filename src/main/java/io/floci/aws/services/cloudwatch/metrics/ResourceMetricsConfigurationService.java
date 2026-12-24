@@ -73,8 +73,6 @@ public class ResourceMetricsConfigurationService implements Resettable {
                                         Clock clock) {
         this.configurations = configurations;
         this.clock = clock;
-        configurations.registerLegacyOwner(
-                configuration -> AwsArnUtils.accountOrDefault(configuration.resourceArn(), null));
     }
 
     /**
