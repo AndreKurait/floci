@@ -125,7 +125,7 @@ class AcmPcaIntegrationTest {
             owned.client.importCertificateAuthorityCertificate(input -> input
                     .certificateAuthorityArn(ca).certificate(SdkBytes.fromUtf8String(certificate)));
             assertEquals(issued, owned.issue(owned.client, ca, csr, owned.rootTemplate(), token, 365));
-            error("InvalidStateException", () -> owned.issue(owned.client, ca, csr,
+            assertNotEquals(issued, owned.issue(owned.client, ca, csr,
                     owned.rootTemplate(), UUID.randomUUID().toString(), 365));
             assertEquals(certificate, owned.client.getCertificate(input -> input
                     .certificateAuthorityArn(ca).certificateArn(issued)).certificate());

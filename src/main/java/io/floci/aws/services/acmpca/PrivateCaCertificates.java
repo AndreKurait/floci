@@ -10,6 +10,7 @@ import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.X500NameBuilder;
 import org.bouncycastle.asn1.x500.style.BCStyle;
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.ExtendedKeyUsage;
 import org.bouncycastle.asn1.x509.Extension;
@@ -146,8 +147,9 @@ final class PrivateCaCertificates {
                     ? KeyUsage.digitalSignature | KeyUsage.keyCertSign | KeyUsage.cRLSign
                     : KeyUsage.digitalSignature | KeyUsage.keyEncipherment));
             if (!root) {
-                builder.addExtension(Extension.authorityKeyIdentifier, false,
-                        extensions.createAuthorityKeyIdentifier(parent));
+                // The key alone, without a serial number: a reissued issuer still validates what it signed before.
+                builder.addExtension(Extension.authorityKeyIdentifier, false, new AuthorityKeyIdentifier(
+                        extensions.createAuthorityKeyIdentifier(parent).getKeyIdentifierOctets()));
             }
             if (!ca) {
                 builder.addExtension(Extension.extendedKeyUsage, false, new ExtendedKeyUsage(

@@ -52,6 +52,9 @@ import static io.floci.aws.services.acmpca.PrivateCaRequests.text;
 @ApplicationScoped
 public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthorities, StoredResourceArns {
 
+    /** In these an authority's certificate is installed, or reissued to extend its life. */
+    private static final Set<String> TAKES_CERTIFICATE = Set.of("PENDING_CERTIFICATE", "ACTIVE");
+
     private final StorageBackend<String, CertificateAuthority> store;
     private final StorageBackend<String, CaPermission> permissions;
     private final RegionResolver regionResolver;
@@ -155,7 +158,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
             return mapper.createObjectNode().put("CertificateArn", previous.certificateArn());
         }
         String status = status(authority);
-        if (root ? !"PENDING_CERTIFICATE".equals(status) : !"ACTIVE".equals(status)) {
+        if (root ? !TAKES_CERTIFICATE.contains(status) : !"ACTIVE".equals(status)) {
             throw state("The certificate authority is not in a state that permits this certificate template");
         }
         PKCS10CertificationRequest csr = PrivateCaCertificates.csr(blob(request, "Csr", 32_768));
@@ -216,8 +219,8 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
         requireAcceptingWrites();
         fields(request, "request", Set.of("CertificateAuthorityArn", "Certificate", "CertificateChain"));
         CertificateAuthority authority = authority(request, region);
-        if (!"PENDING_CERTIFICATE".equals(status(authority))) {
-            throw state("Only initial activation of a pending certificate authority is supported");
+        if (!TAKES_CERTIFICATE.contains(status(authority))) {
+            throw state("The certificate authority is not in a state that permits importing a certificate");
         }
         if ("ROOT".equals(authority.type())) {
             if (request.hasNonNull("CertificateChain")) {

@@ -15,10 +15,12 @@ import io.floci.aws.services.acmpca.model.CertificateAuthority;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.ThreadStates;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.ASN1String;
 import org.bouncycastle.asn1.DERUTF8String;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.style.BCStyle;
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.KeyUsage;
@@ -110,6 +112,10 @@ class AcmPcaServiceTest {
             assertEquals(-1, certificate.getBasicConstraints());
             assertDoesNotThrow(() -> certificate.verify(
                     PrivateCaCertificates.certificate(expected.certificatePem()).getPublicKey()));
+            AuthorityKeyIdentifier issuer = AuthorityKeyIdentifier.getInstance(ASN1OctetString.getInstance(
+                    certificate.getExtensionValue(Extension.authorityKeyIdentifier.getId())).getOctets());
+            assertNotNull(issuer.getKeyIdentifierOctets());
+            assertNull(issuer.getAuthorityCertSerialNumber());
         } finally {
             shutdown(reopened);
         }
@@ -339,12 +345,12 @@ class AcmPcaServiceTest {
         assertEquals(issued, service.issue(request, REGION).path("CertificateArn").asString());
         assertEquals(1, store.get(ca).orElseThrow().certificates().size());
         clock.advance(1);
-        error("InvalidStateException", () -> service.issue(request, REGION));
-        assertEquals(1, store.get(ca).orElseThrow().certificates().size());
+        assertNotEquals(issued, service.issue(request, REGION).path("CertificateArn").asString());
+        assertEquals(2, store.get(ca).orElseThrow().certificates().size());
     }
 
     @Test
-    void rootIssuanceReplayDoesNotPermitFreshIssuanceOrDeletedAuthority() {
+    void anActiveRootTakesAReissuedCertificateAndADisabledOrDeletedOneDoesNot() {
         AdjustableClock clock = new AdjustableClock();
         InMemoryStorage<String, CertificateAuthority> store = new InMemoryStorage<>();
         AcmPcaService service = service(store, clock);
@@ -353,14 +359,23 @@ class AcmPcaServiceTest {
         String issued = service.issue(request, REGION).path("CertificateArn").asString();
         service.importCertificate(importRequest(ca, service.certificate(
                 arn(ca).put("CertificateArn", issued), REGION).path("Certificate").asString()), REGION);
-        error("InvalidStateException", () -> service.issue(request.deepCopy().put("IdempotencyToken", "fresh"), REGION));
-        ObjectNode withoutToken = request.deepCopy();
-        withoutToken.remove("IdempotencyToken");
-        error("InvalidStateException", () -> service.issue(withoutToken, REGION));
+        ObjectNode fresh = request.deepCopy().put("IdempotencyToken", "fresh");
+        String reissued = service.issue(fresh, REGION).path("CertificateArn").asString();
+        assertNotEquals(issued, reissued);
+        String certificate = service.certificate(arn(ca).put("CertificateArn", reissued), REGION)
+                .path("Certificate").asString();
+        service.importCertificate(importRequest(ca, certificate), REGION);
+        assertEquals("ACTIVE", store.get(ca).orElseThrow().status());
+        assertEquals(certificate, service.caCertificate(arn(ca), REGION).path("Certificate").asString());
+
+        fresh.remove("IdempotencyToken");
         service.update(arn(ca).put("Status", "DISABLED"), REGION);
+        error("InvalidStateException", () -> service.issue(fresh, REGION));
+        error("InvalidStateException", () -> service.importCertificate(importRequest(ca, certificate), REGION));
         service.delete(arn(ca).put("PermanentDeletionTimeInDays", 7), REGION);
-        error("InvalidStateException", () -> service.issue(request, REGION));
-        assertEquals(1, store.get(ca).orElseThrow().certificates().size());
+        error("InvalidStateException", () -> service.issue(fresh, REGION));
+        error("InvalidStateException", () -> service.importCertificate(importRequest(ca, certificate), REGION));
+        assertEquals(2, store.get(ca).orElseThrow().certificates().size());
     }
 
     @Test

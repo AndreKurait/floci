@@ -62,8 +62,10 @@ Root import verifies the CSR key and subject, self-signature, current validity,
 critical CA basic constraints and `keyCertSign` usage before changing state.
 Imported name or policy constraints, extended key usage and critical extensions
 outside basic constraints, key usage and subject alternative names are rejected.
-This implementation supports initial activation of a pending authority;
-replacing its certificate is not supported.
+An active authority takes a reissued certificate in the same way: issue a new one for its
+CSR, a root's with the root template on the authority itself, and import it. The key pair
+stays, and the certificates it signed stay valid, as they name their issuer by its key. A disabled
+authority takes none.
 
 ## Tags
 
