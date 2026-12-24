@@ -933,7 +933,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             makeAll(taken);
         } catch (Error error) {
             // Nobody else hears of it, and none of those that it leaves unwritten may pass for done.
-            LOG.errorv(error, "Could not finish {0} changes of the VPCs' routes", taken.size());
+            LOG.errorv(error, "Could not finish {0} changes of the VPCs'' routes", taken.size());
             taken.stream().filter(one -> !one.ended.isDone()).forEach(one ->
                     fail(one, new IllegalStateException("The change of the VPC's routes was not finished", error)));
         }
