@@ -558,6 +558,8 @@ class ElbV2VpcNetworkManagerTest {
         when(networks.enabled()).thenReturn(true);
         when(config.port()).thenReturn(4566);
         when(config.docker().resourceNamespace()).thenReturn(Optional.of("this-run"));
+        // Asked from several threads, which cannot have the mock make up an answer at the same time.
+        when(config.storage().persistentPath()).thenReturn(null);
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         when(lifecycle.getDockerClient()).thenReturn(docker);
         return docker;
