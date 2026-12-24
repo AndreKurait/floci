@@ -25,10 +25,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/**
- * UpdateAutoScalingGroup and CreateAutoScalingGroup with and without {@code update-awaits-instances} and
- * {@code create-awaits-instances} of {@code floci.services.autoscaling}.
- */
+/** UpdateAutoScalingGroup with and without {@code floci.services.autoscaling.update-awaits-instances}. */
 class AutoScalingUpdateWaitTest {
 
     private static final String REGION = "us-east-1";
@@ -46,15 +43,10 @@ class AutoScalingUpdateWaitTest {
     }
 
     private void start(boolean updateAwaitsInstances) {
-        start(updateAwaitsInstances, false);
-    }
-
-    private void start(boolean updateAwaitsInstances, boolean createAwaitsInstances) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().autoscaling().maxCapacityReservationIds()).thenReturn(1);
         when(config.services().autoscaling().multipleCapacityReservationScopes()).thenReturn(Optional.empty());
         when(config.services().autoscaling().updateAwaitsInstances()).thenReturn(updateAwaitsInstances);
-        when(config.services().autoscaling().createAwaitsInstances()).thenReturn(createAwaitsInstances);
         service = new AutoScalingService(null, mock(ElbV2Service.class), config, null);
         service.regionResolver = new RegionResolver(REGION, "000000000000");
         service.createAutoScalingGroup(REGION, GROUP, null, "lt-test", null, "1", null, 0, 3, 1, 300,
@@ -91,28 +83,6 @@ class AutoScalingUpdateWaitTest {
         assertThrows(TimeoutException.class, () -> fewer.get(300, TimeUnit.MILLISECONDS));
         group().getInstances().remove(second);
         assertEquals(200, fewer.get(10, TimeUnit.SECONDS));
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void aNewGroupIsAnsweredWithItsInstancesInServiceOnlyWithTheSetting(boolean createAwaitsInstances) throws Exception {
-        start(false, createAwaitsInstances);
-        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
-        Map.of("AutoScalingGroupName", "created", "LaunchTemplate.LaunchTemplateId", "lt-test", "LaunchTemplate.Version",
-                "1", "MinSize", "0", "MaxSize", "1", "DesiredCapacity", "1", "AvailabilityZones.member.1", REGION + "a")
-                .forEach(parameters::putSingle);
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
-
-        CompletableFuture<Integer> answer = CompletableFuture.supplyAsync(
-                () -> handler.handle("CreateAutoScalingGroup", parameters, REGION).getStatus());
-
-        if (createAwaitsInstances) {
-            assertThrows(TimeoutException.class, () -> answer.get(300, TimeUnit.MILLISECONDS));
-            AutoScalingGroup created = service.describeAutoScalingGroups(REGION, List.of("created")).getFirst();
-            created.getInstances().add(member("i-3", "InService"));
-            service.saveAutoScalingGroupIfPresent(created);
-        }
-        assertEquals(200, answer.get(10, TimeUnit.SECONDS));
     }
 
     @ParameterizedTest
