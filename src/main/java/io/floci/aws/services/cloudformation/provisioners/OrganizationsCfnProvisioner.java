@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -89,11 +88,25 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        delete(resourceType, physicalId, target -> true);
+        delete(resourceType, physicalId, List.of());
     }
 
-    /** @param detached the targets a policy is taken off first; attached to another one, it cannot be deleted */
-    private void delete(String resourceType, String physicalId, Predicate<String> detached) {
+    @Override
+    public void delete(StackResource resource, String region) {
+        deleter(resource).delete(resource.getResourceType(), resource.getPhysicalId(), region);
+    }
+
+    /** Deletes the resource, or what it owes a delete, taking a policy off the targets its template gave it. */
+    private ReplacementCleanup.Deleter deleter(StackResource resource) {
+        return (type, physicalId, region) -> delete(type, physicalId,
+                texts(recordedTargets(resource).path(physicalId)));
+    }
+
+    /**
+     * @param templateTargets the targets a policy is taken off first. As on AWS, one that is attached to another target
+     *                        stays there and is not deleted.
+     */
+    private void delete(String resourceType, String physicalId, List<String> templateTargets) {
         String owner = organizationsService.findManagementAccountForResource(physicalId).orElse(null);
         String caller = regionResolver.getAccountId();
         // DeleteOrganization and DeleteResourcePolicy name no resource, so the id of another organization would
@@ -108,7 +121,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
                 case ORGANIZATION -> organizationsService.deleteOrganization(caller);
                 case ORGANIZATIONAL_UNIT -> organizationsService.deleteOrganizationalUnit(caller, physicalId);
                 case ACCOUNT -> organizationsService.removeAccountFromOrganization(caller, physicalId);
-                case POLICY -> deletePolicy(caller, physicalId, detached);
+                case POLICY -> deletePolicy(caller, physicalId, templateTargets);
                 case RESOURCE_POLICY -> organizationsService.deleteResourcePolicy(caller);
                 default -> LOG.debugv("No Organizations delete for {0}", resourceType);
             }
@@ -396,7 +409,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (CfnResourceProvisioner.super.rollbackUpdate(resource)) {
+        if (ReplacementCleanup.rollback(resource, deleter(resource))) {
             forgetTargets(resource);
         } else {
             restore(resource);
@@ -409,10 +422,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         if ("UPDATE_COMPLETE".equals(resource.getStatus())) {
             resource.getAttributes().remove(SNAPSHOT);
         }
-        return ReplacementCleanup.complete(resource, (type, physicalId, region) -> {
-            JsonNode targets = recordedTargets(resource).get(physicalId);
-            delete(type, physicalId, target -> targets == null || texts(targets).contains(target));
-        });
+        return ReplacementCleanup.complete(resource, deleter(resource));
     }
 
     @Override
@@ -427,10 +437,45 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         return "UPDATE_FAILED".equals(resource.getStatus()) && resource.getAttributes().containsKey(SNAPSHOT);
     }
 
-    /** Keeps the snapshot of a resource whose own undo did not complete, for a ContinueUpdateRollback. */
+    /**
+     * Keeps the snapshot of a resource whose own undo did not complete, for a ContinueUpdateRollback, and the targets
+     * of a policy the attempt made and could not delete.
+     */
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
+        recordedTargets(attempted).properties().stream()
+                .filter(policy -> !recordedTargets(previous).has(policy.getKey()))
+                .forEach(policy -> recordTargets(previous, policy.getKey(), policy.getValue()));
+        forgetTargets(previous);
+    }
+
+    /**
+     * Whether the resource is a policy from before its targets were recorded. Not one whose delete failed, which the
+     * template may no longer have: a recovery fails for that.
+     */
+    @Override
+    public boolean requiresOwnershipRecovery(StackResource resource) {
+        return POLICY.equals(resource.getResourceType()) && resource.getPhysicalId() != null
+                && !Set.of("DELETE_COMPLETE", "DELETE_FAILED").contains(String.valueOf(resource.getStatus()))
+                && !recordedTargets(resource).has(resource.getPhysicalId());
+    }
+
+    /**
+     * Records the targets the previous template gives a policy. None are recorded when it looks one up outside the
+     * stack, which may have changed since: such a policy is deleted once it is attached nowhere.
+     */
+    @Override
+    public void recoverOwnership(StackResource resource, JsonNode properties, ProvisionContext context) {
+        try {
+            List<String> targets = context.engine().resolveStringList(properties.path("TargetIds"));
+            if (targets.stream().noneMatch(CfnDynamicReferences::holdsDynamicReference)) {
+                recordTargets(resource, resource.getPhysicalId(), MAPPER.valueToTree(targets));
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("The targets of policy {0} are not known from its template: {1}", resource.getPhysicalId(),
+                    e.getMessage());
+        }
     }
 
     /**
@@ -644,21 +689,22 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void deletePolicy(String caller, String policyId, Predicate<String> detached) {
-        // DeletePolicy refuses while the policy is still attached, so drop the attachments first.
-        targets(caller, policyId).stream().filter(detached)
+    private void deletePolicy(String caller, String policyId, List<String> templateTargets) {
+        // DeletePolicy refuses while the policy is still attached, so drop the attachments of the template first.
+        targets(caller, policyId).stream().filter(templateTargets::contains)
                 .forEach(target -> organizationsService.detachPolicy(caller, policyId, target));
         organizationsService.deletePolicy(caller, policyId);
     }
 
-    /** A policy is taken off each of its targets before it is deleted; one that is gone has none. */
+    /** A policy is taken off the targets its template gave it before it is deleted; one that is gone has none. */
     @Override
     public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
         if (!POLICY.equals(resource.getResourceType())) {
             return Map.of();
         }
         ArrayNode requests = MAPPER.createArrayNode();
-        attached(regionResolver.getAccountId(), resource.getPhysicalId())
+        List<String> own = texts(recordedTargets(resource).path(resource.getPhysicalId()));
+        attached(regionResolver.getAccountId(), resource.getPhysicalId()).stream().filter(own::contains)
                 .forEach(target -> requests.add(targetRequest(resource.getPhysicalId(), target)));
         return Map.of(DETACH, requests);
     }

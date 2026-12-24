@@ -194,6 +194,26 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         outsideTheTemplate("DetachPolicy", third);
         CfnStackWaits.updateStack(deployer, stack, policy("s3:*", third), "UPDATE_COMPLETE");
         assertEquals(List.of(second), targets());
+        outsideTheTemplate("DetachPolicy", second);
+    }
+
+    /** The delete takes the policy off the targets of the template, and asks for no more than that. */
+    @Test
+    void aPolicyIsNotDeletedWhileItIsAttachedOutsideTheTemplate() {
+        grant("organizations:*");
+        CfnStackWaits.createStack(deployer, stack, policy("ec2:*", first), "CREATE_COMPLETE");
+        outsideTheTemplate("AttachPolicy", second);
+        grantStatements(statement("Allow", "organizations:*", "*"),
+                statement("Deny", "organizations:DetachPolicy", arn(second)));
+
+        deployer.deleteStack(request -> request.stackName(stack));
+        CfnStackWaits.awaitStatus(root, stack, "DELETE_FAILED");
+
+        assertReason("DELETE_FAILED", "The policy " + physicalId("Policy") + " is still attached to 1 target(s).");
+        assertEquals(List.of(second), targets());
+
+        outsideTheTemplate("DetachPolicy", second);
+        CfnStackWaits.deleteStack(deployer, stack);
     }
 
     private void outsideTheTemplate(String action, String target) {

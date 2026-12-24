@@ -70,6 +70,7 @@ class OrganizationsCfnProvisionerTest {
     private static final String TAGS_AB = "'Tags':[{'Key':'a','Value':'1'},{'Key':'b','Value':'2'}]";
     private static final String TAGS_AC = "'Tags':[{'Key':'a','Value':'1'},{'Key':'c','Value':'3'}]";
 
+    private static final String TEMPLATE_TARGETS = "__FlociOrganizationsPolicyTargets";
     private final OrganizationsService organizations = mock(OrganizationsService.class);
     private final OrganizationsCfnProvisioner provisioner = new OrganizationsCfnProvisioner(organizations,
             new RegionResolver("us-east-1", ACCOUNT));
@@ -901,7 +902,7 @@ class OrganizationsCfnProvisionerTest {
         verify(organizations, never()).deletePolicy(ACCOUNT, "p-new22222");
         provisioner.clearUpdate(r);
         assertEquals("{\"p-new22222\":[\"" + ROOT_ID + "\"]}",
-                r.getAttributes().get("__FlociOrganizationsPolicyTargets"));
+                r.getAttributes().get(TEMPLATE_TARGETS));
     }
 
     @Test
@@ -916,6 +917,30 @@ class OrganizationsCfnProvisionerTest {
         verify(organizations).deletePolicy(ACCOUNT, "p-new22222");
         verify(organizations, never()).detachPolicy(eq(ACCOUNT), eq("p-abcd1234"), anyString());
         verify(organizations, never()).deletePolicy(ACCOUNT, "p-abcd1234");
+    }
+
+    /** It is deleted by the next update instead, which knows the targets it has to take it off. */
+    @Test
+    void aReplacementThatCouldNotBeDeletedIsTakenOffItsTargetsLater() {
+        doThrow(new AwsException("ServiceException", "unavailable", 500)).when(organizations)
+                .attachPolicy(ACCOUNT, "p-new22222", ROOT_ID);
+        doThrow(new AwsException("ServiceException", "unavailable", 500)).doNothing().when(organizations)
+                .deletePolicy(ACCOUNT, "p-new22222");
+        StackResource attempted = changePolicyType();
+        assertEquals("CREATE_FAILED", attempted.getStatus());
+        StackResource previous = resource("AWS::Organizations::Policy", "Policy");
+        previous.setPhysicalId("p-abcd1234");
+        clearInvocations(organizations);
+
+        ReplacementCleanup.mergeDisplaced(previous, attempted);
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        provisioner.completeUpdate(previous);
+
+        verify(organizations).detachPolicy(ACCOUNT, "p-new22222", ROOT_ID);
+        verify(organizations).deletePolicy(ACCOUNT, "p-new22222");
+        verify(organizations, never()).detachPolicy(eq(ACCOUNT), eq("p-abcd1234"), anyString());
+        provisioner.clearUpdate(previous);
+        assertEquals("{\"p-abcd1234\":[\"" + ROOT_ID + "\"]}", previous.getAttributes().get(TEMPLATE_TARGETS));
     }
 
     // ──────────────────────────── Resource policy ────────────────────────────
@@ -1014,15 +1039,47 @@ class OrganizationsCfnProvisionerTest {
     }
 
     @Test
-    void deletingAPolicyDetachesItsTargetsFirst() {
-        when(organizations.findManagementAccountForResource("p-abcd1234")).thenReturn(Optional.of(ACCOUNT));
-        when(organizations.listTargetsForPolicy(ACCOUNT, "p-abcd1234")).thenReturn(List.of(
-                new OrganizationsService.PolicyTarget(ROOT_ID, "arn:root", "Root", "ROOT")));
+    void deletingAPolicyTakesItOffTheTargetsOfTheTemplateFirst() {
+        StackResource r = attachedPolicy();
+        r.getAttributes().put(TEMPLATE_TARGETS, "{\"p-abcd1234\":[\"" + ROOT_ID + "\",\"ou-ab12-gone1111\"]}");
+        doThrow(new AwsException("PolicyInUseException", "still attached", 400))
+                .when(organizations).deletePolicy(ACCOUNT, "p-abcd1234");
 
-        provisioner.delete("AWS::Organizations::Policy", "p-abcd1234", "us-east-1");
+        assertEquals("PolicyInUseException",
+                assertThrows(AwsException.class, () -> provisioner.delete(r, "us-east-1")).getErrorCode());
 
         verify(organizations).detachPolicy(ACCOUNT, "p-abcd1234", ROOT_ID);
+        verify(organizations, times(1)).detachPolicy(anyString(), anyString(), anyString());
+        assertEquals("[{\"PolicyId\":\"p-abcd1234\",\"TargetId\":\"" + ROOT_ID + "\"}]",
+                provisioner.deleteRequests(r, "us-east-1").get("organizations:DetachPolicy").toString());
+    }
+
+    /** One from before its targets were recorded has them from its template, unless that looks them up elsewhere. */
+    @ParameterizedTest
+    @CsvSource({ROOT_ID + ",1", "{{resolve:ssm:/target}},0"})
+    void aPolicyWithoutRecordedTargetsHasThoseOfItsTemplate(String target, int detached) {
+        StackResource r = attachedPolicy();
+        assertTrue(provisioner.requiresOwnershipRecovery(r));
+        provisioner.recoverOwnership(r, mapper.createObjectNode().set("TargetIds",
+                mapper.createArrayNode().add(target)), ctx("p-abcd1234"));
+        assertEquals(detached == 0, provisioner.requiresOwnershipRecovery(r));
+
+        provisioner.delete(r, "us-east-1");
+
+        verify(organizations, times(detached)).detachPolicy(ACCOUNT, "p-abcd1234", ROOT_ID);
+        verify(organizations, times(detached)).detachPolicy(anyString(), anyString(), anyString());
         verify(organizations).deletePolicy(ACCOUNT, "p-abcd1234");
+    }
+
+    /** A policy that is attached to the root and to a unit. */
+    private StackResource attachedPolicy() {
+        when(organizations.findManagementAccountForResource("p-abcd1234")).thenReturn(Optional.of(ACCOUNT));
+        when(organizations.listTargetsForPolicy(ACCOUNT, "p-abcd1234")).thenReturn(List.of(
+                new OrganizationsService.PolicyTarget(ROOT_ID, "arn:root", "Root", "ROOT"),
+                new OrganizationsService.PolicyTarget("ou-ab12-outside1", "arn:ou", "Outside", "ORGANIZATIONAL_UNIT")));
+        StackResource r = resource("AWS::Organizations::Policy", "Policy");
+        r.setPhysicalId("p-abcd1234");
+        return r;
     }
 
     @Test

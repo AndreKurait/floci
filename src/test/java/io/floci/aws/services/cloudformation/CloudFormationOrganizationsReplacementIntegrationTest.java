@@ -193,6 +193,10 @@ class CloudFormationOrganizationsReplacementIntegrationTest extends CloudFormati
         assertThat(stackEvents(), containsString("The policy " + policy + " is still attached to 1 target(s)."));
         assertEquals(List.of(second), targetsOf(policy));
         assertEquals(List.of(first), targetsOf(policy(RCP)));
+
+        deleteStack(root);
+        assertNull(policy(RCP));
+        assertEquals(List.of(second), targetsOf(policy));
     }
 
     @Test

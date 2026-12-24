@@ -1365,14 +1365,15 @@ returns the management account id, while `Fn::GetAtt Org.Id` returns the organiz
 - `Policy` — as on AWS, an update attaches the policy to the `TargetIds` the template adds and
   detaches it from the ones it drops. It leaves the other targets as they are, so a policy that was
   attached or detached outside the template stays so. A stack update that fails puts the settings,
-  the targets and the tags of a policy it changed back. Deleting the resource detaches its remaining
-  targets first, since `DeletePolicy` refuses while a policy is still attached. Organizations cannot
-  change the type of a policy, so another `Type` replaces it: the update makes a new policy, with a
-  new id, and attaches it to the `TargetIds`. The old policy is taken off the targets the template
-  gave it and deleted once the stack update is through, unless `UpdateReplacePolicy` is `Retain`. As
-  on AWS that delete fails while the policy is attached to another target, so one attached elsewhere
-  outside the template stays there, and the new policy is not attached there. A stack update that
-  fails keeps the old policy with its targets and deletes the new one.
+  the targets and the tags of a policy it changed back. Deleting the resource takes the policy off
+  the targets the template gave it first, since `DeletePolicy` refuses while a policy is still
+  attached. As on AWS the delete fails when the policy is attached to another target, and it stays
+  there. Organizations cannot change the type of a policy, so another `Type` replaces it: the update
+  makes a new policy, with a new id, and attaches it to the `TargetIds`. The old policy is taken off
+  the targets the template gave it and deleted once the stack update is through, unless
+  `UpdateReplacePolicy` is `Retain`. That delete fails in the same way, so an old policy attached
+  elsewhere outside the template stays there, and the new policy is not attached there. A stack
+  update that fails keeps the old policy with its targets and deletes the new one.
 - `ResourcePolicy` — backed by `PutResourcePolicy`, which is create-or-update but applies `Tags`
   only when it creates the policy, so an update changes them through `TagResource` and
   `UntagResource` on the policy's `rp-` id. A stack update that fails puts the content and the tags
