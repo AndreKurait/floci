@@ -906,6 +906,33 @@ class ElbV2CfnProvisionerTest {
         assertEquals(List.of(), current.getActions());
     }
 
+    // Catches: a rule whose earlier priority another rule had taken kept the failed update's actions too.
+    @Test
+    void aRuleWhosePriorityIsTakenGetsItsActionsBackAndIsOwedThePriority() {
+        Rule current = rule(LISTENER_ARN);
+        current.setPriority("10");
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenAnswer(modify -> {
+            current.setActions(modify.getArgument(3));
+            return current;
+        });
+        keepPriority(current);
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "20");
+        props.putArray("Actions").addObject().put("Type", "forward").put("TargetGroupArn", TG_ARN);
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
+        provisioner.provision(r, props, ctx(RULE_ARN));
+        AwsException taken = new AwsException("PriorityInUse", "taken meanwhile", 400);
+        doThrow(taken).when(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 10));
+
+        assertSame(taken, assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r)));
+        assertEquals(List.of(), current.getActions());
+
+        // Once the priority is free, a ContinueUpdateRollback completes it.
+        keepPriority(current);
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("10", current.getPriority());
+    }
+
     @Test
     void aRuleThatKeepsItsPriorityHasNoPriorityToGiveBack() {
         Rule current = rule(LISTENER_ARN);

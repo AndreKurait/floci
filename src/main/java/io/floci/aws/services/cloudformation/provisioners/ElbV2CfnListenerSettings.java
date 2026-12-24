@@ -58,12 +58,16 @@ final class ElbV2CfnListenerSettings {
         restore(resource, Rule.class, (region, prior) -> {
             String arn = resource.getPhysicalId();
             Rule current = service.describeRules(region, null, List.of(arn)).getFirst();
-            if (!prior.getPriority().equals(current.getPriority())) {
-                service.setRulePriorities(region, Map.of(arn, Integer.parseInt(prior.getPriority())));
-            }
-            if (!settings(prior, "conditions", "actions").equals(settings(current, "conditions", "actions"))) {
-                service.modifyRule(region, arn, prior.getConditions(), prior.getActions());
-            }
+            // Another rule may hold the priority by now, which must not keep the actions from going back.
+            ElbV2CfnProvisioner.restoreEach(() -> {
+                if (!prior.getPriority().equals(current.getPriority())) {
+                    service.setRulePriorities(region, Map.of(arn, Integer.parseInt(prior.getPriority())));
+                }
+            }, () -> {
+                if (!settings(prior, "conditions", "actions").equals(settings(current, "conditions", "actions"))) {
+                    service.modifyRule(region, arn, prior.getConditions(), prior.getActions());
+                }
+            });
         });
     }
 

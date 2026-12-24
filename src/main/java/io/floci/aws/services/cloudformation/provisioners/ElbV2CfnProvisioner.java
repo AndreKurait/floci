@@ -374,7 +374,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Runs every restore, and throws the first failure once they all have run. */
-    private static void restoreEach(Runnable... restores) {
+    static void restoreEach(Runnable... restores) {
         RuntimeException failure = null;
         for (Runnable restore : restores) {
             try {
