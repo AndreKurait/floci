@@ -41,7 +41,7 @@ class Ec2InstanceTypeCapabilityFilterIntegrationTest {
     @Test
     void selectsPreviousGenerationWithinTheRequestedTypes() {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
-            List<String> names = ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings("c4.large", "c5.large")
+            List<String> names = ec2.describeInstanceTypes(r -> r.instanceTypesWithStrings("c4.large", "c7i.large")
                             .filters(f -> f.name("current-generation").values("false")))
                     .instanceTypes().stream().map(InstanceTypeInfo::instanceTypeAsString).toList();
 
@@ -55,10 +55,10 @@ class Ec2InstanceTypeCapabilityFilterIntegrationTest {
         Filter nonBurstable = Filter.builder().name("burstable-performance-supported").values("false").build();
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
             List<String> names = ec2.describeInstanceTypes(r -> r
-                            .instanceTypesWithStrings("c4.large", "c5.large", "t3.small").filters(current, nonBurstable))
+                            .instanceTypesWithStrings("c4.large", "c7i.large", "t3.small").filters(current, nonBurstable))
                     .instanceTypes().stream().map(InstanceTypeInfo::instanceTypeAsString).toList();
 
-            assertThat(names, contains("c5.large"));
+            assertThat(names, contains("c7i.large"));
         }
     }
 
