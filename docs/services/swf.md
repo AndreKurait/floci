@@ -150,15 +150,21 @@ the outcome in history. Deploy the function with the Lambda API first — SWF re
 name in the region its domain was registered in.
 
 The execution needs a `lambdaRole`, taken from `StartWorkflowExecution`'s `lambdaRole` or,
-when absent, the workflow type's `defaultLambdaRole`. The role is not evaluated as a policy;
-its presence is what SWF requires in order to invoke.
+when absent, the workflow type's `defaultLambdaRole`. With [IAM enforcement](iam.md) on, the
+function is invoked as that role, as
+[AWS documents](https://docs.aws.amazon.com/amazonswf/latest/developerguide/lambda-task.html):
+the role is one of the domain's account, its trust policy lets `swf.amazonaws.com` assume it,
+where a condition may name the domain in `aws:SourceArn` and its account in
+`aws:SourceAccount`, and its policies allow `lambda:InvokeFunction` on the function. With
+enforcement off only the role's presence counts.
 
 | Outcome | History |
 |---|---|
 | Success | `LambdaFunctionScheduled` → `LambdaFunctionStarted` → `LambdaFunctionCompleted` with the response as `result` |
 | Handler raised | `…Scheduled` → `…Started` → `LambdaFunctionFailed` with `reason` `Handled`/`Unhandled` and the error payload as `details` |
 | Function not found | `…Scheduled` → `…Started` → `LambdaFunctionFailed` with `reason` `ResourceNotFoundException` |
-| No `lambdaRole` | `…Scheduled` → `StartLambdaFunctionFailed` with cause `ASSUME_ROLE_FAILED`; the function is never started |
+| No `lambdaRole`, or under enforcement one SWF may not assume | `…Scheduled` → `StartLambdaFunctionFailed` with cause `ASSUME_ROLE_FAILED`; the function is never started |
+| Under enforcement, a role that may not invoke the function | `…Scheduled` → `…Started` → `LambdaFunctionFailed` with `reason` `AccessDeniedException`; the function is not run |
 
 A decision with no `input` delivers `{}` to the handler, and reusing an `id` is accepted —
 SWF does not report `ID_ALREADY_IN_USE` for Lambda invocations the way it does for activity

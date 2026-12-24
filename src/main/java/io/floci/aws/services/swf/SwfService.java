@@ -1341,13 +1341,18 @@ public class SwfService implements Resettable {
                 .attr("startToCloseTimeout", decision.string("startToCloseTimeout"))
                 .attr("decisionTaskCompletedEventId", decisionEventId);
 
-        // No role means SWF cannot assume anything to invoke with, so the function is never
+        // Without a role it may assume SWF has nothing to invoke with, so the function is never
         // started. This is the one path that skips LambdaFunctionStarted entirely.
-        if (execution.getLambdaRole() == null || execution.getLambdaRole().isEmpty()) {
+        String role = execution.getLambdaRole();
+        String domainArn = domainArn(execution.getDomain(), execution.getRegion());
+        Optional<String> refusal = role == null || role.isEmpty()
+                ? Optional.of("No IAM role is attached to the current workflow execution.")
+                : lambdaInvoker.roleRefusal(role, domainArn);
+        if (refusal.isPresent()) {
             appendEvent(execution, "StartLambdaFunctionFailed")
                     .attr("scheduledEventId", scheduled.getEventId())
                     .attr("cause", "ASSUME_ROLE_FAILED")
-                    .attr("message", "No IAM role is attached to the current workflow execution.");
+                    .attr("message", refusal.get());
             execution.setDecisionNeeded(true);
             return;
         }
@@ -1362,13 +1367,13 @@ public class SwfService implements Resettable {
 
         // The invocation runs once the domain lock is released: a cold start takes seconds and
         // this lock deliberately covers every execution in the domain.
-        queued.add(new PendingLambda(executionKey(execution), id, name, payload,
+        queued.add(new PendingLambda(executionKey(execution), role, domainArn, id, name, payload,
                 scheduled.getEventId(), started.getEventId()));
     }
 
     /** A Lambda invocation a decision queued, to run once the domain lock is released. */
-    private record PendingLambda(String executionKey, String id, String name, byte[] payload,
-                                 long scheduledEventId, long startedEventId) {
+    private record PendingLambda(String executionKey, String role, String domainArn, String id, String name,
+                                 byte[] payload, long scheduledEventId, long startedEventId) {
     }
 
     /**
@@ -1382,7 +1387,7 @@ public class SwfService implements Resettable {
         String result = null;
         try {
             LambdaInvocationResult invoked = lambdaInvoker.invoke(
-                    regionOf(pending.executionKey()), pending.name(), pending.payload());
+                    pending.role(), pending.domainArn(), pending.name(), pending.payload());
             if (invoked.functionError() != null && !invoked.functionError().isEmpty()) {
                 eventType = "LambdaFunctionFailed";
                 reason = invoked.functionError();
@@ -1419,12 +1424,6 @@ public class SwfService implements Resettable {
             scheduleDecisionTaskIfIdle(execution);
             storeExecution(pending.executionKey(), execution);
         }
-    }
-
-    /** The region segment of a {@code <region>:<domain>/...} storage key. */
-    private static String regionOf(String executionKey) {
-        int colon = executionKey.indexOf(':');
-        return colon < 0 ? executionKey : executionKey.substring(0, colon);
     }
 
     // ────────────────────────────── Activity tasks ───────────────────────────

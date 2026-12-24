@@ -1,6 +1,7 @@
 package io.floci.aws.services.swf;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -83,6 +84,8 @@ class SwfServiceTest {
     private ManualClock clock;
     private SwfService service;
     private List<String> lambdaInvocations;
+    private List<String> lambdaRoleChecks;
+    private String lambdaRoleRefusal;
     private LambdaInvocationResult lambdaResponse;
     private RuntimeException lambdaFailure;
     private LambdaGate lambdaGate;
@@ -92,6 +95,8 @@ class SwfServiceTest {
         // A fractional start makes loss of subsecond precision visible at the deadline.
         clock = new ManualClock(Instant.parse("2026-01-01T00:00:00.250Z"));
         lambdaInvocations = new ArrayList<>();
+        lambdaRoleChecks = new ArrayList<>();
+        lambdaRoleRefusal = null;
         lambdaResponse = new LambdaInvocationResult("{\"ok\":true}", null);
         lambdaFailure = null;
         lambdaGate = null;
@@ -125,23 +130,32 @@ class SwfServiceTest {
      * {@link #lambdaFailure}.
      */
     private LambdaInvoker recordingLambdaInvoker() {
-        return (region, functionName, payload) -> {
-            lambdaInvocations.add(region + "|" + functionName + "|"
-                    + new String(payload, StandardCharsets.UTF_8));
-            LambdaGate gate = lambdaGate;
-            if (gate != null) {
-                // Let the test observe that the invocation is in flight, then block in it.
-                gate.started().countDown();
-                try {
-                    gate.release().await(15, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+        return new LambdaInvoker() {
+            @Override
+            public Optional<String> roleRefusal(String role, String domainArn) {
+                lambdaRoleChecks.add(role + "|" + domainArn);
+                return Optional.ofNullable(lambdaRoleRefusal);
+            }
+
+            @Override
+            public LambdaInvocationResult invoke(String role, String domainArn, String functionName, byte[] payload) {
+                lambdaInvocations.add(AwsArnUtils.parse(domainArn).region() + "|" + functionName + "|"
+                        + new String(payload, StandardCharsets.UTF_8));
+                LambdaGate gate = lambdaGate;
+                if (gate != null) {
+                    // Let the test observe that the invocation is in flight, then block in it.
+                    gate.started().countDown();
+                    try {
+                        gate.release().await(15, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
                 }
+                if (lambdaFailure != null) {
+                    throw lambdaFailure;
+                }
+                return lambdaResponse;
             }
-            if (lambdaFailure != null) {
-                throw lambdaFailure;
-            }
-            return lambdaResponse;
         };
     }
 
@@ -1186,6 +1200,27 @@ class SwfServiceTest {
 
         // The outcome gives the decider a fresh task to react to.
         assertEquals("DecisionTaskScheduled", events.get(events.size() - 1).getEventType());
+    }
+
+    @Test
+    void scheduleLambdaFunction_withARoleSwfMayNotAssume_isNotStarted() {
+        String role = "arn:aws:iam::000000000000:role/swf-lambda";
+        service.registerWorkflowType(REGION, DOMAIN, lambdaWorkflowType("LW", "1", role));
+        String runId = startLambdaWf("wf-lam-role", "LW");
+        lambdaRoleRefusal = "The role does not trust swf.amazonaws.com.";
+
+        SwfDecisionTask task = pollFor("wf-lam-role");
+        service.respondDecisionTaskCompleted(task.getTaskToken(), List.of(
+                scheduleLambda("lam-1", "my-fn", null, null, null)), null);
+
+        assertEquals(List.of(role + "|arn:aws:swf:us-east-1:000000000000:/domain/" + DOMAIN), lambdaRoleChecks);
+        assertTrue(lambdaInvocations.isEmpty(), "a function must not run for a role SWF may not assume");
+        List<SwfHistoryEvent> events = service.getWorkflowExecutionHistory(
+                REGION, DOMAIN, "wf-lam-role", runId, false);
+        SwfHistoryEvent failed = eventOfType(events, "StartLambdaFunctionFailed");
+        assertEquals("ASSUME_ROLE_FAILED", failed.getAttributes().get("cause"));
+        assertEquals(lambdaRoleRefusal, failed.getAttributes().get("message"));
+        assertTrue(events.stream().noneMatch(event -> event.getEventType().equals("LambdaFunctionStarted")));
     }
 
     @Test
