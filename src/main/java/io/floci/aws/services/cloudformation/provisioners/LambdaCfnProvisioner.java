@@ -147,31 +147,30 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         requireLayers(region, desired, replacement ? null : existing);
 
         LambdaFunction func;
-        if (existing == null || replacement) {
+        boolean created = existing == null || replacement;
+        if (created) {
             if (replacement && desired.functionName().equals(r.getPhysicalId())) {
                 throw new AwsException("ValidationError",
                         "Cannot replace Lambda function " + r.getPhysicalId()
                                 + " without a new FunctionName", 400);
             }
             func = createFunction(region, desired.createRequest());
-            if (!ctx.isUpdate()) {
-                // A failed reservation or configuration still owes rollback the function we created.
-                r.setPhysicalId(desired.functionName());
-                r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
-            }
-            if (replacement && r.getPhysicalId() != null) {
-                deleteReplacedLambda(region, r.getPhysicalId());
-            }
+            // A failed reservation or configuration still owes rollback the function we created. The one a
+            // replacement displaces stays until the stack update commits.
+            r.setPhysicalId(desired.functionName());
         } else {
             func = updateLambdaFunction(region, existing, desired, r,
                     ctx.restoresPrevious() || codeEdited(ctx, props));
             reconcileTags(func.getFunctionArn(), templateTagKeys(r, ctx), desired.tags());
         }
 
-        applyLambdaReservedConcurrency(region, func, desired);
-        applyLambdaCodeSigningConfig(ctx, func, desired);
-        applyLambdaRecursionConfig(ctx, func, desired);
-        applyLambdaRuntimeManagementConfig(ctx, func, desired);
+        CfnRollback.guarded(r, ctx, created, () -> deleteLambdaFunctionSafe(desired.functionName(), region), () -> { },
+                () -> {
+                    applyLambdaReservedConcurrency(region, func, desired);
+                    applyLambdaCodeSigningConfig(ctx, func, desired);
+                    applyLambdaRecursionConfig(ctx, func, desired);
+                    applyLambdaRuntimeManagementConfig(ctx, func, desired);
+                });
 
         r.setPhysicalId(desired.functionName());
         r.getAttributes().put("Arn", func.getFunctionArn());
@@ -182,7 +181,6 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(LAMBDA_NAME_MODE_ATTR,
                 desired.explicitFunctionName() ? NAME_MODE_EXPLICIT : NAME_MODE_GENERATED);
         r.getAttributes().put(LAMBDA_PACKAGE_TYPE_ATTR, desired.packageType());
-        r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
         // Tag keys cannot contain a comma, so the sorted keys join losslessly.
         r.getAttributes().put(LAMBDA_TEMPLATE_TAG_KEYS_ATTR,
                 String.join(",", new TreeSet<>(desired.tags().keySet())));
@@ -557,16 +555,6 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         }
         if (!desired.isEmpty()) {
             lambdaService.tagResource(functionArn, desired);
-        }
-    }
-
-    private void deleteReplacedLambda(String region, String functionName) {
-        try {
-            lambdaService.deleteFunction(region, functionName);
-        } catch (AwsException e) {
-            if (!"ResourceNotFoundException".equals(e.getErrorCode()) && e.getHttpStatus() != 404) {
-                throw e;
-            }
         }
     }
 

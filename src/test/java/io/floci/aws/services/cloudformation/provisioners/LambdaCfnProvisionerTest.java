@@ -291,15 +291,30 @@ class LambdaCfnProvisionerTest {
     }
 
     @Test
-    void replacementCarriesTheTemplateTagsOnTheNewFunction() {
+    void replacementCarriesTheTemplateTagsOnTheNewFunctionAndLeavesTheOldOneToTheCleanup() {
         when(lambda.getFunction(REGION, "old-fn")).thenReturn(lambdaFunction("old-fn"));
         when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("new-fn"));
 
         provisioner.provision(function("old-fn"), props("new-fn", "team", "b"), updateCtx("old-fn"));
 
         assertEquals(Map.of("team", "b"), capturedCreateRequest().get("Tags"));
-        verify(lambda).deleteFunction(REGION, "old-fn");
+        verify(lambda, never()).deleteFunction(anyString(), anyString());
         verify(lambda, never()).tagResource(anyString(), anyMap());
+    }
+
+    @Test
+    void aReplacementWhoseSettingsFailDeletesTheNewFunctionOnly() {
+        when(lambda.getFunction(REGION, "old-fn")).thenReturn(lambdaFunction("old-fn"));
+        when(lambda.getFunction(REGION, "new-fn")).thenReturn(lambdaFunction("new-fn"));
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("new-fn"));
+        AwsException refused = new AwsException("InvalidParameterValueException", "Not enough unreserved concurrency", 400);
+        doThrow(refused).when(lambda).putFunctionConcurrency(REGION, "new-fn", 5);
+
+        assertSame(refused, assertThrows(AwsException.class, () -> provisioner.provision(function("old-fn"),
+                props("new-fn").put("ReservedConcurrentExecutions", 5), updateCtx("old-fn"))));
+
+        verify(lambda).deleteFunction(REGION, "new-fn");
+        verify(lambda, never()).deleteFunction(REGION, "old-fn");
     }
 
     @Test

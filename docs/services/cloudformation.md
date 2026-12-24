@@ -1434,7 +1434,7 @@ Creating a function under a name that already exists fails the resource. Rollbac
 
 - A no-op redeploy keeps the existing physical function name and does not call Lambda update APIs, so warm containers can be reused.
 - Code and mutable configuration changes update the existing function in place.
-- Replacement-only changes such as `FunctionName` or `PackageType` changes create a replacement function and remove the old one.
+- Replacement-only changes such as `FunctionName` or `PackageType` changes create a replacement function. The old one is deleted once the update commits, unless `UpdateReplacePolicy: Retain` keeps it. An update that rolls back deletes the replacement and leaves the old function as it was, with its versions and aliases.
 - A changed `DurableConfig` updates the function in place. A `RetentionPeriodInDays` the template leaves out goes back to 14, and a `KMSKeyArn` it leaves out is cleared. Adding or removing `DurableConfig` replaces the function, since Lambda cannot do either in place. A durable function created without `Timeout` gets `min(ExecutionTimeout, 900)`, while an update without it sets 3, as on AWS.
 - `LoggingConfig` reaches the function on create and on update, in place. Removing it from the template puts the function back on its defaults: `Text` (`JSON` for a durable function) and `/aws/lambda/<name>`.
 - S3-backed code stays linked through `S3Bucket` / `S3Key`, so Lambda's reactive S3 sync continues to work for functions created by CloudFormation or CDK.

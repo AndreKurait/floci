@@ -7,10 +7,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.GetFunctionConfigurationResponse;
+import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** What a failed update of an {@code AWS::Lambda::Function} leaves on the function once the stack rolls back. */
 @QuarkusTest
@@ -89,5 +91,68 @@ class CloudFormationLambdaFunctionRollbackIntegrationTest {
                 lambda.listTags(request -> request.resource(after.functionArn())).tags());
         assertEquals(3, lambda.getFunctionConcurrency(request -> request.functionName(stack.name() + "-fn"))
                 .reservedConcurrentExecutions());
+    }
+
+    /** What a template can't make again: the code as it was last updated, a published version and its alias. */
+    private void publishOutsideTheTemplate(LambdaClient lambda) {
+        String name = stack.name() + "-fn";
+        lambda.updateFunctionConfiguration(request -> request.functionName(name).description("changed outside"));
+        String version = lambda.publishVersion(request -> request.functionName(name)).version();
+        lambda.createAlias(request -> request.functionName(name).name("live").functionVersion(version));
+    }
+
+    private String renamed(String laterResource) {
+        return TEMPLATE.formatted(stack.name(), "RoleA", 10, 256, "original", "{\"A\": \"one\"}",
+                "[{\"Key\": \"team\", \"Value\": \"a\"}, {\"Key\": \"stage\", \"Value\": \"prod\"}]", "", laterResource)
+                .replace(stack.name() + "-fn", stack.name() + "-renamed");
+    }
+
+    @Test
+    void failedUpdateThatRenamesTheFunctionKeepsTheOldOneWithItsVersionsAndAliases() {
+        stack.create(original());
+        LambdaClient lambda = stack.client(LambdaClient.builder());
+        publishOutsideTheTemplate(lambda);
+
+        stack.update(renamed(CfnStackWaits.failingResourceAfter("Fn")), "UPDATE_ROLLBACK_COMPLETE");
+
+        // Catches: a rename that deletes the old function during the update, so the rollback creates an empty one
+        // from the template, without the versions, the aliases and what was changed since.
+        GetFunctionConfigurationResponse live = lambda.getFunctionConfiguration(request -> request
+                .functionName(stack.name() + "-fn").qualifier("live"));
+        assertEquals("1", live.version());
+        assertEquals("changed outside", live.description());
+        assertEquals("changed outside", lambda.getFunctionConfiguration(request -> request
+                .functionName(stack.name() + "-fn")).description());
+        assertEquals(3, lambda.getFunctionConcurrency(request -> request.functionName(stack.name() + "-fn"))
+                .reservedConcurrentExecutions());
+        assertThrows(ResourceNotFoundException.class, () -> lambda.getFunctionConfiguration(request -> request
+                .functionName(stack.name() + "-renamed")));
+    }
+
+    @Test
+    void committedUpdateThatRenamesTheFunctionDeletesTheOldOne() {
+        stack.create(original());
+        LambdaClient lambda = stack.client(LambdaClient.builder());
+
+        stack.update(renamed(""), "UPDATE_COMPLETE");
+
+        assertEquals("original", lambda.getFunctionConfiguration(request -> request
+                .functionName(stack.name() + "-renamed")).description());
+        assertThrows(ResourceNotFoundException.class, () -> lambda.getFunctionConfiguration(request -> request
+                .functionName(stack.name() + "-fn")));
+    }
+
+    @Test
+    void committedUpdateThatRenamesTheFunctionKeepsTheOldOneUnderRetain() {
+        String retains = "\"Fn\": {\"UpdateReplacePolicy\": \"Retain\", ";
+        stack.create(original().replace("\"Fn\": {", retains));
+        LambdaClient lambda = stack.client(LambdaClient.builder());
+        publishOutsideTheTemplate(lambda);
+
+        stack.update(renamed("").replace("\"Fn\": {", retains), "UPDATE_COMPLETE");
+
+        assertEquals("1", lambda.getFunctionConfiguration(request -> request
+                .functionName(stack.name() + "-fn").qualifier("live")).version());
+        lambda.deleteFunction(request -> request.functionName(stack.name() + "-fn"));
     }
 }
