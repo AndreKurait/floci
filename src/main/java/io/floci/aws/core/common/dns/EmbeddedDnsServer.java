@@ -1141,8 +1141,8 @@ public class EmbeddedDnsServer {
      * zone keeps the answer to other query types, and to a packet with a shape it refuses on its
      * own: more than one question, a class other than IN, or a non-standard opcode or flag.
      *
-     * <p>The reverse lookup of a private or local address goes to no upstream resolver ({@link ReverseLookups}). A
-     * rule or a zone for its range, or for a part of it, still comes first.
+     * <p>The reverse lookup of a private or local address goes to no upstream resolver ({@link ReverseLookups}), also in
+     * a packet of an odd shape, which is refused. A rule or a zone for its range, or for a part of it, still comes first.
      */
     QueryPlan planQuery(String name, String clientAddress, String myIp, int type) {
         return planQuery(name, clientAddress, myIp, type, true);
@@ -1216,9 +1216,8 @@ public class EmbeddedDnsServer {
                                 List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
                                 DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData())
                         : Optional.empty())
-                .or(() -> standardQuery
-                        ? ReverseLookups.answer(name, type, origin == null ? defaultRegion : origin.region())
-                        : Optional.empty())
+                .or(() -> ReverseLookups.answer(name, type, origin == null ? defaultRegion : origin.region())
+                        .map(answer -> standardQuery ? answer : DnsAnswer.refused()))
                 .map(answer -> answer.upstream() ? upstream : QueryPlan.answering(answer))
                 .orElse(upstream);
     }
