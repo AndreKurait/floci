@@ -5822,6 +5822,14 @@ floci populates:
   matches: a `Deny` on `DateLessThan` `aws:TokenIssueTime` refuses the sessions issued before that
   time and leaves later sessions and long-term keys alone. A session stored by an earlier floci
   version, which did not record its issue time, carries no value for it.
+- `ec2:SourceInstanceArn`, `ec2:RoleDelivery`, `aws:Ec2InstanceSourceVpc` and `aws:Ec2InstanceSourcePrivateIPv4`: the
+  ARN of the instance that has the role's credentials from the instance metadata service, the version of the service
+  that delivered them (`1.0` or `2.0`), and the instance's VPC and private address. They are on every request signed
+  with those credentials, to any service, as the guide says: "whenever the role session is created by an Amazon EC2
+  instance" and "whenever the requester is signing requests with an Amazon EC2 role credential". So a role can let each
+  instance at itself alone, with `"StringEquals": {"aws:ResourceArn": "${ec2:SourceInstanceArn}"}`. Absent for every
+  other session, one of the same role from `AssumeRole` included, whatever its session name, and for a role assumed with
+  the instance's credentials.
 - `aws:SourceIdentity`: the source identity an `AssumeRole`, `AssumeRoleWithSAML` or
   `AssumeRoleWithWebIdentity` session was minted with, on every request it makes and every session
   assumed from it, as the IAM user guide gives it: "after a source identity
