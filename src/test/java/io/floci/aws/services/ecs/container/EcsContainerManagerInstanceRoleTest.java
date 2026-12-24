@@ -36,6 +36,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
 
@@ -315,6 +317,17 @@ class EcsContainerManagerInstanceRoleTest {
 
         List<String> refused = envWithoutAnInstance(standIn, new KeyValuePair("AWS_EC2_METADATA_DISABLED", "true"));
         assertTrue(refused.contains("AWS_EC2_METADATA_DISABLED=true"), refused.toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "http://169.254.169.254", "http://169.254.169.254:80/", "http://[fd00:ec2::254]"})
+    void aContainerThatNamesNoServiceButEc2sOwnIsKeptFromAskingIt(String endpoint) {
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), any()))
+                .thenReturn(List.of("AWS_REGION=eu-west-1", LaunchedContainerAwsEnv.NO_INSTANCE_METADATA));
+
+        List<String> env = envWithoutAnInstance(new KeyValuePair("AWS_EC2_METADATA_SERVICE_ENDPOINT", endpoint));
+        assertTrue(env.contains("AWS_EC2_METADATA_DISABLED=true"), env.toString());
+        assertTrue(env.contains("AWS_EC2_METADATA_SERVICE_ENDPOINT=" + endpoint), env.toString());
     }
 
     /** What a container with this environment of its own gets in a task on no container instance, as on Fargate. */
