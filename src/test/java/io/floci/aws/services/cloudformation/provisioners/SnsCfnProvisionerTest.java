@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -20,6 +21,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -1919,6 +1921,109 @@ class SnsCfnProvisionerTest {
         assertEquals("", held.get(TOPIC_ARN));
     }
 
+    /**
+     * An update moves a topic's policy to a new resource, which writes over the old resource's policy, and then fails.
+     * The old resource was not touched by the update, so the topic has to hold its policy again.
+     */
+    @Test
+    void anUndoneTopicPolicyCreatePutsBackThePolicyAnotherResourceHadWrittenToTheTopic() {
+        Map<String, String> held = topicPolicyStore();
+        StackResource old = topicPolicyResource("OldPolicy");
+        StackResource moved = topicPolicyResource("NewPolicy");
+        createTopicPolicyBesides(old, topicPolicy(TOPIC_ARN, "DenyPublish", "Deny"));
+        createTopicPolicyBesides(moved, topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"), old);
+
+        UndoneCreates.undo(provisioner, moved, old);
+
+        // Catches: a rollback of the new resource's create that resets the topic to the default policy, as the topic
+        // holds what the new resource wrote, so the old resource, which the update never touched, has lost the policy
+        // it wrote, a Deny in it too.
+        assertTrue(held.get(TOPIC_ARN).contains("DenyPublish"), held.get(TOPIC_ARN));
+    }
+
+    @Test
+    void anUndoneTopicPolicyCreateThatFailedPartwayPutsBackWhatItOverwroteAndResetsTheRest() {
+        String a = "arn:aws:sns:us-east-1:000000000000:a";
+        String b = "arn:aws:sns:us-east-1:000000000000:b";
+        String c = "arn:aws:sns:us-east-1:000000000000:c";
+        Map<String, String> held = topicPolicyStore();
+        StackResource old = topicPolicyResource("OldPolicy");
+        createTopicPolicyBesides(old, topicPolicyOn("DenyPublish", "Deny", a));
+        doThrow(new AwsException("InternalFailure", "injected failure", 500))
+                .when(sns).setTopicAttributes(eq(c), eq("Policy"), anyString(), eq(REGION));
+        StackResource moved = topicPolicyResource("NewPolicy");
+        assertThrows(AwsException.class,
+                () -> createTopicPolicyBesides(moved, topicPolicyOn("AllowPublish", "Allow", a, b, c), old));
+
+        UndoneCreates.undo(provisioner, moved, old);
+
+        // Catches: a create that failed after it overwrote the other resource's policy, which neither put it back nor
+        // reset the topic it wrote before the failure, because a create that fails keeps neither record.
+        assertTrue(held.get(a).contains("DenyPublish"), held.get(a));
+        assertEquals("", held.get(b));
+    }
+
+    @Test
+    void anUndoneTopicPolicyCreateLeavesAPolicyAnotherResourceWroteAfterIt() {
+        Map<String, String> held = topicPolicyStore();
+        StackResource old = topicPolicyResource("OldPolicy");
+        StackResource moved = topicPolicyResource("NewPolicy");
+        StackResource later = topicPolicyResource("LaterPolicy");
+        createTopicPolicyBesides(old, topicPolicy(TOPIC_ARN, "DenyPublish", "Deny"));
+        createTopicPolicyBesides(moved, topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"), old);
+        createTopicPolicyBesides(later, topicPolicy(TOPIC_ARN, "LaterPublish", "Deny"));
+
+        UndoneCreates.undo(provisioner, moved, old, later);
+
+        // Catches: an undo that puts the old policy back over the one a third resource of the stack wrote to the
+        // topic after the create, as the create is no longer what the topic holds.
+        assertTrue(held.get(TOPIC_ARN).contains("LaterPublish"), held.get(TOPIC_ARN));
+    }
+
+    @Test
+    void anUndoneTopicPolicyCreateThatCannotPutAPolicyBackKeepsItForARetry() {
+        String a = "arn:aws:sns:us-east-1:000000000000:a";
+        String b = "arn:aws:sns:us-east-1:000000000000:b";
+        Map<String, String> held = topicPolicyStore();
+        StackResource old = topicPolicyResource("OldPolicy");
+        StackResource moved = topicPolicyResource("NewPolicy");
+        createTopicPolicyBesides(old, topicPolicyOn("DenyPublish", "Deny", a, b));
+        String oldPolicy = held.get(a);
+        createTopicPolicyBesides(moved, topicPolicyOn("AllowPublish", "Allow", a, b), old);
+        doThrow(new AwsException("AccessDenied", "nope", 403))
+                .when(sns).setTopicAttributes(a, "Policy", oldPolicy, REGION);
+
+        AwsException failure = assertThrows(AwsException.class, () -> UndoneCreates.undo(provisioner, moved, old));
+        storeTopicPolicies(held);
+        UndoneCreates.undo(provisioner, moved, old);
+
+        // Catches: an undo that stopped at the first topic it could not restore and then forgot what the create had
+        // overwritten, so the retry reset the topic instead.
+        assertEquals("AccessDenied", failure.getErrorCode());
+        assertEquals(oldPolicy, held.get(a));
+        assertEquals(oldPolicy, held.get(b));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFinishedUpdateDoesNotKeepWhatATopicPolicyCreateOverwrote(boolean committed) {
+        Map<String, String> held = topicPolicyStore();
+        StackResource old = topicPolicyResource("OldPolicy");
+        StackResource moved = topicPolicyResource("NewPolicy");
+        createTopicPolicyBesides(old, topicPolicy(TOPIC_ARN, "DenyPublish", "Deny"));
+        createTopicPolicyBesides(moved, topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"), old);
+        if (committed) {
+            provisioner.completeUpdate(moved);
+        } else {
+            provisioner.clearUpdate(moved);
+        }
+
+        // Catches: a resource that keeps the old policy of a finished update, which a later undo would put back over
+        // the policy the stack has now.
+        assertFalse(provisioner.undoTakeover(moved, REGION));
+        assertTrue(held.get(TOPIC_ARN).contains("AllowPublish"), held.get(TOPIC_ARN));
+    }
+
     /** A topic is any account's, so the right to set its policy is asked for each one before any is read or written. */
     @Test
     void aTopicPolicyAsksForEveryListedTopicBeforeAnyIsWritten() {
@@ -2076,15 +2181,47 @@ class SnsCfnProvisionerTest {
     private Map<String, String> topicPolicyStore() {
         Map<String, String> held = new HashMap<>();
         when(sns.topicExists(anyString(), eq(REGION))).thenReturn(true);
-        doAnswer(i -> {
-            held.put(i.getArgument(0), i.getArgument(2));
-            return null;
-        }).when(sns).setTopicAttributes(anyString(), eq("Policy"), anyString(), eq(REGION));
+        storeTopicPolicies(held);
         when(sns.getTopicAttributes(anyString(), eq(REGION))).thenAnswer(i -> {
             String stored = held.get(i.<String>getArgument(0));
             return Map.of("Policy", stored == null || stored.isEmpty() ? "{\"Id\":\"__default_policy_ID\"}" : stored);
         });
         return held;
+    }
+
+    /** SetTopicAttributes stores the policy in {@code held}, over any failure stubbed on it before. */
+    private void storeTopicPolicies(Map<String, String> held) {
+        doAnswer(i -> {
+            held.put(i.getArgument(0), i.getArgument(2));
+            return null;
+        }).when(sns).setTopicAttributes(anyString(), eq("Policy"), anyString(), eq(REGION));
+    }
+
+    private static StackResource topicPolicyResource(String logicalId) {
+        StackResource r = new StackResource();
+        r.setLogicalId(logicalId);
+        r.setResourceType("AWS::SNS::TopicPolicy");
+        r.setAttributes(new HashMap<>());
+        return r;
+    }
+
+    /** Creates the policy resource while {@code peers} are the other resources of the stack, then stops listing them. */
+    private void createTopicPolicyBesides(StackResource r, String json, StackResource... peers) {
+        when(engine.attributesOfOtherResources(anyString()))
+                .thenReturn(Arrays.stream(peers).map(StackResource::getAttributes).toList());
+        try {
+            provisioner.provision(r, props(json), ctx);
+        } finally {
+            when(engine.attributesOfOtherResources(anyString())).thenReturn(List.of());
+        }
+    }
+
+    private static String topicPolicyOn(String sid, String effect, String... topics) {
+        String arns = Arrays.stream(topics).map(topic -> "\"" + topic + "\"").collect(Collectors.joining(", "));
+        return """
+                {"Topics": [%s], "PolicyDocument": {"Version": "2012-10-17", "Statement": [
+                  {"Sid": "%s", "Effect": "%s", "Principal": "*", "Action": "sns:Publish", "Resource": "*"}]}}
+                """.formatted(arns, sid, effect);
     }
 
     private static String topicPolicy(String topic, String sid, String effect) {
