@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.ssm.model.CommandInvocation;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.ssm.model.Target;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -96,6 +97,11 @@ class SsmCommandTargetsSdkIntegrationTest extends SsmCommandIntegrationFixture {
                     () -> assertUnsupported(() -> send(ssm, Target.builder().key("InstanceIds").values(node, "x").build())),
                     () -> assertRefused("ValidationException", () -> send(ssm, Target.builder().key("InstanceIds").build())),
                     () -> assertRefused("ValidationException", () -> send(ssm, Target.builder().values(node).build())),
+                    () -> assertRefused("ValidationException", () -> send(ssm, Target.builder().key("InstanceIds")
+                            .values(Collections.nCopies(51, node)).build())),
+                    () -> assertRefused("ValidationException", () -> ssm.sendCommand(r -> r
+                            .documentName("AWS-RunShellScript").parameters(Map.of("commands", List.of("true")))
+                            .targets(Collections.nCopies(6, Target.builder().key("InstanceIds").values(node).build())))),
                     () -> assertUnsupported(() -> ssm.sendCommand(r -> r.documentName("AWS-RunShellScript")
                             .parameters(Map.of("commands", List.of("true"))).instanceIds(node)
                             .targets(Target.builder().key("InstanceIds").values(node).build()))));

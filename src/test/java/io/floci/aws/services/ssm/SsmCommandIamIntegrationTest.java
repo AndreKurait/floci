@@ -114,6 +114,19 @@ class SsmCommandIamIntegrationTest {
         }
     }
 
+    @Test
+    void aTargetThatNamesNoNodeReachesNone() throws Exception {
+        Fixture fixture = fixture();
+        try (SignedIamUsers.User user = user(List.of(grant("Allow", DOCUMENT + fixture.name()),
+                grant("Allow", INSTANCE + fixture.instance())));
+             SsmClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
+            for (Target target : List.of(target("InstanceIds", "*"), target("tag:Name", "web"))) {
+                SsmException refused = assertThrows(SsmException.class, () -> sendToTargets(fixture, actor, target));
+                assertEquals("UnsupportedOperation", refused.awsErrorDetails().errorCode());
+            }
+        }
+    }
+
     private static Target target(String key, String... instances) {
         return Target.builder().key(key).values(instances).build();
     }

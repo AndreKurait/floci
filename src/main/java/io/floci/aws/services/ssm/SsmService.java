@@ -3023,19 +3023,15 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
      * ARN names it.
      */
     List<String> through(String member, String value, String region) {
-        if (!NODE_ID_MEMBERS.contains(member) || value == null) {
+        if (!NODE_ID_MEMBERS.contains(member) || value == null || !isNodeId(value)) {
             return List.of();
         }
-        if (SsmSessionService.isEc2Target(value)) {
-            return List.of(regionResolver.buildArn("ec2", region, Ec2ResourceType.INSTANCE.prefix() + value));
-        }
-        if (MANAGED_NODE_TARGET.matcher(value).matches()) {
-            return List.of(regionResolver.buildArn("ssm", region, SsmResourceType.MANAGED_INSTANCE.prefix() + value));
-        }
-        return List.of();
+        return List.of(SsmSessionService.isEc2Target(value)
+                ? regionResolver.buildArn("ec2", region, Ec2ResourceType.INSTANCE.prefix() + value)
+                : regionResolver.buildArn("ssm", region, SsmResourceType.MANAGED_INSTANCE.prefix() + value));
     }
 
-    /** Whether {@code value} is an ID for which {@link #through} names a node, so that IAM enforcement checks it. */
+    /** Whether {@code value} is a node's ID. {@link #through} names a node for each of these, so IAM enforcement checks it. */
     static boolean isNodeId(String value) {
         return SsmSessionService.isEc2Target(value) || MANAGED_NODE_TARGET.matcher(value).matches();
     }
