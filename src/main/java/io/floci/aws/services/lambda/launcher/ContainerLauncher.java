@@ -7,6 +7,7 @@ import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.transport.DockerHttpClient;
+import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
@@ -699,6 +700,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         if ("Image".equals(fn.getPackageType())
                 || (isJavaRuntime(fn.getRuntime()) && !mountsRuntimeJavaTrustStore(dockerFlags, image))) {
             specBuilder.withJavaTrustStore();
+        }
+        // Its client may name the image's own CA file, and then reads none of the CA bundle's variables.
+        if ("Image".equals(fn.getPackageType())) {
+            specBuilder.withLabels(Map.of(ContainerCaBundle.SYSTEM_TRUST_LABEL, "true"));
         }
         // A managed runtime reads the CA bundle's variables, or the Java trust store above, so its SDK can name
         // Floci over https as it names AWS, and the URLs it presigns are https too. A custom runtime or a
