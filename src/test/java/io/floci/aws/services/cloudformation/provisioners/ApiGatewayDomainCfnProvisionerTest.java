@@ -23,6 +23,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -489,7 +490,7 @@ class ApiGatewayDomainCfnProvisionerTest {
     }
 
     @Test
-    void updateWithChangedDomainReplacesIt() {
+    void updateWithChangedDomainCreatesTheNewOneAndLeavesTheOldOneToTheCleanup() {
         when(apiGateway.getDomainName(REGION, "old.example.com")).thenReturn(regionalDomain("old.example.com"));
         when(apiGateway.createDomainName(eq(REGION), anyMap())).thenReturn(regionalDomain(DOMAIN));
         StackResource r = resource(DOMAIN_TYPE, "old.example.com");
@@ -497,7 +498,7 @@ class ApiGatewayDomainCfnProvisionerTest {
         provisioner.provision(r, domainProps(CERTIFICATE_ARN, "TLS_1_2"), ctx("old.example.com"));
 
         verify(apiGateway).createDomainName(eq(REGION), anyMap());
-        verify(apiGateway).deleteDomainName(REGION, "old.example.com");
+        verify(apiGateway, never()).deleteDomainName(any(), any());
         verify(apiGateway, never()).updateDomainName(any(), any(), anyList());
         assertEquals(DOMAIN, r.getPhysicalId());
         assertEquals("api.example.com.regional.local", r.getAttributes().get("RegionalDomainName"));
@@ -549,13 +550,17 @@ class ApiGatewayDomainCfnProvisionerTest {
     }
 
     @Test
-    void replacementToleratesAPriorDomainThatIsAlreadyGone() {
+    void theCleanupToleratesAPriorDomainThatIsAlreadyGone() {
         when(apiGateway.getDomainName(REGION, "old.example.com")).thenReturn(regionalDomain("old.example.com"));
         when(apiGateway.createDomainName(eq(REGION), anyMap())).thenReturn(regionalDomain(DOMAIN));
         doThrow(NOT_FOUND).when(apiGateway).deleteDomainName(REGION, "old.example.com");
         StackResource r = resource(DOMAIN_TYPE, "old.example.com");
+        ProvisionContext ctx = ctx("old.example.com");
+        provisioner.provision(r, domainProps(CERTIFICATE_ARN, "TLS_1_2"), ctx);
+        ReplacementCleanup.record(r, ctx, Map.of());
 
-        assertDoesNotThrow(() -> provisioner.provision(r, domainProps(CERTIFICATE_ARN, "TLS_1_2"), ctx("old.example.com")));
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(apiGateway).deleteDomainName(REGION, "old.example.com");
         assertEquals(DOMAIN, r.getPhysicalId());
     }
 
@@ -643,7 +648,7 @@ class ApiGatewayDomainCfnProvisionerTest {
     }
 
     @Test
-    void mappingUpdateWithChangedBasePathReplacesIt() {
+    void mappingUpdateWithChangedBasePathCreatesTheNewOneAndLeavesTheOldOneToTheCleanup() {
         when(apiGateway.getBasePathMapping(REGION, DOMAIN, "v1")).thenReturn(mapping("v1", API_ID, "prod"));
         StackResource r = resource(MAPPING_TYPE, "api.example.com|v1");
 
@@ -651,7 +656,7 @@ class ApiGatewayDomainCfnProvisionerTest {
 
         verify(apiGateway).createBasePathMapping(REGION, DOMAIN,
                 Map.of("basePath", "v2", "restApiId", API_ID, "stage", "prod"));
-        verify(apiGateway).deleteBasePathMapping(REGION, DOMAIN, "v1");
+        verify(apiGateway, never()).deleteBasePathMapping(any(), any(), any());
         verify(apiGateway, never()).updateBasePathMapping(any(), any(), any(), anyList());
         assertEquals("api.example.com|v2", r.getPhysicalId());
     }

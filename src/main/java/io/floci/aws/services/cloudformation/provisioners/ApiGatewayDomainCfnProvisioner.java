@@ -97,7 +97,7 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveTags(props, "Tags"));
 
         // DomainName is the schema's only createOnly property: a new name replaces the domain, and
-        // the replacement is created before the prior domain is removed, as CloudFormation does.
+        // the dispatcher deletes the prior domain, with its mappings, once the update commits.
         // Everything else is patched in place, so the regional name a DNS record outside the stack
         // points at survives the update.
         CustomDomain existing = ctx.isUpdate() ? findDomain(ctx.priorPhysicalId(), ctx.region()) : null;
@@ -107,9 +107,6 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         } else {
             ctx.requireCreate(r, props);
             provisioned = apiGatewayService.createDomainName(ctx.region(), createDomainRequest(domainName, desired));
-            if (existing != null) {
-                deleteDomain(ctx.priorPhysicalId(), ctx.region());
-            }
         }
         r.setPhysicalId(domainName);
         r.getAttributes().put("DomainNameArn",
@@ -271,8 +268,8 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         String stage = ctx.resolveOptional(props, "Stage");
         String physicalId = domainName + MAPPING_ID_SEPARATOR + basePath;
 
-        // DomainName and BasePath are createOnly: a change to either replaces the mapping, created
-        // before the prior one is removed. RestApiId and Stage are patched in place.
+        // DomainName and BasePath are createOnly: a change to either replaces the mapping, and the
+        // dispatcher deletes the prior one once the update commits. RestApiId and Stage are patched in place.
         BasePathMapping existing = ctx.isUpdate() ? findMapping(ctx.priorPhysicalId(), ctx.region()) : null;
         if (existing != null && ctx.reusesPriorEntity(physicalId)) {
             List<Map<String, String>> operations = new ArrayList<>();
@@ -288,9 +285,6 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
             putIfPresent(request, "stage", stage);
             ctx.requireCreate(r, props);
             apiGatewayService.createBasePathMapping(ctx.region(), domainName, request);
-            if (existing != null) {
-                deleteMapping(ctx.priorPhysicalId(), ctx.region());
-            }
         }
         r.setPhysicalId(physicalId);
     }

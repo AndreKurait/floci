@@ -15,6 +15,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.stubbing.Answer;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
@@ -53,7 +54,7 @@ class CloudFormationReplacementRollbackIntegrationTest {
     final CfnTestStack stack = new CfnTestStack("cfn-replace");
 
     @ParameterizedTest(name = "{0}")
-    @MethodSource("replacements")
+    @MethodSource({"replacements", "renames"})
     void restoresOriginalOnRollbackAndDeletesItAfterSuccessfulReplacement(Replacement replacement) {
         String oldName = stack.name() + "-old";
         String newName = stack.name() + "-new";
@@ -257,6 +258,21 @@ class CloudFormationReplacementRollbackIntegrationTest {
             // Retained with its resource, and in the way of the stack's launch configuration.
             autoscaling.deleteAutoScalingGroup(r -> r.autoScalingGroupName(oldGroup).forceDelete(true));
         }
+    }
+
+    /** Types whose rename deleted the original during the update. */
+    private static List<Replacement> renames() {
+        return List.of(
+                new Replacement("ApiGateway::DomainName", "DomainName", """
+                        "SecurityPolicy": "TLS_1_2", "EndpointConfiguration": {"Types": ["REGIONAL"]}
+                        """, """
+                        , "Api": {"Type": "AWS::ApiGateway::RestApi", "Properties": {"Name": "@stack@"}},
+                          "Mapping": {"Type": "AWS::ApiGateway::BasePathMapping", "Properties": {
+                            "DomainName": {"Ref": "Subject"}, "BasePath": "v1", "RestApiId": {"Ref": "Api"}}}
+                        """, (stack, name) -> List.of(
+                        stack.client(ApiGatewayClient.builder()).getDomainName(r -> r.domainName(name)),
+                        stack.client(ApiGatewayClient.builder()).getBasePathMappings(r -> r.domainName(name)).items()),
+                        List.of("NotFoundException")));
     }
 
     private static List<Replacement> replacements() {
