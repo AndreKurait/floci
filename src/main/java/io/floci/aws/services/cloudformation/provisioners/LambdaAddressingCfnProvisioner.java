@@ -270,7 +270,7 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", URL + " requires TargetFunctionArn.", 400);
         }
         if (functions.isAnotherAccounts(targetFunctionArn)) {
-            // The URL operations are none of those a function's policy can grant another account
+            // Making, changing and deleting a URL are none of what a function's policy can grant another account
             // (https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html). LambdaService would
             // give the URL to the function of that name in the stack's own account.
             throw new AwsException("ValidationError",

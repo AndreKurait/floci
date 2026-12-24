@@ -1687,7 +1687,7 @@ acts on the function the ARN names, and that function's policy has to allow each
   `lambda:PutFunctionEventInvokeConfig` again for undoing one, and `lambda:DeleteFunctionEventInvokeConfig` for a delete.
 
 An `AWS::Lambda::Url` whose `TargetFunctionArn` names another account's function fails with `ValidationError`: the
-function URL operations are none of the
+operations that make, change and delete a function URL are none of the
 [operations such a policy can grant](https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html).
 
 SAM `DeploymentPreference` generates a shared CodeDeploy application, a deployment
