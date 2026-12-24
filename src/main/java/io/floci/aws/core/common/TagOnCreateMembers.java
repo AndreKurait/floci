@@ -12,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Which tagging actions each operation that tags what it creates needs, and where its request carries the
@@ -139,11 +140,22 @@ final class TagOnCreateMembers {
      * tags it removes, for one whose request carries no tags, and, for each tagging action the Service Reference gives
      * keys of the operation's own action, those keys ({@code sharedKeys}), which the request gives it as it gives the
      * operation's own action: {@code sts:TagSession} takes an AssumeRole's {@code sts:TransitiveTagKeys}.
+     * {@code checkedAs} gives the actions checked in place of the operation's own, null for most.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
                  RequestTagNames requestTagNames, boolean anyResource, boolean anyTagging, boolean onOperation,
                  List<Member> members,
-                 List<KeyList> tagKeys, List<Through> through, Map<String, List<String>> sharedKeys) {
+                 List<KeyList> tagKeys, List<Through> through, Map<String, List<String>> sharedKeys,
+                 CheckedAs checkedAs) {
+    }
+
+    /**
+     * The actions an operation that both adds and removes tags is checked as, its own granting nothing: {@code tags}
+     * for the tags it adds, {@code tagKeys} for the keys of those it removes. Elastic Beanstalk's
+     * UpdateTagsForResource "doesn't grant permission to update tags": {@code elasticbeanstalk:AddTags} and
+     * {@code elasticbeanstalk:RemoveTags} do.
+     */
+    record CheckedAs(String tags, String tagKeys) {
     }
 
     /**
@@ -252,14 +264,16 @@ final class TagOnCreateMembers {
                         keyLists(operation.getKey(), entry, requestTags),
                         through(operation.getKey(), entry.path("taggedThrough"),
                                 JsonNodes.asBoolean(entry.path("anyTagging"), false)),
-                        sharedKeys(operation.getKey(), entry.path("sharedKeys"))));
+                        sharedKeys(operation.getKey(), entry.path("sharedKeys")),
+                        checkedAs(operation.getKey(), entry, requestTags)));
             } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
                         .toList(), false, true, List.of(),
                         requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false, false,
                         List.of(), keyLists(operation.getKey(), entry, true), List.of(),
-                        sharedKeys(operation.getKey(), entry.path("sharedKeys"))));
+                        sharedKeys(operation.getKey(), entry.path("sharedKeys")),
+                        checkedAs(operation.getKey(), entry, true)));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }
@@ -322,6 +336,22 @@ final class TagOnCreateMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " partial namespace does not match its operations: " + namespace);
             }
         });
+    }
+
+    private static CheckedAs checkedAs(String operation, JsonNode entry, boolean requestTags) {
+        JsonNode actions = entry.path("checkedAs");
+        if (actions.isMissingNode()) {
+            return null;
+        }
+        CheckedAs checkedAs = new CheckedAs(JsonNodes.asText(actions.path("tags"), ""),
+                JsonNodes.asText(actions.path("tagKeys"), ""));
+        String action = Pattern.quote(operation.substring(0, operation.indexOf(':') + 1)) + "[A-Za-z]+";
+        if (!requestTags || !entry.path("tags").isArray() || !entry.path("tagKeys").isArray()
+                || !checkedAs.tags().matches(action) || !checkedAs.tagKeys().matches(action)) {
+            throw new IllegalStateException(RESOURCE_NAME + " checks " + operation + " as " + actions
+                    + ", not as one action for the tags it adds and one for those it removes");
+        }
+        return checkedAs;
     }
 
     /**

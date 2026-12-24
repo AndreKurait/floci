@@ -78,18 +78,19 @@ final class TagOnCreate {
      * the keys the tags are checked under ({@link TagOnCreateMembers.RequestTagNames}). {@code through} gives, of the
      * actions, each one the tags need as the namespace's tagging operation needs them, for a request of an API it is
      * needed for ({@link TagOnCreateMembers.Through}), with that operation, which places its check where it would
-     * check it for the resource tagged ({@link RequestResources#taggedThrough}).
+     * check it for the resource tagged ({@link RequestResources#taggedThrough}). {@code checkedAs} gives the actions
+     * checked in place of the operation's own ({@link #checkedApart}), null for most.
      */
     record Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
                    boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
                    List<List<String>> tagKeys, List<Scoped> scoped, TagOnCreateMembers.RequestTagNames names,
-                   boolean onOperation, Map<String, String> through) {
+                   boolean onOperation, Map<String, String> through, TagOnCreateMembers.CheckedAs checkedAs) {
 
         Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
                 boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
                 List<List<String>> tagKeys, List<Scoped> scoped) {
             this(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, anyResource, anyTagging,
-                    tagKeys, scoped, TagOnCreateMembers.RequestTagNames.AWS, false, Map.of());
+                    tagKeys, scoped, TagOnCreateMembers.RequestTagNames.AWS, false, Map.of(), null);
         }
 
         Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
@@ -303,7 +304,7 @@ final class TagOnCreate {
                 : Optional.of(new Tagging(List.copyOf(actions), List.copyOf(sets), List.copyOf(otherSpellings),
                         entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
                         entry.anyTagging(), List.copyOf(tagKeys), List.copyOf(scopedSets), entry.requestTagNames(),
-                        entry.onOperation(), Collections.unmodifiableMap(through)));
+                        entry.onOperation(), Collections.unmodifiableMap(through), entry.checkedAs()));
     }
 
     /**
@@ -978,6 +979,29 @@ final class TagOnCreate {
      * {@code aws:TagKeys}, once as an SDK sends them, once under each other spelling and once all together.
      */
     static List<Map<String, List<String>>> requestTagContexts(Tagging tagging) {
+        List<Map<String, List<String>>> contexts = addedContexts(tagging);
+        contexts.addAll(removedContexts(tagging));
+        return contexts;
+    }
+
+    /**
+     * The actions a request is checked as in place of its operation's own, each with the condition keys of the tags
+     * it is checked for, one map for each reading of them as {@link #requestTagContexts} gives them:
+     * {@code elasticbeanstalk:AddTags} for the tags an UpdateTagsForResource adds and
+     * {@code elasticbeanstalk:RemoveTags} for the keys of those it removes. Empty for an operation checked as its own
+     * action.
+     */
+    static Map<String, List<Map<String, List<String>>>> checkedApart(Tagging tagging) {
+        Map<String, List<Map<String, List<String>>>> apart = new LinkedHashMap<>();
+        if (tagging.checkedAs() != null) {
+            apart.put(tagging.checkedAs().tags(), addedContexts(tagging));
+            apart.put(tagging.checkedAs().tagKeys(), removedContexts(tagging));
+            apart.values().removeIf(List::isEmpty);
+        }
+        return apart;
+    }
+
+    private static List<Map<String, List<String>>> addedContexts(Tagging tagging) {
         List<Map<String, List<String>>> contexts = new ArrayList<>();
         if (tagging.sets().isEmpty() && !tagging.otherSpellings().isEmpty()) {
             // The request sends none of its tags as an SDK does, so a create that requires a tag does not get it.
@@ -986,6 +1010,11 @@ final class TagOnCreate {
         for (TagSet set : tagging.checked()) {
             contexts.add(requestTagContext(tagging, set));
         }
+        return contexts;
+    }
+
+    private static List<Map<String, List<String>>> removedContexts(Tagging tagging) {
+        List<Map<String, List<String>>> contexts = new ArrayList<>();
         for (List<String> keys : tagging.tagKeys()) {
             contexts.add(new HashMap<>(Map.of(tagging.names().keys(), keys)));
         }

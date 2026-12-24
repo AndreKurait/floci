@@ -373,7 +373,7 @@ class TagOnCreateMembersTest {
                                     actions(entry), List.of(), List.of(), entry.createAction(), entry.requestTags(),
                                     entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(),
                                     List.of(List.of("team", "env")), List.of(), entry.requestTagNames(),
-                                    entry.onOperation(), through(entry)));
+                                    entry.onOperation(), through(entry), entry.checkedAs()));
                             if (operation.getKey().startsWith("cloudfront:")) {
                                 XmlBuilder xml = new XmlBuilder().start("Request");
                                 List<Step> steps = PassedRoleMembers.steps(list.path());
@@ -447,7 +447,8 @@ class TagOnCreateMembersTest {
                 .toList();
         return Optional.of(new TagOnCreate.Tagging(actions(entry), scoped.isEmpty() ? set : List.of(), List.of(),
                 entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
-                entry.anyTagging(), List.of(), scoped, entry.requestTagNames(), entry.onOperation(), through(entry)));
+                entry.anyTagging(), List.of(), scoped, entry.requestTagNames(), entry.onOperation(), through(entry),
+                entry.checkedAs()));
     }
 
     /**

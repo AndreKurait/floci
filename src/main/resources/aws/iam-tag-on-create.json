@@ -780,7 +780,7 @@
     "elasticbeanstalk:CreateConfigurationTemplate": {"tagging": [], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
     "elasticbeanstalk:CreateEnvironment": {"tagging": [], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
     "elasticbeanstalk:CreatePlatformVersion": {"tagging": [], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
-    "elasticbeanstalk:UpdateTagsForResource": {"tagging": [], "requestTags": true, "tags": [{"member": "TagsToAdd[]", "key": "Key", "value": "Value"}], "tagKeys": [{"member": "TagsToRemove[]"}]},
+    "elasticbeanstalk:UpdateTagsForResource": {"tagging": [], "requestTags": true, "checkedAs": {"tags": "elasticbeanstalk:AddTags", "tagKeys": "elasticbeanstalk:RemoveTags"}, "tags": [{"member": "TagsToAdd[]", "key": "Key", "value": "Value"}], "tagKeys": [{"member": "TagsToRemove[]"}]},
     "elasticfilesystem:CreateAccessPoint": {"tagging": ["elasticfilesystem:TagResource"], "createAction": true, "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
     "elasticfilesystem:CreateFileSystem": {"tagging": ["elasticfilesystem:TagResource"], "createAction": true, "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
     "elasticfilesystem:CreateTags": {"tagging": [], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},

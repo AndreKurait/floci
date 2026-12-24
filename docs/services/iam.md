@@ -4326,7 +4326,9 @@ read at their elements below its document element, where the handlers removing t
 lists them at `RemoveTagKeys/Key`, so the keys of the tags it adds are not keys it removes. An operation that adds
 some tags and removes others, Elastic Beanstalk's
 `UpdateTagsForResource`, is checked with the tags its `TagsToAdd` adds and, apart, with the keys its
-`TagsToRemove` lists, and Route 53's `ChangeTagsForResource` with those its `AddTags` adds, "A complex type that
+`TagsToRemove` lists, as `elasticbeanstalk:AddTags` and `elasticbeanstalk:RemoveTags`: the
+[Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticbeanstalk.html)
+says that `elasticbeanstalk:UpdateTagsForResource` "Doesn't grant permission to update tags". Route 53's `ChangeTagsForResource` is checked with those its `AddTags` adds, "A complex type that
 contains a list of the tags that you want to add to the specified health check, health check source, or hosted
 zone", and the keys its `RemoveTagKeys` lists, "A complex type that contains a list of the tags that you want to
 delete from the specified health check or hosted zone." A Query form's list is read as the handler serving the

@@ -70,6 +70,11 @@ Each of those operations is read for its tags, the keys of the tags it removes, 
   request's tags: Elastic Beanstalk's `UpdateTagsForResource` has both, adding its `TagsToAdd` and removing its
   `TagsToRemove`. A list of structures each holding nothing but its key gives that member as `key`: Elastic Load
   Balancing's 2012-06-01 `RemoveTags` sends `Tags.member.N.Key`.
+- `checkedAs`: the actions an operation reading both is checked as in place of its own, where the Service
+  Authorization Reference says its own grants nothing and names them: `UpdateTagsForResource` "Doesn't grant
+  permission to update tags. To grant permission to add tags [...], remove tags, and to update tag values, specify
+  elasticbeanstalk:AddTags and elasticbeanstalk:RemoveTags" (`tools/aws/sources/service-authorization-tagging-actions.json`).
+  Floci checks `tags` with the tags the request adds and `tagKeys` with the keys of those it removes.
 - `notRead`: the model has no tag member nor list of tag keys, the model lacks the operation, or its tags are nested deeper than this file
   reads (`RequestSpotFleet`'s are in its `SpotFleetRequestConfig`). An unreadable protocol or opaque payload gets its
   reason from the model as well.
@@ -287,6 +292,13 @@ TAG_MEMBER_DESCRIPTIONS = fetch_tag_member_descriptions.OUTPUT
 # reference lists no tagging action for CreateBucket. An operation the reference lists none for needs the actions of its
 # own namespace the sentence names (`with_stated_tagging`), and Floci checks them.
 STATED_TAGGING_NAMESPACES = ("s3",)
+# The Service Authorization Reference's descriptions of the tagging actions, which
+# tools/aws/fetch_service_authorization_tagging.py copies unchanged. One of an action that grants nothing names the
+# actions that grant what its operation does instead (`checked_as`).
+TAGGING_ACTIONS = REPO_ROOT / "tools/aws/sources/service-authorization-tagging-actions.json"
+CHECKED_AS_RE = re.compile(r"^Doesn't grant permission to update tags\. To grant permission to add tags [^,.]*, remove "
+                           r"tags, and to update tag values, specify (?P<tags>[a-z0-9-]+:Add[A-Za-z]+) and "
+                           r"(?P<tagKeys>[a-z0-9-]+:Remove[A-Za-z]+)$")
 # The names request members go by in the Query protocol, for each client Floci serves over Query whose pinned model no
 # longer speaks it, from the last botocore release whose model does: tools/aws/fetch_query_member_names.py copies them.
 QUERY_NAMES = fetch_query_member_names.OUTPUT
@@ -939,6 +951,16 @@ def tagged_through(operation: str, models: dict[str, dict], listed: Callable[[st
             for (action, through), (apis, clients) in sorted(found.items())]
 
 
+def checked_as(operation: str) -> dict[str, str] | None:
+    """The actions the Service Authorization Reference says grant what the operation does where its own action grants
+    nothing: `tags` adding tags and `tagKeys` removing them. None for an operation its own action grants."""
+    for action in json.loads(TAGGING_ACTIONS.read_text(encoding="utf-8"))["actions"]:
+        named = CHECKED_AS_RE.match(action["description"]) if action["action"] == operation else None
+        if named:
+            return named.groupdict()
+    return None
+
+
 def entry_for(operation: str, upstream: dict, models: dict[str, dict],
               listed: Callable[[str], set[str]] | None = None) -> dict:
     """What the file says for one operation, from its tagging actions, the models of its namespace, and the actions
@@ -1019,6 +1041,8 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
             head["tagging"] = either
             head["anyTagging"] = True
     through = tagged_through(operation, models, listed) if listed is not None else []
+    if tag_keys and checked_as(operation):
+        head["checkedAs"] = checked_as(operation)
     return {**head, **({"taggedThrough": through} if through else {}),
             "tags": [members[path] for path in sorted(members)], **({"tagKeys": tag_keys} if tag_keys else {})}
 
@@ -1574,11 +1598,13 @@ def validate(document: dict) -> list[str]:
                             f"for tagging actions it checks")
             continue
         if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "requestTagNames", "anyResource",
-                          "anyTagging", "onOperation", "taggedThrough", "sharedKeys", *kinds}
+                          "anyTagging", "onOperation", "taggedThrough", "sharedKeys", "checkedAs", *kinds}
                 or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True
                 or entry.get("anyResource", True) is not True or entry.get("anyTagging", True) is not True):
             problems.append(f"{operation} carries an unknown field")
             continue
+        if entry.get("checkedAs") != (checked_as(operation) if {"tags", "tagKeys"} <= set(kinds) else None):
+            problems.append(f"{operation} is checked as {entry.get('checkedAs')!r}, not as {TAGGING_ACTIONS.name} says")
         if "requestTagNames" in entry:
             names = entry["requestTagNames"]
             pair = isinstance(names, dict) and set(names) == {"tag", "keys"} and all(

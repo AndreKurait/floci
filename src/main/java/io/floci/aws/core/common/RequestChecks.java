@@ -209,7 +209,12 @@ public final class RequestChecks {
         // The operation's own action takes the tags where the table says it does, once for each reading of them.
         List<Map<String, List<String>>> contexts = tagging.filter(TagOnCreate.Tagging::requestTags)
                 .map(TagOnCreate::requestTagContexts).filter(found -> !found.isEmpty()).orElse(List.of(Map.of()));
-        List<RequestResources.Target> targets = RequestResources.checkedByParts(operation)
+        Map<String, List<Map<String, List<String>>>> checkedApart =
+                tagging.map(TagOnCreate::checkedApart).orElse(Map.of());
+        List<RequestResources.Target> targets = !checkedApart.isEmpty()
+                ? checkedApart.keySet().stream()
+                        .map(each -> new RequestResources.Target(each, resources, null)).toList()
+                : RequestResources.checkedByParts(operation)
                 ? form == null ? RequestResources.targetsOfBody(operation, body, partition, region, accountId, stored)
                         : RequestResources.targetsOfForm(operation, form, partition, region, accountId, stored)
                 : List.of(new RequestResources.Target(action, resources, null));
@@ -238,7 +243,8 @@ public final class RequestChecks {
             // of all of them.
             boolean ownAction = target.action().equals(action) && target.element() == null;
             List<Map<String, List<String>>> tagContexts = IamConditionContextResolver.withSameResourceKeys(
-                    ownAction ? contexts : List.of(Map.of()), target.action(), partResources);
+                    checkedApart.getOrDefault(target.action(), ownAction ? contexts : List.of(Map.of())),
+                    target.action(), partResources);
             for (String resource : target.resources()) {
                 for (Map<String, List<String>> context : tagContexts) {
                     Map<String, List<String>> combined = new LinkedHashMap<>(requestContext);

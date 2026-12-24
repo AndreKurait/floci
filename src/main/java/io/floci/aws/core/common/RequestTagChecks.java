@@ -27,9 +27,10 @@ public record RequestTagChecks(List<Map<String, List<String>>> own, List<Tagging
     public static Optional<RequestTagChecks> of(String operation, Function<String, String> header,
                                                 Map<String, List<String>> query, String body) {
         return TagOnCreate.ofRequest(operation, header, query, body).map(tagging -> {
-            if (tagging.anyTagging() || !tagging.scoped().isEmpty()) {
+            if (tagging.anyTagging() || !tagging.scoped().isEmpty() || tagging.checkedAs() != null) {
                 throw new IllegalArgumentException(operation + " needs any one of its tagging actions, or one of its "
-                        + "own for a member, which a service's own policy check does not take");
+                        + "own for a member or in place of its own action, which a service's own policy check does "
+                        + "not take");
             }
             List<TaggingCheck> checks = tagging.actions().stream().map(action -> new TaggingCheck(action,
                     tagging.checked().stream()

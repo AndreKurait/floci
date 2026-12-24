@@ -773,6 +773,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 IamConditionContextResolver.athenaQueryAction(action)
                         ? conditionContextResolver.athenaQueryTargets(action, arnBuilder.readJsonBody(ctx), region, accountId)
                         : List.of();
+        Map<String, List<Map<String, List<String>>>> checkedApart =
+                tagOnCreate.map(TagOnCreate::checkedApart).orElse(Map.of());
         if (RequestResources.checkedByParts(resolvedOperation.operation())) {
             List<RequestResources.Target> targets = arnBuilder.targets(credentialScope, resolvedOperation.operation(),
                     ctx, region, accountId, requestPartition());
@@ -808,6 +810,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             if (!ownResources.isEmpty()) {
                 checkedOn = List.copyOf(ownResources);
+            }
+        } else if (!checkedApart.isEmpty()) {
+            for (Map.Entry<String, List<Map<String, List<String>>>> each : checkedApart.entrySet()) {
+                if (abortIfDenied(ctx, caller, principal, each.getKey(), action, credentialScope, granted,
+                        withTargets.apply(each.getValue()), region, accountId, akid)) {
+                    return;
+                }
             }
         } else if (!queryTargets.isEmpty()) {
             for (IamConditionContextResolver.AthenaQueryTarget target : queryTargets) {

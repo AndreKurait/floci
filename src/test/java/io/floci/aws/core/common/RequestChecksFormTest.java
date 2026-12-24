@@ -102,6 +102,27 @@ class RequestChecksFormTest {
                 List.of("volumes").equals(check.context().get("aws:RequestTag/team"))).count());
     }
 
+    /** AWS's reference: UpdateTagsForResource itself grants nothing, {@code AddTags} and {@code RemoveTags} do. */
+    @Test
+    void tagsAddedAndTagsRemovedAreEachCheckedAsTheActionThatGrantsThem() {
+        String operation = "elasticbeanstalk:UpdateTagsForResource";
+        String application = "arn:aws:elasticbeanstalk:us-east-1:000000000000:application/app";
+        RequestChecks.Check adds = new RequestChecks.Check("elasticbeanstalk:AddTags", application,
+                Map.of("aws:RequestTag/team", List.of("ws"), "aws:TagKeys", List.of("team")));
+        RequestChecks.Check removes = new RequestChecks.Check("elasticbeanstalk:RemoveTags", application,
+                Map.of("aws:TagKeys", List.of("owner")));
+
+        assertEquals(List.of(adds, removes), checks(operation, form("ResourceArn", application,
+                "TagsToAdd.member.1.Key", "team", "TagsToAdd.member.1.Value", "ws",
+                "TagsToRemove.member.1", "owner")));
+        assertEquals(List.of(adds), checks(operation, form("ResourceArn", application,
+                "TagsToAdd.member.1.Key", "team", "TagsToAdd.member.1.Value", "ws")));
+        assertEquals(List.of(removes), checks(operation, form("ResourceArn", application,
+                "TagsToRemove.member.1", "owner")));
+        assertEquals(List.of(new RequestChecks.Check(operation, application, Map.of())),
+                checks(operation, form("ResourceArn", application)));
+    }
+
     @Test
     void anOperationMissingFromTheGeneratedTablesProducesNoChecks() {
         assertEquals(List.of(), checks("sns:NoSuchOperation", form("Name", "topic")));

@@ -846,6 +846,18 @@ def test_an_operation_removing_tags_is_read_for_the_keys_it_lists_beside_any_tag
         "tagKeys": [{"member": "TagKeys[]"}]}
 
 
+def test_an_operation_whose_own_action_grants_nothing_is_checked_as_the_actions_the_reference_names():
+    named = {"tags": "elasticbeanstalk:AddTags", "tagKeys": "elasticbeanstalk:RemoveTags"}
+    assert r.checked_as("elasticbeanstalk:UpdateTagsForResource") == named
+    assert r.checked_as("elasticbeanstalk:AddTags") is None
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert r.validate(document) == []
+    entry = document["operations"]["elasticbeanstalk:UpdateTagsForResource"]
+    for wrong in ({"tags": named["tagKeys"], "tagKeys": named["tags"]}, None):
+        entry["checkedAs"] = wrong
+        assert any("is checked as" in problem for problem in r.validate(document))
+
+
 def test_a_list_of_tag_keys_is_read_in_the_body_or_the_query_string_by_the_name_it_goes_by_there(corrections):
     models = untag(TagKeys={"shape": "KeyList", "location": "querystring", "locationName": "tagKeys"},
                    Keys={"shape": "Named", "locationName": "tagKeyList"})
@@ -1516,8 +1528,10 @@ def test_the_vendored_file_is_well_formed():
     assert operations["lambda:UntagResource"]["tagKeys"] == [{"member": "tagKeys[]", "location": "querystring"}]
     assert operations["glue:UntagResource"]["tagKeys"] == [{"member": "TagsToRemove[]"}]
     assert operations["iam:UntagRole"]["tagKeys"] == [{"member": "TagKeys[]"}]
+    # The Service Authorization Reference says its own action grants nothing, and names the two that do.
     assert operations["elasticbeanstalk:UpdateTagsForResource"] == {
-        "tagging": [], "requestTags": True, "tags": [{"member": "TagsToAdd[]", "key": "Key", "value": "Value"}],
+        "tagging": [], "requestTags": True,
+        "checkedAs": {"tags": "elasticbeanstalk:AddTags", "tagKeys": "elasticbeanstalk:RemoveTags"}, "tags": [{"member": "TagsToAdd[]", "key": "Key", "value": "Value"}],
         "tagKeys": [{"member": "TagsToRemove[]"}]}
     assert operations["ecs:CreateGateway"]["tags"] == [
         {"member": "tags[]", "key": "key", "value": "value"}]
