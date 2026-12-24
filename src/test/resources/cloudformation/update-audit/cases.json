@@ -1620,6 +1620,19 @@
     "a": {"Description": "a", "Attributes": {"kept": "1", "Size": "old"}, "Artifact": {"S3Location": {"Bucket": "@{BucketA}", "Key": "image-1", "Version": "v1"}}, "Recipe": "{\"v\": 1}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Description": "b", "Attributes": {"kept": "1", "added": "y"}, "Artifact": {"S3Location": {"Bucket": "@{BucketA}", "Key": "image-2", "Version": "v2"}}, "Recipe": "{\"v\": 2}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "Ec2CapacityReservation": {
+    "type": "AWS::EC2::CapacityReservation",
+    "fixed": {"InstanceType": "m5.large", "InstancePlatform": "Linux/UNIX"},
+    "a": {"AvailabilityZone": "us-east-1a", "InstanceCount": 1, "EndDateType": "limited", "EndDate": "2099-01-01T00:00:00Z", "InstanceMatchCriteria": "targeted", "Tenancy": "default", "EbsOptimized": false, "TagSpecifications": [{"ResourceType": "capacity-reservation", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]}]},
+    "b": {"AvailabilityZone": "us-east-1a", "InstanceCount": 2, "EndDateType": "limited", "EndDate": "2099-02-01T00:00:00Z", "InstanceMatchCriteria": "open", "Tenancy": "default", "EbsOptimized": false, "TagSpecifications": [{"ResourceType": "capacity-reservation", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}]}
+  },
+  "Ec2Snapshot": {
+    "type": "AWS::EC2::Snapshot",
+    "extra": {"Disk": {"Type": "AWS::EC2::Volume", "Properties": {"AvailabilityZone": "us-east-1a", "Size": 1}}},
+    "fixed": {"VolumeId": {"Ref": "Disk"}},
+    "a": {"Description": "a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Description": "b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

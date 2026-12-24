@@ -171,6 +171,7 @@ AWS::DocDB::DBInstance	DocDbCfnProvisioner
 AWS::DocDB::DBSubnetGroup	RdsFamilyGroupCfnProvisioner
 AWS::DynamoDB::GlobalTable	DynamoDbCfnProvisioner
 AWS::DynamoDB::Table	DynamoDbCfnProvisioner
+AWS::EC2::CapacityReservation	Ec2CapacityReservationCfnProvisioner
 AWS::EC2::CustomerGateway	Ec2TaggedResourceCfnProvisioner
 AWS::EC2::DHCPOptions	Ec2DhcpCfnProvisioner
 AWS::EC2::EIP	Ec2NetworkCfnProvisioner
@@ -194,6 +195,8 @@ AWS::EC2::RouteTable	Ec2NetworkCfnProvisioner
 AWS::EC2::SecurityGroup	Ec2SecurityGroupCfnProvisioner
 AWS::EC2::SecurityGroupEgress	Ec2SecurityGroupRuleCfnProvisioner
 AWS::EC2::SecurityGroupIngress	Ec2SecurityGroupRuleCfnProvisioner
+AWS::EC2::Snapshot	Ec2SnapshotCfnProvisioner
+AWS::EC2::SnapshotBlockPublicAccess	Ec2SnapshotCfnProvisioner
 AWS::EC2::Subnet	Ec2NetworkCfnProvisioner
 AWS::EC2::SubnetNetworkAclAssociation	Ec2NetworkAclCfnProvisioner
 AWS::EC2::SubnetRouteTableAssociation	Ec2NetworkCfnProvisioner

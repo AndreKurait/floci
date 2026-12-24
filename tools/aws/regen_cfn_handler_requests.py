@@ -573,6 +573,22 @@ PAGES = {
         "ec2", by("ec2:ModifyTransitGatewayVpcAttachment", "Options", "SubnetIds")),
     ("AWS::EC2::TransitGatewayVpcAttachment", UPDATE): TRANSIT_GATEWAY_ATTACHMENT,
     ("AWS::EC2::TransitGatewayVpcAttachment", DELETE): TRANSIT_GATEWAY_ATTACHMENT,
+    # CancelCapacityReservation "Cancels the specified Capacity Reservation, releases the reserved capacity"; the schema
+    # lists the action that makes one too.
+    ("AWS::EC2::CapacityReservation", DELETE): {
+        "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CancelCapacityReservation.html",
+        "needs": "ec2:CancelCapacityReservation"},
+    # "The ID of the EBS snapshot", of a type that its ARN identifies.
+    ("AWS::EC2::Snapshot", DELETE): {
+        "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteSnapshot.html",
+        "members": {"SnapshotId": "SnapshotId"}},
+    # "The IDs of the resources, separated by spaces".
+    ("AWS::EC2::Snapshot", "tag"): {
+        "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateTags.html",
+        "members": {"Resources[]": "SnapshotId"}},
+    ("AWS::EC2::Snapshot", "untag"): {
+        "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteTags.html",
+        "members": {"Resources[]": "SnapshotId"}},
     # "Identifier": "The ARN of the link to delete", "The ARN of the link that you want to update", "The ARN of the sink
     # to delete", and "SinkIdentifier": "The ARN of the sink to attach this policy to".
     ("AWS::Oam::Link", UPDATE): {
@@ -1291,8 +1307,10 @@ class Needs:
             members |= {member: own[variable.lower()] for each in naming for member, variable in each.items()
                         if variable not in known and variable.lower() in own}
         listed = self.requests[call].get("targets", {}).get("member")
-        if listed and operation != CREATE and len(identifier) == 1 and identifier[0].endswith("Id"):
-            members[listed] = identifier[0]
+        given = page.get("members", {}).get(listed) or next(
+            (name for name in identifier if len(identifier) == 1 and name.endswith("Id")), None)
+        if listed and operation != CREATE and given:
+            members[listed] = given
         named = {step for member in members for step in (member, member.split(".")[0])}
         read = conditions(self.condition_keys.get(call, {}), named, properties) if operation == CREATE else {}
         tagged = self.tagged_creates.get(call, {}) if operation == CREATE else {}

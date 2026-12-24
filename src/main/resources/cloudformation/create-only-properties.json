@@ -659,6 +659,17 @@
     "TableName",
     "ImportSourceSpecification"
   ],
+  "AWS::EC2::CapacityReservation": [
+    "AvailabilityZone",
+    "AvailabilityZoneId",
+    "EbsOptimized",
+    "EphemeralStorage",
+    "InstancePlatform",
+    "InstanceType",
+    "OutPostArn",
+    "PlacementGroupArn",
+    "Tenancy"
+  ],
   "AWS::EC2::CustomerGateway": [
     "BgpAsn",
     "BgpAsnExtended",
@@ -815,6 +826,11 @@
     "GroupId",
     "CidrIpv6"
   ],
+  "AWS::EC2::Snapshot": [
+    "Description",
+    "VolumeId"
+  ],
+  "AWS::EC2::SnapshotBlockPublicAccess": [],
   "AWS::EC2::Subnet": [
     "VpcId",
     "AvailabilityZone",

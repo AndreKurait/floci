@@ -9242,6 +9242,91 @@
         ]
       }
     },
+    "AWS::EC2::CapacityReservation": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateCapacityReservation",
+            "call": "ec2:CreateCapacityReservation",
+            "members": {
+              "PlacementGroupArn": "PlacementGroupArn"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyCapacityReservation",
+            "call": "ec2:ModifyCapacityReservation",
+            "members": {
+              "CapacityReservationId": "Id"
+            }
+          },
+          {
+            "action": "ec2:CreateCapacityReservation",
+            "call": "ec2:CreateCapacityReservation",
+            "members": {
+              "PlacementGroupArn": "PlacementGroupArn"
+            }
+          },
+          {
+            "action": "ec2:CancelCapacityReservation",
+            "call": "ec2:CancelCapacityReservation",
+            "members": {
+              "CapacityReservationId": "Id"
+            }
+          },
+          {
+            "action": "ec2:AssociateCapacityReservationBillingOwner",
+            "call": "ec2:AssociateCapacityReservationBillingOwner",
+            "members": {
+              "CapacityReservationId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:CancelCapacityReservation",
+            "call": "ec2:CancelCapacityReservation",
+            "members": {
+              "CapacityReservationId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "Id"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "ec2:ModifyCapacityReservation": [
+          "EndDate",
+          "EndDateType",
+          "InstanceCount",
+          "InstanceMatchCriteria"
+        ],
+        "ec2:AssociateCapacityReservationBillingOwner": [
+          "UnusedReservationBillingOwnerId"
+        ]
+      }
+    },
     "AWS::EC2::CustomerGateway": {
       "identifier": [
         "CustomerGatewayId"
@@ -10759,6 +10844,75 @@
               "GroupName": "GroupName",
               "GroupId": "GroupId"
             }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::Snapshot": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateSnapshot",
+            "call": "ec2:CreateSnapshot",
+            "members": {
+              "VolumeId": "VolumeId"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteSnapshot",
+            "call": "ec2:DeleteSnapshot",
+            "members": {
+              "SnapshotId": "SnapshotId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "SnapshotId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "SnapshotId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::SnapshotBlockPublicAccess": {
+      "identifier": [
+        "AccountId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:EnableSnapshotBlockPublicAccess",
+            "call": "ec2:EnableSnapshotBlockPublicAccess"
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:EnableSnapshotBlockPublicAccess",
+            "call": "ec2:EnableSnapshotBlockPublicAccess"
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DisableSnapshotBlockPublicAccess",
+            "call": "ec2:DisableSnapshotBlockPublicAccess"
           }
         ]
       }
@@ -30000,6 +30154,7 @@
     "AWS::EC2::InternetGateway update": "its handler lists no action that changes something",
     "AWS::EC2::NetworkAcl update": "its handler lists no action that changes something",
     "AWS::EC2::RouteTable update": "its handler lists no action that changes something",
+    "AWS::EC2::Snapshot update": "its handler lists no action that changes something",
     "AWS::EC2::TransitGatewayPeeringAttachment update": "its handler lists ec2:ModifyTransitGatewayPeeringAttachment, which is no IAM action",
     "AWS::EC2::TransitGatewayRouteTable update": "its handler lists no action that changes something",
     "AWS::EC2::VPCPeeringConnection update": "its handler may make the change as a role the template names",

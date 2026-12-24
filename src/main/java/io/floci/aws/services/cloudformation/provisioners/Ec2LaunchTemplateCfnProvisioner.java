@@ -20,7 +20,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -217,24 +216,8 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
      * template's own tag and is left out, as {@code CreateLaunchTemplate} leaves it out.
      */
     private static Map<String, String> launchTemplateTags(JsonNode props, ProvisionContext ctx) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        if (props == null || !props.has("TagSpecifications")) {
-            return tags;
-        }
-        JsonNode specifications = ctx.engine().resolveNode(props.get("TagSpecifications"));
-        if (specifications == null || !specifications.isArray()) {
-            return tags;
-        }
-        for (JsonNode specification : specifications) {
-            if (!LAUNCH_TEMPLATE_RESOURCE_TYPE.equals(ctx.engine().resolve(specification.path("ResourceType")))
-                    || !specification.has("Tags")) {
-                continue;
-            }
-            ObjectNode entry = MAPPER.createObjectNode();
-            entry.set("Tags", specification.get("Tags"));
-            tags.putAll(ctx.resolveTags(entry, "Tags"));
-        }
-        return tags;
+        return Ec2Tags.specified(props == null ? null : props.get("TagSpecifications"),
+                LAUNCH_TEMPLATE_RESOURCE_TYPE, ctx);
     }
 
     /** The template a previous execution created, or null when it is gone. */

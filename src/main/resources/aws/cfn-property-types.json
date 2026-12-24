@@ -79,8 +79,11 @@
     "AWS::DocDB::DBInstance": "AWS::DocDB::DBInstance",
     "AWS::DocDB::DBSubnetGroup": "AWS::DocDB::DBSubnetGroup",
     "AWS::DynamoDB::Table": "AWS::DynamoDB::Table",
+    "AWS::EC2::CapacityReservation": "AWS::EC2::CapacityReservation",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
+    "AWS::EC2::Snapshot": "AWS::EC2::Snapshot",
+    "AWS::EC2::SnapshotBlockPublicAccess": "AWS::EC2::SnapshotBlockPublicAccess",
     "AWS::ECS::TaskDefinition": "AWS::ECS::TaskDefinition",
     "AWS::EKS::AccessEntry": "AWS::EKS::AccessEntry",
     "AWS::EKS::Addon": "AWS::EKS::Addon",
@@ -7788,6 +7791,91 @@
         "WriteUnitsPerSecond": "Integer"
       }
     },
+    "AWS::EC2::CapacityReservation": {
+      "type": "structure",
+      "members": {
+        "Tenancy": "String",
+        "EndDateType": "String",
+        "TagSpecifications": "AWS::EC2::CapacityReservation.TagSpecifications",
+        "UnusedReservationBillingOwnerId": "String",
+        "TotalInstanceCount": "Integer",
+        "CreateDate": "String",
+        "EbsOptimized": "Boolean",
+        "OutPostArn": "String",
+        "StartDate": "String",
+        "OwnerId": "String",
+        "InstanceType": "String",
+        "CapacityReservationFleetId": "String",
+        "AvailabilityZoneId": "String",
+        "AvailabilityZone": "String",
+        "EndDate": "String",
+        "InstanceCount": "Integer",
+        "CapacityReservationArn": "String",
+        "PlacementGroupArn": "String",
+        "DeliveryPreference": "String",
+        "CommitmentInfo": "AWS::EC2::CapacityReservation.CommitmentInfo",
+        "State": "String",
+        "AvailableInstanceCount": "Integer",
+        "ReservationType": "String",
+        "InstancePlatform": "String",
+        "Id": "String",
+        "CapacityAllocationSet": "AWS::EC2::CapacityReservation.CapacityAllocationSet",
+        "EphemeralStorage": "Boolean",
+        "InstanceMatchCriteria": "String"
+      },
+      "required": [
+        "InstanceCount",
+        "InstancePlatform",
+        "InstanceType"
+      ]
+    },
+    "AWS::EC2::CapacityReservation.CapacityAllocationSet": {
+      "type": "list",
+      "member": "AWS::EC2::CapacityReservation/CapacityAllocation",
+      "uniqueItems": false
+    },
+    "AWS::EC2::CapacityReservation.CommitmentInfo": {
+      "type": "structure",
+      "members": {
+        "CommittedInstanceCount": "Integer",
+        "CommitmentEndDate": "String"
+      }
+    },
+    "AWS::EC2::CapacityReservation.TagSpecifications": {
+      "type": "list",
+      "member": "AWS::EC2::CapacityReservation/TagSpecification",
+      "uniqueItems": false
+    },
+    "AWS::EC2::CapacityReservation/CapacityAllocation": {
+      "type": "structure",
+      "members": {
+        "AllocationType": "String",
+        "Count": "Integer"
+      }
+    },
+    "AWS::EC2::CapacityReservation/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::CapacityReservation/TagSpecification": {
+      "type": "structure",
+      "members": {
+        "ResourceType": "String",
+        "Tags": "AWS::EC2::CapacityReservation/TagSpecification.Tags"
+      }
+    },
+    "AWS::EC2::CapacityReservation/TagSpecification.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::CapacityReservation/Tag",
+      "uniqueItems": false
+    },
     "AWS::EC2::Instance": {
       "type": "structure",
       "members": {
@@ -8650,6 +8738,63 @@
         "Min": "Integer",
         "Max": "Integer"
       }
+    },
+    "AWS::EC2::Snapshot": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "SnapshotId": "String",
+        "VolumeId": "String",
+        "Description": "String",
+        "VolumeSize": "Integer",
+        "Encrypted": "Boolean",
+        "KmsKeyId": "String",
+        "OwnerId": "String",
+        "Progress": "String",
+        "StartTime": "String",
+        "State": "String",
+        "StorageTier": "String",
+        "Tags": "AWS::EC2::Snapshot.Tags"
+      },
+      "required": [
+        "VolumeId"
+      ]
+    },
+    "AWS::EC2::Snapshot.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::Snapshot.Tags[]",
+      "uniqueItems": false
+    },
+    "AWS::EC2::Snapshot.Tags[]": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EC2::Snapshot.Tags[].Key",
+        "Value": "AWS::EC2::Snapshot.Tags[].Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EC2::Snapshot.Tags[].Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::EC2::Snapshot.Tags[].Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::EC2::SnapshotBlockPublicAccess": {
+      "type": "structure",
+      "members": {
+        "State": "String",
+        "AccountId": "String"
+      },
+      "required": [
+        "State"
+      ]
     },
     "AWS::ECS::TaskDefinition": {
       "type": "structure",

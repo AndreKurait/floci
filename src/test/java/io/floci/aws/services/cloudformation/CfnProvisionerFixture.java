@@ -114,6 +114,7 @@ import io.floci.aws.services.cloudformation.provisioners.DmsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DocDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DsqlCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2CapacityReservationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2DhcpCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2EipAssociationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2FlowLogCfnProvisioner;
@@ -126,6 +127,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkInterfaceCfnP
 import io.floci.aws.services.cloudformation.provisioners.Ec2PlacementGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupRuleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2SnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2TaggedResourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2TransitGatewayCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2TransitGatewayRouteCfnProvisioner;
@@ -321,6 +323,7 @@ import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
+import io.floci.aws.services.ec2.Ec2BlockPublicAccessService;
 import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
 import io.floci.aws.services.ec2.Ec2PlacementGroupService;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
@@ -1040,6 +1043,8 @@ final class CfnProvisionerFixture {
             }
             if (ec2Service != null) {
                 discovered.add(new Ec2VpcCfnProvisioner(ec2Service));
+                discovered.add(new Ec2SnapshotCfnProvisioner(ec2Service, mock(Ec2BlockPublicAccessService.class)));
+                discovered.add(new Ec2CapacityReservationCfnProvisioner(ec2Service));
                 discovered.add(new Ec2DhcpCfnProvisioner(ec2Service));
                 discovered.add(new Ec2EipAssociationCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VolumeCfnProvisioner(ec2Service, access));

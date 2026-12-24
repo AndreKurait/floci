@@ -171,6 +171,7 @@ AWS::DocDB::DBInstance	own
 AWS::DocDB::DBSubnetGroup	own
 AWS::DynamoDB::GlobalTable	own
 AWS::DynamoDB::Table	own
+AWS::EC2::CapacityReservation	own
 AWS::EC2::CustomerGateway	own
 AWS::EC2::DHCPOptions	own
 AWS::EC2::EIP	own
@@ -194,6 +195,8 @@ AWS::EC2::RouteTable	own
 AWS::EC2::SecurityGroup	own
 AWS::EC2::SecurityGroupEgress	none:no property is updated in place
 AWS::EC2::SecurityGroupIngress	none:no property is updated in place
+AWS::EC2::Snapshot	own
+AWS::EC2::SnapshotBlockPublicAccess	own
 AWS::EC2::Subnet	own
 AWS::EC2::SubnetNetworkAclAssociation	own
 AWS::EC2::SubnetRouteTableAssociation	own

@@ -2314,6 +2314,8 @@ compatibility matrix remains incomplete.
 
 Capacity reservation zone IDs must be among those returned by `DescribeAvailabilityZones`.
 
+CloudFormation creates [`AWS::EC2::CapacityReservation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-capacityreservation.html); `Ref` returns the reservation's ID. `InstanceCount`, `EndDate`, `EndDateType`, `InstanceMatchCriteria` and the `capacity-reservation` tags of `TagSpecifications` change in place, and any other change replaces the reservation. A template that drops `InstanceMatchCriteria` gets `open` again; a dropped `EndDate` or `EndDateType` stays as it is. Deleting the resource cancels the reservation. `UnusedReservationBillingOwnerId` is ignored.
+
 ### Dedicated Hosts
 
 | Action | Description |
@@ -2801,6 +2803,10 @@ Validation matches AWS behavior:
 Snapshot creation requires a volume that is available, in-use or still creating from a snapshot, and stores independent snapshot tags without inheriting volume tags. Regional placement is supported; Outposts and local placement are rejected. Deleting the source volume leaves its snapshots intact, and deleting a snapshot leaves the source volume intact.
 
 `CreateSnapshot` answers `pending`, as AWS does. A snapshot that holds data stays `pending`, at `0%` progress, until the volume's data is copied, and is then `completed` at `100%` ([Snapshot data](#snapshot-data)); one that holds none is `completed` on the first poll. A copy reports `vol-ffffffff` as its volume, stays encrypted when its source is, and is encrypted when `Encrypted=true` or the destination region's encryption by default says so. The source's tags are not copied. An encrypted snapshot reports its key as `kmsKeyId`: its volume's, or for a copy the one `KmsKeyId` names, else the AWS-managed key when the source is encrypted and encryption by default is off in the destination region, else that region's default key. A snapshot stored before Floci kept snapshots' keys reports none and counts as encrypted with the AWS-managed key. All three actions honor `DryRun`: a request the real call would refuse keeps that error, and one that would succeed returns `DryRunOperation` and changes nothing.
+
+CloudFormation creates [`AWS::EC2::Snapshot`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-snapshot.html); `Ref` returns the snapshot's ARN. The stack waits until the snapshot is `completed`, and one that ends in `error` fails it. `Tags` change in place, and another `VolumeId` or `Description` replaces the snapshot. A stack doesn't delete a snapshot that a registered AMI uses.
+
+[`AWS::EC2::SnapshotBlockPublicAccess`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-snapshotblockpublicaccess.html) is the setting of `EnableSnapshotBlockPublicAccess` for the stack's Region; `Ref` returns the account ID. A create writes over the state that is there, a rollback puts that state back, and a delete unblocks public access.
 
 #### Snapshot data
 

@@ -35,6 +35,27 @@ final class Ec2Tags {
     private Ec2Tags() {
     }
 
+    /**
+     * The tags {@code specifications}, a template's {@code TagSpecifications}, has for {@code resourceType}, in template
+     * order. An entry for another resource type is left out, as EC2's create calls leave it out.
+     */
+    static Map<String, String> specified(JsonNode specifications, String resourceType, ProvisionContext ctx) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        JsonNode resolved = specifications == null ? null : ctx.engine().resolveNode(specifications);
+        if (resolved == null || !resolved.isArray()) {
+            return tags;
+        }
+        for (JsonNode specification : resolved) {
+            if (resourceType.equals(ctx.engine().resolve(specification.path("ResourceType")))
+                    && specification.has("Tags")) {
+                ObjectNode entry = MAPPER.createObjectNode();
+                entry.set("Tags", specification.get("Tags"));
+                tags.putAll(ctx.resolveTags(entry, "Tags"));
+            }
+        }
+        return tags;
+    }
+
     static List<Tag> validatedTags(Map<String, String> desired) {
         List<Tag> tags = desired.entrySet().stream()
                 .map(entry -> new Tag(entry.getKey(), entry.getValue())).toList();

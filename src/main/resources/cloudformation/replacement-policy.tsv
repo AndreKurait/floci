@@ -171,6 +171,7 @@ AWS::DocDB::DBInstance	engine
 AWS::DocDB::DBSubnetGroup	engine
 AWS::DynamoDB::GlobalTable	own:Only the ordinary table arm sets the replacement flag. Both table arms track adoption.
 AWS::DynamoDB::Table	own:The create-only change decides replacement and rollback preserves an adopted table.
+AWS::EC2::CapacityReservation	engine
 AWS::EC2::CustomerGateway	engine
 AWS::EC2::DHCPOptions	provisioner
 AWS::EC2::EIP	engine
@@ -194,6 +195,8 @@ AWS::EC2::RouteTable	engine
 AWS::EC2::SecurityGroup	unchecked:not read yet
 AWS::EC2::SecurityGroupEgress	inline:Provision revokes the previous rule after authorizing the new one.
 AWS::EC2::SecurityGroupIngress	inline:Provision revokes the previous rule after authorizing the new one.
+AWS::EC2::Snapshot	engine
+AWS::EC2::SnapshotBlockPublicAccess	engine
 AWS::EC2::Subnet	engine
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
 AWS::EC2::SubnetRouteTableAssociation	engine

@@ -58,6 +58,7 @@ AWS::DocDB::DBInstance	CertificateRotationRestart	accepted and ignored
 AWS::DocDB::DBInstance	EnablePerformanceInsights	accepted and ignored
 AWS::DynamoDB::GlobalTable	GlobalTableSourceArn	accepted and ignored
 AWS::DynamoDB::GlobalTable	TableType	accepted and ignored
+AWS::EC2::CapacityReservation	UnusedReservationBillingOwnerId	Floci serves no AssociateCapacityReservationBillingOwner
 AWS::EC2::EIP	Address	accepted and ignored
 AWS::EC2::EIP	Domain	accepted and ignored
 AWS::EC2::EIP	IpamPoolId	accepted and ignored

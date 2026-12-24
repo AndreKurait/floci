@@ -830,6 +830,8 @@ public class CloudControlService {
             case "AWS::MSK::ClusterPolicy" -> "ClusterArn";
             case "AWS::IoT::SoftwarePackage" -> "PackageName";
             case "AWS::IoT::SoftwarePackageVersion" -> "VersionName";
+            case "AWS::EC2::SnapshotBlockPublicAccess" -> "AccountId";
+            case "AWS::EC2::Snapshot" -> "Arn";
             default -> "Id";
         };
     }
