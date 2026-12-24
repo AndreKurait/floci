@@ -594,10 +594,10 @@ public class BatchService {
             }, policy::setTags);
         }
         if (resource.startsWith(BatchResourceType.JOB_DEFINITION.prefix())) {
-            BatchJobDefinition def = resolveJobDefinition(resourceArn, true);
-            if (!arn.accountId().equals(AwsArnUtils.parse(def.getJobDefinitionArn()).accountId())) {
-                throw client("Job definition not found: " + resourceArn);
-            }
+            // A revision's own ARN: without its revision or with :01 it is another resource to the access check.
+            BatchJobDefinition def = resolveJobDefinitionOptional(resourceArn, true)
+                    .filter(revision -> resourceArn.equals(revision.getJobDefinitionArn()))
+                    .orElseThrow(() -> client("Job definition not found: " + resourceArn));
             return new Taggable(tagsOf(def.getTags()), tags -> {
                 def.setTags(tags);
                 putJobDefinition(def);
@@ -1983,17 +1983,10 @@ public class BatchService {
         }
         String logical = ref;
         if (AwsArnUtils.looksLikeArn(ref)) {
-            try {
-                String resource = AwsArnUtils.parse(ref).resource();
-                if (!regionResolver.inRequestRegion(ref)) {
-                    return Optional.empty();
-                }
-                if (resource.startsWith(BatchResourceType.JOB_DEFINITION.prefix())) {
-                    logical = resource.substring(BatchResourceType.JOB_DEFINITION.prefix().length());
-                }
-            } catch (IllegalArgumentException ignored) {
+            if (!isOwnJobDefinitionArn(ref)) {
                 return Optional.empty();
             }
+            logical = AwsArnUtils.parse(ref).resource().substring(BatchResourceType.JOB_DEFINITION.prefix().length());
         }
         String name = logical;
         Integer revision = null;
@@ -2015,6 +2008,17 @@ public class BatchService {
                 .max(Comparator.comparingInt(BatchJobDefinition::getRevision));
     }
 
+    /** Whether the ARN is of a job definition the caller's account holds in the request's Region, or can hold. */
+    private boolean isOwnJobDefinitionArn(String ref) {
+        if (!AwsArnUtils.isArnFor(ref, "batch")) {
+            return false;
+        }
+        Arn arn = AwsArnUtils.parse(ref);
+        return arn.resource().startsWith(BatchResourceType.JOB_DEFINITION.prefix())
+                && inRequestRegion(arn.region()) && arn.accountId().equals(regionResolver.getAccountId())
+                && regionResolver.inRegionPartition(arn);
+    }
+
     private boolean matchesJobDefinition(BatchJobDefinition def, String ref) {
         if (ref == null || ref.isBlank()) {
             return false;
@@ -2024,15 +2028,10 @@ public class BatchService {
         }
         String logical = ref;
         if (AwsArnUtils.looksLikeArn(ref)) {
-            try {
-                String resource = AwsArnUtils.parse(ref).resource();
-                if (!regionResolver.inRequestRegion(ref) || !resource.startsWith(BatchResourceType.JOB_DEFINITION.prefix())) {
-                    return false;
-                }
-                logical = resource.substring(BatchResourceType.JOB_DEFINITION.prefix().length());
-            } catch (IllegalArgumentException ignored) {
+            if (!isOwnJobDefinitionArn(ref)) {
                 return false;
             }
+            logical = AwsArnUtils.parse(ref).resource().substring(BatchResourceType.JOB_DEFINITION.prefix().length());
         }
         int colon = logical.lastIndexOf(':');
         if (colon > 0) {

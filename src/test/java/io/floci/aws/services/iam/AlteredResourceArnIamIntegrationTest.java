@@ -9,6 +9,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -173,6 +174,28 @@ class AlteredResourceArnIamIntegrationTest {
     }
 
     @Test
+    void aBatchJobDefinitionAnswersToItsOwnArnAlone() {
+        int port = endpoint.getPort();
+        String definition = batch(port, ACCOUNT).body("""
+                {"jobDefinitionName":"altered-%s","type":"container","tags":{"team":"blue"},
+                 "containerProperties":{"image":"busybox","vcpus":1,"memory":64}}""".formatted(suffix()))
+                .post("/v1/registerjobdefinition").then().statusCode(200).extract().path("jobDefinitionArn");
+        cleanup.register(() -> batch(port, ACCOUNT).body(named("jobDefinition", definition))
+                .post("/v1/deregisterjobdefinition"));
+        List<Call> calls = List.of(
+                new Call("ListTagsForResource", (key, arn) -> batch(port, key).get("/v1/tags/{arn}", arn)),
+                new Call("TagResource", (key, arn) -> batch(port, key).body("{\"tags\":{\"team\":\"red\"}}")
+                        .post("/v1/tags/{arn}", arn)),
+                new Call("UntagResource", (key, arn) -> batch(port, key).queryParam("tagKeys", "team")
+                        .delete("/v1/tags/{arn}", arn)));
+
+        String unrevised = definition.substring(0, definition.lastIndexOf(':'));
+        assertAnswersToItsArnAlone("batch", definition, calls, () -> batch(port, ACCOUNT)
+                .get("/v1/tags/{arn}", definition).then().statusCode(200).extract().asString(),
+                unrevised, unrevised + ":01");
+    }
+
+    @Test
     void aRedshiftResourceAnswersToItsOwnArnAlone() {
         int port = endpoint.getPort();
         String name = "altered-" + suffix();
@@ -224,12 +247,22 @@ class AlteredResourceArnIamIntegrationTest {
         return QueryRequests.request(accessKeyId, "redshift", action, parameters).port(port).post("/");
     }
 
-    /** Makes each call with each altered ARN, as a user allowed all but on {@code arn}: all fail and change nothing. */
-    private void assertAnswersToItsArnAlone(String service, String arn, List<Call> calls, Supplier<String> state) {
+    private static RequestSpecification batch(int port, String accessKeyId) {
+        return given().port(port).contentType("application/json").header("Authorization", auth(accessKeyId, "batch"));
+    }
+
+    /**
+     * Makes each call with each altered ARN and each of {@code more}, as a user allowed all but on {@code arn}: all fail
+     * and change nothing.
+     */
+    private void assertAnswersToItsArnAlone(String service, String arn, List<Call> calls, Supplier<String> state,
+                                            String... more) {
         String user = userDenied(service, arn);
         String before = state.get();
+        List<String> forms = new ArrayList<>(altered(arn));
+        forms.addAll(List.of(more));
         for (Call call : calls) {
-            for (String altered : altered(arn)) {
+            for (String altered : forms) {
                 Response response = call.sender().apply(user, altered);
                 assertEquals(4, response.statusCode() / 100,
                         call.operation() + " of " + altered + ": " + response.asString());
