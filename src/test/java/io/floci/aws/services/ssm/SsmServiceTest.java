@@ -153,7 +153,7 @@ class SsmServiceTest {
 
     /** The lookup IAM reads the documents and parameters {@code service} holds through, with no session held. */
     private static StoredResourceArns lookup(SsmService service) {
-        return new SsmStoredResourceArns(service, mock(SsmSessionService.class),
+        return new SsmStoredResourceArns(service, mock(SsmPatchBaselineService.class), mock(SsmSessionService.class),
                 mock(io.floci.aws.services.ssm.SsmSessionService.class));
     }
 

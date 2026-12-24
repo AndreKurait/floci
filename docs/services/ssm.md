@@ -128,7 +128,7 @@ conditions and shared cross-account command documents remain unsupported.
 | `UpdatePatchBaseline` | Change supplied fields, or replace optional configuration with `Replace=true` |
 | `DeletePatchBaseline` | Delete an unused customer baseline; registered patch groups must first be removed |
 | `DescribePatchBaselines` | Page through predefined and customer identities with `OWNER`, `OPERATING_SYSTEM` and `NAME_PREFIX` filters |
-| `GetDefaultPatchBaseline` | Return the account's default for an operating system, falling back to the predefined baseline |
+| `GetDefaultPatchBaseline` | Return the account's default for an operating system, falling back to the predefined baseline. With IAM enforcement on, it is authorized on that baseline's ARN, `patchbaseline/<id>` in the caller's account |
 | `RegisterDefaultPatchBaseline` | Select a customer baseline as the account's default for its operating system |
 | `RegisterPatchBaselineForPatchGroup` | Bind a patch group to one customer baseline per operating system |
 | `DeregisterPatchBaselineForPatchGroup` | Remove a patch-group binding |

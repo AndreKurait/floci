@@ -4606,6 +4606,23 @@ def with_answered_id(resources: list[dict], operation: str, types: list[str],
                                       lambda member: kind_of(member) == "id")
 
 
+def with_named_default(resources: list[dict], operation: str, types: list[str], models: dict[str, dict]) -> list[dict]:
+    """The resources, or, for a `GetDefault<Type>` whose request names no resource and whose action acts on that type
+    alone, the default its service answers: the one for the value of the one optional enum the request may give, which
+    the reader asks the service for, and for a request leaving it out the one its service uses then (`default`).
+    Systems Manager's `GetDefaultPatchBaseline` answers the default patch baseline of an `OperatingSystem`."""
+    name = operation.split(":", 1)[1]
+    if resources or len(types) != 1 or not name.startswith("GetDefault") \
+            or stem(name.removeprefix("GetDefault")) != stem(types[0]):
+        return resources
+    chosen = enum_members(models, name)
+    if len(chosen) != 1 or set(chosen) != set(optional_members(models, name)):
+        return resources
+    member = next(iter(chosen))
+    return [{"types": types, "through": member},
+            {"type": types[0], "fill": {}, "when": {member: [None]}, "default": True}]
+
+
 def with_answered_record(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
                          models: dict[str, dict]) -> list[dict]:
     """The resources and, for an operation named after the record it answers with (`DeleteDBInstanceAutomatedBackup`),
@@ -6209,6 +6226,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = with_answered_token(resources, operation, types, models)
         resources = with_answered_iterator(resources, operation, types, models)
         resources = with_answered_id(resources, operation, types, models)
+        resources = with_named_default(resources, operation, types, models)
         resources = with_answered_record(resources, operation, types, formats, models)
         required = required_types(upstream["action"], types)
         name = operation.split(":", 1)[1]

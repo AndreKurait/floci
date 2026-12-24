@@ -28,6 +28,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -43,6 +44,9 @@ public class SsmPatchBaselineService implements Resettable {
             "Name", "OperatingSystem", "GlobalFilters", "ApprovalRules", "ApprovedPatches",
             "ApprovedPatchesComplianceLevel", "ApprovedPatchesEnableNonSecurity", "RejectedPatches",
             "RejectedPatchesAction", "Description", "Sources", "AvailableSecurityUpdatesComplianceStatus");
+
+    /** The operating system whose default GetDefaultPatchBaseline answers for a request naming none. */
+    static final String DEFAULT_OPERATING_SYSTEM = "WINDOWS";
 
     private final StorageBackend<String, ObjectNode> store;
     private final SsmService ssm;
@@ -163,8 +167,21 @@ public class SsmPatchBaselineService implements Resettable {
 
     public synchronized ObjectNode getDefault(JsonNode request, String region) {
         SsmPatchRequestShapes.check("GetDefaultPatchBaseline", request);
-        String os = request.path("OperatingSystem").asText("WINDOWS");
+        String os = request.path("OperatingSystem").asText(DEFAULT_OPERATING_SYSTEM);
         return object().put("BaselineId", defaultId(os, region)).put("OperatingSystem", os);
+    }
+
+    /**
+     * The ARN of the baseline {@link #getDefault} answers for the operating system, a predefined one as the caller's,
+     * as the other patch baseline calls name it; empty for an operating system it refuses.
+     */
+    synchronized Optional<String> defaultArn(String os, String region) {
+        try {
+            return Optional.of(regions.buildArn("ssm", region,
+                    SsmResourceType.PATCH_BASELINE.prefix() + defaultId(os, region)));
+        } catch (AwsException unknownOperatingSystem) {
+            return Optional.empty();
+        }
     }
 
     public synchronized ObjectNode registerDefault(JsonNode request, String region) {

@@ -7994,6 +7994,26 @@ def test_a_logs_request_names_its_log_group_by_every_member_it_may_name_it_with(
     assert r.with_logs_group_members([group], "other:StartQuery", members) == [group]
 
 
+def test_a_get_default_of_a_type_names_the_default_its_service_answers():
+    # Systems Manager's GetDefaultPatchBaseline answers the default baseline of the OperatingSystem it may name.
+    ssm = {"metadata": {"apiVersion": "2014-11-06", "protocol": "json"}, "shapes": {
+        "OperatingSystem": {"type": "string", "enum": ["WINDOWS", "UBUNTU"]}, "String": {"type": "string"},
+        "DefaultIn": {"type": "structure", "members": {"OperatingSystem": {"shape": "OperatingSystem"}}}},
+        "operations": {"GetDefaultPatchBaseline": {"input": {"shape": "DefaultIn"}}}}
+    default = "ssm:GetDefaultPatchBaseline"
+    assert r.with_named_default([], default, ["patchbaseline"], {"ssm": ssm}) == [
+        {"types": ["patchbaseline"], "through": "OperatingSystem"},
+        {"type": "patchbaseline", "fill": {}, "when": {"OperatingSystem": [None]}, "default": True}]
+    # A resource the request names stays, and another type than the operation's is not its default's.
+    named = [{"type": "patchbaseline", "fill": {"PatchBaselineIdResourceId": "BaselineId"}}]
+    assert r.with_named_default(named, default, ["patchbaseline"], {"ssm": ssm}) == named
+    assert r.with_named_default([], default, ["document"], {"ssm": ssm}) == []
+    assert r.with_named_default([], default, [], {"ssm": ssm}) == []
+    # A member that says something else than which default is meant is not read as one.
+    ssm["shapes"]["DefaultIn"]["members"]["Owner"] = {"shape": "String"}
+    assert r.with_named_default([], default, ["patchbaseline"], {"ssm": ssm}) == []
+
+
 def test_a_task_token_a_poll_answers_names_the_types_of_the_action_through_the_service():
     # Simple Workflow's RespondDecisionTaskCompleted sends the `taskToken` of the task PollForDecisionTask gave.
     workflow = {"metadata": {"apiVersion": "2012-01-25", "protocol": "json"}, "shapes": {

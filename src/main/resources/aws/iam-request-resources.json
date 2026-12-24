@@ -10193,7 +10193,7 @@
     "ssm:GetCloudConnector": {"action": "ssm:GetCloudConnector", "types": ["cloud-connector"], "resources": [{"type": "cloud-connector", "fill": {"CloudConnectorId": "CloudConnectorId"}, "apis": ["json/2014-11-06"]}]},
     "ssm:GetCommandInvocation": {"action": "ssm:GetCommandInvocation", "types": [], "resources": []},
     "ssm:GetConnectionStatus": {"action": "ssm:GetConnectionStatus", "types": ["instance", "managed-instance", "task"], "resources": [{"types": ["instance", "managed-instance"], "through": "Target", "apis": ["json/2014-11-06"]}]},
-    "ssm:GetDefaultPatchBaseline": {"action": "ssm:GetDefaultPatchBaseline", "types": ["patchbaseline"], "resources": []},
+    "ssm:GetDefaultPatchBaseline": {"action": "ssm:GetDefaultPatchBaseline", "types": ["patchbaseline"], "resources": [{"types": ["patchbaseline"], "through": "OperatingSystem", "apis": ["json/2014-11-06"]}, {"type": "patchbaseline", "fill": {}, "when": {"OperatingSystem": [null]}, "default": true, "apis": ["json/2014-11-06"]}]},
     "ssm:GetDeployablePatchSnapshotForInstance": {"action": "ssm:GetDeployablePatchSnapshotForInstance", "types": [], "resources": []},
     "ssm:GetDocument": {"action": "ssm:GetDocument", "types": ["document"], "resources": [{"type": "document", "fill": {"DocumentName": "Name"}, "apis": ["json/2014-11-06"]}]},
     "ssm:GetExecutionPreview": {"action": "ssm:GetExecutionPreview", "types": [], "resources": []},

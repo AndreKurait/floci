@@ -22,14 +22,16 @@ public class SsmStoredResourceArns implements StoredResourceArns {
     private static final String DOCUMENT_TYPE = "DocumentType";
 
     private final SsmService ssm;
+    private final SsmPatchBaselineService patchBaselines;
     private final SsmSessionService sessions;
     /** The sessions of agents on this service's own message channels, stored beside the message gateway's. */
     private final io.floci.aws.services.ssm.SsmSessionService agentSessions;
 
     @Inject
-    public SsmStoredResourceArns(SsmService ssm, SsmSessionService sessions,
+    public SsmStoredResourceArns(SsmService ssm, SsmPatchBaselineService patchBaselines, SsmSessionService sessions,
                                  io.floci.aws.services.ssm.SsmSessionService agentSessions) {
         this.ssm = ssm;
+        this.patchBaselines = patchBaselines;
         this.sessions = sessions;
         this.agentSessions = agentSessions;
     }
@@ -49,14 +51,19 @@ public class SsmStoredResourceArns implements StoredResourceArns {
         return ssm.resolveNamedForOperation(operation, type, name, region);
     }
 
+    /** The document a session runs, or the patch baseline a request is answered with, when it names none. */
     @Override
     public Optional<String> findDefault(String type, String region) {
-        return ssm.findDefault(type, region);
+        return SsmResourceType.PATCH_BASELINE.stem().equals(type)
+                ? patchBaselines.defaultArn(SsmPatchBaselineService.DEFAULT_OPERATING_SYSTEM, region)
+                : ssm.findDefault(type, region);
     }
 
+    /** As {@link SsmService#through}, and the caller's default patch baseline for an {@code OperatingSystem}. */
     @Override
     public List<String> through(String member, String value, String region) {
-        return ssm.through(member, value, region);
+        return "OperatingSystem".equals(member) ? patchBaselines.defaultArn(value, region).stream().toList()
+                : ssm.through(member, value, region);
     }
 
     @Override
