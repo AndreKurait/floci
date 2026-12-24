@@ -33,7 +33,7 @@ public class ApiGatewayDomainCertificates implements ServerNameCertificates {
     private CertificateMaterial material(DomainCertificate named) {
         CustomDomainRoute domain = named.domain();
         String owner = AwsArnUtils.Arn.of("apigateway", domain.region(), domain.accountId(),
-                "/domainnames/" + domain.domainName()).toString();
+                ApiGatewayResourceType.DOMAIN_NAME.prefix() + domain.domainName()).toString();
         String region = named.region() == null ? AwsArnUtils.parse(named.arn()).region() : named.region();
         return certificates.publishedMaterial(owner, region, named.arn());
     }
