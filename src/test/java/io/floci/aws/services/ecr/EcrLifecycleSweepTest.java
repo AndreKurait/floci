@@ -44,6 +44,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** {@link EcrService#applyLifecyclePolicies} against an in-memory registry speaking the distribution API. */
@@ -420,6 +422,19 @@ class EcrLifecycleSweepTest {
         service.clear();
 
         assertNull(service.lifecyclePolicyEvaluatedAt(repo, REGION));
+    }
+
+    /** Its policy counts as applied all the same, as that of a repository whose last image is gone. */
+    @Test
+    void aRepositoryThatNeverGotAnImageIsNotAskedFor() {
+        Repository repo = repository(REPO, KEEP_TWO);
+        registry.manifests.remove(internal(REGION, REPO));
+
+        service.applyLifecyclePolicies(NOW);
+
+        assertEquals(0, registry.tagListings.get());
+        verify(registryManager, never()).heldManifestDigests(anyString());
+        assertEquals(NOW, service.lifecyclePolicyEvaluatedAt(repo, REGION));
     }
 
     /** A manifest's content never changes, so each is read once; the catalog is read once a sweep. */
