@@ -4782,6 +4782,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 if (aliasStore != null) aliasStore.delete(region, canonical, aliasName);
                 dropQualifierStatements(region, canonical, aliasName);
             }
+            // Its asynchronous invoke settings go too, or an alias made later under the name would hold them.
+            eventInvokeConfigs.remove(eventInvokeKey(region, fn.getFunctionArn(), aliasName));
         }
         LOG.infov("Deleted alias {0} for function {1}", aliasName, canonical);
     }

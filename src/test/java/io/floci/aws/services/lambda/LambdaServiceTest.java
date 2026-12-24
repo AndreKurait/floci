@@ -1971,6 +1971,31 @@ class LambdaServiceTest {
         assertEquals("ValidationException", error.getErrorCode());
     }
 
+    // Catches: an alias's asynchronous invoke settings that outlive it, so an alias made under the name later holds
+    // them, while the settings of the function's other qualifiers must stay.
+    @Test
+    void deletingAnAliasTakesItsEventInvokeConfigAndLeavesTheOthers() {
+        String name = "alias-event-invoke-fn";
+        service.createFunction(REGION, baseRequest(name));
+        LambdaFunction version = service.publishVersion(REGION, name, null);
+        service.createAlias(REGION, name, "live", version.getVersion(), null, null);
+        service.createAlias(REGION, name, "other", version.getVersion(), null, null);
+        service.putEventInvokeConfig(REGION, name, "live", Map.of("MaximumRetryAttempts", 1));
+        service.putEventInvokeConfig(REGION, name, "other", Map.of("MaximumRetryAttempts", 2));
+        service.putEventInvokeConfig(REGION, name, version.getVersion(), Map.of("MaximumRetryAttempts", 0));
+        service.putEventInvokeConfig(REGION, name, "$LATEST", Map.of("MaximumRetryAttempts", 1));
+
+        service.deleteAlias(REGION, name, "live");
+        service.createAlias(REGION, name, "live", version.getVersion(), null, null);
+
+        AwsException absent = assertThrows(AwsException.class,
+                () -> service.getEventInvokeConfig(REGION, name, "live"));
+        assertEquals("ResourceNotFoundException", absent.getErrorCode());
+        assertEquals(2, service.getEventInvokeConfig(REGION, name, "other").getMaximumRetryAttempts());
+        assertEquals(0, service.getEventInvokeConfig(REGION, name, version.getVersion()).getMaximumRetryAttempts());
+        assertEquals(1, service.getEventInvokeConfig(REGION, name, "$LATEST").getMaximumRetryAttempts());
+    }
+
     @ParameterizedTest
     @CsvSource({"false,false", "false,true", "true,false", "true,true"})
     void deletingQualifierWaitsForProvisionedConcurrencyLock(boolean alias, boolean qualifiedName) throws Exception {
