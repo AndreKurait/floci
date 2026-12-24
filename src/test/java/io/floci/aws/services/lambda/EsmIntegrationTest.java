@@ -2182,6 +2182,28 @@ class EsmIntegrationTest {
             .body("__type", equalTo("ValidationException"));
     }
 
+    @ParameterizedTest
+    @Order(92)
+    @CsvSource({
+            "arn:aws:sns:us-east-1:000000000000:orders,"
+                    + " Unsupported source arn : arn:aws:sns:us-east-1:000000000000:orders",
+            "arn:aws:lambda:us-east-1:000000000000:function:orders,"
+                    + " Unsupported source arn : arn:aws:lambda:us-east-1:000000000000:function:orders",
+            "arn:aws:dynamodb:us-east-1:000000000000:table/orders,"
+                    + " Expected arn of format arn:aws:dynamodb:us-east-1:123456789012:table/TableName/stream/StreamId",
+            "arn:aws:mq:us-east-1:000000000000:broker:orders,"
+                    + " Expected arn of format arn:aws:mq:us-east-1:123456789012:broker:brokerName:brokerId"})
+    void listEventSourceMappings_rejectsAnArnThatIsNoSource(String sourceArn, String reason) {
+        given()
+            .queryParam("EventSourceArn", sourceArn)
+        .when()
+            .get(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo("Unrecognized event source. " + reason));
+    }
+
     @Test
     @Order(93)
     void listEventSourceMappings_filtersByEventSourceArn() {

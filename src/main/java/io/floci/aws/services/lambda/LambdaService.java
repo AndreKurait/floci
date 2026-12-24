@@ -3153,6 +3153,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public List<EventSourceMapping> listEventSourceMappings(String functionArn, String eventSourceArn) {
         validatePattern(functionArn, "functionName", LIST_ESM_FUNCTION_NAME_PATTERN);
         validatePattern(eventSourceArn, "eventSourceArn", EVENT_SOURCE_ARN_PATTERN);
+        if (eventSourceArn != null && !eventSourceArn.isBlank()) {
+            EventSourceMappingSettings.requireKnownSource(eventSourceArn);
+        }
         List<EventSourceMapping> mappings;
         if (functionArn != null && !functionArn.isBlank()) {
             // Accept bare name, partial ARN, or full ARN. The store matches

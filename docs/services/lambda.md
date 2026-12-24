@@ -2286,6 +2286,15 @@ aws lambda create-event-source-mapping \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 
+`ListEventSourceMappings` refuses an `EventSourceArn` that is not one of a source with the `InvalidParameterValueException`
+of a create, as AWS answers for a
+[topic](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/lambda/snx-traj-sns-trigger-is-not-an-event-source-mapping.json), a
+[function](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/lambda/list-event-source-mappings-qualified-filter-and-unsupported-source.json), a
+[DynamoDB table](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/lambda/onyx-traj-stream-mapping-discovery-by-function-and-by-stream.json) and a
+[broker without its ID](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/lambda/rmq-traj-find-the-mapping-from-the-broker-side.json):
+`Unrecognized event source. Expected arn of format arn:aws:mq:<region>:123456789012:broker:brokerName:brokerId`. That a create
+answers the last one too is Floci's reading. The ARN of a source that no mapping has lists nothing.
+
 `ListEventSourceMappings` accepts `MaxItems` from 1 to 10,000 and returns at most 100
 mappings in each response, as AWS does, with `NextMarker` when more remain. Pass that
 value as `Marker` to continue listing. Markers are signed and scoped to the account,
