@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.Address;
 import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
@@ -148,6 +149,33 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         assertDeletedOnlyByWhoMay("ec2:DisassociateAddress", resource("AWS::EC2::EIPAssociation",
                 "\"AllocationId\":\"" + address + "\",\"NetworkInterfaceId\":\"" + card + "\""),
                 "elastic-ip/" + address, "network-interface/" + card);
+    }
+
+    @Test
+    void anAddressOnAnInstanceIsReleasedOnlyByWhoMayTakeItOff() {
+        String release = "ec2:ReleaseAddress";
+        String disassociate = "ec2:DisassociateAddress";
+        String instance = instance();
+        deploy("CreateStack", root, resource("AWS::EC2::EIP", "\"InstanceId\":\"" + instance + "\""),
+                "CREATE_COMPLETE");
+        Address address = ec2.describeAddresses(request -> request.filters(filter("instance-id", instance)))
+                .addresses().getFirst();
+
+        assertDeleteRefused(disassociate, allow(release));
+        for (String linked : List.of("elastic-ip/" + address.allocationId(),
+                "network-interface/" + address.networkInterfaceId())) {
+            assertDeleteRefused(disassociate, allow(release, disassociate),
+                    statement("Deny", disassociate, arn(linked)));
+            assertThat(stackEvents(), containsString("on resource: " + arn(linked)));
+        }
+        assertEquals(address, ec2.describeAddresses(request -> request.allocationIds(address.allocationId()))
+                .addresses().getFirst());
+
+        deleteStack(deployer(allow(release),
+                statement("Allow", disassociate, arn("elastic-ip/" + address.allocationId())),
+                statement("Allow", disassociate, arn("network-interface/" + address.networkInterfaceId()))));
+        assertEquals(List.of(), ec2.describeAddresses(request -> request.filters(filter("instance-id", instance)))
+                .addresses());
     }
 
     @ParameterizedTest
@@ -353,6 +381,11 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
     private String group(String direction, String cidr) {
         return resource("AWS::EC2::SecurityGroup", "\"GroupDescription\":\"stack\",\"Tags\":[{\"Key\":\"team\","
                 + "\"Value\":\"red\"}],\"" + direction + "\":" + OPEN.formatted(cidr));
+    }
+
+    private String instance() {
+        return ec2.runInstances(request -> request.imageId("ami-12345678").instanceType("t3.micro").minCount(1)
+                .maxCount(1)).instances().getFirst().instanceId();
     }
 
     private String subnet(String vpc, String cidr, String zone) {

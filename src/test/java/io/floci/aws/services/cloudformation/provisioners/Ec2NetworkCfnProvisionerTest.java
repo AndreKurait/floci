@@ -1058,6 +1058,30 @@ class Ec2NetworkCfnProvisionerTest {
         order.verify(ec2).releaseAddress(REGION, ALLOC_ID);
     }
 
+    /** The one association a delete drops is the one it asks for, whichever way it finds the address. */
+    @Test
+    void anEipsDeleteAsksForTheDisassociationItMakes() {
+        Address associated = address("i-0abc", "eipassoc-3", "10.0.0.7");
+        when(ec2.describeAddresses(REGION, List.of(), Map.of("allocation-id", List.of(ALLOC_ID))))
+                .thenReturn(List.of(associated));
+        when(ec2.describeAddresses(REGION, List.of(), Map.of("public-ip", List.of(PUBLIC_IP))))
+                .thenReturn(List.of(associated));
+        Map<String, JsonNode> disassociation = Map.of("ec2:DisassociateAddress",
+                mapper.createObjectNode().put("AssociationId", "eipassoc-3"));
+        StackResource byStack = priorEip();
+        assertEquals(Map.of(), provisioner.deleteRequests(byStack, REGION), "an association made outside the stack");
+        byStack.getAttributes().put(Ec2NetworkCfnProvisioner.EIP_ASSOCIATED_ATTR, "true");
+        assertEquals(disassociation, provisioner.deleteRequests(byStack, REGION));
+        StackResource byIp = prior("AWS::EC2::EIP", "Eip", PUBLIC_IP, Map.of());
+        assertEquals(disassociation, provisioner.deleteRequests(byIp, REGION));
+
+        associated.setInstanceId(null);
+        assertEquals(Map.of(), provisioner.deleteRequests(byStack, REGION), "on a NAT gateway");
+        when(ec2.describeAddresses(REGION, List.of(), Map.of("allocation-id", List.of(ALLOC_ID))))
+                .thenReturn(List.of());
+        assertEquals(Map.of(), provisioner.deleteRequests(byStack, REGION), "gone");
+    }
+
     @Test
     void eipThatFailsToAssociateIsReleasedAgain() {
         when(ec2.allocateAddress(REGION)).thenReturn(address(null, null, null));

@@ -560,6 +560,9 @@ An `AWS::EC2::Volume` that is encrypted, an `AWS::EC2::VolumeAttachment` of such
 `AttachVolume` and `RunInstances` need on its key. Without them the resource fails, the volume is deleted
 again and the instance is terminated.
 
+An `AWS::EC2::EIP` that is on an instance needs `ec2:DisassociateAddress` for its delete, on the address and on the
+network interface it is on, besides `ec2:ReleaseAddress`.
+
 An `AWS::EC2::VPCPeeringConnection` with a VPC of another account needs
 [`PeerRoleArn`](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/peer-with-vpc-in-another-account.html),
 a role of that account. It has to exist, to trust the stack's service role, else the caller of the stack operation, who

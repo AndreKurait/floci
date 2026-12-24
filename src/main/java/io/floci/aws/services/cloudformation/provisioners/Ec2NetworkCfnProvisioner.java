@@ -388,9 +388,35 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void dropInstanceAssociation(String region, Address address) {
-        if (address != null && address.getInstanceId() != null && address.getAssociationId() != null) {
+        if (onInstance(address)) {
             ec2Service.disassociateAddress(region, address.getAssociationId());
         }
+    }
+
+    private static boolean onInstance(Address address) {
+        return address != null && address.getInstanceId() != null && address.getAssociationId() != null;
+    }
+
+    /**
+     * An address on an instance is taken off it before it is released. EC2 names a disassociation by the association,
+     * whose ID the template does not hold, so it is asked for here.
+     */
+    @Override
+    public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        Map<String, String> attributes = resource.getAttributes() == null ? Map.of() : resource.getAttributes();
+        String allocationId = attributes.get("AllocationId");
+        String named = allocationId != null ? allocationId : resource.getPhysicalId();
+        if (!EIP.equals(resource.getResourceType()) || named == null
+                || (allocationId != null && !attributes.containsKey(EIP_ASSOCIATED_ATTR))) {
+            return Map.of();
+        }
+        // By filter, so an address that is gone is no error: its delete has nothing to do.
+        return ec2Service.describeAddresses(region, List.of(),
+                        Map.of(allocationId != null ? "allocation-id" : "public-ip", List.of(named))).stream()
+                .filter(Ec2NetworkCfnProvisioner::onInstance).findFirst()
+                .<Map<String, JsonNode>>map(address -> Map.of("ec2:DisassociateAddress",
+                        MAPPER.createObjectNode().put("AssociationId", address.getAssociationId())))
+                .orElse(Map.of());
     }
 
     /**
