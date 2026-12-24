@@ -21,6 +21,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -50,6 +51,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -71,6 +73,13 @@ class ApiGatewayRestApiCfnProvisionerTest {
             new ApiGatewayRestApiCfnProvisioner(api, CfnResourceAccesses.uncheckedDocuments(s3),
                     JacksonConfig.jsonMapper(), CfnResourceAccesses.unchecked());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    /** The service never answers null: a method that is not there is NotFound. A test for one that is stubs its own. */
+    @BeforeEach
+    void noMethodIsThereUnlessATestStubsOne() {
+        doThrow(new AwsException("NotFoundException", "Invalid method specified", 404))
+                .when(api).getMethod(anyString(), anyString(), anyString(), anyString());
+    }
 
     @Test
     void restApiPublishesIdAndRootResourceId() throws Exception {
@@ -936,7 +945,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     @Test
     void rollbackOfAKeptMethodRestoresItsCompletePriorConfiguration() throws Exception {
         MethodConfig prior = priorMethod();
-        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(prior);
+        doReturn(prior).when(api).getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
         StackResource r = resource("AWS::ApiGateway::Method", "Get");
         provisioner.provision(r, props("""
                 {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET"}
@@ -959,8 +968,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
     @Test
     void rollbackRemovesAMethodRecreatedAfterThePreviousOneWentMissing() throws Exception {
-        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET"))
-                .thenThrow(new AwsException("NotFoundException", "Invalid method specified", 404));
+        doThrow(new AwsException("NotFoundException", "Invalid method specified", 404))
+                .when(api).getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
         StackResource r = resource("AWS::ApiGateway::Method", "Get");
 
         provisioner.provision(r, props("""
@@ -975,8 +984,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
     @Test
     void rollbackOfAMethodWhoseResourceIsGoneHasNothingToRemove() throws Exception {
-        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET"))
-                .thenThrow(new AwsException("NotFoundException", "Invalid Resource identifier specified", 404));
+        doThrow(new AwsException("NotFoundException", "Invalid Resource identifier specified", 404))
+                .when(api).getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
         StackResource r = resource("AWS::ApiGateway::Method", "Get");
         provisioner.provision(r, props("""
                 {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET"}
@@ -990,7 +999,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
     @Test
     void failedMethodIntegrationUpdateRestoresThePriorMethodImmediately() throws Exception {
-        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
+        doReturn(priorMethod()).when(api).getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
         AwsException rejected = new AwsException("BadRequestException", "integration rejected", 400);
         when(api.putIntegration(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), anyMap()))
                 .thenThrow(rejected);
@@ -1021,7 +1030,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
     @Test
     void methodUpdateWithoutScopesPutsAnEmptyListSoDroppedScopesAreCleared() throws Exception {
-        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
+        doReturn(priorMethod()).when(api).getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
         StackResource r = resource("AWS::ApiGateway::Method", "Get");
 
         provisioner.provision(r, props("""
@@ -1041,7 +1050,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
     @Test
     void failedMethodRestoreCarriesItsSnapshotForRollbackRetry() throws Exception {
-        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
+        doReturn(priorMethod()).when(api).getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
         AwsException rejected = new AwsException("BadRequestException", "integration rejected", 400);
         when(api.putIntegration(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), anyMap()))
                 .thenThrow(rejected);
@@ -1231,7 +1240,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
     @Test
     void methodUpdateOfTheSameMethodDeletesNothing() throws Exception {
-        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
+        doReturn(priorMethod()).when(api).getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
         StackResource r = resource("AWS::ApiGateway::Method", "Get");
         provisioner.provision(r, props("""
                 {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET"}
@@ -1243,6 +1252,164 @@ class ApiGatewayRestApiCfnProvisionerTest {
         assertTrue(r.getAttributes().containsKey(CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR));
         provisioner.completeUpdate(r);
         assertFalse(r.getAttributes().containsKey(CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    // Catches: a create that puts over a method the resource already has and counts it as its own.
+    @Test
+    void aMethodCreateNamingAMethodTheResourceHasIsRefusedBeforeAnythingIsWritten() throws Exception {
+        doReturn(priorMethod()).when(api).getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET"}
+                """), ctx()));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("a1b2c3-d4e5f6-GET"), refused.getMessage());
+        verify(api, never()).putMethodReplacing(anyString(), anyString(), anyString(), anyString(), anyMap());
+        verify(api, never()).putIntegration(anyString(), anyString(), anyString(), anyString(), anyMap());
+        assertNull(r.getPhysicalId());
+    }
+
+    // Catches: a move onto a verb the resource has that puts over it and leaves the old method as a replaced one.
+    @Test
+    void aMethodMoveOntoAMethodTheResourceHasIsRefusedAndTheOldMethodStaysTheStacks() throws Exception {
+        doReturn(priorMethod()).when(api).getMethod("us-east-1", "a1b2c3", "d4e5f6", "POST");
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+        r.setPhysicalId("a1b2c3-d4e5f6-GET");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "POST"}
+                """), ctx("a1b2c3-d4e5f6-GET")));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        verify(api, never()).putMethodReplacing(anyString(), anyString(), anyString(), anyString(), anyMap());
+        assertEquals("a1b2c3-d4e5f6-GET", r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    // Catches: a refusal that is not keyed on the verb, which would also refuse a verb the resource has no method for.
+    @Test
+    void aMethodCreateForAnotherVerbOfAResourceWithAMethodIsCreated() throws Exception {
+        doReturn(priorMethod()).when(api).getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
+        StackResource r = resource("AWS::ApiGateway::Method", "Post");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "POST"}
+                """), ctx());
+
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("POST"), anyMap());
+        assertEquals("a1b2c3-d4e5f6-POST", r.getPhysicalId());
+    }
+
+    // Catches: a create whose integration is refused after the method was put, which leaves the method on an API
+    // outside the stack, so the corrected template is refused as one the resource already has.
+    @Test
+    void aMethodCreateWhoseIntegrationIsRefusedTakesTheMethodItPutAway() throws Exception {
+        AwsException refused = new AwsException("BadRequestException", "Invalid integration URI", 400);
+        doThrow(refused).when(api).putIntegration(anyString(), anyString(), anyString(), anyString(), anyMap());
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET",
+                 "Integration": {"Type": "AWS_PROXY", "IntegrationHttpMethod": "POST", "Uri": "not-an-arn"}}
+                """), ctx()));
+
+        assertSame(refused, thrown);
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), anyMap());
+        verify(api).deleteMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    // Catches: a left-over method that the corrected template is then refused as one the resource already has.
+    @Test
+    void aMethodCreateIsMadeOnceTheRefusedTemplateIsCorrected() throws Exception {
+        boolean[] held = {false};
+        doAnswer(inv -> {
+            held[0] = true;
+            return null;
+        }).when(api).putMethodReplacing(anyString(), anyString(), anyString(), anyString(), anyMap());
+        doAnswer(inv -> {
+            held[0] = false;
+            return null;
+        }).when(api).deleteMethod(anyString(), anyString(), anyString(), anyString());
+        doAnswer(inv -> {
+            if (!held[0]) {
+                throw new AwsException("NotFoundException", "Invalid method specified", 404);
+            }
+            return priorMethod();
+        }).when(api).getMethod(anyString(), anyString(), anyString(), anyString());
+        AwsException refused = new AwsException("BadRequestException", "Invalid mapping expression", 400);
+        doThrow(refused).when(api).putMethodResponse(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyMap());
+        StackResource first = resource("AWS::ApiGateway::Method", "Get");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(first, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET",
+                 "MethodResponses": [{"StatusCode": "200"}]}
+                """), ctx()));
+
+        assertFalse(held[0]);
+        StackResource second = resource("AWS::ApiGateway::Method", "Get");
+        provisioner.provision(second, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET"}
+                """), ctx());
+
+        assertEquals("a1b2c3-d4e5f6-GET", second.getPhysicalId());
+    }
+
+    // Catches: a move whose integration is refused that leaves the new method behind while the engine puts the old
+    // resource back, and a rollback of the prior method that would take the one it replaced.
+    @Test
+    void aMethodMoveWhoseIntegrationIsRefusedTakesTheNewMethodAwayAndKeepsTheOldOne() throws Exception {
+        AwsException refused = new AwsException("BadRequestException", "Invalid integration URI", 400);
+        doThrow(refused).when(api).putIntegration(anyString(), anyString(), anyString(), anyString(), anyMap());
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+        r.setPhysicalId("a1b2c3-d4e5f6-GET");
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "POST",
+                 "Integration": {"Type": "AWS_PROXY", "IntegrationHttpMethod": "POST", "Uri": "not-an-arn"}}
+                """), ctx("a1b2c3-d4e5f6-GET")));
+
+        assertSame(refused, thrown);
+        verify(api).deleteMethod("us-east-1", "a1b2c3", "d4e5f6", "POST");
+        verify(api, never()).deleteMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    // Catches: an undo that deletes a method it never put: a put that is refused leaves the prior method alone.
+    @Test
+    void aMethodMoveWhosePutIsRefusedDeletesNothing() throws Exception {
+        AwsException refused = new AwsException("BadRequestException", "Invalid authorizer", 400);
+        doThrow(refused).when(api).putMethodReplacing(anyString(), anyString(), anyString(), anyString(), anyMap());
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+        r.setPhysicalId("a1b2c3-d4e5f6-GET");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "POST"}
+                """), ctx("a1b2c3-d4e5f6-GET")));
+
+        verify(api, never()).deleteMethod(anyString(), anyString(), anyString(), anyString());
+        assertEquals("a1b2c3-d4e5f6-GET", r.getPhysicalId());
+    }
+
+    // Catches: a create whose undo fails that forgets the method: it stays marked, so the stack's rollback retries it.
+    @Test
+    void aMethodCreateWhoseUndoFailsStaysMarkedForTheStacksRollback() throws Exception {
+        doThrow(new AwsException("BadRequestException", "Invalid integration URI", 400))
+                .when(api).putIntegration(anyString(), anyString(), anyString(), anyString(), anyMap());
+        doThrow(new AwsException("TooManyRequestsException", "Too Many Requests", 429))
+                .when(api).deleteMethod(anyString(), anyString(), anyString(), anyString());
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET",
+                 "Integration": {"Type": "AWS_PROXY", "IntegrationHttpMethod": "POST", "Uri": "not-an-arn"}}
+                """), ctx()));
+
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertEquals("a1b2c3-d4e5f6-GET", r.getPhysicalId());
     }
 
     @Test

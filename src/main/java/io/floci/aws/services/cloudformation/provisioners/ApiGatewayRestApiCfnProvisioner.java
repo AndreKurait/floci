@@ -1445,12 +1445,44 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                     () -> applyMethod(r, props, ctx, apiId, resourceId, httpMethod));
             return;
         }
-        applyMethod(r, props, ctx, apiId, resourceId, httpMethod);
+        // The put defines the method whole, so a create, or a move onto another resource or verb,
+        // refuses one the stack did not make.
+        if (methodExists(ctx.region(), apiId, resourceId, httpMethod)) {
+            throw CfnExceptions.alreadyExists(METHOD, methodPhysicalId(apiId, resourceId, httpMethod));
+        }
+        // The method is put before its responses and its integration, which can be refused. A create, or a move,
+        // that fails there takes the method it made away again, or the corrected template would find it taken.
+        String made = methodPhysicalId(apiId, resourceId, httpMethod);
+        CfnRollback.guarded(r, ctx, true, () -> deleteMethodPut(r, made, ctx.region(), apiId, resourceId, httpMethod),
+                () -> { }, () -> applyMethod(r, props, ctx, apiId, resourceId, httpMethod));
+    }
+
+    /** Deletes the method {@code r} put under {@code physicalId}; nothing, when the put did not happen. */
+    private void deleteMethodPut(StackResource r, String physicalId, String region, String apiId, String resourceId,
+                                 String httpMethod) {
+        if (physicalId.equalsIgnoreCase(r.getPhysicalId())) {
+            CfnDeletes.safeDelete("API method", physicalId,
+                    () -> apiGatewayService.deleteMethod(region, apiId, resourceId, httpMethod), "NotFoundException");
+        }
+    }
+
+    private boolean methodExists(String region, String apiId, String resourceId, String httpMethod) {
+        try {
+            apiGatewayService.getMethod(region, apiId, resourceId, httpMethod);
+            return true;
+        } catch (AwsException e) {
+            if ("NotFoundException".equals(e.getErrorCode())) {
+                return false;
+            }
+            throw e;
+        }
     }
 
     private void applyMethod(StackResource r, JsonNode props, ProvisionContext ctx, String apiId,
                              String resourceId, String httpMethod) {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
+        // The marker of a create that is being undone is not an attribute the resource had before.
+        attributesBefore.remove(CfnRollback.ROLLBACK_OWNED_ATTR);
         String region = ctx.region();
         CloudFormationTemplateEngine engine = ctx.engine();
 
