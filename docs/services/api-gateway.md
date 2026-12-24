@@ -2029,6 +2029,10 @@ assumed for this mode, and an anonymous or invalid signature cannot supply a cal
 The API owner still determines the integration configuration; the caller can belong to a different
 account. Cached responses do not invoke Lambda again.
 
+A call an integration makes for a passed-through caller, to Lambda or to another service, on a REST, HTTP or
+WebSocket API, is one API Gateway makes for that caller: `aws:ViaAWSService` is `true` on it. No AWS page says
+whether `aws:CalledVia` names API Gateway there, so an Allow that depends on that key does not hold and a Deny does.
+
 The verified local `test` credential represents account root and still obeys resource-policy and SCP denials.
 IAM-disabled behavior and the historical bare `*` credential spelling retain their local bypass;
 bare `*` is not the documented AWS sentinel. This check is distinct from `execute-api:Invoke`

@@ -242,6 +242,18 @@ class RestIntegrationCallerTest {
         verifyNoInteractions(lambda, direct);
     }
 
+    // Catches: a passed-through caller's call read as one the caller sent. API Gateway makes it for the caller, so a Deny
+    // on calls through a service refuses it and a Deny on direct calls does not.
+    @ParameterizedTest
+    @CsvSource({"true,500", "false,200"})
+    void aPassedThroughCallersCallIsOneMadeThroughAService(String viaService, int status) {
+        String deny = "{\"Statement\":{\"Effect\":\"Deny\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"aws:ViaAWSService\":\"" + viaService + "\"}}}}";
+        when(iam.resolveCallerContext(eq(KEY), any())).thenReturn(CallerContext.of(List.of(ALLOW, deny)));
+
+        assertEquals(status, invoke());
+    }
+
     @Test
     void verifiedIamRouteIdentityIsReusedWithoutSecondVerification() {
         method.setAuthorizationType("AWS_IAM");
@@ -366,12 +378,22 @@ class RestIntegrationCallerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
-    void genericBackendCallerPoliciesAreCheckedForJsonAndQuery(boolean query, boolean denied) {
+    @CsvSource({"false,none,false", "false,every call,true", "false,calls through a service,true",
+            "false,direct calls,false", "true,none,false", "true,every call,true",
+            "true,calls through a service,true", "true,direct calls,false"})
+    void genericBackendCallerPoliciesAreCheckedForJsonAndQuery(boolean query, String deniedCalls, boolean denied) {
         String target = "arn:aws:sns:us-east-1:" + OWNER + ":backend";
+        String publish = "\"Action\":\"sns:Publish\",\"Resource\":\"" + target + "\"";
+        String deny = switch (deniedCalls) {
+            case "every call" -> ",{\"Effect\":\"Deny\"," + publish + "}";
+            case "calls through a service" -> ",{\"Effect\":\"Deny\"," + publish
+                    + ",\"Condition\":{\"Bool\":{\"aws:ViaAWSService\":\"true\"}}}";
+            case "direct calls" -> ",{\"Effect\":\"Deny\"," + publish
+                    + ",\"Condition\":{\"Bool\":{\"aws:ViaAWSService\":\"false\"}}}";
+            default -> "";
+        };
         String callerPolicy = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"execute-api:Invoke\",\"Resource\":\"*\"},"
-                + "{\"Effect\":\"" + (denied ? "Deny" : "Allow")
-                + "\",\"Action\":\"sns:Publish\",\"Resource\":\"" + target + "\"}]}";
+                + "{\"Effect\":\"Allow\"," + publish + "}" + deny + "]}";
         when(iam.resolveCallerContext(eq(KEY), any())).thenReturn(CallerContext.of(List.of(callerPolicy)));
         method.setAuthorizationType("AWS_IAM");
         integration.setType("AWS");

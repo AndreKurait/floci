@@ -1246,7 +1246,8 @@ public class ApiGatewayExecuteController {
                 decision = unsigned ? lambdaServicePolicyDecision(scope, functionArn, httpMethod, path)
                         : callerCallAuthorizer.authorizeWithResourceKeys(caller == null ? null : caller.accessKey(),
                                 caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
-                                "lambda:InvokeFunction", functionArn, regionResolver.getPartition());
+                                "lambda:InvokeFunction", functionArn, regionResolver.getPartition(),
+                                IamEnforcementFilter.withUnnamedForwardedCall(Map.of()));
             } else {
                 // Reuse only the decision for the captured credentials and the exact target invoked below.
                 decision = authorization.sharedRoleDecision() ? Decision.ALLOW
@@ -2258,17 +2259,22 @@ public class ApiGatewayExecuteController {
         return refusal;
     }
 
+    /**
+     * Why the verified caller may not make this check's call, which API Gateway makes for it
+     * ({@link IamEnforcementFilter#withUnnamedForwardedCall}), or nothing when it may.
+     */
     private Optional<String> backendCallerRefusal(ExecuteApiSigV4Authorizer.CallerIdentity caller,
                                                    String action, String resource, String region,
                                                    Map<String, List<String>> context) {
         if (callerCallAuthorizer == null) {
             return Optional.of("Verified caller backend authorization is not configured");
         }
+        Map<String, List<String>> forwarded = IamEnforcementFilter.withUnnamedForwardedCall(context);
         Decision decision = "*".equals(resource)
                 ? callerCallAuthorizer.authorizeUnscopedRequest(caller.accessKey(), caller.accountId(), caller.userArn(),
-                        action, region, null, false, context)
+                        action, region, null, false, forwarded)
                 : callerCallAuthorizer.authorizeWithResourceKeys(caller.accessKey(), caller.accountId(),
-                        caller.userArn(), action, resource, regionResolver.partitionForRegion(region), context);
+                        caller.userArn(), action, resource, regionResolver.partitionForRegion(region), forwarded);
         return decision == Decision.ALLOW ? Optional.empty()
                 : Optional.of("The verified caller's policies do not allow " + action + " on " + resource);
     }
@@ -3911,7 +3917,8 @@ public class ApiGatewayExecuteController {
                     }
                     decision = callerCallAuthorizer.authorizeWithResourceKeys(caller == null ? null : caller.accessKey(),
                             caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
-                            "lambda:InvokeFunction", functionName, regionResolver.getPartition());
+                            "lambda:InvokeFunction", functionName, regionResolver.getPartition(),
+                            IamEnforcementFilter.withUnnamedForwardedCall(Map.of()));
                 } else {
                     decision = serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
                             "lambda:InvokeFunction", functionName, accountId, regionResolver.getPartition());

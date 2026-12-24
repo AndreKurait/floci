@@ -74,6 +74,13 @@ class WebSocketUnscopedCallerConditionsTest {
             {"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"*","Resource":"*"}}
             """;
 
+    private static final String VIA_SERVICE_DENY = """
+            {"Version":"2012-10-17","Statement":[
+            {"Effect":"Allow","Action":"*","Resource":"*"},
+            {"Effect":"Deny","Action":"%s","Resource":"*",
+            "Condition":{"Bool":{"aws:ViaAWSService":"%s"}}}]}
+            """;
+
     @TempDir
     Path directory;
 
@@ -82,10 +89,12 @@ class WebSocketUnscopedCallerConditionsTest {
             "JSON,identity-deny,blocked,false", "JSON,identity-deny,other,true",
             "JSON,boundary-deny,blocked,false", "JSON,boundary-deny,other,true",
             "JSON,scp-deny,blocked,false", "JSON,scp-deny,other,true",
+            "JSON,through-service-deny,other,false", "JSON,direct-deny,other,true",
             "QUERY_FORM,identity-allow,allowed,true", "QUERY_FORM,identity-allow,other,false",
             "QUERY_FORM,identity-deny,blocked,false", "QUERY_FORM,identity-deny,other,true",
             "QUERY_FORM,boundary-deny,blocked,false", "QUERY_FORM,boundary-deny,other,true",
-            "QUERY_FORM,scp-deny,blocked,false", "QUERY_FORM,scp-deny,other,true"})
+            "QUERY_FORM,scp-deny,blocked,false", "QUERY_FORM,scp-deny,other,true",
+            "QUERY_FORM,through-service-deny,other,false", "QUERY_FORM,direct-deny,other,true"})
     void verifiedCallerConditionsDecideWhetherTheBackendIsInvoked(Protocol protocol, String scenario, String tagValue,
                                                                   boolean allowed) throws Exception {
         EmulatorConfig config = StorageFactories.config(directory, ACCOUNT);
@@ -113,6 +122,8 @@ class WebSocketUnscopedCallerConditionsTest {
             iam.putUserPolicy("caller", "request", switch (scenario) {
                 case "identity-allow" -> conditionalAllow;
                 case "identity-deny" -> conditionalDeny;
+                case "through-service-deny" -> VIA_SERVICE_DENY.formatted(protocol.action(), true);
+                case "direct-deny" -> VIA_SERVICE_DENY.formatted(protocol.action(), false);
                 default -> ALLOW;
             });
             if ("boundary-deny".equals(scenario)) {

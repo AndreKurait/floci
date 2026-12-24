@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.HttpRelay;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -448,7 +449,8 @@ public class WebSocketIntegrationInvoker {
             }
             return callerCallAuthorizer.authorizeWithResourceKeys(caller == null ? null : caller.accessKey(),
                     caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
-                    action, resource, regionResolver.getPartition());
+                    action, resource, regionResolver.getPartition(),
+                    IamEnforcementFilter.withUnnamedForwardedCall(Map.of()));
         }
         // Every role backend call also passes mayCallIntegration, which evaluates the registered session.
         return "*".equals(credentials)
@@ -763,11 +765,12 @@ public class WebSocketIntegrationInvoker {
             if (caller == null || callerCallAuthorizer == null) {
                 return Decision.DENY;
             }
+            Map<String, List<String>> forwarded = IamEnforcementFilter.withUnnamedForwardedCall(context);
             return "*".equals(resource)
                     ? callerCallAuthorizer.authorizeUnscopedRequest(caller.accessKey(), caller.accountId(),
-                            caller.userArn(), action, region, null, false, context)
+                            caller.userArn(), action, region, null, false, forwarded)
                     : callerCallAuthorizer.authorizeWithResourceKeys(caller.accessKey(), caller.accountId(),
-                            caller.userArn(), action, resource, regionResolver.getPartition(), context);
+                            caller.userArn(), action, resource, regionResolver.getPartition(), forwarded);
         }
         if (integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)) {
             return Decision.ALLOW;

@@ -27,6 +27,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -132,6 +133,18 @@ class WebSocketIntegrationCallerTest {
         }
         assertEquals(500, invoke());
         verifyNoInteractions(lambda, direct);
+    }
+
+    // Catches: a passed-through caller's call read as one the caller sent. API Gateway makes it for the caller, so a Deny
+    // on calls through a service refuses it and a Deny on direct calls does not.
+    @ParameterizedTest
+    @CsvSource({"true,500", "false,200"})
+    void aPassedThroughCallersCallIsOneMadeThroughAService(String viaService, int status) {
+        String deny = "{\"Statement\":{\"Effect\":\"Deny\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"aws:ViaAWSService\":\"" + viaService + "\"}}}}";
+        when(iam.resolveCallerContext(eq(KEY), any())).thenReturn(CallerContext.of(List.of(ALLOW, deny)));
+
+        assertEquals(status, invoke());
     }
 
     @Test
