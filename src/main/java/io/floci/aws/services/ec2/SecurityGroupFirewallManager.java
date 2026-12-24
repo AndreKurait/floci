@@ -93,6 +93,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /** Owns the protected namespace and the Floci-only nftables table for each managed ENI. */
@@ -2280,26 +2281,10 @@ public class SecurityGroupFirewallManager
             return;
         }
         List<Map.Entry<String, ProtectedEndpoint>> snapshot = new ArrayList<>(endpoints.entrySet());
-        Map<String, Boolean> running = new ConcurrentHashMap<>();
-        Set<String> inspected = new HashSet<>();
-        List<Runnable> inspections = new ArrayList<>();
-        for (Map.Entry<String, ProtectedEndpoint> entry : snapshot) {
-            String helper = entry.getValue().helperId();
-            if (inspected.add(helper)) {
-                inspections.add(() -> {
-                    try {
-                        running.put(helper, Boolean.TRUE.equals(dockerClient.inspectContainerCmd(helper)
-                                .exec().getState().getRunning()));
-                    } catch (NotFoundException e) {
-                        running.put(helper, false);
-                    }
-                });
-            }
-        }
-        PolicyApplyBatch.run(inspections, policyWriteConcurrency());
+        Set<String> running = running(snapshot.stream().map(entry -> entry.getValue().helperId()).distinct().toList());
         List<String> helpers = new ArrayList<>();
         for (Map.Entry<String, ProtectedEndpoint> entry : snapshot) {
-            if (!running.get(entry.getValue().helperId()) && endpoints.get(entry.getKey()) == entry.getValue()) {
+            if (!running.contains(entry.getValue().helperId()) && endpoints.get(entry.getKey()) == entry.getValue()) {
                 removeDnsOrigin(entry.getValue());
                 endpoints.remove(entry.getKey());
                 applied.remove(entry.getKey());
@@ -2310,6 +2295,20 @@ public class SecurityGroupFirewallManager
             }
         }
         quarantineAll(helpers);
+    }
+
+    /**
+     * Which of these helpers run, asked in one call that Docker answers from its records. An inspection waits for its
+     * container instead, and one that joins or leaves a network is locked until its turn among all others comes. A pass
+     * would wait with it, and every namespace that starts waits for a pass.
+     */
+    private Set<String> running(List<String> helpers) {
+        if (helpers.isEmpty()) {
+            return Set.of();
+        }
+        // Without withShowAll, Docker lists the containers whose state it calls running, a paused one among them.
+        return dockerClient.listContainersCmd().withIdFilter(helpers).exec().stream().map(Container::getId)
+                .collect(Collectors.toSet());
     }
 
     /**
@@ -2360,8 +2359,10 @@ public class SecurityGroupFirewallManager
     }
 
     private void convergePolicies(boolean force) {
-        // Every policy compares every other namespace's identity, and the monitor keeps identities fixed.
+        // Every policy compares every other namespace's identity, and the monitor keeps identities fixed. All are there
+        // before any plan reads them, as the plans of a round are made side by side.
         passViews = new IdentityHashMap<>();
+        endpoints.values().forEach(this::peerView);
         try {
             convergeRounds(force);
         } finally {
@@ -2396,37 +2397,12 @@ public class SecurityGroupFirewallManager
                     unknown.add(target);
                 }
             }
-            boolean changed = false;
-            for (ProtectedEndpoint target : unknown) {
-                requireRefreshing();
-                // Withdraw old accepts before any peer learns a changed identity.
-                changed |= install(target, peers, vpcResolvers, origins, self, publicInstances,
-                        force && round == 0);
-            }
-            List<Installation> plans = new ArrayList<>();
-            for (ProtectedEndpoint target : stable) {
-                plans.add(plan(target, peers, vpcResolvers, origins, self, publicInstances, force && round == 0));
-            }
-            Map<String, List<Installation>> byHelper = new LinkedHashMap<>();
-            for (Installation plan : plans) {
-                if (plan.changed()) {
-                    applied.remove(plan.eniId());
-                    byHelper.computeIfAbsent(plan.state().helperId(), ignored -> new ArrayList<>()).add(plan);
-                }
-            }
-            // Only Docker I/O runs concurrently. The monitor keeps identities fixed, and every
-            // worker finishes before publication or quarantine can write to any helper again.
-            PolicyApplyBatch.run(byHelper.values().stream().<Runnable>map(batch -> () -> {
-                for (Installation plan : batch) {
-                    requireRefreshing();
-                    apply(plan.state().helperId(), plan.state().rules());
-                }
-            }).toList(), policyWriteConcurrency());
-            for (Installation plan : plans) {
-                applied.put(plan.eniId(), plan.state());
-                retiredDevices.remove(plan.eniId());
-                changed |= plan.changed();
-            }
+            boolean again = force && round == 0;
+            Function<ProtectedEndpoint, Installation> planned =
+                    target -> plan(target, peers, vpcResolvers, origins, self, publicInstances, again);
+            // Withdraw old accepts before any peer learns a changed identity.
+            boolean changed = installTogether(unknown, planned);
+            changed |= installTogether(stable, planned);
             if (!changed && endpoints.values().stream().allMatch(this::complete)) {
                 Set<DnsOrigin> found = Collections.newSetFromMap(new IdentityHashMap<>());
                 endpoints.values().forEach(endpoint -> found.add(endpoint.dnsOrigin()));
@@ -2435,6 +2411,40 @@ public class SecurityGroupFirewallManager
             }
         }
         throw new IllegalStateException("Security-group policies did not converge");
+    }
+
+    /**
+     * Plans the policies of {@code targets} side by side, all from what is installed now, and then installs those that
+     * changed. Each admits only peers that enforce its target's identity already, so none of them has to come first.
+     * True when Docker ran.
+     */
+    private boolean installTogether(List<ProtectedEndpoint> targets,
+                                    Function<ProtectedEndpoint, Installation> planned) {
+        Installation[] plans = new Installation[targets.size()];
+        PolicyApplyBatch.run(IntStream.range(0, plans.length).<Runnable>mapToObj(index -> () -> {
+            requireRefreshing();
+            plans[index] = planned.apply(targets.get(index));
+        }).toList(), Runtime.getRuntime().availableProcessors());
+        Map<String, List<Installation>> byHelper = new LinkedHashMap<>();
+        for (Installation plan : plans) {
+            if (plan.changed()) {
+                applied.remove(plan.eniId());
+                byHelper.computeIfAbsent(plan.state().helperId(), ignored -> new ArrayList<>()).add(plan);
+            }
+        }
+        // The monitor keeps identities fixed, and every worker finishes before publication or quarantine can write to
+        // any helper again.
+        PolicyApplyBatch.run(byHelper.values().stream().<Runnable>map(batch -> () -> {
+            for (Installation plan : batch) {
+                requireRefreshing();
+                apply(plan.state().helperId(), plan.state().rules());
+            }
+        }).toList(), policyWriteConcurrency());
+        for (Installation plan : plans) {
+            applied.put(plan.eniId(), plan.state());
+            retiredDevices.remove(plan.eniId());
+        }
+        return !byHelper.isEmpty();
     }
 
     /** Every registered endpoint in ENI order, so a policy's text depends only on its inputs. */

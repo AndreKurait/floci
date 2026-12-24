@@ -620,7 +620,7 @@ class SecurityGroupFirewallManagerTest {
     }
 
     private static SecurityGroupFirewallManager dnsManager(ContainerLifecycleManager lifecycle) {
-        return dnsManager(mock(DockerClient.class, RETURNS_DEEP_STUBS), lifecycle);
+        return dnsManager(ListedContainers.of(mock(DockerClient.class, RETURNS_DEEP_STUBS)), lifecycle);
     }
 
     @Test

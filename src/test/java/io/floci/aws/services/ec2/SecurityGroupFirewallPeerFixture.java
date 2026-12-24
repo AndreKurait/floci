@@ -37,6 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -118,6 +119,8 @@ class SecurityGroupFirewallPeerFixture {
     /** The API port of the Floci {@link #manager} is in. */
     int apiPort;
     Consumer<String> beforeInspect = helper -> {};
+    /** Before Docker answers which of these helpers run. */
+    Consumer<Collection<String>> beforeList = helpers -> {};
     Consumer<String> beforeStop = helper -> {};
 
     void assertFinal(int count) {
@@ -255,6 +258,12 @@ class SecurityGroupFirewallPeerFixture {
         ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
         when(docker.listContainersCmd()).thenReturn(list);
         when(list.exec()).thenAnswer(ignored -> List.copyOf(listed));
+        when(list.withIdFilter(any())).thenAnswer(call -> {
+            Collection<String> helpers = call.getArgument(0);
+            ListContainersCmd some = mock(ListContainersCmd.class);
+            when(some.exec()).thenAnswer(ignored -> running(helpers));
+            return some;
+        });
         when(docker.stopContainerCmd(anyString())).thenAnswer(invocation -> {
             String helper = invocation.getArgument(0);
             StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
@@ -269,6 +278,20 @@ class SecurityGroupFirewallPeerFixture {
             return stop;
         });
         return docker;
+    }
+
+    /** Those of the helpers that run, as Docker lists them. */
+    private List<Container> running(Collection<String> helpers) {
+        beforeList.accept(helpers);
+        List<Container> running = new ArrayList<>();
+        for (String helper : helpers) {
+            if (!stoppedHelpers.contains(helper) && !missingHelpers.contains(helper)) {
+                Container container = mock(Container.class);
+                when(container.getId()).thenReturn(helper);
+                running.add(container);
+            }
+        }
+        return running;
     }
 
     /**
