@@ -206,7 +206,7 @@ class CodeDeployServicePersistenceTest {
         StorageFactory reloadedStorage = persistentStorage(directory);
         try {
             CodeDeployService reloaded = serviceWithStorage(reloadedStorage, completingAgent());
-            assertThrows(AwsException.class, () -> reloaded.getDeployment(REGION, first));
+            assertEquals("Succeeded", reloaded.getDeployment(REGION, first).getStatus());
             Map<String, Object> bad = Map.of("revisionType", "S3",
                     "s3Location", Map.of("bucket", "revisions", "key", "bad.zip", "bundleType", "zip", "version", "bad"));
             String failed = reloaded.createDeployment(REGION, "app", "group", null, bad, null, "RETAIN");

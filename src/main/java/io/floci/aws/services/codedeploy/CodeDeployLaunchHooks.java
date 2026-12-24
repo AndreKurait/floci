@@ -175,10 +175,7 @@ public class CodeDeployLaunchHooks {
     Runnable suspendProcesses(String region, DeploymentGroup owner) {
         List<String> processes = processesToSuspend(owner);
         List<AutoScalingGroup> suspended = new ArrayList<>();
-        Runnable resume = () -> suspended.forEach(group -> {
-            requirePermission(region, owner, group, "ResumeProcesses");
-            scaling.resumeProcesses(region, group.getAutoScalingGroupName(), processes);
-        });
+        Runnable resume = () -> suspended.forEach(group -> resumeProcesses(region, owner, group, processes));
         // Auto Scaling takes an empty list for all processes.
         for (String name : processes.isEmpty() ? Set.<String>of() : groupNames(owner)) {
             try {
@@ -192,6 +189,23 @@ public class CodeDeployLaunchHooks {
             }
         }
         return resume;
+    }
+
+    /** Resumes what a deployment had suspended that did not live to do so itself. */
+    void resumeProcesses(String region, DeploymentGroup owner) {
+        List<String> processes = processesToSuspend(owner);
+        for (String name : processes.isEmpty() ? Set.<String>of() : groupNames(owner)) {
+            AutoScalingGroup group = find(region, name);
+            if (group != null) {
+                resumeProcesses(region, owner, group, processes);
+            }
+        }
+    }
+
+    private void resumeProcesses(String region, DeploymentGroup owner, AutoScalingGroup group,
+                                 List<String> processes) {
+        requirePermission(region, owner, group, "ResumeProcesses");
+        scaling.resumeProcesses(region, group.getAutoScalingGroupName(), processes);
     }
 
     private void delete(String region, DeploymentGroup group, Map<String, Object> reference) {

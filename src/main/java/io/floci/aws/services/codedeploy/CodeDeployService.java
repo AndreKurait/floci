@@ -67,6 +67,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -79,6 +80,9 @@ public class CodeDeployService {
     private static final Duration DEFAULT_HOOK_CALLBACK_TIMEOUT = Duration.ofHours(1);
     private static final Duration STOP_POLL_INTERVAL = Duration.ofMillis(200);
     private static final Duration SSM_POLL_INTERVAL = Duration.ofMillis(500);
+    private static final String LAUNCH_CREATOR = "autoScaling";
+    private static final String LAUNCH_FOLLOWUP_CREATOR = "CodeDeploy";
+    private static final String ROLLBACK_CREATOR = "codeDeployRollback";
 
     private final ServiceRoleCallAuthorizer roleAuthorizer;
     private final ServiceRoleAuthorizer serviceRoles;
@@ -235,9 +239,13 @@ public class CodeDeployService {
     // key: region -> instanceName -> OnPremisesInstance
     private Map<String, Map<String, OnPremisesInstance>> onPremisesInstances = new ConcurrentHashMap<>();
     private Map<String, SuccessfulAgentRevision> successfulAgentRevisions = new ConcurrentHashMap<>();
+    // key: deploymentId -> the deployment, written when it starts, when a lifecycle event of it starts and when it ends
+    private AccountAwareStorageBackend<StoredDeployment> deploymentStore =
+            AccountAwareStorageBackend.inMemory("000000000000");
+    // the deployments the last run of Floci left without an outcome
+    private List<AccountAwareStorageBackend.AccountEntry<StoredDeployment>> interruptedDeployments = List.of();
 
-
-    // ---- Transient runtime state (in memory only) ----
+    // ---- Transient runtime state (in memory only, the deployments filled from their store at start) ----
     // key: account/region -> deploymentId -> Deployment
     private final ConcurrentHashMap<RuntimeScope, ConcurrentHashMap<String, Deployment>> deployments =
             new ConcurrentHashMap<>();
@@ -263,6 +271,27 @@ public class CodeDeployService {
     @RegisterForReflection
     public record SuccessfulAgentRevision(String deploymentId, Map<String, Object> revision,
                                            String fileExistsBehavior, String configName) {}
+
+    /**
+     * A deployment as its store keeps it. Its outcome is written before any caller sees the deployment end, so one that
+     * has none when Floci starts was interrupted.
+     *
+     * @param agentGroupId the deployment group of an S3 agent deployment, null for every other one
+     * @param ecsTraffic what an ECS deployment moves traffic with, null for every other one
+     */
+    @RegisterForReflection
+    public record StoredDeployment(String region, Deployment deployment, Map<String, Map<String, Object>> targets,
+                                   String agentGroupId, EcsTraffic ecsTraffic,
+                                   CodeDeployAgentDeployment.Outcome outcome, Double completeTime) {
+        StoredDeployment ended(CodeDeployAgentDeployment.Outcome result, double at) {
+            return new StoredDeployment(region, deployment, targets, agentGroupId, ecsTraffic, result, at);
+        }
+    }
+
+    @RegisterForReflection
+    public record EcsTraffic(String clusterName, String serviceName, String blueTargetGroupArn,
+                             String greenTargetGroupArn, List<String> listenerArns, List<String> testListenerArns,
+                             String serviceRoleArn, String deploymentGroupArn) {}
 
     private record AgentDeploymentContext(AgentGroupScope scope, SuccessfulAgentRevision revision,
                                           AgentRollbackPolicy policy, boolean rollback, AtomicBoolean stop,
@@ -323,6 +352,8 @@ public class CodeDeployService {
                 new TypeReference<Map<String, Map<String, OnPremisesInstance>>>() {});
         this.successfulAgentRevisions = storageBacked("codedeploy-agent-successes.json",
                 new TypeReference<Map<String, SuccessfulAgentRevision>>() {});
+        this.deploymentStore = storageFactory.create("codedeploy", "codedeploy-deployments.json",
+                new TypeReference<Map<String, StoredDeployment>>() {});
         normalizeRegionMaps(applications);
         normalizeDeploymentGroups();
         normalizeRegionMaps(deploymentConfigs);
@@ -330,6 +361,138 @@ public class CodeDeployService {
         normalizeRegionMaps(onPremisesInstances);
         purgeDeregisteredOnPremisesInstances();
         reconcileBuiltInConfigs();
+        loadDeployments();
+    }
+
+    private void loadDeployments() {
+        List<AccountAwareStorageBackend.AccountEntry<StoredDeployment>> interrupted = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<StoredDeployment> entry
+                : deploymentStore.scanAllAccountEntries(id -> true)) {
+            StoredDeployment stored = entry.value();
+            if (stored.outcome() == null) {
+                interrupted.add(entry);
+            } else {
+                stored.outcome().publish(stored.deployment(), stored.completeTime());
+            }
+            RuntimeScope scope = new RuntimeScope(entry.accountId(), stored.region());
+            deploymentTargets.computeIfAbsent(scope, ignored -> new ConcurrentHashMap<>())
+                    .put(entry.key(), new ConcurrentHashMap<>(stored.targets()));
+            deployments.computeIfAbsent(scope, ignored -> new ConcurrentHashMap<>())
+                    .put(entry.key(), stored.deployment());
+        }
+        interruptedDeployments = interrupted;
+    }
+
+    /**
+     * Ends every deployment that Floci's restart interrupted as {@code Failed}: nothing runs it any more, so whoever
+     * waits for it would wait for ever. What a failing deployment puts back is put back, too.
+     */
+    void endInterruptedDeployments() {
+        List<AccountAwareStorageBackend.AccountEntry<StoredDeployment>> interrupted = interruptedDeployments;
+        interruptedDeployments = List.of();
+        for (AccountAwareStorageBackend.AccountEntry<StoredDeployment> entry : interrupted) {
+            StoredDeployment stored = entry.value();
+            LOG.infov("Deployment {0} was interrupted by a restart and ends as Failed", entry.key());
+            try {
+                RequestScopes.runAs(entry.accountId(), stored.region(), () -> endInterrupted(stored));
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not put back what the interrupted deployment {0} had changed", entry.key());
+            }
+        }
+    }
+
+    private void endInterrupted(StoredDeployment stored) {
+        Deployment deployment = stored.deployment();
+        CodeDeployAgentDeployment.Outcome outcome = new CodeDeployAgentDeployment.Outcome("Failed", "INTERNAL_ERROR",
+                "There was an internal error: a restart interrupted the deployment.");
+        failUnfinishedTargets(stored.targets(), outcome.message());
+        if (stored.agentGroupId() != null) {
+            endInterruptedAgentDeployment(stored, outcome);
+            return;
+        }
+        end(deployment, outcome);
+        if (stored.ecsTraffic() != null) {
+            restoreInterruptedTraffic(stored);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void failUnfinishedTargets(Map<String, Map<String, Object>> targets, String message) {
+        for (Map<String, Object> wrapper : targets.values()) {
+            for (Object value : wrapper.values()) {
+                if (!(value instanceof Map<?, ?>)) {
+                    continue;
+                }
+                Map<String, Object> target = (Map<String, Object>) value;
+                for (Map<String, Object> event : (List<Map<String, Object>>) target.get("lifecycleEvents")) {
+                    if ("InProgress".equals(event.get("status"))) {
+                        finishLifecycleEvent(event, "Failed", "UnknownError", message);
+                    }
+                }
+                if ("InProgress".equals(target.get("status"))) {
+                    updateTargetStatus(target, "Failed");
+                } else if ("Pending".equals(target.get("status"))) {
+                    updateTargetStatus(target, "Skipped");
+                }
+            }
+        }
+    }
+
+    /** Resumes the Auto Scaling processes the deployment had suspended and starts its rollback when it asks for one. */
+    private void endInterruptedAgentDeployment(StoredDeployment stored, CodeDeployAgentDeployment.Outcome outcome) {
+        Deployment deployment = stored.deployment();
+        String creator = deployment.getCreator();
+        AgentGroupScope scope = new AgentGroupScope(regionResolver.getAccountId(), stored.region(),
+                stored.agentGroupId());
+        boolean automatic = LAUNCH_CREATOR.equals(creator) || LAUNCH_FOLLOWUP_CREATOR.equals(creator);
+        AgentDeploymentContext context = new AgentDeploymentContext(scope, null,
+                AgentRollbackPolicy.from(deployment.getAutoRollbackConfiguration()),
+                ROLLBACK_CREATOR.equals(creator), new AtomicBoolean(), new AtomicBoolean(), automatic);
+        agentDeploymentContexts.put(deployment.getDeploymentId(), context);
+        DeploymentGroup group = findAgentGroup(scope, deployment.getApplicationName());
+        try {
+            if (launchHooks != null && group != null && !automatic && "InProgress".equals(deployment.getStatus())) {
+                launchHooks.resumeProcesses(stored.region(), group);
+            }
+        } finally {
+            completeAgentDeployment(deployment, context, outcome);
+        }
+    }
+
+    /**
+     * Moves the listeners the deployment had begun to move back to the target group its service is in production with.
+     * ECS keeps no task set over a restart, so none is left to delete.
+     */
+    private void restoreInterruptedTraffic(StoredDeployment stored) {
+        EcsTraffic traffic = stored.ecsTraffic();
+        if (traffic.blueTargetGroupArn() == null || traffic.greenTargetGroupArn() == null) {
+            return;
+        }
+        EcsService.ServiceTarget target = ecsService.findServiceTarget(traffic.clusterName(), traffic.serviceName(),
+                stored.region()).orElse(null);
+        if (target == null) {
+            return;
+        }
+        EcsLoadBalancer serving = servingLoadBalancer(target, traffic.blueTargetGroupArn(),
+                traffic.greenTargetGroupArn(), stored.region());
+        boolean servesGreen = serving != null && serving.getTargetGroupArn().equals(traffic.greenTargetGroupArn());
+        String production = servesGreen ? traffic.greenTargetGroupArn() : traffic.blueTargetGroupArn();
+        String replacement = servesGreen ? traffic.blueTargetGroupArn() : traffic.greenTargetGroupArn();
+        GroupRole serviceRole = new GroupRole(traffic.serviceRoleArn(), traffic.deploymentGroupArn());
+        if (startedLifecycleEvent(stored, "AllowTraffic")) {
+            restoreTraffic(stored.region(), serviceRole, traffic.listenerArns(), replacement, production);
+        }
+        if (startedLifecycleEvent(stored, "TestTraffic")) {
+            restoreTraffic(stored.region(), serviceRole, traffic.testListenerArns(), replacement, production);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean startedLifecycleEvent(StoredDeployment stored, String name) {
+        return stored.targets().values().stream()
+                .map(wrapper -> (Map<String, Object>) wrapper.get("ecsTarget"))
+                .flatMap(target -> ((List<Map<String, Object>>) target.get("lifecycleEvents")).stream())
+                .anyMatch(event -> name.equals(event.get("lifecycleEventName")));
     }
 
     private <V> Map<String, V> storageBacked(String fileName, TypeReference<Map<String, V>> typeReference) {
@@ -1110,6 +1273,30 @@ public class CodeDeployService {
                 ignored -> new ConcurrentHashMap<>());
     }
 
+    /** Stores a new deployment and then answers for it, so a deployment that cannot be stored is not created. */
+    private void admit(String region, Deployment deployment,
+                       ConcurrentHashMap<String, Map<String, Object>> targets, String agentGroupId,
+                       EcsTraffic ecsTraffic) {
+        String deploymentId = deployment.getDeploymentId();
+        deploymentStore.put(deploymentId, new StoredDeployment(region, deployment, targets, agentGroupId, ecsTraffic,
+                null, null));
+        deploymentTargetsFor(region).put(deploymentId, targets);
+        deploymentsFor(region).put(deploymentId, deployment);
+    }
+
+    /**
+     * Writes a deployment's present state back to its store, unless that no longer has it. A write that fails is
+     * logged: it must not keep the deployment from going on or from ending.
+     */
+    private void store(String deploymentId, UnaryOperator<StoredDeployment> change) {
+        try {
+            deploymentStore.get(deploymentId)
+                    .ifPresent(stored -> deploymentStore.put(deploymentId, change.apply(stored)));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not store the state of deployment {0}", deploymentId);
+        }
+    }
+
     /**
      * Runs a deployment's state machine on its own virtual thread as the account that created it,
      * in its region, so the Lambda, ECS, EC2 and SSM calls it makes act on that account's resources.
@@ -1182,7 +1369,6 @@ public class CodeDeployService {
         deployment.setDescription(description);
         deployment.setCreator("user");
         deployment.setComputePlatform("Lambda");
-        deploymentsFor(region).put(deploymentId, deployment);
 
         // Build initial target map
         String targetId = appSpec.functionName + ":" + appSpec.aliasName;
@@ -1200,7 +1386,7 @@ public class CodeDeployService {
         targetMap.put("lambdaTarget", lambdaTargetMap);
         ConcurrentHashMap<String, Map<String, Object>> targets = new ConcurrentHashMap<>();
         targets.put(targetId, targetMap);
-        deploymentTargetsFor(region).put(deploymentId, targets);
+        admit(region, deployment, targets, null, null);
 
         AtomicBoolean stopFlag = new AtomicBoolean(false);
         stopFlags.put(deploymentId, stopFlag);
@@ -1507,8 +1693,8 @@ public class CodeDeployService {
         deployment.setRevision(s3Revision ? captureAgentRevision(revision) : revision);
         deployment.setCreateTime(now);
         deployment.setDescription(description);
-        deployment.setCreator(automatic != null ? automatic.followup() ? "CodeDeploy" : "autoScaling"
-                : rollbackTrigger == null ? "user" : "codeDeployRollback");
+        deployment.setCreator(automatic != null ? automatic.followup() ? LAUNCH_FOLLOWUP_CREATOR : LAUNCH_CREATOR
+                : rollbackTrigger == null ? "user" : ROLLBACK_CREATOR);
         deployment.setComputePlatform("Server");
         if (s3Revision) {
             deployment.setFileExistsBehavior(fileExistsBehavior);
@@ -1526,12 +1712,13 @@ public class CodeDeployService {
         try {
             // Resolve target instances
             List<String> instanceIds = prepared == null ? resolveServerTargets(region, group) : prepared.instanceIds();
+            String agentGroupId = prepared == null ? null : prepared.groupId();
             if (instanceIds.isEmpty()) {
-                deploymentsFor(region).put(deploymentId, deployment);
+                admit(region, deployment, new ConcurrentHashMap<>(), agentGroupId, null);
                 CodeDeployAgentDeployment.Outcome outcome = new CodeDeployAgentDeployment.Outcome(
                         "Failed", "NoInstancesReachable", "No instances found for deployment group");
                 if (agent == null) {
-                    outcome.publish(deployment, clock);
+                    end(deployment, outcome);
                 } else {
                     completeAgentDeployment(deployment, agent, outcome);
                 }
@@ -1556,8 +1743,14 @@ public class CodeDeployService {
                 instanceTargetMaps.add(instanceTargetMap);
             }
             CodeDeployAgentCommands.Session session = prepared == null ? null : agentDeployment.open(prepared, deployment);
-            deploymentsFor(region).put(deploymentId, deployment);
-            deploymentTargetsFor(region).put(deploymentId, allTargets);
+            try {
+                admit(region, deployment, allTargets, agentGroupId, null);
+            } catch (RuntimeException failure) {
+                if (session != null) {
+                    agentDeployment.close(session);
+                }
+                throw failure;
+            }
 
             stopFlags.put(deploymentId, stopFlag);
 
@@ -1567,7 +1760,10 @@ public class CodeDeployService {
                             if (prepared != null) {
                                 // An instance that is just launching gets its revision without holding up its group.
                                 Supplier<Runnable> suspension = automatic != null || launchHooks == null
-                                        ? () -> () -> { } : () -> launchHooks.suspendProcesses(region, group);
+                                        ? () -> () -> { } : () -> {
+                                            store(deploymentId, UnaryOperator.identity());
+                                            return launchHooks.suspendProcesses(region, group);
+                                        };
                                 agentDeployment.run(prepared, session, deployment, instanceTargetMaps, stopFlag, suspension,
                                         outcome -> RequestScopes.runAs(prepared.account(), prepared.region(),
                                                 () -> completeAgentDeployment(deployment, agent, outcome)));
@@ -1654,7 +1850,7 @@ public class CodeDeployService {
             } finally {
                 activeAgentDeployments.remove(scope, deployment.getDeploymentId());
                 agentDeploymentContexts.remove(deployment.getDeploymentId(), context);
-                outcome.publish(deployment, clock);
+                end(deployment, outcome);
             }
         }
     }
@@ -2173,8 +2369,10 @@ public class CodeDeployService {
         targetMap.put("ecsTarget", ecsTargetMap);
         ConcurrentHashMap<String, Map<String, Object>> ecsTargets = new ConcurrentHashMap<>();
         ecsTargets.put(targetId, targetMap);
-        deploymentsFor(region).put(deploymentId, deployment);
-        deploymentTargetsFor(region).put(deploymentId, ecsTargets);
+        GroupRole serviceRole = new GroupRole(group.getServiceRoleArn(),
+                deploymentGroupArn(region, appName, groupName));
+        admit(region, deployment, ecsTargets, null, new EcsTraffic(target.clusterName(), target.serviceName(),
+                blueTgArn, greenTgArn, listenerArns, testListenerArns, serviceRole.roleArn(), serviceRole.groupArn()));
 
         AtomicBoolean stopFlag = new AtomicBoolean(false);
         stopFlags.put(deploymentId, stopFlag);
@@ -2182,8 +2380,6 @@ public class CodeDeployService {
         final String finalBlueTgArn = blueTgArn;
         final String finalGreenTgArn = greenTgArn;
         final List<String> finalListenerArns = listenerArns;
-        GroupRole serviceRole = new GroupRole(group.getServiceRoleArn(),
-                deploymentGroupArn(region, appName, groupName));
         startDeploymentThread("codedeploy-ecs-" + deploymentId, region,
                 () -> runEcsStateMachine(region, deployment, appSpec, ecsTargetMap, stopFlag,
                         effectiveConfig, serviceRole, target, found != null,
@@ -2968,6 +3164,7 @@ public class CodeDeployService {
             events.add(event);
         }
         lambdaTargetMap.put("lastUpdatedAt", EpochSeconds.fromInstant(clock.instant()));
+        store((String) lambdaTargetMap.get("deploymentId"), UnaryOperator.identity());
         return event;
     }
 
@@ -2998,9 +3195,18 @@ public class CodeDeployService {
         end(deployment, "Failed", errorCode, message != null ? message : "");
     }
 
-    /** A caller that sees the deployment's last status finds its error and its end time, too. */
     private void end(Deployment deployment, String status, String errorCode, String message) {
-        new CodeDeployAgentDeployment.Outcome(status, errorCode, message).publish(deployment, clock);
+        end(deployment, new CodeDeployAgentDeployment.Outcome(status, errorCode, message));
+    }
+
+    /**
+     * A caller that sees the deployment's last status finds its error and its end time, too. The outcome is stored
+     * first: a restart does not fail a deployment that a caller has seen succeed.
+     */
+    private void end(Deployment deployment, CodeDeployAgentDeployment.Outcome outcome) {
+        double at = EpochSeconds.fromInstant(clock.instant());
+        store(deployment.getDeploymentId(), stored -> stored.ended(outcome, at));
+        outcome.publish(deployment, at);
     }
 
     private String generateDeploymentId() {

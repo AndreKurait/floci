@@ -1,6 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
@@ -794,7 +795,7 @@ class CodeDeployAgentDeploymentTest {
         Thread.ofVirtual().start(() -> {
             try {
                 runner.run(prepared, session, deployment, targets, stop, suspension,
-                        outcome -> outcome.publish(deployment, time.clock()));
+                        outcome -> outcome.publish(deployment, EpochSeconds.fromInstant(time.clock().instant())));
                 finished.complete(null);
             } catch (Throwable failure) {
                 finished.completeExceptionally(failure);

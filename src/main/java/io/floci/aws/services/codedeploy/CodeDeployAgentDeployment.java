@@ -11,6 +11,7 @@ import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -264,6 +265,11 @@ public class CodeDeployAgentDeployment {
                 prepared.hosts().values(), specification, !"autoScaling".equals(deployment.getCreator()));
     }
 
+    /** Takes back what {@link #open} gave the hosts, for a deployment that does not {@link #run}. */
+    void close(CodeDeployAgentCommands.Session session) {
+        commands.close(session);
+    }
+
     /**
      * @param suspension suspends what must not run in the Auto Scaling groups meanwhile, before any instance is updated,
      *                   and answers what resumes it. The deployment fails when either fails.
@@ -486,14 +492,15 @@ public class CodeDeployAgentDeployment {
         target.put("status", status);
     }
 
+    @RegisterForReflection
     public record Outcome(String status, String error, String message) {
-        /** Ends the deployment at {@code clock}'s instant, the timeline its creation time was read from. */
-        void publish(Deployment deployment, Clock clock) {
+        /** Ends the deployment at {@code completeTime}, on the timeline its creation time was read from. */
+        void publish(Deployment deployment, double completeTime) {
             if (error != null) {
                 deployment.setErrorInformation(Map.of("code", error, "message",
                         message == null ? "A host-agent deployment failed" : message));
             }
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+            deployment.setCompleteTime(completeTime);
             deployment.setStatus(status);
         }
     }

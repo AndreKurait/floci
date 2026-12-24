@@ -208,6 +208,11 @@ Per-deployment rollback settings override the group's settings. Successful
 revision history persists across restarts and is scoped to the account, Region
 and group ID. Automatic alarm and request-stop policy triggers remain unsupported.
 
+With persistent storage, deployments and their targets are kept over a restart of Floci. A deployment that was still
+running does not go on: it ends as `Failed` with the error code `INTERNAL_ERROR`. An ECS deployment's listeners go
+back to the target group in production, suspended Auto Scaling processes are resumed, and a deployment with
+`DEPLOYMENT_FAILURE` rollback starts it. A Lambda alias keeps the weights it had reached, as after any other failure.
+
 `ec2DeploymentOptions.autoScalingGroupProcessesToSuspend` names the processes that a deployment suspends in the
 group's Auto Scaling groups: `Terminate`, `AZRebalance`, `InstanceRefresh` and `ScheduledActions`. They are suspended
 before an instance is updated, and resumed when the deployment ends. It fails when the service role may not do that, or
