@@ -48,6 +48,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     private boolean gone;
     private boolean failing;
     private boolean recovers;
+    private boolean requiresItsRequests;
 
     @Test
     void aCreateThatIsNotAllowedNeverReachesTheProvisioner() {
@@ -259,6 +260,22 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertEquals(List.of("provision two", "delete one"), done);
     }
 
+    /** It knows its requests, and that it makes none for what another resource of the stack holds now. */
+    @Test
+    void aProvisionerThatRequiresItsRequestsIsAskedNothingMore() {
+        requiresItsRequests = true;
+        CfnResourceAccess nothing = allowed("sts:GetCallerIdentity");
+
+        assertAllowed(create(nothing));
+        assertAllowed(update(nothing, PRIOR));
+        StackResource replaced = update(nothing, RENAMED);
+        assertTrue(dispatcher(nothing).completeUpdate(replaced, REGION).complete());
+        rollback(nothing, update(nothing, DESCRIBED));
+        dispatcher(nothing).delete(resource("one"), REGION);
+
+        assertEquals(List.of("provision one", "provision two", "delete one", "provision one", "delete one"), done);
+    }
+
     @Test
     void nothingIsAskedWithEnforcementOff() {
         CfnResourceAccess off = CfnResourceAccesses.unchecked();
@@ -344,6 +361,11 @@ class CfnResourceDispatcherHandlerAccessTest {
                 if (failing) {
                     throw new AwsException("WAFInternalErrorException", "Half way", 500);
                 }
+            }
+
+            @Override
+            public boolean requiresItsRequests(String resourceType) {
+                return requiresItsRequests;
             }
 
             @Override

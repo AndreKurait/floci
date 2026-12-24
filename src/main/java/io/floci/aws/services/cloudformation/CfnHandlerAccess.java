@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
@@ -50,9 +51,16 @@ public final class CfnHandlerAccess {
     private static final List<String> ANY_TAGS = List.of(REQUEST_TAG + "*", TAG_KEYS);
 
     private final CfnResourceAccess access;
+    private final Predicate<String> asksItself;
 
     public CfnHandlerAccess(CfnResourceAccess access) {
+        this(access, resourceType -> false);
+    }
+
+    /** @param asksItself the types whose provisioner requires each of its own requests, for which nothing is here */
+    public CfnHandlerAccess(CfnResourceAccess access, Predicate<String> asksItself) {
         this.access = access;
+        this.asksItself = asksItself;
     }
 
     /** Whether anything is checked at all. */
@@ -75,7 +83,7 @@ public final class CfnHandlerAccess {
     public void requireCreate(String resourceType, JsonNode properties, UnaryOperator<JsonNode> resolve,
                               Set<String> stackTagKeys, String region) {
         List<Need> needs = CfnHandlerRequests.needs(resourceType, Work.CREATE);
-        if (needs.isEmpty() || !enforces()) {
+        if (needs.isEmpty() || !enforces() || asksItself.test(resourceType)) {
             return;
         }
         Function<String, JsonNode> given = given(properties, resolve);
@@ -168,7 +176,7 @@ public final class CfnHandlerAccess {
     private Optional<String> refusal(String resourceType, List<Need> needs, String physicalId,
                                      Map<String, String> attributes, Function<String, JsonNode> properties,
                                      String region) {
-        if (needs.isEmpty() || !enforces()) {
+        if (needs.isEmpty() || !enforces() || asksItself.test(resourceType)) {
             return Optional.empty();
         }
         ObjectNode model = JacksonConfig.jsonMapper().createObjectNode();

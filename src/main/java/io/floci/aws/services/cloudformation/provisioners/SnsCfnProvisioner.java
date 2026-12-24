@@ -88,6 +88,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return !TOPIC.equals(resourceType);
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
             case TOPIC -> provisionTopic(r, props, ctx);

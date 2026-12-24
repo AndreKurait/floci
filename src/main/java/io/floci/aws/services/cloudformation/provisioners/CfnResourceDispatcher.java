@@ -68,7 +68,8 @@ public class CfnResourceDispatcher {
         this.config = config;
         this.chosenIds = new CfnChosenIds(config);
         this.access = Objects.requireNonNull(access, "access");
-        this.handlers = new CfnHandlerAccess(access);
+        this.handlers = new CfnHandlerAccess(access, resourceType -> registry.forType(resourceType)
+                .map(owner -> owner.requiresItsRequests(resourceType)).orElse(false));
     }
 
     /**

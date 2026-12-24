@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -110,6 +111,15 @@ public interface CfnResourceProvisioner {
     }
 
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
+
+    /**
+     * Whether the provisioner requires the right to every write for {@code resourceType} on its own, those of a delete
+     * and a rollback too ({@link CfnResourceAccess#require}). What the handler of the type needs is not asked for then,
+     * as only the provisioner knows when it writes nothing: to what is gone, or is another resource's by now.
+     */
+    default boolean requiresItsRequests(String resourceType) {
+        return false;
+    }
 
     /** Read-only identifier properties accepted when importing an existing resource. */
     default Set<String> importIdentifiers(String resourceType) {
