@@ -13304,9 +13304,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         validateVpcEndpointDnsOptions(extras.dnsOptions());
         ensureDefaultResources(region);
         getRequiredVpc(region, vpcId);
-        for (String routeTableId : routeTableIds) {
-            getRequiredRouteTable(region, routeTableId);
-        }
         // Every subnet a SubnetConfiguration names gets an endpoint interface, so it belongs to
         // the endpoint whether or not the flat SubnetId list repeats it. AWS expects the two to
         // agree; taking the union keeps a request that names a subnet only through its
@@ -13318,13 +13315,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         String effectiveType = endpointType != null && !endpointType.isBlank() ? endpointType : "Gateway";
-        for (String subnetId : effectiveSubnetIds) {
-            requireEndpointAddressSpace(effectiveType, requireSubnet(region, subnetId));
-        }
+        requireOfEndpointVpc(region, vpcId, effectiveType, routeTableIds, effectiveSubnetIds, securityGroupIds);
         validateSubnetConfigurations(region, subnetConfigurations);
-        for (String securityGroupId : securityGroupIds) {
-            getRequiredSecurityGroup(region, securityGroupId);
-        }
         if (dryRun) {
             throw dryRunOperation();
         }
@@ -13369,11 +13361,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         synchronized (attachmentTopologyLock(region)) {
             getRequiredVpc(region, vpcId);
-            // Re-checked under the lock DeleteSecurityGroup holds, so the endpoint cannot publish a
-            // reference to a group deleted since the first read.
-            for (String securityGroupId : securityGroupIds) {
-                getRequiredSecurityGroup(region, securityGroupId);
-            }
+            // Re-checked under the lock DeleteSecurityGroup and DisassociateSecurityGroupVpc hold, so the endpoint
+            // cannot publish a reference to a group deleted or taken out of its VPC since the first read.
+            requireEndpointGroups(region, vpcId, securityGroupIds);
             if (endpointTags != null && !endpointTags.isEmpty()) {
                 putTags(region, endpoint.getVpcEndpointId(), new ArrayList<>(endpointTags));
             }
@@ -13629,15 +13619,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
         // Validate every referenced id before mutating anything, so a request naming one
         // bad id does not leave the endpoint half-modified.
-        for (String routeTableId : addRouteTableIds) {
-            getRequiredRouteTable(region, routeTableId);
-        }
-        for (String subnetId : addSubnetIds) {
-            requireEndpointAddressSpace(endpoint.getVpcEndpointType(), requireSubnet(region, subnetId));
-        }
-        for (String securityGroupId : addSecurityGroupIds) {
-            getRequiredSecurityGroup(region, securityGroupId);
-        }
+        List<String> namedSubnetIds = Stream.concat(addSubnetIds.stream(), subnetConfigurations.stream()
+                .map(VpcEndpointSubnetConfiguration::getSubnetId).filter(Objects::nonNull)).distinct().toList();
+        requireOfEndpointVpc(region, endpoint.getVpcId(), endpoint.getVpcEndpointType(), addRouteTableIds,
+                namedSubnetIds, addSecurityGroupIds);
         validateSubnetConfigurations(region, subnetConfigurations);
         if (dryRun) {
             throw dryRunOperation();
@@ -13717,6 +13702,37 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return endpoint.getServiceName().contains("vpce-svc-")
                 && (privateLinkServices == null || privateLinkServices.isUnsatisfied()
                 || privateLinkServices.get().mayHavePrivateDnsName(endpoint.getRegion(), endpoint.getServiceName()));
+    }
+
+    /**
+     * Refuses route tables, subnets and security groups that aren't of the endpoint's VPC. EC2's error code page gives
+     * {@code InvalidParameter} for a security group and a subnet "that are in different VPCs"; none gives the messages.
+     */
+    private void requireOfEndpointVpc(String region, String vpcId, String endpointType, List<String> routeTableIds,
+                                      List<String> subnetIds, List<String> securityGroupIds) {
+        for (String routeTableId : routeTableIds) {
+            requireOfEndpointVpc(vpcId.equals(getRequiredRouteTable(region, routeTableId).getVpcId()), routeTableId,
+                    vpcId);
+        }
+        for (String subnetId : subnetIds) {
+            Subnet subnet = requireSubnet(region, subnetId);
+            requireOfEndpointVpc(vpcId.equals(subnet.getVpcId()), subnetId, vpcId);
+            requireEndpointAddressSpace(endpointType, subnet);
+        }
+        requireEndpointGroups(region, vpcId, securityGroupIds);
+    }
+
+    private void requireEndpointGroups(String region, String vpcId, List<String> securityGroupIds) {
+        for (String groupId : securityGroupIds) {
+            requireOfEndpointVpc(getRequiredSecurityGroup(region, groupId).usableIn(vpcId), groupId, vpcId);
+        }
+    }
+
+    private static void requireOfEndpointVpc(boolean inVpc, String id, String vpcId) {
+        if (!inVpc) {
+            throw new AwsException("InvalidParameter", id + " does not belong to the endpoint's VPC " + vpcId + ".",
+                    400);
+        }
     }
 
     /**
