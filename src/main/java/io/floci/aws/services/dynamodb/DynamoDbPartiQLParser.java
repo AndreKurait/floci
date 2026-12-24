@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
@@ -11,9 +12,11 @@ import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -23,9 +26,92 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 public class DynamoDbPartiQLParser {
+
+    /**
+     * The longest statement, in code points, that ExecuteStatement, BatchExecuteStatement and ExecuteTransaction
+     * accept (https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_ExecuteStatement.html,
+     * API_BatchStatementRequest.html and API_ParameterizedStatement.html: length 1 to 8192).
+     */
+    static final int MAX_STATEMENT_LENGTH = 8192;
+
+    /** Whether the statement is past {@link #MAX_STATEMENT_LENGTH} code points. */
+    static boolean exceedsMaxLength(String statement) {
+        // A UTF-16 length within the limit is within it in code points too, so only a longer one is counted.
+        return statement != null && statement.length() > MAX_STATEMENT_LENGTH
+                && statement.codePointCount(0, statement.length()) > MAX_STATEMENT_LENGTH;
+    }
+
+    /**
+     * The most a statement's conditions may come to once Floci writes out the parts it uses more than once.
+     * A condition compared with another condition (or with a path, a boolean literal, an IN list) is evaluated
+     * through a rewrite that mentions each side twice, so nesting such comparisons doubles the expanded form at
+     * every level while the statement grows by a few characters. The size counts each leaf as the characters of the
+     * terms it was read from and each AND, OR and NOT as one, so a statement that repeats nothing never reaches it:
+     * its conditions come to no more than its own {@link #MAX_STATEMENT_LENGTH} characters.
+     * <p>
+     * DynamoDB documents no such limit, so both this figure and the error that reports it are Floci's own.
+     */
+    static final int MAX_CONDITION_SIZE = 8192;
+
+    /**
+     * The deepest a statement may nest parentheses, NOT, the signs of a SET value, function calls and parenthesized
+     * statements, which the parser and everything that walks what it parsed recurse through. DynamoDB documents no such
+     * limit, so both this figure and the error that reports it are Floci's own: it is set where the parser and the
+     * walkers over what it builds finish on the default thread stack with a wide margin.
+     */
+    static final int MAX_NESTING_DEPTH = 64;
+
+    /**
+     * What each condition comes to once it is written out in full, kept apart from the conditions because they are
+     * records that compare by structure. A leaf comes to the characters it was read from, an AND, OR or NOT to one
+     * plus its operands, each counted every time it is used. The sum is computed when the condition is built, from the
+     * sizes of its operands, so nothing walks a tree whose expansion is exponentially larger than the statement.
+     */
+    static final class ConditionSizes {
+
+        private final IdentityHashMap<Cond, Long> known = new IdentityHashMap<>();
+
+        /** The size of the condition: a leaf nobody weighed counts one. */
+        long of(Cond cond) {
+            Long size = known.get(cond);
+            return size == null ? 1 : size;
+        }
+
+        /** Records the weight of a leaf, unless it already has one: a leaf in parentheses keeps its own. */
+        void leaf(Cond cond, long weight) {
+            known.putIfAbsent(cond, Math.max(1, weight));
+        }
+
+        /** Records and returns the size of an AND, OR or NOT from the sizes of its operands. */
+        long compose(Cond cond) {
+            long size = switch (cond) {
+                case Cond.And and -> oneAnd(and.operands());
+                case Cond.Or or -> oneAnd(or.operands());
+                case Cond.Not not -> add(1, of(not.operand()));
+                case Cond.Leaf leaf -> of(leaf);
+            };
+            known.put(cond, size);
+            return size;
+        }
+
+        private long oneAnd(List<Cond> operands) {
+            long sum = 1;
+            for (Cond operand : operands) {
+                sum = add(sum, of(operand));
+            }
+            return sum;
+        }
+
+        /** The sum, or the largest long when it would overflow: a size past the limit stays past it. */
+        static long add(long a, long b) {
+            long sum = a + b;
+            return sum < 0 ? Long.MAX_VALUE : sum;
+        }
+    }
 
     enum TType {
         SELECT, FROM, WHERE, INSERT, INTO, VALUE,
@@ -148,10 +234,11 @@ public class DynamoDbPartiQLParser {
      * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-functions.exists.html). A statement whose
      * FROM clause execution refuses is read from its keyword tokens, with no index (an update may lead with
      * {@code FROM}). Empty for a statement the tokenizer refuses or of any other verb, or one naming no table, which
-     * the handler refuses after the credential and policy checks.
+     * the handler refuses after the credential and policy checks, and for one past {@link #MAX_STATEMENT_LENGTH}
+     * code points, which is not read at all.
      */
     public static Optional<StatementTarget> target(String statement) {
-        if (statement == null || statement.isBlank()) {
+        if (statement == null || statement.isBlank() || exceedsMaxLength(statement)) {
             return Optional.empty();
         }
         AtomicReference<Stmt> reached = new AtomicReference<>();
@@ -194,9 +281,10 @@ public class DynamoDbPartiQLParser {
     /**
      * Extracts the target table name from a PartiQL statement using the parser tokenizer,
      * ensuring quoted attribute names containing SQL keywords are not mistakenly treated as table names.
+     * A statement past {@link #MAX_STATEMENT_LENGTH} code points names no table: it is not read.
      */
     public static String extractTable(String statement) {
-        if (statement == null || statement.isBlank()) {
+        if (statement == null || statement.isBlank() || exceedsMaxLength(statement)) {
             return null;
         }
         try {
@@ -566,7 +654,14 @@ public class DynamoDbPartiQLParser {
     private String expressionError;
     // How many calls, collections and nested statements enclose the term being read.
     private int termDepth;
+    // How many groups, NOTs, calls and nested statements the parser is inside, which it recurses through.
+    private int nesting;
     private final List<NestedStatement> nestedStatements = new ArrayList<>();
+    // Built when the first error names a position.
+    private LineIndex lineIndex;
+    private final ConditionSizes sizes = new ConditionSizes();
+    // The code points of the tokens before each position: the weight of a leaf is what the tokens it spans add up to.
+    private final int[] codePointsBefore;
     private int setOperators;
 
     // shallow: inside one call or collection only.
@@ -576,6 +671,16 @@ public class DynamoDbPartiQLParser {
         this.statement = statement;
         this.tokens = tokenize(statement);
         this.parameters = parameters;
+        this.codePointsBefore = codePointsBefore(tokens);
+    }
+
+    private static int[] codePointsBefore(List<Token> tokens) {
+        int[] before = new int[tokens.size() + 1];
+        for (int i = 0; i < tokens.size(); i++) {
+            String value = tokens.get(i).value();
+            before[i + 1] = before[i] + Math.max(1, value.codePointCount(0, value.length()));
+        }
+        return before;
     }
 
     static Stmt parse(String statement, List<JsonNode> parameters) {
@@ -588,6 +693,11 @@ public class DynamoDbPartiQLParser {
 
     // targetCheck runs once the FROM clause checks pass, before any term check.
     static Stmt parse(String statement, List<JsonNode> parameters, boolean transaction, Consumer<Stmt> targetCheck) {
+        // Before anything reads the statement: tokenizing and parsing it take time that grows with its length.
+        if (exceedsMaxLength(statement)) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.lengthOutOfRange(
+                    "statement", statement, 1, MAX_STATEMENT_LENGTH));
+        }
         try {
             return parseStatement(statement, parameters, transaction, targetCheck);
         } catch (StackOverflowError expected) {
@@ -1211,6 +1321,32 @@ public class DynamoDbPartiQLParser {
         throw validationEx("Expected ALL or MODIFIED and OLD or NEW in the RETURNING clause");
     }
 
+    // Floci's own refusals, see MAX_CONDITION_SIZE and MAX_NESTING_DEPTH.
+    private static final String CONDITIONS_TOO_COMPLEX = "The conditions in the statement are too complex";
+    private static final String NESTED_TOO_DEEP = "The statement is nested too deeply";
+
+    // Every AND, OR and NOT goes through here as it is built: before anything walks the condition, a statement whose
+    // conditions expand past the limit is refused, so the expansion is never written out.
+    private <T extends Cond> T counted(T cond) {
+        if (sizes.compose(cond) > MAX_CONDITION_SIZE) {
+            throw validationEx(CONDITIONS_TOO_COMPLEX);
+        }
+        return cond;
+    }
+
+    // A leaf read from the tokens since `from` weighs what they add up to. A condition that has a size already, a
+    // composite or a leaf in parentheses, keeps it.
+    private <T extends Cond> T weighed(int from, T cond) {
+        sizes.leaf(cond, codePointsBefore[pos] - codePointsBefore[from]);
+        return cond;
+    }
+
+    private void enterNesting() {
+        if (++nesting > MAX_NESTING_DEPTH) {
+            throw validationEx(NESTED_TOO_DEEP);
+        }
+    }
+
     private List<Cond> parseConditions() {
         Cond cond = parseOr();
         return cond instanceof Cond.And and ? and.operands() : List.of(cond);
@@ -1224,7 +1360,7 @@ public class DynamoDbPartiQLParser {
             requireRightHandSide();
             operands.add(parseAnd());
         }
-        return operands.size() == 1 ? operands.getFirst() : new Cond.Or(List.copyOf(operands));
+        return operands.size() == 1 ? operands.getFirst() : counted(new Cond.Or(List.copyOf(operands)));
     }
 
     private Cond parseAnd() {
@@ -1235,7 +1371,7 @@ public class DynamoDbPartiQLParser {
             requireRightHandSide();
             addAndOperand(operands, parseNot());
         }
-        return operands.size() == 1 ? operands.getFirst() : new Cond.And(List.copyOf(operands));
+        return operands.size() == 1 ? operands.getFirst() : counted(new Cond.And(List.copyOf(operands)));
     }
 
     private static void addAndOperand(List<Cond> operands, Cond operand) {
@@ -1249,7 +1385,10 @@ public class DynamoDbPartiQLParser {
     private Cond parseNot() {
         if (peek().type() == TType.NOT) {
             advance();
-            return new Cond.Not(parseNot());
+            enterNesting();
+            Cond operand = parseNot();
+            nesting--;
+            return counted(new Cond.Not(operand));
         }
         return parseComparison();
     }
@@ -1257,18 +1396,19 @@ public class DynamoDbPartiQLParser {
     private static final Set<TType> COMPARISONS = EnumSet.of(TType.EQ, TType.NE, TType.LT, TType.LE, TType.GT, TType.GE);
 
     private Cond parseComparison() {
+        int from = pos;
         if (peek().type() == TType.BOOL
                 && (tokens.get(pos + 1).type() == TType.EQ || tokens.get(pos + 1).type() == TType.NE)) {
             boolean flag = Boolean.parseBoolean(advance().value());
             boolean equal = advance().type() == TType.EQ;
             requireRightHandSide();
             Cond predicate = parseCond();
-            return flag == equal ? predicate : new Cond.Not(predicate);
+            return flag == equal ? predicate : counted(new Cond.Not(predicate));
         }
         Cond cond = parseCond();
         if (peek().type() == TType.BETWEEN) {
             deferExpression(incorrectOperandType("BETWEEN", "BOOL"));
-            return parsePredicate(PATH_STAND_IN, peek());
+            return weighed(from, parsePredicate(PATH_STAND_IN, peek()));
         }
         if (peek().type() == TType.IN) {
             advance();
@@ -1282,7 +1422,7 @@ public class DynamoDbPartiQLParser {
                 matches.add(conditionEquals(cond));
             }
             consume(TType.RBRACKET);
-            return matches.size() == 1 ? matches.getFirst() : new Cond.Or(List.copyOf(matches));
+            return matches.size() == 1 ? matches.getFirst() : counted(new Cond.Or(List.copyOf(matches)));
         }
         if (!COMPARISONS.contains(peek().type())) {
             return cond;
@@ -1293,27 +1433,31 @@ public class DynamoDbPartiQLParser {
             deferExpression(incorrectOperandType(op, "BOOL"));
         }
         Cond equal = conditionEquals(cond);
-        return "=".equals(op) ? equal : new Cond.Not(equal);
+        return "=".equals(op) ? equal : counted(new Cond.Not(equal));
     }
 
     private Cond conditionEquals(Cond cond) {
         if (peek().type() == TType.LPAREN || peekCall()) {
             Cond other = parseCond();
-            return sameTruth(cond, other, new Cond.Not(other));
+            return sameTruth(cond, other, counted(new Cond.Not(other)));
         }
         if (peek().type() == TType.IDENT) {
+            int from = pos;
             Path path = parseConditionPath();
-            return sameTruth(cond, new Cond.Eq(path, new PVal.Bool(true)), new Cond.Eq(path, new PVal.Bool(false)));
+            return sameTruth(cond, weighed(from, new Cond.Eq(path, new PVal.Bool(true))),
+                    weighed(from, new Cond.Eq(path, new PVal.Bool(false))));
         }
         if (parseValue() instanceof PVal.Bool flag) {
-            return flag.v() ? cond : new Cond.Not(cond);
+            return flag.v() ? cond : counted(new Cond.Not(cond));
         }
-        return new Cond.And(List.of(cond, new Cond.Not(cond)));
+        return counted(new Cond.And(List.of(cond, counted(new Cond.Not(cond)))));
     }
 
-    private static Cond sameTruth(Cond cond, Cond whenTrue, Cond whenFalse) {
-        return new Cond.Or(List.of(new Cond.And(List.of(cond, whenTrue)),
-                new Cond.And(List.of(new Cond.Not(cond), whenFalse))));
+    // Each of the three is used twice, so the expanded form is twice the size of what was read.
+    private Cond sameTruth(Cond cond, Cond whenTrue, Cond whenFalse) {
+        Cond bothTrue = counted(new Cond.And(List.of(cond, whenTrue)));
+        Cond bothFalse = counted(new Cond.And(List.of(counted(new Cond.Not(cond)), whenFalse)));
+        return counted(new Cond.Or(List.of(bothTrue, bothFalse)));
     }
 
     // S, N and B are the only types DynamoDB gives an ordering.
@@ -1455,6 +1599,11 @@ public class DynamoDbPartiQLParser {
     }
 
     private Cond parseCond() {
+        int from = pos;
+        return weighed(from, parseTerm());
+    }
+
+    private Cond parseTerm() {
         if (STATEMENT_STARTS.contains(peek().type())) {
             Token start = peek();
             parseNestedTerm();
@@ -1463,7 +1612,9 @@ public class DynamoDbPartiQLParser {
         }
         if (peek().type() == TType.LPAREN) {
             advance();
+            enterNesting();
             Cond grouped = parseOr();
+            nesting--;
             consume(TType.RPAREN);
             return grouped;
         }
@@ -1737,6 +1888,7 @@ public class DynamoDbPartiQLParser {
         List<Argument> arguments = new ArrayList<>();
         consume(TType.LPAREN);
         termDepth++;
+        enterNesting();
         if (isStar(peek())) {
             if (!"count".equals(function)) {
                 throw validationEx(NOT_WELL_FORMED + (aggregate ? function : name.value()) + "(*) is not allowed");
@@ -1759,6 +1911,7 @@ public class DynamoDbPartiQLParser {
         }
         advance();
         termDepth--;
+        nesting--;
         return arguments;
     }
 
@@ -2125,7 +2278,9 @@ public class DynamoDbPartiQLParser {
         Argument value = switch (peek().type()) {
             case NOT -> {
                 Token not = advance();
+                enterNesting();
                 parseSetValue(NOT_LEVEL);
+                nesting--;
                 yield refusedOperator(not, errorBefore, unsupportedOperator("not"));
             }
             case PLUS, MINUS -> parseSigned();
@@ -2205,7 +2360,9 @@ public class DynamoDbPartiQLParser {
         }
         Token sign = advance();
         boolean signed = peek().type() == TType.PLUS || peek().type() == TType.MINUS;
+        enterNesting();
         Argument operand = signed ? parseSigned() : parseSetTerm();
+        nesting--;
         if (operand.value() instanceof PVal.Num number && operand.start().type() != TType.QUESTION) {
             PVal.Num value = sign.type() == TType.PLUS ? number : negated(number);
             return new Argument(sign, new Operand.Value(value), "N");
@@ -2221,12 +2378,14 @@ public class DynamoDbPartiQLParser {
         String errorBefore = deferredError;
         advance();
         termDepth++;
+        enterNesting();
         Argument inner = parseSetValue(OR_LEVEL);
         if (peek().type() != TType.RPAREN) {
             throw validationEx(NOT_WELL_FORMED + "Expected RIGHT_PAREN");
         }
         advance();
         termDepth--;
+        nesting--;
         List<Seg> segments = new ArrayList<>(inner.path() == null ? List.of() : inner.path().segments());
         if (!addPathSteps(segments)) {
             return inner;
@@ -2313,9 +2472,30 @@ public class DynamoDbPartiQLParser {
     }
 
     private String position(int start, int length) {
-        int lineStart = statement.lastIndexOf('\n', start - 1) + 1;
-        long line = statement.substring(0, start).chars().filter(c -> c == '\n').count() + 1;
-        return line + ":" + (start - lineStart + 1) + ":" + length;
+        if (lineIndex == null) {
+            lineIndex = new LineIndex(statement);
+        }
+        return lineIndex.position(start, length);
+    }
+
+    /**
+     * The line breaks of a statement, found in one pass over it, so that naming a position takes a binary search
+     * instead of a scan from the start of the statement for every one named.
+     */
+    static final class LineIndex {
+        private final int[] lineBreaks;
+
+        LineIndex(CharSequence text) {
+            lineBreaks = IntStream.range(0, text.length()).filter(i -> text.charAt(i) == '\n').toArray();
+        }
+
+        /** {@code line:column:length} for a term at {@code start}, counting from 1. */
+        String position(int start, int length) {
+            int found = Arrays.binarySearch(lineBreaks, start);
+            int breaksBefore = found >= 0 ? found : -found - 1;
+            int lineStart = breaksBefore == 0 ? 0 : lineBreaks[breaksBefore - 1] + 1;
+            return (breaksBefore + 1) + ":" + (start - lineStart + 1) + ":" + length;
+        }
     }
 
     private static Operand listAppend(List<Argument> arguments) {
@@ -2498,6 +2678,7 @@ public class DynamoDbPartiQLParser {
         String deferred = deferredError;
         String expression = expressionError;
         termDepth++;
+        enterNesting();
         switch (keyword.type()) {
             case SELECT -> parseSelect(false);
             case INSERT -> parseInsert();
@@ -2505,6 +2686,7 @@ public class DynamoDbPartiQLParser {
             default -> parseDelete();
         }
         termDepth--;
+        nesting--;
         fromClauseError = fromClause;
         deferredError = deferred;
         expressionError = expression;
