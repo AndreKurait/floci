@@ -66,6 +66,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -1556,7 +1557,10 @@ public class CodeDeployService {
                     () -> {
                         try {
                             if (prepared != null) {
-                                agentDeployment.run(prepared, session, deployment, instanceTargetMaps, stopFlag,
+                                // An instance that is just launching gets its revision without holding up its group.
+                                Supplier<Runnable> suspension = automatic != null || launchHooks == null
+                                        ? () -> () -> { } : () -> launchHooks.suspendProcesses(region, group);
+                                agentDeployment.run(prepared, session, deployment, instanceTargetMaps, stopFlag, suspension,
                                         outcome -> RequestScopes.runAs(prepared.account(), prepared.region(),
                                                 () -> completeAgentDeployment(deployment, agent, outcome)));
                             } else {
@@ -3099,6 +3103,8 @@ public class CodeDeployService {
             }
         }
         setMapField(group, fields, "deploymentQueue", DeploymentGroup::setDeploymentQueue);
+        setMapField(group, fields, "ec2DeploymentOptions", DeploymentGroup::setEc2DeploymentOptions);
+        CodeDeployLaunchHooks.requireSuspendable(group);
     }
 
     @SuppressWarnings("unchecked")

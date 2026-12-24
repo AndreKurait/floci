@@ -448,7 +448,7 @@ public class CodeDeployJsonHandler {
                 "deploymentStyle", "blueGreenDeploymentConfiguration", "loadBalancerInfo",
                 "ec2TagSet", "onPremisesTagSet", "alarmConfiguration", "autoRollbackConfiguration",
                 "triggerConfigurations", "ecsServices", "computePlatform",
-                "outdatedInstancesStrategy", "terminationHookEnabled", "deploymentQueue"}) {
+                "outdatedInstancesStrategy", "terminationHookEnabled", "deploymentQueue", "ec2DeploymentOptions"}) {
             if (req.has(field)) {
                 fields.put(field, mapper.treeToValue(req.get(field), Object.class));
             }

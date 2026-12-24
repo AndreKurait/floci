@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -140,6 +141,52 @@ class CodeDeployAgentDeploymentTest {
         assertEquals(Map.of("errorCode", "UnknownError", "scriptName", "",
                 "message", "S3 NoSuchKey", "logTail", "download failed"), events.getLast().get("diagnostics"));
         assertTrue(commands.poll(ACCOUNT, REGION, host(FIRST)).isEmpty());
+    }
+
+    @Test
+    void whatTheDeploymentSuspendsStaysSuspendedUntilItEnds() throws Exception {
+        AtomicBoolean suspended = new AtomicBoolean();
+        Running run = start(prepare(null), "user", () -> {
+            suspended.set(true);
+            return () -> suspended.set(false);
+        });
+
+        pending(FIRST, "ApplicationStop");
+        assertTrue(suspended.get());
+        complete(FIRST, "ApplicationStop", "Failed", "{}");
+        done(run);
+
+        assertFalse(suspended.get());
+        assertEquals("Failed", run.deployment().getStatus());
+    }
+
+    @Test
+    void aDeploymentThatCannotSuspendFailsBeforeAnInstanceIsUpdated() throws Exception {
+        Running run = start(prepare(null), "user", () -> {
+            throw new AwsException("InvalidAutoScalingGroupException", "Auto Scaling group not found: fleet", 400);
+        });
+
+        done(run);
+
+        assertEquals("Failed", run.deployment().getStatus());
+        assertEquals("Skipped", target(run, FIRST).get("status"));
+        assertTrue(events(run, FIRST).isEmpty());
+        assertTrue(commands.poll(ACCOUNT, REGION, host(FIRST)).isEmpty());
+    }
+
+    @Test
+    void aDeploymentThatCannotResumeFails() throws Exception {
+        Running run = start(prepare(null), "user", () -> () -> {
+            throw new AwsException("InvalidAutoScalingGroupException", "Auto Scaling group not found: fleet", 400);
+        });
+
+        for (String phase : PHASES) {
+            complete(FIRST, phase, "Succeeded", "{}");
+        }
+        done(run);
+
+        assertEquals("Failed", run.deployment().getStatus());
+        assertEquals("Succeeded", target(run, FIRST).get("status"));
     }
 
     @Test
@@ -722,6 +769,10 @@ class CodeDeployAgentDeploymentTest {
     }
 
     private Running start(CodeDeployAgentDeployment.Prepared prepared, String creator) {
+        return start(prepared, creator, () -> () -> { });
+    }
+
+    private Running start(CodeDeployAgentDeployment.Prepared prepared, String creator, Supplier<Runnable> suspension) {
         Deployment deployment = new Deployment();
         deployment.setDeploymentId("d-test");
         deployment.setApplicationName("app");
@@ -742,7 +793,8 @@ class CodeDeployAgentDeploymentTest {
         runs.add(run);
         Thread.ofVirtual().start(() -> {
             try {
-                runner.run(prepared, session, deployment, targets, stop);
+                runner.run(prepared, session, deployment, targets, stop, suspension,
+                        outcome -> outcome.publish(deployment, time.clock()));
                 finished.complete(null);
             } catch (Throwable failure) {
                 finished.completeExceptionally(failure);
