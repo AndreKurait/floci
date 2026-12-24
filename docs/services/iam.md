@@ -4736,7 +4736,8 @@ A policy that denies everyone doesn't lock the root out. It still calls `GetBuck
 `GetQueueAttributes` and `SetQueueAttributes` on its account's queue, the actions that AWS's
 `S3UnlockBucketPolicy` and `SQSUnlockQueuePolicy` leave it for that. An SCP or a VPC endpoint
 policy can still refuse them. The same holds wherever one of these calls is decided, including a
-check a service makes for the signed caller or for a second resource of the request. A KMS key has
+check a service makes for the signed caller or for a second resource of the request, and a request
+CloudFormation makes for a stack the root key created. A KMS key has
 no such way back: a key policy that denies everyone `kms:*` refuses the root's `PutKeyPolicy` as well.
 An Aurora DSQL cluster's policy doesn't restrict the root of the cluster's account at all: "Resource-based policies
 don't restrict access for the root user"

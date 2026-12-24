@@ -701,7 +701,12 @@ public class RoleResourceAccessAuthorizer {
                 && resourceArns.ownedByCaller(resource.service(), action, resourceArn, principalAccount);
         String ownerAccount = ownedByPrincipal ? principalAccount
                 : ResourcePolicyProviders.ownerAccount(policies, resourceArn);
-        List<String> documents = policies.stream()
+        ResourceAccountRelationship relationship = relationship(principalAccount, ownerAccount);
+        // The owner's root calls these past the resource's policy, as IamEnforcementFilter decides them: only its own
+        // policies and the Organizations policies, both still decided below, can refuse it.
+        boolean pastPolicy = relationship == ResourceAccountRelationship.SAME_ACCOUNT
+                && IamAuthorizedActions.rootPastPolicy(callerArn, action, resourceArn);
+        List<String> documents = pastPolicy ? List.of() : policies.stream()
                 .map(ResourcePolicy::policyDocument)
                 .filter(document -> document != null && !document.isBlank())
                 .toList();
@@ -716,7 +721,6 @@ public class RoleResourceAccessAuthorizer {
         if (ownedByPrincipal) {
             resourcePolicy = resourcePolicy.withoutAnotherAccountsAllow();
         }
-        ResourceAccountRelationship relationship = relationship(principalAccount, ownerAccount);
         Decision decision = evaluator.evaluateResolvedResourcePolicy(
                 principal.withScpLevels(scpLevels), resourcePolicy, relationship, action, resourceArn, context);
         if (decision == Decision.ALLOW) {
