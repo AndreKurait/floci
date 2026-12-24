@@ -75,10 +75,10 @@ class SecurityGroupFirewallBatchTest extends SecurityGroupFirewallPeerFixture {
     @Test
     void aBatchWhoseRoutesFailLeavesNoneOfItRegistered() {
         SecurityGroupFirewallManager manager = routed();
-        manager.register(endpoint(0), helper(0), Map.of());
         doAnswer(invocation -> {
             throw new IllegalStateException("routes are unavailable");
         }).when(routing).registerAll(anyList(), any());
+        manager.register(endpoint(0), helper(0), Map.of());
 
         assertEquals("routes are unavailable", assertThrows(IllegalStateException.class,
                 () -> manager.registerAll(protections(1, 2, 3))).getMessage());

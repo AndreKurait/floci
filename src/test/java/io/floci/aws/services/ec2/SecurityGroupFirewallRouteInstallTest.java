@@ -70,8 +70,6 @@ class SecurityGroupFirewallRouteInstallTest extends SecurityGroupFirewallPeerFix
     void anotherRegistrationDoesNotWaitForAStartingInstancesPublicAddress() throws Exception {
         SecurityGroupFirewallManager manager = manager();
         VpcRoutingManager routing = routing(manager);
-        manager.register(endpoint(0), helper(0), Map.of(), false);
-        manager.awaitPeers("eni-0");
         CountDownLatch attaching = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         doAnswer(ignored -> {
@@ -79,6 +77,8 @@ class SecurityGroupFirewallRouteInstallTest extends SecurityGroupFirewallPeerFix
             assertTrue(release.await(10, TimeUnit.SECONDS));
             return null;
         }).when(routing).attachStartingInstance(any(), eq(helper(0)), eq("172.18.0.2"));
+        manager.register(endpoint(0), helper(0), Map.of(), false);
+        manager.awaitPeers("eni-0");
         CompletableFuture<Void> address = CompletableFuture.runAsync(
                 () -> manager.publishStartingAddress("eni-0", "172.18.0.2"), threads);
         try {
@@ -98,9 +98,6 @@ class SecurityGroupFirewallRouteInstallTest extends SecurityGroupFirewallPeerFix
     void theOthersLearnAStartingInstancesPublicAddressInARefreshOfTheirOwn() {
         SecurityGroupFirewallManager manager = manager();
         VpcRoutingManager routing = routing(manager);
-        manager.register(endpoint(0), helper(0), Map.of());
-        manager.register(endpoint(1), helper(1), Map.of(), false);
-        manager.awaitPeers("eni-1");
         AtomicBoolean attached = new AtomicBoolean();
         AtomicInteger readWithTheAddress = new AtomicInteger();
         when(routing.publicInstanceAddresses()).thenAnswer(ignored -> {
@@ -114,6 +111,9 @@ class SecurityGroupFirewallRouteInstallTest extends SecurityGroupFirewallPeerFix
             attached.set(true);
             return null;
         }).when(routing).attachStartingInstance(any(), eq(helper(1)), eq("172.18.0.3"));
+        manager.register(endpoint(0), helper(0), Map.of());
+        manager.register(endpoint(1), helper(1), Map.of(), false);
+        manager.awaitPeers("eni-1");
 
         manager.publishStartingAddress("eni-1", "172.18.0.3");
 
@@ -186,8 +186,8 @@ class SecurityGroupFirewallRouteInstallTest extends SecurityGroupFirewallPeerFix
     void aRegistrationWhoseRoutesFailLeavesNoTraceInItsPeers() {
         SecurityGroupFirewallManager manager = manager();
         VpcRoutingManager routing = routing(manager);
-        manager.register(endpoint(0), helper(0), Map.of());
         doThrow(new IllegalStateException("no route")).when(routing).register(any(), eq(helper(1)), any());
+        manager.register(endpoint(0), helper(0), Map.of());
 
         assertThrows(IllegalStateException.class, () -> manager.register(endpoint(1), helper(1), Map.of()));
 
@@ -196,6 +196,10 @@ class SecurityGroupFirewallRouteInstallTest extends SecurityGroupFirewallPeerFix
         assertTrue(manager.vpcForClient("172.18.0.3").isEmpty());
     }
 
+    /**
+     * The routing {@code manager} asks. A registration leaves a refresh running that asks it too, so a test sets
+     * up its answers before the first one: a mock cannot be set up in one thread while another uses it.
+     */
     @SuppressWarnings("unchecked")
     private static VpcRoutingManager routing(SecurityGroupFirewallManager manager) {
         VpcRoutingManager routing = mock(VpcRoutingManager.class);

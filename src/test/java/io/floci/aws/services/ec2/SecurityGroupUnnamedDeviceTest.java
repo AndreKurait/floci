@@ -153,10 +153,10 @@ class SecurityGroupUnnamedDeviceTest extends SecurityGroupFirewallPeerFixture {
 
     @Test
     void aDeviceWhosePolicyCannotBeInstalledStaysClosed() {
+        doThrow(new IllegalStateException("no route")).when(routing).attachInterface(any(), any(), any(), any());
         manager.register(primary(), HELPER, Map.of());
         manager.expectDevice(PRIMARY, "eni-0attached");
         connect(network("vpc-0customer"), "eth3", "0a:00:00:00:00:09");
-        doThrow(new IllegalStateException("no route")).when(routing).attachInterface(any(), any(), any(), any());
 
         assertThrows(IllegalStateException.class, () -> manager.attachDevice(PRIMARY,
                 attached("eni-0attached", "vpc-0customer"), "eth3", Map.of()));
