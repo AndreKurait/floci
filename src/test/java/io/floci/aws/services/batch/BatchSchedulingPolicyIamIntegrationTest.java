@@ -188,7 +188,7 @@ class BatchSchedulingPolicyIamIntegrationTest {
                 URI otherPath = endpoint.resolve("/v1/tags/" + URLEncoder.encode(arn(other), StandardCharsets.UTF_8));
                 assertEquals(403, send(http, user.signer("batch"), "GET", otherPath, "", Map.of()).statusCode());
                 replace(user, policy(allow("batch:TagResource", arn)));
-                assertEquals(200, send(http, user.signer("batch"), "POST", path,
+                assertEquals(204, send(http, user.signer("batch"), "POST", path,
                         "{\"tags\":{\"team\":\"green\"}}", Map.of()).statusCode());
                 assertEquals(Map.of("team", "green"), detail(root, arn).tags());
             } finally {

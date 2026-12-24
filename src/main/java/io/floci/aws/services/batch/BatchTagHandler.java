@@ -43,16 +43,6 @@ public class BatchTagHandler implements TagHandler {
     }
 
     @Override
-    public int tagResourceSuccessStatus() {
-        return 200;
-    }
-
-    @Override
-    public int untagResourceSuccessStatus() {
-        return 200;
-    }
-
-    @Override
     public Map<String, String> listTags(String region, String arn) {
         return batchService.listTagsForResource(arn);
     }

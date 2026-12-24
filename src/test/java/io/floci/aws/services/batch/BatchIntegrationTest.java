@@ -902,13 +902,13 @@ class BatchIntegrationTest {
         .when()
             .post(tagsPath(computeArn))
         .then()
-            .statusCode(200);
+            .statusCode(204);
         givenJson("{\"tags\":{\"env\":\"blue\"}}")
             .urlEncodingEnabled(false)
         .when()
             .post(tagsPath(computeArn))
         .then()
-            .statusCode(200);
+            .statusCode(204);
 
         given()
             .header("Authorization", AUTH)
@@ -928,7 +928,7 @@ class BatchIntegrationTest {
         .when()
             .delete(tagsPath(computeArn))
         .then()
-            .statusCode(200);
+            .statusCode(204);
 
         given()
             .header("Authorization", AUTH)

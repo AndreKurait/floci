@@ -174,14 +174,14 @@ class BatchSchedulingPolicySdkIntegrationTest {
         Reservation b = create(primary, "tags-b", fairshare(3600, 10, 2, 1), null);
         SchedulingPolicyDetail originalB = read(b);
         assertEquals(a.tags, primary.client.listTagsForResource(request -> request.resourceArn(a.arn)).tags());
-        assertEquals(200, primary.client.tagResource(request -> request.resourceArn(a.arn)
+        assertEquals(204, primary.client.tagResource(request -> request.resourceArn(a.arn)
                 .tags(Map.of("Purpose", "updated", "Empty", ""))).sdkHttpResponse().statusCode());
         Map<String, String> expected = new LinkedHashMap<>(a.tags);
         expected.put("Purpose", "updated");
         expected.put("Empty", "");
         assertEquals(expected, read(a).tags());
         assertEquals(expected, primary.client.listTagsForResource(request -> request.resourceArn(a.arn)).tags());
-        assertEquals(200, primary.client.untagResource(request -> request.resourceArn(a.arn)
+        assertEquals(204, primary.client.untagResource(request -> request.resourceArn(a.arn)
                 .tagKeys("Purpose", "Empty")).sdkHttpResponse().statusCode());
         assertEquals(a.tags, read(a).tags());
         assertEquals(originalB, read(b));
