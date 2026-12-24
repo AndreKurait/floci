@@ -134,7 +134,7 @@ public class ServiceCallAuthorizer {
                 ? evaluator.evaluateResourcePolicy(target.documents(), principalArn, action, resourceArn, context)
                 : ResourcePolicyDecision.NEUTRAL;
         return switch (resourcePolicy) {
-            case ALLOW, ALLOW_ACCOUNT, ALLOW_DIRECT, GRANT -> Decision.ALLOW;
+            case ALLOW, ALLOW_ACCOUNT, ALLOW_DIRECT, GRANT, GRANT_TO_SESSION -> Decision.ALLOW;
             case EXPLICIT_DENY, NEUTRAL, MISSING_REQUIRED_ALLOW -> Decision.DENY;
         };
     }

@@ -96,7 +96,7 @@ final class S3PublicAccessEvaluator {
                 context)) {
             case EXPLICIT_DENY -> PublicAccessDecision.DENY;
             case ALLOW, ALLOW_DIRECT, ALLOW_ACCOUNT -> PublicAccessDecision.ALLOW;
-            case NEUTRAL, MISSING_REQUIRED_ALLOW, GRANT -> PublicAccessDecision.NEUTRAL;
+            case NEUTRAL, MISSING_REQUIRED_ALLOW, GRANT, GRANT_TO_SESSION -> PublicAccessDecision.NEUTRAL;
         };
     }
 

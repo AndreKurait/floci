@@ -14,10 +14,12 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 
@@ -36,6 +38,8 @@ class KmsCrossAccountGrantIamEnforcementIntegrationTest {
     private static final String KMS_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String OWNER = "000000000311";
     private static final String GRANTEE = "000000000312";
+    private static final String OBJECTS_ONLY = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}""";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -164,6 +168,61 @@ class KmsCrossAccountGrantIamEnforcementIntegrationTest {
 
         kms(user.accessKeyId(), "Decrypt", "{\"CiphertextBlob\":\"" + ciphertext + "\"}")
                 .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+    }
+
+    /**
+     * S3 asks KMS for the session that writes an object or reads it. A policy that names a session is "not limited by
+     * the session policy" (IAM User Guide, "Session policies"), and neither is a grant that does, while one that names
+     * the role is.
+     */
+    @Test
+    void aGrantToASessionLetsS3UseTheKeyForItPastTheSessionsOwnPolicy() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "session-grants-" + suffix;
+        EnforcementFixtures.createBucket(cleanup, RestAssured.port, auth(GRANTEE, "s3"), bucket);
+        String role = EnforcementFixtures.createRole(cleanup, RestAssured.port, GRANTEE, "/", "writer-" + suffix,
+                OBJECTS_ONLY.replace("s3:*", "*"));
+        String sessionArn = "arn:aws:sts::" + GRANTEE + ":assumed-role/writer-" + suffix + "/granted";
+        String granted = session(role, "granted", OBJECTS_ONLY);
+        String another = session(role, "another", OBJECTS_ONLY);
+        String denied = session(role, "granted", OBJECTS_ONLY.replace("\"Statement\":[",
+                "\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"kms:*\",\"Resource\":\"*\"},"));
+
+        for (String owner : List.of(GRANTEE, OWNER)) {
+            String keyArn = kms(owner, "CreateKey", "{}").then().statusCode(200).extract().path("KeyMetadata.Arn");
+            putEncrypted(granted, bucket, keyArn).then().statusCode(403);
+            grantObjects(owner, keyArn, role);
+            putEncrypted(granted, bucket, keyArn).then().statusCode(403)
+                    .body(containsString("no session policy allows the kms:GenerateDataKey action"));
+            grantObjects(owner, keyArn, sessionArn);
+
+            putEncrypted(granted, bucket, keyArn).then().statusCode(200);
+            given().header("Authorization", auth(granted, "s3")).when().get("/" + bucket + "/object")
+                    .then().statusCode(200).body(equalTo("content"));
+            putEncrypted(another, bucket, keyArn).then().statusCode(403);
+            putEncrypted(denied, bucket, keyArn).then().statusCode(403)
+                    .body(containsString("with an explicit deny in a session policy"));
+        }
+    }
+
+    /** The access key ID of a session of {@code role} that {@code policy} limits. */
+    private static String session(String role, String name, String policy) {
+        return EnforcementFixtures.query(RestAssured.port, auth(GRANTEE, "sts"), "AssumeRole", "RoleArn", role,
+                        "RoleSessionName", name, "Policy", policy)
+                .statusCode(200).extract().xmlPath()
+                .getString("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId");
+    }
+
+    private static void grantObjects(String owner, String keyArn, String grantee) {
+        kms(owner, "CreateGrant", "{\"KeyId\":\"" + keyArn + "\",\"GranteePrincipal\":\"" + grantee
+                + "\",\"Operations\":[\"GenerateDataKey\",\"Decrypt\"]}").then().statusCode(200);
+    }
+
+    private static Response putEncrypted(String accessKeyId, String bucket, String keyArn) {
+        return given().header("Authorization", auth(accessKeyId, "s3"))
+                .header("x-amz-server-side-encryption", "aws:kms")
+                .header("x-amz-server-side-encryption-aws-kms-key-id", keyArn)
+                .body("content").when().put("/" + bucket + "/object");
     }
 
     @Test

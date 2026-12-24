@@ -127,7 +127,19 @@ public class IamPolicyEvaluator {
          * KMS key". An explicit Deny in any policy still refuses it ("a caller can be denied access by an explicit
          * DENY statement [...] in the key policy, IAM policy, or grant").
          */
-        GRANT;
+        GRANT,
+        /**
+         * A grant that names the session making the request, not only the role it assumed. The caller's own policies
+         * have no part in a grant, in whichever account the resource is, so what the IAM User Guide says of a policy
+         * that names a session holds for it: "The resource-based policy permissions are not limited by the session
+         * policy", and "a permissions boundary does not limit permissions granted by a resource-based policy that
+         * specifies the ARN of the resulting session" ("Session policies"). An explicit Deny still refuses it.
+         */
+        GRANT_TO_SESSION;
+
+        boolean isGrant() {
+            return this == GRANT || this == GRANT_TO_SESSION;
+        }
 
         /**
          * This decision of the policy of a resource the caller's account owns under another account's ARN
@@ -448,7 +460,7 @@ public class IamPolicyEvaluator {
         if (resolvedDecision == ResourcePolicyDecision.EXPLICIT_DENY) {
             return Refusal.explicitDeny(resourceStatement());
         }
-        boolean directSameAccountGrant = grantsDirectlyWithinTheAccount(resolvedDecision, accountRelationship);
+        boolean directGrant = grantsDirectly(resolvedDecision, accountRelationship);
         if (policies.scp().refusal() != null) {
             return policies.scp().refusal();
         }
@@ -457,7 +469,7 @@ public class IamPolicyEvaluator {
         if (identityDeny != null) {
             return Refusal.explicitDeny(identityDeny);
         }
-        if (!directSameAccountGrant && firstMatch(PolicyLayer.IDENTITY, -1, policies.identity(), false,
+        if (!directGrant && firstMatch(PolicyLayer.IDENTITY, -1, policies.identity(), false,
                 loweredAction, resource, ctx) == null) {
             return Refusal.noAllow(PolicyLayer.IDENTITY);
         }
@@ -467,7 +479,7 @@ public class IamPolicyEvaluator {
             if (boundaryDeny != null) {
                 return Refusal.explicitDeny(boundaryDeny);
             }
-            if (!directSameAccountGrant && firstMatch(PolicyLayer.PERMISSIONS_BOUNDARY, -1,
+            if (!directGrant && firstMatch(PolicyLayer.PERMISSIONS_BOUNDARY, -1,
                     policies.boundary(), false, loweredAction, resource, ctx) == null) {
                 return Refusal.noAllow(PolicyLayer.PERMISSIONS_BOUNDARY);
             }
@@ -478,7 +490,7 @@ public class IamPolicyEvaluator {
             if (sessionDeny != null) {
                 return Refusal.explicitDeny(sessionDeny);
             }
-            if (!directSameAccountGrant && firstMatch(PolicyLayer.SESSION, -1, policies.session(), false,
+            if (!directGrant && firstMatch(PolicyLayer.SESSION, -1, policies.session(), false,
                     loweredAction, resource, ctx) == null) {
                 return Refusal.noAllow(PolicyLayer.SESSION);
             }
@@ -500,7 +512,7 @@ public class IamPolicyEvaluator {
                 ? ResourceAccountRelationship.CROSS_ACCOUNT : accountRelationship;
         boolean resourceAllow = resolvedDecision == ResourcePolicyDecision.ALLOW
                 || resolvedDecision == ResourcePolicyDecision.ALLOW_DIRECT
-                || resolvedDecision == ResourcePolicyDecision.GRANT
+                || resolvedDecision.isGrant()
                 || resolvedDecision == ResourcePolicyDecision.ALLOW_ACCOUNT
                         && relationship == ResourceAccountRelationship.CROSS_ACCOUNT;
 
@@ -535,7 +547,7 @@ public class IamPolicyEvaluator {
         DecidingStatement identityAllow =
                 firstMatch(PolicyLayer.IDENTITY, -1, identityDocs, false, loweredAction, resource, ctx);
         if (relationship == ResourceAccountRelationship.CROSS_ACCOUNT) {
-            if (identityAllow == null && resolvedDecision != ResourcePolicyDecision.GRANT) {
+            if (identityAllow == null && !resolvedDecision.isGrant()) {
                 return implicitDeny(PolicyLayer.IDENTITY);
             }
             if (!resourceAllow) {
@@ -548,22 +560,23 @@ public class IamPolicyEvaluator {
         }
 
         // 4. A same-account resource policy that names the caller itself, an IAM user or a session
-        //    principal, grants directly to it. Neither its boundary's implicit deny nor its session
-        //    policy's caps the grant; explicit denies were already handled above. Other grants
-        //    remain limited by the boundary and session policy intersection. AWS checks the
-        //    boundary ahead of the session policy, so a request both lack is stopped at the boundary.
-        boolean directSameAccountGrant = grantsDirectlyWithinTheAccount(resolvedDecision, relationship);
+        //    principal, grants directly to it, and so does a grant that names the session, in any
+        //    account. Neither its boundary's implicit deny nor its session policy's caps it;
+        //    explicit denies were already handled above. Other grants remain limited by the
+        //    boundary and session policy intersection. AWS checks the boundary ahead of the
+        //    session policy, so a request both lack is stopped at the boundary.
+        boolean directGrant = grantsDirectly(resolvedDecision, relationship);
         boolean boundaryAllows = boundaryDocs == null
                 || firstMatch(PolicyLayer.PERMISSIONS_BOUNDARY, -1, boundaryDocs, false,
                         loweredAction, resource, ctx) != null;
-        if (!directSameAccountGrant && !boundaryAllows) {
+        if (!directGrant && !boundaryAllows) {
             return implicitDeny(PolicyLayer.PERMISSIONS_BOUNDARY);
         }
 
         // 5. Session policy (if present) must also allow (intersection)
         boolean sessionAllows = sessionDocs == null
                 || firstMatch(PolicyLayer.SESSION, -1, sessionDocs, false, loweredAction, resource, ctx) != null;
-        if (!directSameAccountGrant && !sessionAllows) {
+        if (!directGrant && !sessionAllows) {
             return implicitDeny(PolicyLayer.SESSION);
         }
 
@@ -576,14 +589,13 @@ public class IamPolicyEvaluator {
     }
 
     /**
-     * Whether {@code decision} grants to the caller itself within its own account, which no implicit deny in an
-     * identity-based policy, a permissions boundary or a session policy limits
-     * ({@link ResourcePolicyDecision#ALLOW_DIRECT}). An unknown relationship is taken as across accounts, where it
-     * does not.
+     * Whether {@code decision} grants to the caller itself, which no implicit deny in an identity-based policy, a
+     * permissions boundary or a session policy limits: a policy does so within the caller's own account
+     * ({@link ResourcePolicyDecision#ALLOW_DIRECT}), an unknown relationship being taken as across accounts, and a
+     * grant to a session in any account ({@link ResourcePolicyDecision#GRANT_TO_SESSION}).
      */
-    private static boolean grantsDirectlyWithinTheAccount(ResourcePolicyDecision decision,
-                                                          ResourceAccountRelationship relationship) {
-        return decision == ResourcePolicyDecision.ALLOW_DIRECT
+    private static boolean grantsDirectly(ResourcePolicyDecision decision, ResourceAccountRelationship relationship) {
+        return decision == ResourcePolicyDecision.GRANT_TO_SESSION || decision == ResourcePolicyDecision.ALLOW_DIRECT
                 && relationship == ResourceAccountRelationship.SAME_ACCOUNT;
     }
 
@@ -819,7 +831,7 @@ public class IamPolicyEvaluator {
         details.put("IAM Policy", identityDecision);
         details.put("Resource Policy", switch (resourceDecision) {
             case EXPLICIT_DENY -> SimulationDecision.EXPLICIT_DENY;
-            case ALLOW, ALLOW_DIRECT, ALLOW_ACCOUNT, GRANT -> SimulationDecision.ALLOWED;
+            case ALLOW, ALLOW_DIRECT, ALLOW_ACCOUNT, GRANT, GRANT_TO_SESSION -> SimulationDecision.ALLOWED;
             case NEUTRAL, MISSING_REQUIRED_ALLOW -> SimulationDecision.IMPLICIT_DENY;
         });
         if (boundaryDecision != null) {

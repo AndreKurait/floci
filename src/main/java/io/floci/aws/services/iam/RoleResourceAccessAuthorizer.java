@@ -866,7 +866,7 @@ public class RoleResourceAccessAuthorizer {
         public static ResourceGrant of(ResourcePolicyDecision resourcePolicy) {
             boolean sufficient = resourcePolicy == ResourcePolicyDecision.ALLOW
                     || resourcePolicy == ResourcePolicyDecision.ALLOW_DIRECT
-                    || resourcePolicy == ResourcePolicyDecision.GRANT;
+                    || resourcePolicy.isGrant();
             return new ResourceGrant(resourcePolicy == ResourcePolicyDecision.EXPLICIT_DENY,
                     sufficient || resourcePolicy == ResourcePolicyDecision.ALLOW_ACCOUNT, sufficient,
                     resourcePolicy == ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, PolicyType.RESOURCE_BASED_POLICY);
