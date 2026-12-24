@@ -2,6 +2,7 @@ package io.floci.aws.services.route53resolver;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -205,6 +206,22 @@ class DnsFirewallServiceTest {
         assertEquals(config, firewall.listConfigs(json("{\"MaxResults\": 5}"), REGION).path("FirewallConfigs").get(0));
         assertEquals("DISABLED", firewall.getConfig("vpc-1", "eu-west-1", ACCOUNT).path("FirewallFailOpen").asString());
         assertError(VALIDATION, () -> firewall.listConfigs(json("{\"MaxResults\": 11}"), REGION));
+    }
+
+    @Test
+    void aQueryFailsWithRulesThatCannotBeReadUnlessItsVpcFailsOpen() {
+        String group = group();
+        rule(group, list("one.example"), 1, "\"Action\": \"BLOCK\", \"BlockResponse\": \"NXDOMAIN\"");
+        associate(group, "vpc-1", 101, "\"Tags\": []");
+        assertEquals(DnsAnswer.nxDomain(),
+                firewall.blocked(ACCOUNT, REGION, "vpc-1", "one.example.", 1).orElseThrow());
+        assertTrue(firewall.blocked(ACCOUNT, "eu-west-1", "vpc-1", "one.example", 1).isEmpty());
+
+        ObjectNode broken = firewall.rulesOf(group).getFirst();
+        firewall.setRules(group, List.of(broken.put("Qtype", "TYPEx")), REGION);
+        assertThrows(RuntimeException.class, () -> firewall.blocked(ACCOUNT, REGION, "vpc-1", "one.example", 1));
+        firewall.updateConfig(json("{\"ResourceId\": \"vpc-1\", \"FirewallFailOpen\": \"ENABLED\"}"), REGION, ACCOUNT);
+        assertTrue(firewall.blocked(ACCOUNT, REGION, "vpc-1", "one.example", 1).isEmpty());
     }
 
     private ObjectNode wanted(String list, int priority) {

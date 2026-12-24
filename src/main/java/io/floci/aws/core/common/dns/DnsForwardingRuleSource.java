@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.dns;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * A source of {@link DnsForwardingRule}s that {@link EmbeddedDnsServer} consults before resolving a
@@ -20,4 +21,12 @@ public interface DnsForwardingRuleSource {
      * is blank. An empty list leaves resolution exactly as it is without this source.
      */
     List<DnsForwardingRule> rulesFor(String accountId, String region, String vpcId);
+
+    /**
+     * What a query of {@code type} for {@code name} from the VPC is answered with because its owner blocks it, empty
+     * when it may go on. Asked before anything else, and a source that throws here fails the query.
+     */
+    default Optional<DnsAnswer> blocked(String accountId, String region, String vpcId, String name, int type) {
+        return Optional.empty();
+    }
 }

@@ -415,6 +415,47 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
+    void planQueryBlocksANameAheadOfARuleForItButNotTheEmulatorsOwnNames() {
+        EmbeddedDnsServer dns = withRules(List.of(), blocking((name, type) -> Optional.of(DnsAnswer.nxDomain())),
+                clientVpc("vpc-a"));
+
+        assertEquals(DnsAnswer.nxDomain(), dns.planQuery("db.corp.internal", CLIENT, MY_IP, 1).answer().orElseThrow());
+        assertEquals(DnsAnswer.nxDomain(),
+                dns.planQuery("sqs.us-east-1.amazonaws.com", CLIENT, MY_IP, 1).answer().orElseThrow());
+        assertEquals(List.of(MY_IP),
+                dns.planQuery("api.localhost.floci.io", CLIENT, MY_IP, 1).answer().orElseThrow().addresses());
+        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)),
+                withRules(List.of(), blocking((name, type) -> Optional.empty()), clientVpc("vpc-a"))
+                        .planQuery("db.corp.internal", CLIENT, MY_IP, 1).ruleTargets());
+        assertEquals(EmbeddedDnsServer.QueryPlan.UPSTREAM,
+                dns.planQuery("db.corp.internal", "192.0.2.1", MY_IP, 1), "a client outside every VPC");
+    }
+
+    @Test
+    void planQueryFailsAQueryWhoseFirewallFails() {
+        EmbeddedDnsServer dns = withRules(List.of(), blocking((name, type) -> {
+            throw new IllegalStateException("unreadable");
+        }), clientVpc("vpc-a"));
+
+        assertEquals(DnsAnswer.SERVER_FAILURE,
+                dns.planQuery("db.corp.internal", CLIENT, MY_IP, 1).answer().orElseThrow().responseCode());
+    }
+
+    private static DnsForwardingRuleSource blocking(BiFunction<String, Integer, Optional<DnsAnswer>> firewall) {
+        return new DnsForwardingRuleSource() {
+            @Override
+            public List<DnsForwardingRule> rulesFor(String accountId, String region, String vpcId) {
+                return List.of(forward("corp.internal", "10.1.0.53"));
+            }
+
+            @Override
+            public Optional<DnsAnswer> blocked(String accountId, String region, String vpcId, String name, int type) {
+                return firewall.apply(name, type);
+            }
+        };
+    }
+
+    @Test
     void planQuery_appliesTheMoreSpecificOfTwoMatchingRules() {
         EmbeddedDnsServer dns = withRules(List.of(),
                 rules("vpc-a", forward("corp.internal", "10.1.0.53"),

@@ -90,7 +90,8 @@ import java.util.regex.Pattern;
  *
  * A {@link DnsForwardingRuleSource} can steer a query away from all of that before it is
  * resolved, which is how a Route 53 Resolver forwarding rule associated with the querying
- * container's VPC sends matching names to the resolvers the rule names instead.
+ * container's VPC sends matching names to the resolvers the rule names instead, and can block
+ * it, as the VPC's DNS Firewall does.
  *
  * All other queries are forwarded to the upstream resolvers read from /etc/resolv.conf
  * (Docker's embedded DNS at 127.0.0.11), falling back to the configured public resolvers
@@ -744,6 +745,8 @@ public class EmbeddedDnsServer {
                                         plan.reservedAuthority())
                                 : !records.isEmpty()
                                 ? buildAResponse(data, txId, questionOffset, questionEnd, records, tcp)
+                                : records.responseCode() == DnsAnswer.SERVER_FAILURE
+                                ? buildServerFailureResponse(data, txId, questionOffset, questionEnd)
                                 : buildEmptyResponse(data, txId, questionOffset, questionEnd,
                                         records.nameExists() ? 0 : 3);
                         return Future.succeededFuture(response);
@@ -1116,6 +1119,9 @@ public class EmbeddedDnsServer {
      * VPC covers: on AWS that zone answers the VPC ahead of public resolution, which emulator spoofing
      * stands in for. Floci's own names and EC2 internal names are not affected.
      *
+     * <p>What the querying VPC's DNS Firewall blocks gets no further than that. It is not asked about
+     * the emulator's own names, which containers find Floci by; it is about AWS's endpoint names.
+     *
      * <p>A forwarding rule associated with the querying VPC is then applied before Floci resolves
      * the name from a record source, because a Resolver rule takes precedence over a private
      * hosted zone that matches the same name. For a standard address query under an emulator
@@ -1151,6 +1157,11 @@ public class EmbeddedDnsServer {
         }
         DnsClientVpcSource.ClientVpc origin = clientOrigin.vpc();
         boolean awsEndpointName = isAwsEndpointName(name);
+        Optional<DnsAnswer> blocked = awsEndpointName || !matchesSuffix(name) ? blocked(name, type, origin)
+                : Optional.empty();
+        if (blocked.isPresent()) {
+            return QueryPlan.answering(blocked.orElseThrow());
+        }
         boolean routed = routesPublicApi(origin, clientAddress);
         boolean routedApi = routed && awsEndpointName;
         boolean externalPeer = !routed && isDeclaredPeer(name);
@@ -1311,6 +1322,26 @@ public class EmbeddedDnsServer {
             }
         }
         return Optional.ofNullable(best);
+    }
+
+    /** The answer to a query the VPC's DNS Firewall blocks. One that can't tell blocks it too, with SERVFAIL. */
+    private Optional<DnsAnswer> blocked(String name, int type, DnsClientVpcSource.ClientVpc origin) {
+        if (forwardingRuleSources == null || name == null || origin == null) {
+            return Optional.empty();
+        }
+        try {
+            for (DnsForwardingRuleSource source : forwardingRuleSources) {
+                Optional<DnsAnswer> answer = source.blocked(origin.accountId(), origin.region(), origin.vpcId(), name,
+                        type & 0xFFFF);
+                if (answer.isPresent()) {
+                    return answer;
+                }
+            }
+            return Optional.empty();
+        } catch (RuntimeException e) {
+            LOG.warnv("DNS Firewall failed for {0}, so the query fails: {1}", name, e.getMessage());
+            return Optional.of(DnsAnswer.serverFailure());
+        }
     }
 
     private ClientVpcs.Origin originForClient(String clientAddress) {

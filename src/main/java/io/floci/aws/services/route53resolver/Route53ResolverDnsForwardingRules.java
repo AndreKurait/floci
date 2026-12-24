@@ -2,6 +2,7 @@ package io.floci.aws.services.route53resolver;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
 import io.floci.aws.core.common.dns.DnsForwardingRuleSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -25,16 +26,21 @@ import java.util.Optional;
  * nothing outside the region it was created in. {@code FORWARD} rules carry their target resolvers;
  * {@code SYSTEM} and {@code RECURSIVE} rules carry none and so hand the query back to Floci's own
  * resolution, which is what both mean in AWS. {@code DELEGATE} is stored but not applied.
+ *
+ * <p>A query the VPC's DNS Firewall blocks never gets as far as these rules.
  */
 @ApplicationScoped
 public class Route53ResolverDnsForwardingRules implements DnsForwardingRuleSource {
 
     private final Route53ResolverService resolverService;
+    private final DnsFirewallService firewall;
     private final EmulatorConfig config;
 
     @Inject
-    public Route53ResolverDnsForwardingRules(Route53ResolverService resolverService, EmulatorConfig config) {
+    public Route53ResolverDnsForwardingRules(Route53ResolverService resolverService, DnsFirewallService firewall,
+                                             EmulatorConfig config) {
         this.resolverService = resolverService;
+        this.firewall = firewall;
         this.config = config;
     }
 
@@ -54,6 +60,12 @@ public class Route53ResolverDnsForwardingRules implements DnsForwardingRuleSourc
         rules.sort(Comparator.comparingInt(DnsForwardingRule::specificity).reversed()
                 .thenComparing(DnsForwardingRule::domainName));
         return List.copyOf(rules);
+    }
+
+    @Override
+    public Optional<DnsAnswer> blocked(String accountId, String region, String vpcId, String name, int type) {
+        return config.services().route53resolver().enabled()
+                ? firewall.blocked(accountId, region, vpcId, name, type) : Optional.empty();
     }
 
     private static Optional<DnsForwardingRule> forwardingRuleFor(ObjectNode rule) {

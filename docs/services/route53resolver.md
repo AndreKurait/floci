@@ -175,6 +175,30 @@ to the upstream resolvers, which would answer with the wrong address for a name 
 elsewhere. Every other name resolves as usual. This needs no switch of its own: it applies wherever
 cluster DNS does, governed by `floci.services.eks.embedded-dns`.
 
+## DNS Firewall and DNS Resolution
+
+The rule groups associated with a VPC filter the queries that reach Floci's embedded DNS server from that VPC, found by
+the query's source address as for resolver rules. [As in AWS](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-dns-firewall-overview.html),
+groups are taken by the priority of their association and rules by their own, the lowest first, and the first rule that
+matches decides:
+
+- **`ALLOW`** and **`ALERT`** let the query through. An alert is not logged.
+- **`BLOCK`** answers with no data, with NXDOMAIN, or with the rule's CNAME record and TTL.
+
+A rule matches when its domain list names the query's name, or a `*` entry covers it, and the query has the rule's
+`Qtype`, if it has one. `*.example.com` covers the names under `example.com`, not `example.com` itself.
+
+The firewall comes before resolver rules, private hosted zones and AWS endpoint names. Floci's own names
+(`localhost.floci.io` and the like) are never blocked, as containers find Floci by them. When the rules of a VPC can't be
+read, its queries fail with SERVFAIL, or pass if `FirewallFailOpen` is `ENABLED`.
+
+What is not filtered:
+
+- The domains of the AWS-managed lists and what a threat detector finds aren't known to Floci, so rules for them match
+  nothing.
+- Only the name a client asks for is checked, not the CNAME targets in an upstream resolver's answer, whatever
+  `FirewallDomainRedirectionAction` says.
+
 ## IAM enforcement
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
@@ -222,7 +246,7 @@ resource and are checked on `*`.
 - **Cross-account rule sharing is not modelled.** AWS lets an account associate a rule shared with
   it through RAM; Floci reports every rule as `NOT_SHARED` and models no rule policy, so a rule and
   its associations always live in one account and resolution only ever consults that account's own.
-- **DNS Firewall rule groups, query logging and DNSSEC validation do not affect resolution.**
+- **Query logging, a VPC's reverse DNS setting and DNSSEC validation do not affect resolution.** No query is logged.
 - **DNS Firewall's `ImportFirewallDomains`, its batch calls, rule group policies and partner rules are missing.**
 
 Tags passed to `CreateResolverEndpoint`, `CreateResolverRule`, `CreateFirewallDomainList`, `CreateFirewallRuleGroup`,

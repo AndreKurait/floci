@@ -3,11 +3,15 @@ package io.floci.aws.services.route53resolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.dns.DnsAnswer;
+import io.floci.aws.core.common.dns.DnsRecord;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -41,12 +45,16 @@ import static io.floci.aws.services.route53resolver.Route53ResolverService.VALID
 @ApplicationScoped
 public class DnsFirewallService {
 
+    private static final Logger LOG = Logger.getLogger(DnsFirewallService.class);
     private static final Pattern NAME = Pattern.compile("(?!^[0-9]+$)([a-zA-Z0-9\\-_' ']{1,64})");
     /** "It can optionally start with * (asterisk)", then letters, digits, hyphens and the dots between the labels. */
     private static final Pattern DOMAIN = Pattern.compile("\\*?[a-z0-9.-]*");
     private static final Pattern NUMBERED_TYPE = Pattern.compile("TYPE([1-9][0-9]{0,4})");
-    private static final List<String> QUERY_TYPES = List.of("A", "AAAA", "CAA", "CNAME", "DS", "MX", "NAPTR", "NS",
-            "PTR", "SOA", "SPF", "SRV", "TXT");
+    /** The query types a rule names by name, each with its number in a DNS query. */
+    private static final Map<String, Integer> QUERY_TYPES = Map.ofEntries(Map.entry("A", 1), Map.entry("NS", 2),
+            Map.entry("CNAME", 5), Map.entry("SOA", 6), Map.entry("PTR", 12), Map.entry("MX", 15),
+            Map.entry("TXT", 16), Map.entry("AAAA", 28), Map.entry("SRV", 33), Map.entry("NAPTR", 35),
+            Map.entry("DS", 43), Map.entry("SPF", 99), Map.entry("CAA", 257));
     private static final List<String> THREATS = List.of("DGA", "DNS_TUNNELING", "DICTIONARY_DGA");
     private static final String[] OVERRIDE = {"BlockOverrideDomain", "BlockOverrideDnsType", "BlockOverrideTtl"};
     private static final int DOMAINS_PER_REQUEST = 1000;
@@ -522,7 +530,7 @@ public class DnsFirewallService {
     }
 
     private static void requireQueryType(String type) {
-        if (type == null || QUERY_TYPES.contains(type)) {
+        if (type == null || QUERY_TYPES.containsKey(type)) {
             return;
         }
         Matcher numbered = NUMBERED_TYPE.matcher(type);
@@ -737,6 +745,72 @@ public class DnsFirewallService {
         return resolver.page(sorted(configs), this::idOf,
                 Route53ResolverService.pageSize(request.get("MaxResults"), 5, 10, 10, VALIDATION),
                 resolver.text(request, "NextToken"), "firewall-configs", "FirewallConfigs", ArrayNode::add, VALIDATION);
+    }
+
+    // ---------- Queries ----------
+
+    /**
+     * What the VPC's rule groups answer to a query of {@code type} in place of the records of {@code name}, empty when
+     * they let it through. "DNS Firewall processes rule groups for a VPC from the lowest numeric priority setting on
+     * up", and so the rules in each; the first that matches decides. The domains of a managed list and what a threat
+     * detector finds aren't known here, so their rules match nothing. Rules that can't be read fail the query, unless
+     * the VPC is set to fail open.
+     *
+     * @see <a href="https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-dns-firewall-overview.html">How
+     * DNS Firewall works</a>
+     */
+    public Optional<DnsAnswer> blocked(String accountId, String region, String vpcId, String name, int type) {
+        try {
+            List<ObjectNode> groups = AccountAwareStorageBackend.scanInAccount(resolver.firewallAssociations(),
+                            accountId, key -> true).stream()
+                    .filter(held -> vpcId.equals(resolver.text(held, "VpcId")) && resolver.arnNamesRegion(held, region))
+                    .sorted(Comparator.comparing(DnsFirewallService::byPriority)).toList();
+            for (ObjectNode group : groups) {
+                List<ObjectNode> rules = AccountAwareStorageBackend.getInAccount(ruleStore, accountId,
+                        resolver.text(group, "FirewallRuleGroupId")).map(DnsFirewallService::inOrder).orElse(List.of());
+                for (ObjectNode rule : rules) {
+                    if (matches(rule, accountId, name, type)) {
+                        return "BLOCK".equals(resolver.text(rule, "Action")) ? Optional.of(blockResponse(rule))
+                                : Optional.empty();
+                    }
+                }
+            }
+            return Optional.empty();
+        } catch (RuntimeException e) {
+            if (AccountAwareStorageBackend.getInAccount(configStore, accountId, region + "|" + vpcId)
+                    .filter(config -> "ENABLED".equals(resolver.text(config, "FirewallFailOpen"))).isPresent()) {
+                LOG.warnv("DNS Firewall of {0} failed open for {1}: {2}", vpcId, name, e.getMessage());
+                return Optional.empty();
+            }
+            throw e;
+        }
+    }
+
+    private boolean matches(ObjectNode rule, String accountId, String name, int type) {
+        String listId = resolver.text(rule, "FirewallDomainListId");
+        String queryType = resolver.text(rule, "Qtype");
+        if (listId == null || queryType != null && typeNumber(queryType) != type) {
+            return false;
+        }
+        String asked = name.toLowerCase(Locale.ROOT);
+        String bare = asked.endsWith(".") ? asked.substring(0, asked.length() - 1) : asked;
+        return AccountAwareStorageBackend.getInAccount(domainStore, accountId, listId)
+                .map(DnsFirewallService::domainsIn).orElseGet(TreeSet::new).stream()
+                .anyMatch(domain -> domain.startsWith("*") ? bare.endsWith(domain.substring(1)) : bare.equals(domain));
+    }
+
+    private static int typeNumber(String queryType) {
+        Integer named = QUERY_TYPES.get(queryType);
+        return named == null ? Integer.parseInt(queryType.substring("TYPE".length())) : named;
+    }
+
+    private DnsAnswer blockResponse(ObjectNode rule) {
+        return switch (resolver.text(rule, "BlockResponse")) {
+            case "NODATA" -> DnsAnswer.noData();
+            case "NXDOMAIN" -> DnsAnswer.nxDomain();
+            default -> DnsAnswer.typedRecords(List.of(new DnsRecord.Cname(
+                    resolver.text(rule, "BlockOverrideDomain"))), JsonNodes.asInt(rule.path("BlockOverrideTtl"), 0));
+        };
     }
 
     // ---------- Shared helpers ----------

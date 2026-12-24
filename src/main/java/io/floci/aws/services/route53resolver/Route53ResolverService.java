@@ -1491,7 +1491,7 @@ public class Route53ResolverService {
         return arnNamesRegion(record, region);
     }
 
-    private boolean arnNamesRegion(ObjectNode record, String region) {
+    boolean arnNamesRegion(ObjectNode record, String region) {
         return AwsArnUtils.regionIfArn(text(record, "Arn")).filter(region::equals).isPresent();
     }
 
