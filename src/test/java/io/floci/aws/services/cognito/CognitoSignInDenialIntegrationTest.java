@@ -8,6 +8,7 @@ import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
@@ -94,6 +95,50 @@ class CognitoSignInDenialIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("AuthenticationResult.AccessToken", notNullValue());
+    }
+
+    /**
+     * AWS refuses a disabled user's access token with "User is disabled." while the user is disabled, and once the user
+     * is enabled again the token stays revoked. Access tokens carry whole seconds, so a token issued in the second the
+     * user was disabled is revoked with the earlier ones; the positive control waits out that second.
+     */
+    @Test
+    void anAccessTokenOfADisabledUserIsDeniedAndStaysRevokedAfterReEnable() throws Exception {
+        Pool pool = newPool(Map.of());
+        String before = signIn(pool, false).then().statusCode(200)
+                .extract().path("AuthenticationResult.AccessToken");
+        cognitoAction("AdminDisableUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(pool.poolId(), pool.username())).then().statusCode(200);
+
+        cognitoAction("GetUser", """
+                {"AccessToken":"%s"}
+                """.formatted(before))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("User is disabled."));
+
+        cognitoAction("AdminEnableUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(pool.poolId(), pool.username())).then().statusCode(200);
+        cognitoAction("GetUser", """
+                {"AccessToken":"%s"}
+                """.formatted(before))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Access Token has been revoked"));
+
+        Thread.sleep(1100);
+        String after = signIn(pool, false).then().statusCode(200)
+                .extract().path("AuthenticationResult.AccessToken");
+        cognitoAction("GetUser", """
+                {"AccessToken":"%s"}
+                """.formatted(after))
+                .then()
+                .statusCode(200)
+                .body("Username", equalTo(pool.username()));
     }
 
     private static Response refresh(Pool pool, String way, String refreshToken) {

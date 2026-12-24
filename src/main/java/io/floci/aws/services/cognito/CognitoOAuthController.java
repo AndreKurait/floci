@@ -813,6 +813,9 @@ public class CognitoOAuthController {
         try {
             UserPool pool = cognitoService.describeUserPool(consumedCode.userPoolId());
             CognitoUser user = cognitoService.adminGetUser(consumedCode.userPoolId(), consumedCode.userId());
+            if (!user.isEnabled()) {
+                return oauthError("invalid_grant", "User is disabled.");
+            }
             Map<String, Object> authentication = cognitoService.generateAuthResultForHostedAuth(user, pool, client,
                     nonceClaim(consumedCode.nonce()), consumedCode.scopes(), consumedCode.authTime());
             return tokenResponse(authentication);

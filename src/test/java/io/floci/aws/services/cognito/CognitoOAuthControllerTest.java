@@ -458,6 +458,28 @@ class CognitoOAuthControllerTest {
     }
 
     @Test
+    void tokenRefusesAnAuthorizationCodeOfAUserDisabledSinceTheCodeWasIssued() {
+        String code = stateStore.putAuthorizationCode(new CognitoAuthorizationCode(
+                POOL_ID, CLIENT_ID, "federated-user", CALLBACK_URI, List.of("openid"), null, null,
+                CLOCK.instant(), CLOCK.instant().plusSeconds(60)));
+        CognitoUser disabled = user();
+        disabled.setEnabled(false);
+        when(cognitoService.describeUserPool(POOL_ID)).thenReturn(pool());
+        when(cognitoService.adminGetUser(POOL_ID, "federated-user")).thenReturn(disabled);
+        when(cognitoService.generateAuthResultForHostedAuth(any(CognitoUser.class), any(UserPool.class), any(), any(),
+                any(), any())).thenReturn(Map.of("AccessToken", "access-token", "RefreshToken", "refresh-token",
+                        "ExpiresIn", 3600, "TokenType", "Bearer"));
+
+        Response response = controller.token(null, requestContext(null),
+                form("grant_type", "authorization_code", "client_id", CLIENT_ID, "code", code,
+                        "redirect_uri", CALLBACK_URI));
+
+        assertOAuthError(response, "invalid_grant");
+        verify(cognitoService, never()).generateAuthResultForHostedAuth(any(CognitoUser.class), any(UserPool.class),
+                any(), any(), any(), any());
+    }
+
+    @Test
     void tokenMintsTheTokensWithTheTimeTheCodesUserSignedIn() {
         Instant signedIn = CLOCK.instant().minusSeconds(600);
         String code = stateStore.putAuthorizationCode(new CognitoAuthorizationCode(

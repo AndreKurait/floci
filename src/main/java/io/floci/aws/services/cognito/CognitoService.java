@@ -3004,6 +3004,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     private void deleteUserRecordAndGroups(String userPoolId, CognitoUser user) {
+        String cutoffJti = deletedCutoffJti(user.getUsername());
+        revokedTokenStore.put(revokedTokenKey(userPoolId, cutoffJti), new RevokedTokenInfo(cutoffJti, "deleted",
+                user.getUsername(), userPoolId, System.currentTimeMillis(), Long.MAX_VALUE));
         for (String groupName : new ArrayList<>(user.getGroupNames())) {
             groupStore.get(groupKey(userPoolId, groupName)).ifPresent(group -> {
                 group.removeUserName(user.getUsername());
@@ -3155,9 +3158,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private void adminEnableUserUnderUserLock(String userPoolId, String username) {
         CognitoUser user = adminGetUser(userPoolId, username);
+        boolean wasDisabled = !user.isEnabled();
         user.setEnabled(true);
         user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
         userStore.put(userKey(userPoolId, user.getUsername()), user);
+        // A user disabled before the disable revoked its tokens has no revocation record: enabling it revokes the tokens
+        // issued before now, which the user could not have been sent while it was disabled.
+        if (wasDisabled && revokedTokenStore.get(revokedTokenKey(userPoolId, "global:" + user.getUsername())).isEmpty()) {
+            revokeAllUserTokens(userPoolId, user.getUsername());
+        }
         LOG.infov("Enabled user {0} in pool {1}", user.getUsername(), userPoolId);
     }
 
@@ -3170,27 +3179,20 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private void adminDisableUserUnderUserLock(String userPoolId, String username) {
         CognitoUser user = adminGetUser(userPoolId, username);
-        long nowMs = System.currentTimeMillis();
         user.setEnabled(false);
-        user.setLastModifiedDate(nowMs / 1000L);
+        user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
         userStore.put(userKey(userPoolId, user.getUsername()), user);
-        // The refresh tokens issued before this moment are revoked for good: enabling the user again does not revive
-        // them, as AWS answers them "Refresh Token has been revoked". The record never expires.
-        String cutoffKey = disabledCutoffJti(user.getUsername());
-        revokedTokenStore.put(revokedTokenKey(userPoolId, cutoffKey), new RevokedTokenInfo(cutoffKey, "disabled",
-                user.getUsername(), userPoolId, nowMs, Long.MAX_VALUE));
+        // AWS revokes the user's access tokens and refresh tokens issued so far, and they stay revoked after the user is
+        // enabled again. The revocation is the pool's global one, which never expires.
+        revokeAllUserTokens(userPoolId, user.getUsername());
         LOG.infov("Disabled user {0} in pool {1}", user.getUsername(), userPoolId);
     }
 
-    private static String disabledCutoffJti(String username) {
-        return "disabled:" + username;
-    }
-
     /**
-     * Refuses to renew the tokens of a user the pool has disabled: AWS answers {@code User is disabled.} to a refresh
-     * of one, whatever the token's own state, so this is checked before the token's revocation.
+     * Refuses a user the pool has disabled, with AWS's {@code User is disabled.}, before the user's tokens are checked
+     * for revocation. A user that does not exist is not refused here: the caller answers that as it always has.
      */
-    void requireRefreshableUser(String poolId, String username) {
+    void requireNotDisabled(String poolId, String username) {
         userStore.get(userKey(poolId, username))
                 .filter(user -> !user.isEnabled())
                 .ifPresent(user -> {
@@ -3198,12 +3200,20 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 });
     }
 
+    /** The key of the cutoff a user's deletion leaves: refresh tokens issued before it do not belong to a user since made. */
+    private static String deletedCutoffJti(String username) {
+        return "deleted:" + username;
+    }
+
     /**
-     * Refuses a refresh token issued before its user was last disabled, which stays revoked after the user is enabled
-     * again. {@code issuedAtMs} is the token's issue time in milliseconds, as a refresh token carries it.
+     * Refuses a refresh token issued before its user was deleted, once a user of that name exists again: the token was
+     * the deleted user's, not the new user's. Nothing is refused while no user of the name exists.
      */
-    void requireNotIssuedBeforeDisable(String poolId, String username, long issuedAtMs) {
-        revokedTokenStore.get(revokedTokenKey(poolId, disabledCutoffJti(username))).ifPresent(cutoff -> {
+    void requireNotIssuedBeforeDelete(String poolId, String username, long issuedAtMs) {
+        if (userStore.get(userKey(poolId, username)).isEmpty()) {
+            return;
+        }
+        revokedTokenStore.get(revokedTokenKey(poolId, deletedCutoffJti(username))).ifPresent(cutoff -> {
             if (issuedAtMs > 0 && issuedAtMs <= cutoff.getRevokedAt()) {
                 throw new AwsException("NotAuthorizedException", "Refresh Token has been revoked", 400);
             }
@@ -5874,11 +5884,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         try {
             issuedAt = Long.parseLong(parts[3]);
         } catch (NumberFormatException ignored) {}
-        requireRefreshableUser(poolId, username);
+        requireNotDisabled(poolId, username);
         // Check if refresh token has been revoked
         validateTokenNotRevoked(refreshTokenUuid, poolId, "refresh");
         validateUserNotGloballySignedOut(username, poolId, "refresh", issuedAt);
-        requireNotIssuedBeforeDisable(poolId, username, issuedAt);
+        requireNotIssuedBeforeDelete(poolId, username, issuedAt);
 
         UserPool pool = describeUserPool(poolId);
         CognitoUser user = adminGetUser(poolId, username);
@@ -7199,6 +7209,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
+     * A token of a user the pool deleted, once a user of the same name exists, names the deleted user's {@code sub}, not
+     * the new user's. Nothing is refused while no user of the name exists.
+     */
+    private void requireSameUserAsToken(String poolId, String username, String subject) {
+        userStore.get(userKey(poolId, username)).ifPresent(user -> {
+            if (!subject.equals(user.getAttributes().getOrDefault("sub", user.getUsername()))) {
+                throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_ACCESS_TOKEN, 400);
+            }
+        });
+    }
+
+    /**
      * Verifies the Cognito access-token contract before any self-service operation uses its claims.
      * The pool's persisted public key is the trust anchor; claims are never trusted before the
      * signature, issuer, client, token-use, and lifetime checks succeed.
@@ -7223,6 +7245,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 throw new IllegalArgumentException("invalid access-token claims");
             }
 
+            requireNotDisabled(verifiedPoolId, username);
+            requireSameUserAsToken(verifiedPoolId, username, subject);
             String originJti = textClaim(claims, "origin_jti");
             validateTokenNotRevoked(jti, poolId, "access");
             if (originJti != null) {
@@ -7514,7 +7538,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         // Create a revocation record for the user with a future expiration
         // This will catch any existing tokens when they're next validated
         String globalRevokeKey = revokedTokenKey(userPoolId, "global:" + username);
-        long globalExpiration = nowMs + (365L * 24L * 60L * 60L * 1000L); // 1 year from now in ms
+        // Never expires: a refresh token may live for years, and the revocation has to outlast it.
+        long globalExpiration = Long.MAX_VALUE;
 
         RevokedTokenInfo globalRevocation = new RevokedTokenInfo(
             "global:" + username,
