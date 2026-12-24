@@ -3087,7 +3087,7 @@ State is reported settled rather than transitional, as elsewhere in this service
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_ISOLATE_ADDRESS_SPACES` | `false` | Preserve overlapping native IPv4 ranges on separate, account-scoped bridges; requires protected namespaces, faithful private addresses and Docker Engine 28 or newer |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ENABLED` | `false` | With shared VPC address spaces, let `AttachNetworkInterface` add a device to a running guest; otherwise attachments stay record-only |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ACROSS_ADDRESS_SPACES` | `false` | With isolated address spaces, plug an interface of another VPC that `AttachNetworkInterface` attaches to a running instance into its protected namespace as its own device, with its own security groups and return route |
-| `FLOCI_SERVICES_EC2_VPC_NETWORKS_FALLBACK_POOL` | `10.240.0.0/12` | RFC 1918 pool that substituted CIDRs are drawn from |
+| `FLOCI_SERVICES_EC2_VPC_NETWORKS_FALLBACK_POOL` | `10.240.0.0/12` | RFC 1918 pool that substituted CIDRs are drawn from. With isolated address spaces, the bridge of a VPC takes a `/20` of it when Docker's own choice cannot serve |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_FALLBACK_PREFIX_LENGTH` | `16` | Prefix length of each block handed out of that pool |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_RECONCILE_ON_STARTUP` | `true` | Remove VPC networks left behind by a previous run of this same emulator. Whatever its value, the network a previous run created for a VPC that still exists is kept, and goes when that VPC is deleted |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_DRIVER` | `bridge` | Docker network driver used for VPC networks |
@@ -3267,7 +3267,10 @@ the default VPC included, whose id every account shares: a network for any accou
 default one carries the account in its name. As two accounts' default VPCs declare the same
 `172.31.0.0/16`, the second one's network takes a range from `fallback-pool`, as overlapping
 CIDRs do.
-With isolated address spaces, only the owning account's resources reserve an address.
+With isolated address spaces, only the owning account's resources reserve an address, and every VPC
+keeps its declared range. Docker chooses the range of the VPC's bridge, which no workload sees, from its
+default address pools. Docker's own pools hold `172.31.0.0/16`, the range of the default VPCs, and end after
+thirty networks. A bridge that would get its VPC's own range, or none, takes a `/20` of `fallback-pool`.
 
 In the default mode the declared CIDR is used verbatim whenever it can be. It cannot be when it is absent, malformed,
 outside RFC 1918, or already claimed on the Docker daemon, including by another Floci VPC, since

@@ -5715,6 +5715,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * is absent, malformed, outside RFC 1918, or already claimed on the Docker daemon. Must
          * itself be RFC 1918. The default sits high in 10/8, away from both Docker's default
          * pools (172.17-172.31, 192.168) and the low 10.x ranges corporate VPNs favour.
+         * With {@link #isolateAddressSpaces}, a VPC's bridge takes a /20 of it when Docker's default pools
+         * have no range left, or offer the VPC's own.
          */
         @WithDefault("10.240.0.0/12")
         String fallbackPool();
