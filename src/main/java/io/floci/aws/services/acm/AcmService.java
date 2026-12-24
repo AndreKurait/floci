@@ -58,6 +58,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -106,6 +107,9 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     @Inject
     Instance<AcmEventPublisher> events;
 
+    /** The prefix of the tags that name a user of their certificate; empty without the setting. */
+    Optional<String> inUseByTagPrefix = Optional.empty();
+
     private final StorageBackend<String, Certificate> store;
     private final CertificateGenerator certificateGenerator;
     private final FlociCertificateAuthority certificateAuthority;
@@ -142,6 +146,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             certificateAuthority,
             regionResolver,
             config.services().acm().validationWaitSeconds());
+        inUseByTagPrefix = config.services().acm().inUseByTagPrefix();
     }
 
     AcmService(StorageBackend<String, Certificate> store, CertificateGenerator certificateGenerator,
@@ -584,9 +589,25 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 }
             }
         }
+        for (Certificate certificate : certificates) {
+            consumersByArn.get(certificate.getArn()).addAll(new TreeMap<>(tags(certificate, true)).values());
+        }
         Map<String, List<String>> snapshot = new LinkedHashMap<>();
         consumersByArn.forEach((arn, consumers) -> snapshot.put(arn, List.copyOf(consumers)));
         return Map.copyOf(snapshot);
+    }
+
+    /** The certificate's tags that name a user of it ({@code in-use-by-tag-prefix}), or all others, which are its own. */
+    private Map<String, String> tags(Certificate certificate, boolean users) {
+        Map<String, String> found = new HashMap<>();
+        if (certificate.getTags() != null) {
+            certificate.getTags().forEach((key, value) -> {
+                if (inUseByTagPrefix.filter(key::startsWith).isPresent() == users) {
+                    found.put(key, value);
+                }
+            });
+        }
+        return found;
     }
 
     // ============ ImportCertificate ============
@@ -734,8 +755,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     }
 
     public Map<String, String> listTagsForCertificate(String certificateArn, String region) {
-        Certificate cert = getCertificateByArn(certificateArn, region);
-        return cert.getTags() != null ? new HashMap<>(cert.getTags()) : new HashMap<>();
+        return tags(getCertificateByArn(certificateArn, region), false);
     }
 
     public synchronized void removeTagsFromCertificate(String certificateArn, List<Map<String, String>> tagSpecs, String region) {
@@ -868,7 +888,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                     arn, "acm:certificate", "acm",
                     parsed.region(), parsed.accountId(),
                     cert.getCreatedAt() != null ? cert.getCreatedAt() : clock.instant(),
-                    cert.getTags() != null ? cert.getTags() : Map.of()));
+                    tags(cert, false)));
         }
         return resources;
     }
