@@ -181,6 +181,32 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         assertEquals(List.of("kept"), tags(id));
     }
 
+    @Test
+    void aResourcePolicyGetsItsContentAndTagsBackWhenALaterResourceFails() {
+        grant("organizations:*");
+        CfnStackWaits.createStack(deployer, stack, delegation("Describe*", "kept"), "CREATE_COMPLETE");
+        String before = describeResourcePolicy();
+        CfnStackWaits.updateStack(deployer, stack, failing(delegation("List*", "added"), "Delegation"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "sns:CreateTopic");
+        assertEquals(before, describeResourcePolicy());
+        assertEquals(List.of("kept"), tags(physicalId("Delegation")));
+    }
+
+    private static String delegation(String action, String tag) {
+        return """
+                {"Resources": {"Delegation": {"Type": "AWS::Organizations::ResourcePolicy", "Properties": {
+                 "Tags": [{"Key": "%s", "Value": "v"}],
+                 "Content": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                     "Principal": {"AWS": "*"}, "Action": "organizations:%s", "Resource": "*"}]}}}}}
+                """.formatted(tag, action);
+    }
+
+    private String describeResourcePolicy() {
+        return organizations.request(ACCOUNT, "DescribeResourcePolicy", "{}").post("/").then().statusCode(200)
+                .extract().asString();
+    }
+
     private String unit(String name, String tag) {
         return """
                 {"Resources": {"Unit": {"Type": "AWS::Organizations::OrganizationalUnit", "Properties": {

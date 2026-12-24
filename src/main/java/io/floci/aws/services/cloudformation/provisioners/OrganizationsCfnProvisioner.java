@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
@@ -46,8 +47,6 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     private static final String ACCOUNT = "AWS::Organizations::Account";
     private static final String POLICY = "AWS::Organizations::Policy";
     private static final String RESOURCE_POLICY = "AWS::Organizations::ResourcePolicy";
-    /** The types an update of which is put back when the stack update fails. */
-    private static final Set<String> RESTORED = Set.of(ORGANIZATIONAL_UNIT, ACCOUNT, POLICY);
     private static final String ATTACH = "organizations:AttachPolicy";
     private static final String DETACH = "organizations:DetachPolicy";
     private static final String SNAPSHOT = CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR;
@@ -112,18 +111,13 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     // ──────────────────────────── Organization ────────────────────────────
 
     private void provisionOrganization(StackResource r, JsonNode props, ProvisionContext ctx) {
-        String featureSet = ctx.resolveOptional(props, "FeatureSet");
         Organization organization;
         if (r.getPhysicalId() != null) {
-            // UpdateStack re-invokes provision with the previous physical id. FeatureSet is the
-            // only settable property, and the only legal transition is the one-way upgrade to ALL.
+            refuseFeatureSetChange(ctx.changes(ORGANIZATION, props), ctx);
             organization = organizationsService.describeOrganization(ctx.accountId());
-            if ("ALL".equals(featureSet) && !"ALL".equals(organization.getFeatureSet())) {
-                organizationsService.enableAllFeatures(ctx.accountId());
-                organization = organizationsService.describeOrganization(ctx.accountId());
-            }
         } else {
-            organization = organizationsService.createOrganization(ctx.accountId(), featureSet);
+            organization = organizationsService.createOrganization(ctx.accountId(),
+                    ctx.resolveOptional(props, "FeatureSet"));
         }
 
         // AWS documents Organization as a special case: Ref returns the management account id,
@@ -135,6 +129,24 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("ManagementAccountId", organization.getMasterAccountId());
         r.getAttributes().put("ManagementAccountEmail", organization.getMasterAccountEmail());
         r.getAttributes().put("RootId", organization.getRoot().getId());
+    }
+
+    /**
+     * {@code FeatureSet} is the one property an organization has, and AWS's handler fails an update that changes it
+     * either way, so no update changes an organization. Without the previous template there is nothing to compare with.
+     */
+    private static void refuseFeatureSetChange(PropertyChanges changes, ProvisionContext ctx) {
+        PropertyChanges.PropertyChange change = changes.byName().get("FeatureSet");
+        if (ctx.priorProperties() != null && change != null
+                && !featureSet(ctx.priorEngine(), change.prior()).equals(featureSet(ctx.engine(), change.current()))) {
+            throw new AwsException("ValidationError",
+                    "Update between ALL and CONSOLIDATED_BILLING feature set mode is not supported.", 400);
+        }
+    }
+
+    /** The feature set a template asks for, {@code ALL} when it names none. */
+    private static String featureSet(CloudFormationTemplateEngine engine, JsonNode value) {
+        return value == null ? "ALL" : Objects.requireNonNullElse(engine.resolve(value), "ALL");
     }
 
     // ──────────────────────────── Organizational unit ────────────────────────────
@@ -303,8 +315,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Puts back what an update of the resource recorded before it changed it, and spends the snapshot: an account's
-     * parent, a unit's name, a policy's settings and targets, and the tags of each. Nothing happens for a resource no
-     * update changed. The snapshot stays when a step fails, so a ContinueUpdateRollback tries again.
+     * parent, a unit's name, a policy's settings and targets, a resource policy's content, and the tags of each. Nothing
+     * happens for a resource no update changed. The snapshot stays when a step fails, so a ContinueUpdateRollback tries again.
      */
     private void restore(StackResource r) {
         JsonNode snapshot = CfnRollback.updateSnapshot(r, SNAPSHOT);
@@ -322,6 +334,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
                             CfnRollback.snapshotText(snapshot, "content")),
                     () -> reconcileTargets(caller, id, targets(caller, id), snapshot.path("targets").valueStream()
                             .map(JsonNodes::asText).collect(Collectors.toSet())));
+            case RESOURCE_POLICY -> List.of(() -> organizationsService.putResourcePolicy(
+                    caller, CfnRollback.snapshotText(snapshot, "content"), null));
             default -> List.of(() -> restoreParent(caller, id, CfnRollback.snapshotText(snapshot, "parentId")));
         };
         RuntimeException failure = null;
@@ -361,15 +375,12 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * An account, a unit or a policy an update changed is put back, even when the update that failed was
-     * of another resource; every one of them is reported as restored, since one no update changed has
-     * nothing to restore. The other types keep the default, which undoes a recorded replacement.
+     * What an update changed is put back, even when the update that failed was of another resource; every
+     * resource is reported as restored, since one no update changed, as an organization never is, has
+     * nothing to restore.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (!RESTORED.contains(resource.getResourceType())) {
-            return CfnResourceProvisioner.super.rollbackUpdate(resource);
-        }
         restore(resource);
         return true;
     }
@@ -543,9 +554,15 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
         OrganizationsService.ResourcePolicyView policy;
         if (ctx.isUpdate()) {
-            // PutResourcePolicy applies Tags only when it creates the policy.
-            policy = organizationsService.putResourcePolicy(ctx.accountId(), content, null);
-            replaceTags(ctx.accountId(), policy.id(), tags);
+            String caller = ctx.accountId();
+            policy = organizationsService.describeResourcePolicy(caller);
+            String id = policy.id();
+            ObjectNode snapshot = snapshot(caller, replaced(caller, id, tags)).put("content", policy.content());
+            updateInPlace(r, ctx, snapshot, () -> {
+                // PutResourcePolicy applies Tags only when it creates the policy.
+                organizationsService.putResourcePolicy(caller, content, null);
+                replaceTags(caller, id, tags);
+            });
         } else {
             policy = organizationsService.putResourcePolicy(ctx.accountId(), content, tags);
         }

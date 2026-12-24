@@ -15,6 +15,7 @@ import io.floci.aws.services.organizations.model.OrganizationalUnit;
 import io.floci.aws.services.organizations.model.Root;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -30,7 +31,6 @@ import java.util.Set;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -83,7 +83,11 @@ class OrganizationsCfnProvisionerTest {
 
     /** An update of the account, from the template whose properties are {@code previous}. */
     private ProvisionContext update(String previous) throws Exception {
-        return new ProvisionContext(engine(), "us-east-1", ACCOUNT, "my-stack", ACCOUNT_ID, event -> { },
+        return update(ACCOUNT_ID, previous);
+    }
+
+    private ProvisionContext update(String physicalId, String previous) throws Exception {
+        return new ProvisionContext(engine(), "us-east-1", ACCOUNT, "my-stack", physicalId, event -> { },
                 mapper.readTree(previous));
     }
 
@@ -139,29 +143,44 @@ class OrganizationsCfnProvisionerTest {
         assertEquals(ROOT_ID, r.getAttributes().get("RootId"));
     }
 
-    @Test
-    void organizationUpdateUpgradesConsolidatedBillingToAllFeatures() {
-        when(organizations.describeOrganization(ACCOUNT))
-                .thenReturn(organization("CONSOLIDATED_BILLING"), organization("ALL"));
+    /** AWS's handler has no call that changes the feature set, and reads a template without one as asking for ALL. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "{'FeatureSet':'CONSOLIDATED_BILLING'} | {'FeatureSet':'ALL'}",
+            "{'FeatureSet':'CONSOLIDATED_BILLING'} | {}",
+            "{'FeatureSet':'ALL'} | {'FeatureSet':'CONSOLIDATED_BILLING'}",
+            "{} | {'FeatureSet':'CONSOLIDATED_BILLING'}"})
+    void anUpdateThatChangesTheFeatureSetIsRefused(String previous, String current) throws Exception {
         StackResource r = resource("AWS::Organizations::Organization", "Org");
         r.setPhysicalId(ACCOUNT);
+        ProvisionContext update = update(ACCOUNT, previous.replace('\'', '"'));
 
-        provisioner.provision(r, mapper.createObjectNode().put("FeatureSet", "ALL"), ctx());
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, ProvisionContexts.props(current.replace('\'', '"')), update));
 
-        verify(organizations).enableAllFeatures(ACCOUNT);
-        verify(organizations, never()).createOrganization(anyString(), anyString());
-        assertEquals(ACCOUNT, r.getPhysicalId());
+        assertEquals("Update between ALL and CONSOLIDATED_BILLING feature set mode is not supported.",
+                refused.getMessage());
+        verifyNoInteractions(organizations);
+        assertTrue(provisioner.rollbackUpdate(r));
+        verifyNoInteractions(organizations);
     }
 
-    @Test
-    void organizationUpdateLeavesAnAlreadyUpgradedOrganizationAlone() {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "{} | {'FeatureSet':'ALL'}", "{'FeatureSet':'ALL'} | {}",
+            "{'FeatureSet':'CONSOLIDATED_BILLING'} | {'FeatureSet':'CONSOLIDATED_BILLING'}"})
+    void anUpdateThatKeepsTheFeatureSetChangesNothing(String previous, String current) throws Exception {
         when(organizations.describeOrganization(ACCOUNT)).thenReturn(organization("ALL"));
         StackResource r = resource("AWS::Organizations::Organization", "Org");
         r.setPhysicalId(ACCOUNT);
 
-        provisioner.provision(r, mapper.createObjectNode().put("FeatureSet", "ALL"), ctx());
+        provisioner.provision(r, ProvisionContexts.props(current.replace('\'', '"')),
+                update(ACCOUNT, previous.replace('\'', '"')));
 
-        verify(organizations, never()).enableAllFeatures(anyString());
+        assertEquals(ACCOUNT, r.getPhysicalId());
+        assertEquals(ORG_ID, r.getAttributes().get("Id"));
+        verify(organizations).describeOrganization(ACCOUNT);
+        verifyNoMoreInteractions(organizations);
     }
 
     // ──────────────────────────── Organizational unit ────────────────────────────
@@ -486,13 +505,22 @@ class OrganizationsCfnProvisionerTest {
     }
 
     @Test
-    void otherOrganizationsTypesKeepTheDefaultRollback() {
+    void aFailedStackUpdatePutsTheContentAndTheTagsOfAResourcePolicyBack() {
+        stubPutResourcePolicy();
+        when(organizations.listTagsForResource(ACCOUNT, "rp-abcd1234")).thenReturn(
+                Map.of("a", "1"), Map.of("a", "1"), Map.of("b", "2"));
         StackResource r = resource("AWS::Organizations::ResourcePolicy", "Rp");
         r.setPhysicalId("rp-abcd1234");
+        provisioner.provision(r, ProvisionContexts.props("""
+                {"Content": {"Version": "2012-10-17"}, "Tags": [{"Key": "b", "Value": "2"}]}"""), ctx("rp-abcd1234"));
+        verify(organizations).putResourcePolicy(ACCOUNT, "{\"Version\":\"2012-10-17\"}", null);
 
-        assertFalse(provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(r));
 
-        verifyNoInteractions(organizations);
+        verify(organizations).putResourcePolicy(ACCOUNT, "{}", null);
+        verify(organizations).untagResource(ACCOUNT, "rp-abcd1234", List.of("b"));
+        verify(organizations).tagResource(ACCOUNT, "rp-abcd1234", Map.of("a", "1"));
+        assertNull(r.getAttributes().get(CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR));
     }
 
     @Test
@@ -709,10 +737,10 @@ class OrganizationsCfnProvisionerTest {
     // ──────────────────────────── Resource policy ────────────────────────────
 
     private void stubPutResourcePolicy() {
-        when(organizations.putResourcePolicy(eq(ACCOUNT), anyString(), any()))
-                .thenReturn(new OrganizationsService.ResourcePolicyView("rp-abcd1234",
-                        "arn:aws:organizations::" + ACCOUNT + ":resourcepolicy/" + ORG_ID + "/rp-abcd1234",
-                        "{}", Map.of()));
+        OrganizationsService.ResourcePolicyView policy = new OrganizationsService.ResourcePolicyView("rp-abcd1234",
+                "arn:aws:organizations::" + ACCOUNT + ":resourcepolicy/" + ORG_ID + "/rp-abcd1234", "{}", Map.of());
+        when(organizations.putResourcePolicy(eq(ACCOUNT), anyString(), any())).thenReturn(policy);
+        when(organizations.describeResourcePolicy(ACCOUNT)).thenReturn(policy);
     }
 
     @Test

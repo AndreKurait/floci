@@ -123,7 +123,6 @@ AWS::Lambda::WebFunctionRevision	wholesale request builder: the whole property n
 AWS::Logs::LogStream	update not yet on the engine's changes (#6606)
 AWS::Logs::MetricFilter	update not yet on the engine's changes (#6606)
 AWS::Logs::SubscriptionFilter	compares group/name identity and tracks owned mutations; replacement deletes the old filter before creation
-AWS::Organizations::Organization	update not yet on the engine's changes (#6606)
 AWS::Organizations::OrganizationalUnit	update not yet on the engine's changes (#6606)
 AWS::Organizations::Policy	update not yet on the engine's changes (#6606)
 AWS::Organizations::ResourcePolicy	update not yet on the engine's changes (#6606)

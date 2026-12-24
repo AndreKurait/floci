@@ -5,10 +5,12 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
+import java.time.Duration;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
@@ -116,5 +118,47 @@ class OrganizationsCfnRollbackIntegrationTest {
         assertEquals("AWSOrganizationsNotInUseException",
                 organizations("DescribeOrganization", "{}").jsonPath().getString("__type"));
         assertNull(organizations("ListAccounts", "{}").jsonPath().getString("Accounts"));
+    }
+
+    /** No update changes an organization, so a change of its feature set fails and the stack is back as it was. */
+    @Test
+    void anUpdateThatChangesTheFeatureSetOfAnOrganizationRollsBackAndLeavesIt() {
+        String stackName = "organization-feature-set-stack";
+        String template = """
+                {"Resources": {"Org": {"Type": "AWS::Organizations::Organization",
+                 "Properties": {"FeatureSet": "CONSOLIDATED_BILLING"}}}}""";
+        cloudFormation("CreateStack", "StackName", stackName, "TemplateBody", template).then().statusCode(200);
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName, CLOUDFORMATION_AUTHORIZATION).status());
+        String before = organizations("DescribeOrganization", "{}").asString();
+
+        cloudFormation("UpdateStack", "StackName", stackName, "TemplateBody",
+                template.replace("CONSOLIDATED_BILLING", "ALL")).then().statusCode(200);
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE",
+                CfnStackWaits.awaitTerminal(stackName, CLOUDFORMATION_AUTHORIZATION).status());
+        cloudFormation("DescribeStackEvents", "StackName", stackName).then().body(Matchers.containsString(
+                "Update between ALL and CONSOLIDATED_BILLING feature set mode is not supported."));
+        assertEquals(before, organizations("DescribeOrganization", "{}").asString());
+        CfnStackWaits.deleteStack(stackName, CLOUDFORMATION_AUTHORIZATION, Duration.ofSeconds(30));
+    }
+
+    /** An organization the update leaves alone does not keep the stack from being rolled back. */
+    @Test
+    void anUpdateThatFailsInAnotherResourceRollsBackWithTheOrganizationInIt() {
+        String stackName = "organization-kept-stack";
+        String template = """
+                {"Resources": {"Org": {"Type": "AWS::Organizations::Organization"},
+                 "Unit": {"Type": "AWS::Organizations::OrganizationalUnit",
+                  "Properties": {"Name": "Unit", "ParentId": {"Fn::GetAtt": ["Org", "RootId"]}}}}}""";
+        cloudFormation("CreateStack", "StackName", stackName, "TemplateBody", template).then().statusCode(200);
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName, CLOUDFORMATION_AUTHORIZATION).status());
+
+        cloudFormation("UpdateStack", "StackName", stackName, "TemplateBody", template
+                .replace("::Organization\"}", "::Organization\", \"Properties\": {\"FeatureSet\": \"ALL\"}}")
+                .replace("\"Name\": \"Unit\"", "\"Name\": \"" + "n".repeat(200) + "\"")).then().statusCode(200);
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE",
+                CfnStackWaits.awaitTerminal(stackName, CLOUDFORMATION_AUTHORIZATION).status());
+        CfnStackWaits.deleteStack(stackName, CLOUDFORMATION_AUTHORIZATION, Duration.ofSeconds(30));
     }
 }

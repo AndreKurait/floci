@@ -452,10 +452,10 @@ AWS::Oam::Sink	own
 AWS::ObservabilityAdmin::TelemetryEnrichment	own
 AWS::OpenSearchService::Domain	own
 AWS::Organizations::Account	own
-AWS::Organizations::Organization	none:the update keeps a property the template drops
+AWS::Organizations::Organization	own
 AWS::Organizations::OrganizationalUnit	own
 AWS::Organizations::Policy	own
-AWS::Organizations::ResourcePolicy	none:the update cannot clear every property
+AWS::Organizations::ResourcePolicy	own
 AWS::PaymentCryptography::Alias	own
 AWS::PaymentCryptography::Key	own
 AWS::Pipes::Pipe	own

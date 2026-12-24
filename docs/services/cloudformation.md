@@ -1341,6 +1341,8 @@ the rest of the stack's Organizations resources are provisioned into that accoun
 the one type in this section where bare `Ref` does not return the resource's own id: per AWS, `Ref`
 returns the management account id, while `Fn::GetAtt Org.Id` returns the organization id.
 
+- `Organization` — as on AWS, an update that changes `FeatureSet` fails, either way; a template that
+  leaves it out asks for `ALL`. `EnableAllFeatures` upgrades a consolidated-billing organization.
 - `OrganizationalUnit` — `ParentId` is create-only per the registry schema, so an update only
   renames the OU in place; the physical id survives, keeping every `Ref` to it valid. A stack update
   that fails puts the name and the tags of an OU it changed back.
@@ -1362,7 +1364,8 @@ returns the management account id, while `Fn::GetAtt Org.Id` returns the organiz
   `DeletePolicy` refuses while a policy is still attached.
 - `ResourcePolicy` — backed by `PutResourcePolicy`, which is create-or-update but applies `Tags`
   only when it creates the policy, so an update converges `Tags` through `TagResource` and
-  `UntagResource` on the policy's `rp-` id.
+  `UntagResource` on the policy's `rp-` id. A stack update that fails puts the content and the tags
+  of a policy it changed back.
 
 `Fn::GetAtt OrganizationalUnit.Path` and `Fn::GetAtt Account.Paths` return the organization path —
 `o-<org>/r-<root>/[ou-<ou>/…]<id>/`. An account has one parent and therefore one path, so the
