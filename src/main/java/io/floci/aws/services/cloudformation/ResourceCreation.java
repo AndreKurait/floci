@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -20,28 +19,8 @@ import java.util.function.Supplier;
  *
  * <p>A resource that only waits for a signal, a wait condition or one with a {@code CreationPolicy}, does not count
  * against the limit while it waits: what sends its signal may be a resource that has yet to start.
- *
- * <p>All runs share a {@link Room}. While it is full, a stack that creates a resource starts no other beside it.
  */
 final class ResourceCreation<R> {
-
-    /** The resources that all stacks create at the moment, without those that only wait for a signal. */
-    static final class Room {
-        private final int size;
-        private final AtomicInteger taken = new AtomicInteger();
-
-        /** @param size how many resources fill it; 0 is a room that is never full */
-        Room(int size) {
-            this.size = size;
-        }
-
-        private boolean full() {
-            return size > 0 && taken.get() >= size;
-        }
-    }
-
-    /** How soon a stack looks again whether there is room, as what another stack ends does not wake it. */
-    private static final long ROOM_POLL_MILLIS = 50;
 
     /** The run whose resource the current thread creates. */
     private static final ThreadLocal<ResourceCreation<?>> CURRENT = new ThreadLocal<>();
@@ -50,7 +29,6 @@ final class ResourceCreation<R> {
     /** The resources not started yet, in creation order, each with the dependencies not created yet. */
     private final Map<String, Set<String>> waiting = new LinkedHashMap<>();
     private final int limit;
-    private final Room room;
     private final BooleanSupplier stop;
     private final Runnable onFailure;
     private final Executor workers;
@@ -68,18 +46,16 @@ final class ResourceCreation<R> {
     /**
      * @param order the resources, dependencies first; of several that may start, the first here does
      * @param dependencies what each depends on; a dependency that is not in {@code order} is ignored
-     * @param room what this run shares with those of other stacks
      * @param stop asked before each resource starts
      * @param onFailure run once, when the first resource fails, to end the waits of those still being created
      * @param workers runs each resource on a thread of its own; not used with a limit of 1, which creates one resource
      *                after another in {@code order} on the calling thread
      * @param scope what a worker creates its resource in; one that cannot be opened fails the run as the resource would
      */
-    ResourceCreation(List<String> order, Map<String, Set<String>> dependencies, int limit, Room room,
-                     BooleanSupplier stop, Runnable onFailure, Executor workers, Function<Supplier<R>, R> scope) {
+    ResourceCreation(List<String> order, Map<String, Set<String>> dependencies, int limit, BooleanSupplier stop,
+                     Runnable onFailure, Executor workers, Function<Supplier<R>, R> scope) {
         this.order = List.copyOf(order);
         this.limit = Math.max(1, limit);
-        this.room = room;
         this.stop = stop;
         this.onFailure = onFailure;
         this.workers = workers;
@@ -106,13 +82,7 @@ final class ResourceCreation<R> {
                     break;
                 }
                 waiting.remove(id);
-                R failure;
-                room.taken.incrementAndGet();
-                try {
-                    failure = create.apply(id);
-                } finally {
-                    room.taken.decrementAndGet();
-                }
+                R failure = create.apply(id);
                 if (failure != null) {
                     fail(failure);
                     break;
@@ -134,7 +104,7 @@ final class ResourceCreation<R> {
                     break;
                 } else {
                     try {
-                        wait(needsRoom() ? ROOM_POLL_MILLIS : 0);
+                        wait();
                     } catch (InterruptedException e) {
                         shutDown();
                     }
@@ -181,7 +151,6 @@ final class ResourceCreation<R> {
 
     private synchronized void count(int change) {
         active += change;
-        room.taken.addAndGet(change);
         notifyAll();
     }
 
@@ -195,15 +164,9 @@ final class ResourceCreation<R> {
         creating.forEach(Thread::interrupt);
     }
 
-    /** Whether a resource could start if other stacks created fewer. Caller holds the monitor. */
-    private boolean needsRoom() {
-        return !stopped && active > 0 && active < limit && room.full()
-                && waiting.values().stream().anyMatch(Set::isEmpty);
-    }
-
     // Caller holds the monitor.
     private String nextToStart() {
-        if (stopped || active >= limit || active > 0 && room.full()) {
+        if (stopped || active >= limit) {
             return null;
         }
         for (Map.Entry<String, Set<String>> candidate : waiting.entrySet()) {
@@ -224,7 +187,6 @@ final class ResourceCreation<R> {
     private void start(String id, Function<String, R> create) {
         started++;
         active++;
-        room.taken.incrementAndGet();
         try {
             workers.execute(() -> {
                 R failure = null;
@@ -265,7 +227,6 @@ final class ResourceCreation<R> {
             creating.remove(Thread.currentThread());
             started--;
             active--;
-            room.taken.decrementAndGet();
             if (thrown != null) {
                 stopped = true;
                 if (abort == null) {

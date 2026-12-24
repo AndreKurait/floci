@@ -3153,12 +3153,6 @@ resources Floci may create at once; the default, `1`, creates them one after ano
 resource that waits for a signal, a wait condition or one with a `CreationPolicy`, does
 not count while it waits.
 
-Many stacks created at once fill a machine by themselves, and more resources at a time make all of them slower.
-`floci.services.cloudformation.max-concurrent-resources-overall` sets a bound for that: once all stacks together
-create that many resources, a stack that creates one starts no other beside it. Each stack still creates one at a
-time, so the first stacks and the last ones of a large deployment go side by side, and those in its middle one
-after another. The number of the machine's processors is a good start. The default, `0`, sets no bound.
-
 A public `AWS::EC2::NatGateway` also waits for the `AWS::EC2::VPCGatewayAttachment` that gives its
 VPC an internet gateway, when both are in the template. AWS creates a NAT gateway in the background,
 so a template works there without a `DependsOn` between the two.
