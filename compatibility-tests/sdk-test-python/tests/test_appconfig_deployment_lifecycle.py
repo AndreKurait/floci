@@ -109,6 +109,9 @@ def test_deployment_rollback_restores_both_retrieval_apis(
                 Content=content, ContentType="application/json",
             )["VersionNumber"]
             versions.append(version)
+            if delete_previous and version == versions[0]:
+                # The test deletes this one itself, and AWS refuses to delete a version twice.
+                continue
             cleanup.callback(
                 client.delete_hosted_configuration_version, ApplicationId=app,
                 ConfigurationProfileId=profile, VersionNumber=version,

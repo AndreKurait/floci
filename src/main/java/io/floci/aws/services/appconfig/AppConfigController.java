@@ -361,6 +361,7 @@ public class AppConfigController {
     @DELETE
     @Path("/deployementstrategies/{id}")
     public Response deleteDeploymentStrategy(@PathParam("id") String id) {
+        service.getDeploymentStrategy(id);
         service.deleteDeploymentStrategy(id);
         return Response.noContent().build();
     }

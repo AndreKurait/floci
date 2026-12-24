@@ -225,6 +225,11 @@ public class AppConfigService implements Resettable {
                 + ", and deploymentNumber " + deploymentNumber, ".");
     }
 
+    private static AwsException strategyNotFound(String strategyId) {
+        return new AwsException("ResourceNotFoundException",
+                "DeploymentStrategy with Id " + strategyId + " could not be found.", 404);
+    }
+
     private AwsException notFound(String resource, String end) {
         return new AwsException("ResourceNotFoundException",
                 resource + " could not be found for account " + regions.getAccountId() + end, 404);
@@ -326,24 +331,11 @@ public class AppConfigService implements Resettable {
     }
 
     /**
-     * {@link #deleteApplication} under the pins: the application IAM resolved is the one deleted, and an identifier
-     * that named none is still a no-op, as it is without them.
+     * DeleteApplication: the application IAM resolved is the one deleted, and as on AWS one that does not exist is
+     * not found. {@link #deleteApplication} leaves that a no-op.
      */
     public synchronized void deleteApplicationPinned(String identifier, Pins pins) {
-        if (pins == null) {
-            deleteApplication(identifier);
-            return;
-        }
-        String applicationId;
-        try {
-            applicationId = pins.applicationId(identifier);
-        } catch (AwsException failure) {
-            if ("ResourceNotFoundException".equals(failure.getErrorCode())) {
-                return;
-            }
-            throw failure;
-        }
-        deleteApplicationById(applicationId);
+        applicationStore.delete(pinnedApplication(identifier, pins).getId());
     }
 
     /** Updates only the application fields present in an UpdateApplication request. */
@@ -887,31 +879,13 @@ public class AppConfigService implements Resettable {
     }
 
     /**
-     * {@link #deleteConfigurationProfile} under the pins: the profile IAM resolved is the one deleted. A profile
-     * identifier that named none of this application's is, as without the pins, a no-op, unless it is the ID of
-     * another application's profile, which is refused.
+     * DeleteConfigurationProfile: the profile IAM resolved is the one deleted, and as on AWS one that is not this
+     * application's is not found. {@link #deleteConfigurationProfile} leaves one that does not exist a no-op.
      */
     public synchronized void deleteConfigurationProfilePinned(String applicationIdentifier, String profileIdentifier,
                                                               Pins pins) {
-        if (pins == null) {
-            deleteConfigurationProfile(applicationIdentifier, profileIdentifier);
-            return;
-        }
         String appId = pinnedApplication(applicationIdentifier, pins).getId();
-        ConfigurationProfile profile;
-        try {
-            profile = requireProfileById(appId, pins.profileId(applicationIdentifier, profileIdentifier));
-        } catch (AwsException failure) {
-            if (!"ResourceNotFoundException".equals(failure.getErrorCode())) {
-                throw failure;
-            }
-            ConfigurationProfile other = profileStore.get(profileIdentifier).orElse(null);
-            if (other != null && !appId.equals(other.getApplicationId())) {
-                throw profileNotFound(appId, profileIdentifier);
-            }
-            return;
-        }
-        removeConfigurationProfile(appId, profile.getId());
+        removeConfigurationProfile(appId, pinnedProfile(appId, applicationIdentifier, profileIdentifier, pins).getId());
     }
 
     /**
@@ -1212,9 +1186,13 @@ public class AppConfigService implements Resettable {
         deleteHostedConfigurationVersion(applicationIdentifier, profileIdentifier, versionNumber, false);
     }
 
-    /** {@link #deleteHostedConfigurationVersion} for a request's already resolved application and profile IDs. */
+    /**
+     * DeleteHostedConfigurationVersion for a request's already resolved application and profile IDs. As on AWS a
+     * version that does not exist is not found; {@link #deleteHostedConfigurationVersion} leaves that a no-op.
+     */
     public synchronized void deleteHostedConfigurationVersionById(String applicationId, String profileId,
                                                   int versionNumber) {
+        getHostedConfigurationVersion(applicationId, profileId, versionNumber, true);
         deleteHostedConfigurationVersion(applicationId, profileId, versionNumber, true);
     }
 
@@ -1246,7 +1224,7 @@ public class AppConfigService implements Resettable {
 
     public DeploymentStrategy getDeploymentStrategy(String id) {
         return findDeploymentStrategy(id)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Deployment strategy not found", 404));
+                .orElseThrow(() -> strategyNotFound(id));
     }
 
     /** The predefined or stored deployment strategy whose ID is {@code id}. */
@@ -1288,7 +1266,7 @@ public class AppConfigService implements Resettable {
             throw new AwsException("BadRequestException", "Predefined deployment strategies cannot be updated.", 400);
         }
         DeploymentStrategy strategy = copy(strategyStore.get(id)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Deployment strategy not found", 404)));
+                .orElseThrow(() -> strategyNotFound(id)));
         if (request.get("Description") != null) {
             strategy.setDescription((String) request.get("Description"));
         }
@@ -1319,7 +1297,7 @@ public class AppConfigService implements Resettable {
                                                                     int finalBakeTimeInMinutes, float growthFactor,
                                                                     String growthType) {
         DeploymentStrategy strategy = copy(strategyStore.get(id)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Deployment strategy not found", 404)));
+                .orElseThrow(() -> strategyNotFound(id)));
         strategy.setDescription(description);
         strategy.setDeploymentDurationInMinutes(deploymentDurationInMinutes);
         strategy.setFinalBakeTimeInMinutes(finalBakeTimeInMinutes);

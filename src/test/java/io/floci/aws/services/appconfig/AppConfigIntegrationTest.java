@@ -565,7 +565,7 @@ class AppConfigIntegrationTest {
     @Test @Order(42)
     void aMissingResourceIsNamedAsAwsNamesIt() {
         String noApplication = "Application with Id zzzzzzz could not be found for account 000000000000.";
-        for (String route : List.of("GET ", "PATCH ", "GET /environments", "POST /environments",
+        for (String route : List.of("GET ", "PATCH ", "DELETE ", "GET /environments", "POST /environments",
                 "GET /configurationprofiles", "POST /configurationprofiles",
                 "POST /environments/" + envId + "/deployments",
                 "POST /configurationprofiles/" + profileId + "/hostedconfigurationversions")) {
@@ -586,24 +586,35 @@ class AppConfigIntegrationTest {
             String profile = "Configuration Profile with Application Id " + ids[0] + " and Configuration Profile Id "
                     + ids[1] + " could not be found for account 000000000000.";
             String path = "/configurationprofiles/" + ids[1];
-            for (String route : List.of("GET " + path, "PATCH " + path,
+            for (String route : List.of("GET " + path, "PATCH " + path, "DELETE " + path,
                     "POST " + path + "/validators?configuration_version=1",
                     "GET " + path + "/hostedconfigurationversions")) {
                 assertNotFound(route, ids[0], profile);
             }
         }
-        assertNotFound("DELETE /configurationprofiles/" + profileId, "zzzzzzz", "Configuration Profile with Application "
-                + "Id zzzzzzz and Configuration Profile Id " + profileId
-                + " could not be found for account 000000000000.");
-        for (String[] ids : new String[][] {{appId, "zzzzzzz"}, {"zzzzzzz", profileId}}) {
-            assertNotFound("DELETE /configurationprofiles/" + ids[1] + "/hostedconfigurationversions/1", ids[0],
-                    "Hosted Configuration Version with Application Id " + ids[0] + ", Configuration Profile Id "
-                            + ids[1] + ", and Version 1 could not be found for account 000000000000");
-        }
         for (String[] ids : new String[][] {{appId, "zzzzzzz"}, {"zzzzzzz", profileId}, {appId, profileId}}) {
-            assertNotFound("GET /configurationprofiles/" + ids[1] + "/hostedconfigurationversions/99", ids[0],
-                    "Hosted Configuration Version with Application Id " + ids[0] + ", Configuration Profile Id "
-                            + ids[1] + ", and Version 99 could not be found for account 000000000000");
+            for (String method : List.of("GET", "DELETE")) {
+                assertNotFound(method + " /configurationprofiles/" + ids[1] + "/hostedconfigurationversions/99",
+                        ids[0], "Hosted Configuration Version with Application Id " + ids[0]
+                                + ", Configuration Profile Id " + ids[1]
+                                + ", and Version 99 could not be found for account 000000000000");
+            }
+        }
+    }
+
+    @Test @Order(42)
+    void aMissingDeploymentStrategyIsNamedAsAwsNamesIt() {
+        for (String route : List.of("GET /deploymentstrategies/", "PATCH /deploymentstrategies/",
+                "DELETE /deployementstrategies/")) {
+            String[] methodAndPath = route.split(" ");
+            RequestSpecification request = given();
+            if ("PATCH".equals(methodAndPath[0])) {
+                request.contentType(ContentType.JSON).body("{}");
+            }
+            request.when().request(methodAndPath[0], methodAndPath[1] + "zzzzzzz")
+                    .then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", equalTo("DeploymentStrategy with Id zzzzzzz could not be found."));
         }
     }
 
@@ -668,11 +679,8 @@ class AppConfigIntegrationTest {
             requestWithIds(route, 65, 7, 7).statusCode(400)
                     .body("__type", equalTo("BadRequestException"))
                     .body("message", equalTo("1 validation error detected: " + longApplication));
-            if (!route.equals("DELETE " + application)) {
-                // Deleting an application Floci does not hold is a no-op.
-                requestWithIds(route, 64, 64, 128).statusCode(404)
-                        .body("__type", equalTo("ResourceNotFoundException"));
-            }
+            requestWithIds(route, 64, 64, 128).statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"));
             if (route.contains("{env}") || route.contains("{profile}")) {
                 String longMember = route.contains("{env}")
                         ? tooLong("environmentId", 64) : tooLong("configurationProfileId", 128);
@@ -950,12 +958,14 @@ class AppConfigIntegrationTest {
                 .then()
                 .statusCode(404);
 
-        // Deleting an already-deleted (or never-existing) strategy is idempotent, matching
-        // DeleteApplication's existing convention - not an error.
+        // AWS refuses the second delete.
         given()
                 .when().delete("/deployementstrategies/" + throwawayStrategyId)
                 .then()
-                .statusCode(204);
+                .statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo("DeploymentStrategy with Id " + throwawayStrategyId
+                        + " could not be found."));
     }
 
     @Test @Order(32)

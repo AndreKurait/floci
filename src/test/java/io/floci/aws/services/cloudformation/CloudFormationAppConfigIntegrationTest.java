@@ -156,6 +156,34 @@ class CloudFormationAppConfigIntegrationTest {
         }
     }
 
+    /** The API refuses to delete a resource twice; a stack counts one that is already gone as deleted. */
+    @Test
+    void aStackWhoseResourcesWereDeletedThroughTheApiIsStillDeleted() {
+        String stack = unique("cfn-appconfig-gone");
+        Map<String, Object> resources = first();
+        resources.put("Version", resource("HostedConfigurationVersion", props("ApplicationId", ref("App"),
+                "ConfigurationProfileId", ref("Profile"), "Content", "{\"enabled\":true}",
+                "ContentType", "application/json")));
+        try {
+            deploy("CreateStack", stack, template(resources, false));
+            assertStatus(stack, "CREATE_COMPLETE");
+            Map<String, String> outputs = outputs(stack);
+            String application = "/applications/" + outputs.get("AppRef");
+            String profile = application + "/configurationprofiles/" + outputs.get("ProfileRef");
+
+            for (String path : List.of(profile + "/hostedconfigurationversions/1", profile,
+                    application + "/environments/" + outputs.get("EnvRef"), application,
+                    "/deployementstrategies/" + outputs.get("StrategyRef"))) {
+                appconfig().delete(path).then().statusCode(204);
+                appconfig().delete(path).then().statusCode(404)
+                        .body("__type", equalTo("ResourceNotFoundException"));
+            }
+        } finally {
+            // Fails on a stack that ends in DELETE_FAILED.
+            deleteStack(stack);
+        }
+    }
+
     @Test
     void anUpdateChangesMutablePropertiesInPlaceAndReplacesAProfileWhoseLocationChanges() throws Exception {
         String stack = unique("cfn-appconfig-update");

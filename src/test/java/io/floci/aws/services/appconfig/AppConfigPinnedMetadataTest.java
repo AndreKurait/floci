@@ -124,8 +124,8 @@ class AppConfigPinnedMetadataTest {
         assertNotFound(() -> controller.updateConfigurationProfile("orders", "p", "{\"Description\":\"mine\"}"));
         assertNotFound(() -> controller.deleteEnvironment("orders", "production"));
         assertNotFound(() -> controller.deleteConfigurationProfile("orders", "p"));
-        // Deleting what IAM resolved, which is gone, deletes nothing: the application now called orders stays.
-        assertEquals(204, controller.deleteApplication("orders").getStatus());
+        // What IAM resolved is gone, so it is not found: the application now called orders stays.
+        assertNotFound(() -> controller.deleteApplication("orders"));
         assertTrue(service.findApplication(other).isPresent());
         assertEquals(0, service.listEnvironments(other).size());
         assertEquals(0, service.listConfigurationProfiles(other).size());
@@ -135,8 +135,7 @@ class AppConfigPinnedMetadataTest {
     void anApplicationNobodyResolvedIsDeletedByNameAsBefore() {
         assertEquals(204, controller.deleteApplication("orders").getStatus());
         assertTrue(service.findApplication(app).isEmpty());
-        // A name that is none is still nothing to delete.
-        assertEquals(204, controller.deleteApplication("nothing").getStatus());
+        assertNotFound(() -> controller.deleteApplication("nothing"));
     }
 
     @Test
