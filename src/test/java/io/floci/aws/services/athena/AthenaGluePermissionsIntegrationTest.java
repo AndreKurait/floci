@@ -293,6 +293,33 @@ class AthenaGluePermissionsIntegrationTest {
         user.results(id).statusCode(200).body("ResultSet.Rows[1].Data[0].VarCharValue", equalTo("day=monday"));
     }
 
+    /** The permission to call GetQueryResults alone gives nobody what a location of the account's own holds. */
+    @Test
+    void resultsAreReadOnlyByACallerWhoMayGetTheirObject() {
+        String database = database();
+        String bucket = bucket("athena-perm-get");
+        glue("CreateTable", "{\"DatabaseName\":\"" + database + "\",\"TableInput\":{\"Name\":\"orders\","
+                + "\"PartitionKeys\":[{\"Name\":\"day\",\"Type\":\"string\"}],\"StorageDescriptor\":{"
+                + "\"Location\":\"s3://" + bucket + "/orders/\"}}}").statusCode(200);
+        User user = user("athena-perm-get");
+        String allowed = ATHENA + "," + allow(new String[]{"glue:*", "s3:PutObject"}, "*");
+        user.policy(allowed);
+        JsonPath shown = user.run("SHOW PARTITIONS orders", database, "s3://" + bucket + "/results/");
+        cleanup.register(() -> deleteResult(shown));
+        String id = shown.getString("QueryExecution.QueryExecutionId");
+
+        user.results(id).statusCode(400).body("__type", equalTo("AccessDeniedException"))
+                .body("message", containsString("is not authorized to perform: s3:GetObject"));
+
+        user.policy(allowed + "," + allow(new String[]{"s3:GetObject"}, "arn:aws:s3:::" + bucket + "/results/*"));
+        user.results(id).statusCode(200).body("ResultSet.Rows[0].Data[0].VarCharValue", equalTo("partition"));
+
+        String ofFloci = user.run("SHOW PARTITIONS orders", database)
+                .getString("QueryExecution.QueryExecutionId");
+        user.policy(allowed);
+        user.results(ofFloci).statusCode(200);
+    }
+
     private static void assertRefused(JsonPath execution, String action) {
         assertEquals("FAILED", execution.getString("QueryExecution.Status.State"));
         String reason = execution.getString("QueryExecution.Status.StateChangeReason");

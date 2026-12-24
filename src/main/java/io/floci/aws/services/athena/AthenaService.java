@@ -2159,7 +2159,10 @@ public class AthenaService {
             Optional<S3Object> csv = objects.stream()
                     .filter(o -> o.getKey().endsWith(".csv"))
                     .findFirst()
-                    .map(o -> asCaller(() -> s3Service.getObject(bucket, o.getKey())));
+                    .map(o -> {
+                        requireResultRead(bucket, o.getKey());
+                        return asCaller(() -> s3Service.getObject(bucket, o.getKey()));
+                    });
 
             if (csv.isEmpty()) {
                 return emptyResultSet();
@@ -2177,6 +2180,21 @@ public class AthenaService {
             LOG.warnv("Could not read query results for {0}: {1}", queryId, e.getMessage());
             return emptyResultSet();
         }
+    }
+
+    /**
+     * Refuses a caller that may not read a result's object: "the IAM principal with permission to call GetQueryResults
+     * also must have permissions to the Amazon S3 GetObject action for the Athena query results location" (API
+     * reference, GetQueryResults). A result in the bucket Floci chose for want of a location needs none.
+     */
+    private void requireResultRead(String bucket, String key) {
+        if (DEFAULT_OUTPUT_BUCKET.equals(bucket)) {
+            return;
+        }
+        iamEnforcementFilter.serviceRequestRefusal(ATHENA_PRINCIPAL, "s3:GetObject",
+                regionResolver.buildGlobalArn("s3", "", bucket + "/" + key)).ifPresent(refusal -> {
+                    throw new AwsException("AccessDeniedException", refusal, 400);
+                });
     }
 
     private ResultSet parseCsv(byte[] data, List<String> columnTypes) {
