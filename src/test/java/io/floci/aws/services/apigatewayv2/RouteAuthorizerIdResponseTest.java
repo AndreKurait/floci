@@ -1,7 +1,11 @@
 package io.floci.aws.services.apigatewayv2;
 
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.apigatewayv2.model.Route;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
+import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -32,6 +36,15 @@ class RouteAuthorizerIdResponseTest {
             "Invalid authorizer ID specified. Setting the authorization type to JWT requires a valid JWT authorizer.";
     private static final String CUSTOM_REFUSAL = "Invalid authorizer ID specified. Setting the authorization type to "
             + "CUSTOM or COGNITO_USER_POOLS requires a valid authorizer.";
+
+    private static final String IAM_ROUTE_REFUSAL =
+            "Currently, authorization is restricted to the $connect route only";
+
+    @Inject
+    ApiGatewayV2Service service;
+
+    @Inject
+    EmulatorConfig config;
 
     static String createJwtAuthorizer(String apiId) {
         return given()
@@ -493,15 +506,7 @@ class RouteAuthorizerIdResponseTest {
 
     @Test
     void createRouteOnWebSocketApiRefusesJwt() {
-        String apiId = given()
-                .contentType(ContentType.JSON)
-                .body("""
-                        {"name":"authz-route-ws-jwt","protocolType":"WEBSOCKET",
-                         "routeSelectionExpression":"$request.body.action"}
-                        """)
-                .when().post("/v2/apis")
-                .then().statusCode(201)
-                .extract().path("apiId");
+        String apiId = createApi("authz-route-ws-jwt", "WEBSOCKET");
         String authorizerId = createJwtAuthorizer(apiId);
 
         given()
@@ -511,7 +516,61 @@ class RouteAuthorizerIdResponseTest {
                         """.formatted(authorizerId))
                 .when().post("/v2/apis/" + apiId + "/routes")
                 .then().statusCode(400)
-                .body("message", startsWith("Invalid Route authorization type specified"));
+                .body("message", equalTo("Currently, JWT authorization type is restricted to APIs with a protocol "
+                        + "type of HTTP"));
+    }
+
+    /** A message route comes over a connection that is open already, so only {@code $connect} can check a signature. */
+    @Test
+    void aWebSocketApiTakesIamAuthorizationOnItsConnectRouteOnly() {
+        String apiId = createApi("authz-route-ws-iam", "WEBSOCKET");
+        String connect = createRoute(apiId, "$connect", "AWS_IAM").statusCode(201)
+                .body("authorizationType", equalTo("AWS_IAM")).extract().path("routeId");
+        createRoute(apiId, "orders", "AWS_IAM").statusCode(400).body("message", equalTo(IAM_ROUTE_REFUSAL));
+        String orders = createRoute(apiId, "orders", "NONE").statusCode(201).extract().path("routeId");
+
+        updateRoute(apiId, orders, Map.of("authorizationType", "AWS_IAM")).statusCode(400)
+                .body("message", equalTo(IAM_ROUTE_REFUSAL));
+        updateRoute(apiId, connect, Map.of("routeKey", "lookup")).statusCode(400)
+                .body("message", equalTo(IAM_ROUTE_REFUSAL));
+
+        given()
+                .when().get("/v2/apis/" + apiId + "/routes")
+                .then().statusCode(200)
+                .body("items.find { it.routeId == '" + connect + "' }.routeKey", equalTo("$connect"))
+                .body("items.find { it.routeId == '" + orders + "' }.authorizationType", equalTo("NONE"));
+    }
+
+    /** One stored by an earlier version stays as it is, and an update of anything else goes through. */
+    @Test
+    void aStoredMessageRouteUnderIamAuthorizationCanStillBeUpdated() {
+        String apiId = createApi("authz-route-ws-stored", "WEBSOCKET");
+        Route route = new Route();
+        route.setRouteId("storedorders");
+        route.setRouteKey("orders");
+        route.setAuthorizationType("AWS_IAM");
+        service.restoreRoute(config.defaultRegion(), apiId, route);
+
+        updateRoute(apiId, "storedorders", Map.of("operationName", "Orders")).statusCode(200)
+                .body("operationName", equalTo("Orders"));
+        updateRoute(apiId, "storedorders", Map.of("authorizationType", "NONE")).statusCode(200)
+                .body("authorizationType", equalTo("NONE"));
+    }
+
+    private static ValidatableResponse createRoute(String apiId, String routeKey, String authorizationType) {
+        return given()
+                .contentType(ContentType.JSON)
+                .body(Map.of("routeKey", routeKey, "authorizationType", authorizationType))
+                .when().post("/v2/apis/" + apiId + "/routes")
+                .then();
+    }
+
+    private static ValidatableResponse updateRoute(String apiId, String routeId, Map<String, String> request) {
+        return given()
+                .contentType(ContentType.JSON)
+                .body(request)
+                .when().patch("/v2/apis/" + apiId + "/routes/" + routeId)
+                .then();
     }
 
     @Test

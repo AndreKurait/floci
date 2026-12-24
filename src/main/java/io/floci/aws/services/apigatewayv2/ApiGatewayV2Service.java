@@ -671,8 +671,8 @@ public class ApiGatewayV2Service {
         route.setAuthorizerId((String) request.get("authorizerId"));
         route.setAuthorizationScopes(toStringList(request.get("authorizationScopes")));
         requireScopesAllowed(route.getAuthorizationType(), route.getAuthorizationScopes());
+        requireRouteAuthorizationType(api.getProtocolType(), requestedRouteKey, route.getAuthorizationType());
         requireAuthorizerThatDecides(region, apiId, route.getAuthorizationType(), route.getAuthorizerId());
-        requireRouteAuthorizationType(api.getProtocolType(), route.getAuthorizationType());
         route.setTarget((String) request.get("target"));
         route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
         setRequestSettings(route, request);
@@ -731,11 +731,23 @@ public class ApiGatewayV2Service {
                 .contains(type);
     }
 
-    /** Refuses an authorization type a route of that API cannot have, so none is stored to be served as NONE. */
-    static void requireRouteAuthorizationType(String protocolType, String authorizationType) {
+    /**
+     * Refuses an authorization type that route of that API cannot have, so none is stored to be served as NONE: a
+     * WebSocket API checks a signature on its {@code $connect} route alone, and has no JWT authorizer.
+     */
+    private static void requireRouteAuthorizationType(String protocolType, String routeKey, String authorizationType) {
+        boolean webSocket = "WEBSOCKET".equals(protocolType);
+        if (webSocket && "JWT".equals(authorizationType)) {
+            throw new AwsException("BadRequestException",
+                    "Currently, JWT authorization type is restricted to APIs with a protocol type of HTTP", 400);
+        }
+        if (webSocket && "AWS_IAM".equals(authorizationType) && !"$connect".equals(routeKey)) {
+            throw new AwsException("BadRequestException",
+                    "Currently, authorization is restricted to the $connect route only", 400);
+        }
         if (!routeAuthorizationTypeAllowed(protocolType, authorizationType)) {
             throw new AwsException("BadRequestException", "Invalid Route authorization type specified. A route of this "
-                    + "API takes " + ("WEBSOCKET".equals(protocolType)
+                    + "API takes " + (webSocket
                     ? "NONE, AWS_IAM or CUSTOM" : "NONE, AWS_IAM, CUSTOM or JWT") + " as its authorization type", 400);
         }
     }
@@ -828,13 +840,14 @@ public class ApiGatewayV2Service {
 
     public Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request) {
         Route route = getRoute(region, apiId, routeId);
-        if (request.get("authorizationType") != null) {
-            requireRouteAuthorizationType(getApi(region, apiId).getProtocolType(),
-                    (String) request.get("authorizationType"));
-        }
         // Checked on the route the update leaves, before any of it is applied.
         String authorizationType = request.containsKey("authorizationType") && request.get("authorizationType") != null
                 ? (String) request.get("authorizationType") : route.getAuthorizationType();
+        if (request.get("authorizationType") != null || request.get("routeKey") != null) {
+            requireRouteAuthorizationType(getApi(region, apiId).getProtocolType(),
+                    (String) Objects.requireNonNullElse(request.get("routeKey"), route.getRouteKey()),
+                    authorizationType);
+        }
         String authorizerId = request.containsKey("authorizerId") && request.get("authorizerId") != null
                 ? (String) request.get("authorizerId") : route.getAuthorizerId();
         List<String> authorizationScopes = request.containsKey("authorizationScopes")

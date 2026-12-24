@@ -753,6 +753,8 @@ not run.
 ### WebSocket APIs under IAM authorization {#websocket-apis-under-iam-authorization}
 
 A WebSocket API's authorization is set on its `$connect` route, which "protects the other routes".
+CreateRoute and UpdateRoute refuse `AWS_IAM` on any other route with `400` `BadRequestException`,
+"Currently, authorization is restricted to the $connect route only", as AWS does.
 With `authorizationType` `AWS_IAM` there, "you must sign requests with Signature Version 4 (SigV4)"
 ([IAM authorization for WebSocket APIs](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-websocket-control-access-iam.html)):
 the client signs the request that upgrades its connection, with an `Authorization` header or a

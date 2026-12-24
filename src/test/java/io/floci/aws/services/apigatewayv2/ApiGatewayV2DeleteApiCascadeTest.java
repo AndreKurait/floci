@@ -87,7 +87,7 @@ class ApiGatewayV2DeleteApiCascadeTest {
         return createApi(name, "HTTP");
     }
 
-    private static String createApi(String name, String protocol) {
+    static String createApi(String name, String protocol) {
         Map<String, String> request = new LinkedHashMap<>();
         request.put("name", name);
         request.put("protocolType", protocol);
