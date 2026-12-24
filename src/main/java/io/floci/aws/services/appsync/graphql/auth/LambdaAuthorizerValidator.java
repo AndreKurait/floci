@@ -1,5 +1,9 @@
 package io.floci.aws.services.appsync.graphql.auth;
 
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.appsync.model.GraphqlApi;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -29,18 +33,25 @@ public class LambdaAuthorizerValidator {
     private final LambdaService lambdaService;
     private final LambdaAuthorizerCache cache;
     private final ObjectMapper objectMapper;
+    private final ServiceCallAuthorizer serviceCalls;
 
     @Inject
     public LambdaAuthorizerValidator(LambdaService lambdaService,
                                      LambdaAuthorizerCache cache,
-                                     ObjectMapper objectMapper) {
+                                     ObjectMapper objectMapper,
+                                     ServiceCallAuthorizer serviceCalls) {
         this.lambdaService = lambdaService;
         this.cache = cache;
         this.objectMapper = objectMapper;
+        this.serviceCalls = serviceCalls;
     }
 
+    /**
+     * Has the API's function decide on the token, or answers what it decided before. Under IAM enforcement the
+     * function's policy has to let AppSync invoke it for the API.
+     */
     public LambdaAuthorizerResult authorize(
-            String apiId,
+            GraphqlApi api,
             String authorizationToken,
             Map<String, Object> lambdaConfig,
             AuthRequestInfo info
@@ -48,6 +59,7 @@ public class LambdaAuthorizerValidator {
         if (lambdaConfig == null) {
             throw AppSyncAuth.unauthorized();
         }
+        String apiId = api.getApiId();
         String expression = string(lambdaConfig.get("identityValidationExpression"));
         if (expression != null && !Pattern.compile(expression).matcher(authorizationToken).matches()) {
             throw AppSyncAuth.unauthorized();
@@ -59,7 +71,8 @@ public class LambdaAuthorizerValidator {
         }
 
         String uri = string(lambdaConfig.get("authorizerUri"));
-        if (uri == null) {
+        if (uri == null || serviceCalls.authorize("appsync", "lambda:InvokeFunction", uri, api.getArn(),
+                AwsArnUtils.parse(api.getArn()).accountId()) != Decision.ALLOW) {
             throw AppSyncAuth.unauthorized();
         }
 

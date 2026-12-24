@@ -2,9 +2,11 @@ package io.floci.aws.services.appsync.graphql.auth;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
+import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -36,11 +38,16 @@ class LambdaAuthorizerValidatorTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private LambdaAuthorizerValidator validator;
     private AuthRequestInfo info;
+    private GraphqlApi api;
     private Map<String, Object> config;
 
     @BeforeEach
     void setUp() {
-        validator = new LambdaAuthorizerValidator(lambdaService, new LambdaAuthorizerCache(), mapper);
+        validator = new LambdaAuthorizerValidator(lambdaService, new LambdaAuthorizerCache(), mapper,
+                AllowingAuthorizers.allowServiceCalls());
+        api = new GraphqlApi();
+        api.setApiId("api-1");
+        api.setArn("arn:aws:appsync:us-east-1:000000000000:apis/api-1");
         info = new AuthRequestInfo("{ hello }", "GetHello", Map.of("id", "1"),
                 List.of(), "req-1", "000000000000", "us-east-1", Map.of("authorization", "tok"), "{ hello }");
         config = Map.of(
@@ -54,7 +61,7 @@ class LambdaAuthorizerValidatorTest {
                 any(), eq(InvocationType.RequestResponse)))
                 .thenReturn(invoke("{\"isAuthorized\":true,\"resolverContext\":{\"apple\":\"green\"}}"));
 
-        LambdaAuthorizerResult result = validator.authorize("api-1", "tok", config, info);
+        LambdaAuthorizerResult result = validator.authorize(api, "tok", config, info);
 
         assertTrue(result.authorized());
         assertEquals("green", result.resolverContext().get("apple"));
@@ -72,7 +79,7 @@ class LambdaAuthorizerValidatorTest {
         when(lambdaService.invoke(any(), any(), any(), any()))
                 .thenReturn(invoke("{\"principalId\":\"user\",\"policyDocument\":{\"Version\":\"2012-10-17\"}}"));
         assertThrows(AppSyncTransportException.class,
-                () -> validator.authorize("api-1", "tok", config, info));
+                () -> validator.authorize(api, "tok", config, info));
     }
 
     @Test
@@ -81,7 +88,7 @@ class LambdaAuthorizerValidatorTest {
                 "authorizerUri", "arn:aws:lambda:us-east-1:000000000000:function:authz",
                 "identityValidationExpression", "^ok-.*");
         assertThrows(AppSyncTransportException.class,
-                () -> validator.authorize("api-1", "bad-token", withRegex, info));
+                () -> validator.authorize(api, "bad-token", withRegex, info));
         verify(lambdaService, times(0)).invoke(any(), any(), any(), any());
     }
 
@@ -89,7 +96,7 @@ class LambdaAuthorizerValidatorTest {
     void nestedResolverContextKeysDropped() {
         when(lambdaService.invoke(any(), any(), any(), any()))
                 .thenReturn(invoke("{\"isAuthorized\":true,\"resolverContext\":{\"apple\":\"green\",\"nested\":{\"x\":1}}}"));
-        LambdaAuthorizerResult result = validator.authorize("api-1", "tok", config, info);
+        LambdaAuthorizerResult result = validator.authorize(api, "tok", config, info);
         assertEquals("green", result.resolverContext().get("apple"));
         assertFalse(result.resolverContext().containsKey("nested"));
     }
@@ -98,15 +105,15 @@ class LambdaAuthorizerValidatorTest {
     void emptyObjectIs401() {
         when(lambdaService.invoke(any(), any(), any(), any())).thenReturn(invoke("{}"));
         assertThrows(AppSyncTransportException.class,
-                () -> validator.authorize("api-1", "tok", config, info));
+                () -> validator.authorize(api, "tok", config, info));
     }
 
     @Test
     void cacheHitSkipsSecondInvoke() {
         when(lambdaService.invoke(any(), any(), any(), any()))
                 .thenReturn(invoke("{\"isAuthorized\":true,\"resolverContext\":{\"k\":\"v\"}}"));
-        validator.authorize("api-1", "tok", config, info);
-        validator.authorize("api-1", "tok", config, info);
+        validator.authorize(api, "tok", config, info);
+        validator.authorize(api, "tok", config, info);
         verify(lambdaService, times(1)).invoke(any(), any(), any(), any());
     }
 
@@ -114,8 +121,8 @@ class LambdaAuthorizerValidatorTest {
     void ttlOverrideZeroInvokesTwice() {
         when(lambdaService.invoke(any(), any(), any(), any()))
                 .thenReturn(invoke("{\"isAuthorized\":true,\"ttlOverride\":0}"));
-        validator.authorize("api-1", "tok", config, info);
-        validator.authorize("api-1", "tok", config, info);
+        validator.authorize(api, "tok", config, info);
+        validator.authorize(api, "tok", config, info);
         verify(lambdaService, times(2)).invoke(any(), any(), any(), any());
     }
 

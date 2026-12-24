@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -156,7 +157,7 @@ class AuthMiddlewareTest {
     void wrappedJwtStillReachesLambdaWhenCognitoIsConfigured(String wrapper) {
         GraphqlApi api = cognitoAndLambdaApi();
         String token = wrapper.formatted(JwtClaimsDecoder.encode(new HashMap<>(Map.of("sub", "s")), JacksonConfig.jsonMapper()));
-        when(lambdaAuthorizerValidator.authorize(eq("api-1"), eq(token), any(), any()))
+        when(lambdaAuthorizerValidator.authorize(same(api), eq(token), any(), any()))
                 .thenReturn(new LambdaAuthorizerResult(true, List.of(), Map.of(), null, 10));
 
         AppSyncAuthContext ctx = middleware.authenticate(Map.of("Authorization", token), api, info);
@@ -168,7 +169,7 @@ class AuthMiddlewareTest {
     void jwtWithRandomAlphanumericPrefixStillReachesLambda() {
         GraphqlApi api = cognitoAndLambdaApi();
         String token = "x7f" + JwtClaimsDecoder.encode(new HashMap<>(Map.of("sub", "s")), JacksonConfig.jsonMapper());
-        when(lambdaAuthorizerValidator.authorize(eq("api-1"), eq(token), any(), any()))
+        when(lambdaAuthorizerValidator.authorize(same(api), eq(token), any(), any()))
                 .thenReturn(new LambdaAuthorizerResult(true, List.of(), Map.of(), null, 10));
 
         AppSyncAuthContext ctx = middleware.authenticate(Map.of("Authorization", token), api, info);
@@ -181,7 +182,7 @@ class AuthMiddlewareTest {
     void opaqueTokenInvokesLambda() {
         GraphqlApi api = api(AuthenticationType.AWS_LAMBDA);
         api.setLambdaAuthorizerConfig(Map.of("authorizerUri", "fn"));
-        when(lambdaAuthorizerValidator.authorize(eq("api-1"), eq("ABC123"), any(), any()))
+        when(lambdaAuthorizerValidator.authorize(same(api), eq("ABC123"), any(), any()))
                 .thenReturn(new LambdaAuthorizerResult(true, List.of(), Map.of("apple", "green"), null, 10));
 
         AppSyncAuthContext ctx = middleware.authenticate(Map.of("Authorization", "ABC123"), api, info);

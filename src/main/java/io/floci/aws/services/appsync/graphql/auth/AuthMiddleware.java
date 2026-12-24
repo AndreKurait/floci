@@ -125,7 +125,7 @@ public class AuthMiddleware {
         }
         String token = CredentialClassifier.header(headers, "authorization");
         Map<String, Object> lambdaConfig = lambdaConfig(api);
-        LambdaAuthorizerResult result = lambdaAuthorizerValidator.authorize(api.getApiId(), token, lambdaConfig, info);
+        LambdaAuthorizerResult result = lambdaAuthorizerValidator.authorize(api, token, lambdaConfig, info);
         Map<String, Object> identity = IdentityBuilder.lambda(result.resolverContext());
         return context(identity, AppSyncAuth.AUTH_TYPE_LAMBDA, AuthenticationType.AWS_LAMBDA,
                 new HashSet<>(result.deniedFields()), api, null, info);
