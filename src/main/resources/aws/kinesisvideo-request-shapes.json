@@ -1,13 +1,18 @@
 {
   "_source": {
     "generator": "tools/aws/regen_kinesisvideo_shapes.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (installed package)"
   },
   "operations": {
     "CreateStream": "CreateStreamInput",
     "DeleteStream": "DeleteStreamInput",
     "DescribeStream": "DescribeStreamInput",
-    "ListStreams": "ListStreamsInput"
+    "ListStreams": "ListStreamsInput",
+    "ListTagsForStream": "ListTagsForStreamInput",
+    "TagStream": "TagStreamInput",
+    "UntagStream": "UntagStreamInput",
+    "UpdateDataRetention": "UpdateDataRetentionInput",
+    "UpdateStream": "UpdateStreamInput"
   },
   "shapes": {
     "ComparisonOperator": {
@@ -30,6 +35,10 @@
         "Tags": "ResourceTags",
         "StreamStorageConfiguration": "StreamStorageConfiguration"
       }
+    },
+    "DataRetentionChangeInHours": {
+      "type": "integer",
+      "min": 1
     },
     "DataRetentionInHours": {
       "type": "integer",
@@ -84,6 +93,14 @@
       "min": 1,
       "max": 10000
     },
+    "ListTagsForStreamInput": {
+      "type": "structure",
+      "members": {
+        "NextToken": "NextToken",
+        "StreamARN": "ResourceARN",
+        "StreamName": "StreamName"
+      }
+    },
     "MediaType": {
       "type": "string",
       "min": 1,
@@ -137,11 +154,74 @@
       "max": 128,
       "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
     },
+    "TagKeyList": {
+      "type": "list",
+      "min": 1,
+      "max": 50,
+      "member": "TagKey"
+    },
+    "TagStreamInput": {
+      "type": "structure",
+      "required": [
+        "Tags"
+      ],
+      "members": {
+        "StreamARN": "ResourceARN",
+        "StreamName": "StreamName",
+        "Tags": "ResourceTags"
+      }
+    },
     "TagValue": {
       "type": "string",
       "min": 0,
       "max": 256,
       "pattern": "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*"
+    },
+    "UntagStreamInput": {
+      "type": "structure",
+      "required": [
+        "TagKeyList"
+      ],
+      "members": {
+        "StreamARN": "ResourceARN",
+        "StreamName": "StreamName",
+        "TagKeyList": "TagKeyList"
+      }
+    },
+    "UpdateDataRetentionInput": {
+      "type": "structure",
+      "required": [
+        "CurrentVersion",
+        "Operation",
+        "DataRetentionChangeInHours"
+      ],
+      "members": {
+        "StreamName": "StreamName",
+        "StreamARN": "ResourceARN",
+        "CurrentVersion": "Version",
+        "Operation": "UpdateDataRetentionOperation",
+        "DataRetentionChangeInHours": "DataRetentionChangeInHours"
+      }
+    },
+    "UpdateDataRetentionOperation": {
+      "type": "string",
+      "enum": [
+        "INCREASE_DATA_RETENTION",
+        "DECREASE_DATA_RETENTION"
+      ]
+    },
+    "UpdateStreamInput": {
+      "type": "structure",
+      "required": [
+        "CurrentVersion"
+      ],
+      "members": {
+        "StreamName": "StreamName",
+        "StreamARN": "ResourceARN",
+        "CurrentVersion": "Version",
+        "DeviceName": "DeviceName",
+        "MediaType": "MediaType"
+      }
     },
     "Version": {
       "type": "string",

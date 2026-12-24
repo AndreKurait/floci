@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -30,6 +31,8 @@ public class KinesisVideoService implements Resettable {
     // does not say: the parts of a stream ARN, and the stream name a NextToken carries.
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-zA-Z0-9_.-]{1,256}");
     private static final int DEFAULT_LIST_RESULTS = 10000;
+    private static final int MAX_RETENTION_HOURS = 87600;
+    private static final int MAX_TAGS = 50;
     private static final String DEFAULT_KMS_ALIAS = KmsResourceType.ALIAS.resource("aws/kinesisvideo");
 
     private final AccountAwareStorageBackend<KinesisVideoStream> streams;
@@ -94,9 +97,8 @@ public class KinesisVideoService implements Resettable {
 
     public synchronized void deleteStream(String region, String accountId, String streamArn, String currentVersion) {
         KinesisVideoStream stream = findByArn(region, accountId, streamArn);
-        if (currentVersion != null && !currentVersion.equals(stream.version())) {
-            throw new AwsException("VersionMismatchException",
-                    "The provided stream version does not match the existing stream version.", 400);
+        if (currentVersion != null) {
+            requireVersion(stream, currentVersion);
         }
         streams.deleteForAccount(accountId, key(region, stream.streamName()));
     }
@@ -109,6 +111,54 @@ public class KinesisVideoService implements Resettable {
             return findByArn(region, accountId, streamArn);
         }
         return streams.getForAccount(accountId, key(region, streamName)).orElseThrow(KinesisVideoService::notFound);
+    }
+
+    /** Changes the device name and the media type, of which one not given stays. */
+    public synchronized void updateStream(String region, String accountId, String streamName, String streamArn,
+                                          String currentVersion, String deviceName, String mediaType) {
+        KinesisVideoStream stream = describeStream(region, accountId, streamName, streamArn);
+        requireVersion(stream, currentVersion);
+        put(region, accountId, stream, deviceName == null ? stream.deviceName() : deviceName,
+                mediaType == null ? stream.mediaType() : mediaType, stream.dataRetentionInHours());
+    }
+
+    /** Adds {@code changeInHours}, negative for a decrease, to the retention period of the stream. */
+    public synchronized void updateDataRetention(String region, String accountId, String streamName, String streamArn,
+                                                 String currentVersion, int changeInHours) {
+        KinesisVideoStream stream = describeStream(region, accountId, streamName, streamArn);
+        requireVersion(stream, currentVersion);
+        long retention = (long) stream.dataRetentionInHours() + changeInHours;
+        if (retention < 0 || retention > MAX_RETENTION_HOURS) {
+            throw invalidArgument("The data retention period must be between 0 and " + MAX_RETENTION_HOURS + " hours.");
+        }
+        put(region, accountId, stream, stream.deviceName(), stream.mediaType(), (int) retention);
+    }
+
+    /** Gives the stream the device name, the media type and the retention period of {@code earlier}; its tags stay. */
+    public synchronized void restoreStream(String region, String accountId, KinesisVideoStream earlier) {
+        put(region, accountId, findByArn(region, accountId, earlier.streamArn()), earlier.deviceName(),
+                earlier.mediaType(), earlier.dataRetentionInHours());
+    }
+
+    public synchronized void tagStream(String region, String accountId, String streamName, String streamArn,
+                                       Map<String, String> tags) {
+        KinesisVideoStream stream = describeStream(region, accountId, streamName, streamArn);
+        Map<String, String> merged = new LinkedHashMap<>(stream.tags());
+        merged.putAll(tags);
+        if (merged.size() > MAX_TAGS) {
+            throw new AwsException("TagsPerResourceExceededLimitException",
+                    "A stream can have at most " + MAX_TAGS + " tags.", 400);
+        }
+        putTags(region, accountId, stream, merged);
+    }
+
+    /** Takes the tags of {@code tagKeys} off the stream; a key it does not have is ignored. */
+    public synchronized void untagStream(String region, String accountId, String streamName, String streamArn,
+                                         List<String> tagKeys) {
+        KinesisVideoStream stream = describeStream(region, accountId, streamName, streamArn);
+        Map<String, String> remaining = new LinkedHashMap<>(stream.tags());
+        tagKeys.forEach(remaining::remove);
+        putTags(region, accountId, stream, remaining);
     }
 
     public Page listStreams(String region, String accountId, Integer maxResults, String nextToken, String namePrefix) {
@@ -154,6 +204,27 @@ public class KinesisVideoService implements Resettable {
     @Override
     public void clear() {
         streams.clear();
+    }
+
+    private static void requireVersion(KinesisVideoStream stream, String currentVersion) {
+        if (!stream.version().equals(currentVersion)) {
+            throw new AwsException("VersionMismatchException",
+                    "The provided stream version does not match the existing stream version.", 400);
+        }
+    }
+
+    /** Stores the stream with these settings under a new version. */
+    private void put(String region, String accountId, KinesisVideoStream stream, String deviceName, String mediaType,
+                     int retention) {
+        streams.putForAccount(accountId, key(region, stream.streamName()), new KinesisVideoStream(stream.streamName(),
+                stream.streamArn(), deviceName, mediaType, stream.kmsKeyId(), newVersion(), stream.status(),
+                stream.creationTimeMillis(), retention, stream.tags()));
+    }
+
+    private void putTags(String region, String accountId, KinesisVideoStream stream, Map<String, String> tags) {
+        streams.putForAccount(accountId, key(region, stream.streamName()), new KinesisVideoStream(stream.streamName(),
+                stream.streamArn(), stream.deviceName(), stream.mediaType(), stream.kmsKeyId(), stream.version(),
+                stream.status(), stream.creationTimeMillis(), stream.dataRetentionInHours(), Map.copyOf(tags)));
     }
 
     private KinesisVideoStream findByArn(String region, String accountId, String streamArn) {

@@ -84,6 +84,63 @@ public class KinesisVideoController {
     }
 
     @POST
+    @Path("/updateStream")
+    public Response updateStream(@Context HttpHeaders headers, String body) {
+        JsonNode request = readTree(body);
+        KinesisVideoRequestShapes.check("UpdateStream", request);
+        kinesisVideoService.updateStream(region(headers), regionResolver.getAccountId(), text(request, "StreamName"),
+                text(request, "StreamARN"), text(request, "CurrentVersion"), text(request, "DeviceName"),
+                text(request, "MediaType"));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/updateDataRetention")
+    public Response updateDataRetention(@Context HttpHeaders headers, String body) {
+        JsonNode request = readTree(body);
+        KinesisVideoRequestShapes.check("UpdateDataRetention", request);
+        int hours = integer(request, "DataRetentionChangeInHours");
+        kinesisVideoService.updateDataRetention(region(headers), regionResolver.getAccountId(),
+                text(request, "StreamName"), text(request, "StreamARN"), text(request, "CurrentVersion"),
+                "DECREASE_DATA_RETENTION".equals(text(request, "Operation")) ? -hours : hours);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/tagStream")
+    public Response tagStream(@Context HttpHeaders headers, String body) {
+        JsonNode request = readTree(body);
+        KinesisVideoRequestShapes.check("TagStream", request);
+        kinesisVideoService.tagStream(region(headers), regionResolver.getAccountId(), text(request, "StreamName"),
+                text(request, "StreamARN"), tags(request));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/untagStream")
+    public Response untagStream(@Context HttpHeaders headers, String body) {
+        JsonNode request = readTree(body);
+        KinesisVideoRequestShapes.check("UntagStream", request);
+        kinesisVideoService.untagStream(region(headers), regionResolver.getAccountId(), text(request, "StreamName"),
+                text(request, "StreamARN"),
+                request.path("TagKeyList").valueStream().map(key -> key.stringValue(null)).toList());
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    /** All tags at once: a stream has no more of them than a page takes, so there is no {@code NextToken}. */
+    @POST
+    @Path("/listTagsForStream")
+    public Response listTagsForStream(@Context HttpHeaders headers, String body) {
+        JsonNode request = readTree(body);
+        KinesisVideoRequestShapes.check("ListTagsForStream", request);
+        ObjectNode response = objectMapper.createObjectNode();
+        kinesisVideoService.describeStream(region(headers), regionResolver.getAccountId(),
+                text(request, "StreamName"), text(request, "StreamARN")).tags()
+                .forEach(response.putObject("Tags")::put);
+        return Response.ok(response).build();
+    }
+
+    @POST
     @Path("/listStreams")
     public Response listStreams(@Context HttpHeaders headers, String body) {
         JsonNode request = readTree(body);

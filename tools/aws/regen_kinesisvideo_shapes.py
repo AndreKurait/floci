@@ -23,6 +23,11 @@ OPERATIONS = (
     "DeleteStream",
     "DescribeStream",
     "ListStreams",
+    "ListTagsForStream",
+    "TagStream",
+    "UntagStream",
+    "UpdateDataRetention",
+    "UpdateStream",
 )
 
 

@@ -6,6 +6,10 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -13,8 +17,10 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class KinesisVideoIntegrationTest {
@@ -124,6 +130,68 @@ class KinesisVideoIntegrationTest {
         post("/createStream", "{\"StreamName\":5}")
                 .then().statusCode(400)
                 .body("__type", equalTo("SerializationException"));
+    }
+
+    @Test
+    void updatesChangeWhatTheyNameAndTheVersion() {
+        String arn = post("/createStream", "{\"StreamName\":\"camera-1\",\"MediaType\":\"video/h264\","
+                + "\"DataRetentionInHours\":24}").then().statusCode(200).extract().path("StreamARN");
+        String first = version();
+
+        post("/updateStream", "{\"StreamName\":\"camera-1\",\"CurrentVersion\":\"" + first
+                + "\",\"DeviceName\":\"device-2\"}").then().statusCode(200);
+        String second = version();
+        post("/updateStream", "{\"StreamARN\":\"" + arn + "\",\"CurrentVersion\":\"" + first
+                + "\",\"DeviceName\":\"device-3\"}").then().statusCode(400)
+                .body("__type", equalTo("VersionMismatchException"));
+        post("/updateDataRetention", retention(arn, second, "DECREASE_DATA_RETENTION", 25)).then().statusCode(400)
+                .body("__type", equalTo("InvalidArgumentException"));
+        post("/updateDataRetention", retention(arn, second, "INCREASE_DATA_RETENTION", 87577)).then().statusCode(400)
+                .body("__type", equalTo("InvalidArgumentException"));
+        post("/updateDataRetention", retention(arn, second, "DECREASE_DATA_RETENTION", 22)).then().statusCode(200);
+
+        post("/describeStream", "{\"StreamARN\":\"" + arn + "\"}").then().statusCode(200)
+                .body("StreamInfo.DeviceName", equalTo("device-2"))
+                .body("StreamInfo.MediaType", equalTo("video/h264"))
+                .body("StreamInfo.DataRetentionInHours", equalTo(2))
+                .body("StreamInfo.Version", not(equalTo(second)));
+        assertInvalidArgument("/updateStream", "{\"StreamName\":\"camera-1\"}", "CurrentVersion");
+        assertInvalidArgument("/updateDataRetention", retention(arn, second, "RESET", 1), "Operation");
+    }
+
+    @Test
+    void tagsAreAddedReplacedAndTakenOff() {
+        String arn = post("/createStream", "{\"StreamName\":\"camera-1\",\"Tags\":{\"env\":\"dev\",\"team\":\"a\"}}")
+                .then().statusCode(200).extract().path("StreamARN");
+        String version = version();
+
+        post("/tagStream", "{\"StreamName\":\"camera-1\",\"Tags\":{\"env\":\"prod\",\"cost\":\"\"}}")
+                .then().statusCode(200);
+        post("/untagStream", "{\"StreamARN\":\"" + arn + "\",\"TagKeyList\":[\"team\",\"unknown\"]}")
+                .then().statusCode(200);
+        post("/listTagsForStream", "{\"StreamARN\":\"" + arn + "\"}").then().statusCode(200)
+                .body("Tags", equalTo(Map.of("env", "prod", "cost", ""))).body("NextToken", nullValue());
+        assertEquals(version, version());
+
+        String more = IntStream.range(0, 49).mapToObj(i -> "\"key" + i + "\":\"v\"").collect(Collectors.joining(","));
+        post("/tagStream", "{\"StreamName\":\"camera-1\",\"Tags\":{" + more + "}}").then().statusCode(400)
+                .body("__type", equalTo("TagsPerResourceExceededLimitException"));
+        post("/tagStream", "{\"StreamName\":\"unknown\",\"Tags\":{\"a\":\"b\"}}").then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"));
+        post("/listTagsForStream", "{}").then().statusCode(400)
+                .body("__type", equalTo("InvalidArgumentException"));
+        post("/listTagsForStream", "{\"StreamName\":\"camera-1\"}").then().statusCode(200)
+                .body("Tags.size()", equalTo(2));
+    }
+
+    private static String version() {
+        return post("/describeStream", "{\"StreamName\":\"camera-1\"}").then().statusCode(200)
+                .extract().path("StreamInfo.Version");
+    }
+
+    private static String retention(String arn, String version, String operation, int hours) {
+        return "{\"StreamARN\":\"" + arn + "\",\"CurrentVersion\":\"" + version + "\",\"Operation\":\"" + operation
+                + "\",\"DataRetentionChangeInHours\":" + hours + "}";
     }
 
     @Test

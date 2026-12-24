@@ -147,6 +147,37 @@ class KinesisVideoIamIntegrationTest {
     }
 
     @Test
+    void updatesAndTagsNeedTheirOwnActionsOnTheStream() throws Exception {
+        String name = uniqueName();
+        String arn = createStream(name);
+        String version = send(admin, "/describeStream", byArn(arn)).then().statusCode(200)
+                .extract().path("StreamInfo.Version");
+        String update = "{\"StreamName\":\"" + name + "\",\"CurrentVersion\":\"" + version
+                + "\",\"DeviceName\":\"device\"}";
+        String retention = "{\"StreamARN\":\"" + arn + "\",\"CurrentVersion\":\"" + version
+                + "\",\"Operation\":\"INCREASE_DATA_RETENTION\",\"DataRetentionChangeInHours\":1}";
+        String untag = "{\"StreamARN\":\"" + arn + "\",\"TagKeyList\":[\"team\"]}";
+        try (SignedIamUsers.User reader = SignedIamUsers.createUser(endpoint, "kvs-iam-", "access",
+                     allow("\"kinesisvideo:DescribeStream\"", "*"));
+             SignedIamUsers.User writer = SignedIamUsers.createUser(endpoint, "kvs-iam-", "access",
+                     allow("[\"kinesisvideo:UpdateStream\",\"kinesisvideo:*TagStream\"]", arn))) {
+            denied(send(reader, "/updateStream", update), "kinesisvideo:UpdateStream");
+            denied(send(reader, "/updateDataRetention", retention), "kinesisvideo:UpdateDataRetention");
+            denied(send(reader, "/tagStream", tagged(name, "video")), "kinesisvideo:TagStream");
+            denied(send(reader, "/untagStream", untag), "kinesisvideo:UntagStream");
+            denied(send(reader, "/listTagsForStream", byArn(arn)), "kinesisvideo:ListTagsForStream");
+            denied(send(writer, "/updateDataRetention", retention), "kinesisvideo:UpdateDataRetention");
+            send(admin, "/listTagsForStream", byArn(arn)).then().statusCode(200).body("Tags.size()", equalTo(0));
+
+            send(writer, "/updateStream", update).then().statusCode(200);
+            send(writer, "/tagStream", tagged(name, "video")).then().statusCode(200);
+            send(admin, "/listTagsForStream", byArn(arn)).then().statusCode(200).body("Tags.team", equalTo("video"));
+        } finally {
+            deleteStream(arn);
+        }
+    }
+
+    @Test
     void listStreamsIsAllowedOnAnyResource() throws Exception {
         String arn = createStream(uniqueName());
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "kvs-iam-", "access",
