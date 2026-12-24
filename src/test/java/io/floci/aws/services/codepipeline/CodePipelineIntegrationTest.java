@@ -36,7 +36,9 @@ import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -1232,6 +1234,17 @@ class CodePipelineIntegrationTest {
                 .statusCode(200)
                 .body("actionExecutionDetails.find { it.actionName == 'RunTests' }"
                         + ".output.executionResult.errorDetails.message", containsString("Project not found"));
+        post("GetPipelineState", """
+                {"name": "%s"}
+                """.formatted(pipelineName))
+                .then()
+                .statusCode(200)
+                .body("stageStates[0].actionStates[0].latestExecution", not(hasKey("errorDetails")))
+                .body("stageStates[1].actionStates[0].latestExecution.status", equalTo("Failed"))
+                .body("stageStates[1].actionStates[0].latestExecution.errorDetails.code",
+                        equalTo("ResourceNotFoundException"))
+                .body("stageStates[1].actionStates[0].latestExecution.errorDetails.message",
+                        containsString("Project not found"));
 
         retryStage(pipelineName, "Test", executionId, "FAILED_ACTIONS")
                 .then()

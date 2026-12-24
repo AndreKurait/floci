@@ -3183,6 +3183,9 @@ public class CodePipelineService implements StoredResourceArns {
         putIfNotNull(node, "summary", action.getSummary());
         putIfNotNull(node, "externalExecutionId", action.getExternalExecutionId());
         putIfNotNull(node, "externalExecutionUrl", action.getExternalExecutionUrl());
+        if (action.getErrorDetails() != null) {
+            node.set("errorDetails", mapper.valueToTree(action.getErrorDetails()));
+        }
         if ("InProgress".equals(action.getStatus())) {
             node.put("percentComplete", 50);
             putIfNotNull(node, "token", action.getToken());

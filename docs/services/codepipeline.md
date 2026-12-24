@@ -94,10 +94,11 @@ the request each call sends:
 These are among the permissions the user guide gives the service role for each action, such as the
 [CodeBuild action](https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CodeBuild.html) and the
 [CodeDeploy action](https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CodeDeploy.html); the
-others it lists are for calls Floci does not make. A refused call fails its action with `AccessDeniedException` in
-`errorDetails`, a refused rule is not met, a refused notification is logged and not sent, and an S3 source its role may
-not read is not polled. The guide does not say which keys CodePipeline sends when it assumes the pipeline's role; Floci
-sends the pipeline's ARN as `aws:SourceArn` and its account as `aws:SourceAccount`, as other services do.
+others it lists are for calls Floci does not make. A refused call fails its action with `AccessDeniedException` in the
+`errorDetails` that `GetPipelineState` and `ListActionExecutions` give of a failed action, a refused rule is not met, a
+refused notification is logged and not sent, and an S3 source its role may not read is not polled. The guide does not
+say which keys CodePipeline sends when it assumes the pipeline's role; Floci sends the pipeline's ARN as
+`aws:SourceArn` and its account as `aws:SourceAccount`, as other services do.
 
 AWS-managed providers without a corresponding Floci execution adapter fail the action with an
 AWS-shaped action error. Floci does not call real AWS accounts or third-party SaaS providers.
