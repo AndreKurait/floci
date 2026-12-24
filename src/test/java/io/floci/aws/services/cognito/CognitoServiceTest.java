@@ -8241,6 +8241,24 @@ class CognitoServiceTest {
                 service.findCustomDomainForPool(poolId).orElseThrow().getDomain());
     }
 
+    /** Managed login is served at a custom domain, and at the name that AWS gives a prefix domain. */
+    @Test
+    void findServedDomainMatchesAPrefixDomainByItsAwsName() {
+        String poolId = createPoolWithCustomDomain("auth.teos.localhost.floci.io").getId();
+        service.createUserPoolDomain("teos-prefix", poolId, null, null);
+        String region = poolId.substring(0, poolId.indexOf('_'));
+
+        for (String served : List.of("auth.teos.localhost.floci.io",
+                "Teos-Prefix.auth." + region + ".amazoncognito.com")) {
+            assertEquals(poolId, service.findServedDomain(served).orElseThrow().getUserPoolId(), served);
+        }
+        for (String other : List.of("teos-prefix", "teos-prefix.auth.sa-east-1.amazoncognito.com",
+                "auth.teos.localhost.floci.io.auth." + region + ".amazoncognito.com")) {
+            assertTrue(service.findServedDomain(other).isEmpty(), other);
+        }
+        assertTrue(service.findServedDomain(null).isEmpty());
+    }
+
     /** The uniqueness check and the write are one step, so a burst of creates leaves one owner. */
     @Test
     void concurrentCreatesOfTheSameDomainLetExactlyOneWin() throws Exception {

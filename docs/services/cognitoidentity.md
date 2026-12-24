@@ -125,6 +125,12 @@ or Twitter access token or a SAML assertion, stands for its user by the token it
 does not ask the provider whom it belongs to: the same token resolves to the same identity, and
 a new token to a new one.
 
+`GetCredentialsForIdentity` with logins of user pools makes the same checks, and refuses logins of
+which none is the identity's (`NotAuthorizedException`). The session has the pool's authenticated
+role. The role's trust policy finds in `cognito-identity.amazonaws.com:amr` the values
+`authenticated`, the user pool's provider name, and that name with `:CognitoSignIn:` and the user's
+`sub`. An anonymous call finds the user pool in the account of the identity pool.
+
 Developer token signing finishes before the identity or its new login links are published.
 Both retained developer APIs resolve the same identity. Deleting an identity removes its login
 links; unlinking the last developer user leaves an authenticated, disabled identity rather than
@@ -138,11 +144,11 @@ Tag conditions are evaluated before a session is registered.
 ## Limitations
 
 `UnlinkIdentity` and `MergeDeveloperIdentities` are not implemented. `GetOpenIdToken` supports
-guests without `Logins`; enhanced authenticated access accepts locally signed developer
-identity tokens. An identity returned for an external provider by `GetId` does not by itself
-authorize credential issuance: external provider credentials are not accepted by the enhanced
-flow. The external-provider signature and opaque-token limitations described above still apply
-to `GetId` resolution.
+guests without `Logins`. The enhanced flow, `GetCredentialsForIdentity`, accepts the logins of user
+pools and locally signed developer identity tokens. An identity returned for another external
+provider by `GetId` does not by itself authorize credential issuance: the credentials of these
+providers are not accepted by the enhanced flow. The external-provider signature and opaque-token
+limitations described above still apply to `GetId` resolution.
 
 Credential requests with active role mappings, principal-tag attribute mappings, or
 `CustomRoleArn` are refused instead of silently selecting a default role. These attribute

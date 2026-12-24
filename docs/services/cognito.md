@@ -354,11 +354,17 @@ Requests are matched on the `Host` header, so the name must resolve to Floci (an
 the account that created it, since these requests carry no AWS credential: a `client_id` from
 another pool is refused with `invalid_client`, and an access token issued by another pool with
 `invalid_token`. Domain names are unique across all accounts, as on AWS. The pool's `openid-configuration` advertises the custom-domain
-URLs when one exists. Prefix domains (`<prefix>.auth.<region>.amazoncognito.com`) are stored but not
-routed, since that hostname never reaches Floci. The paths `/login`, `/signup`, `/confirm`,
-`/forgotPassword`, `/confirmforgotPassword`, `/logout` and `/confirmUser` are served at the root
-only on a custom-domain host. On Floci’s own host, prefix these paths with `/cognito-idp`.
-On a custom-domain host, any other path under `/oauth2/` is answered with AWS's JSON 404, and a
+URLs when one exists.
+
+A prefix domain serves the same paths at its AWS name, `<prefix>.auth.<region>.amazoncognito.com`. That
+name belongs to AWS. With `FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true` it leads to Floci in the containers
+that Floci launches, and Floci's server certificate covers it. Everywhere else let it lead to Floci
+with a DNS entry or a proxy of your own. The pool's `openid-configuration` keeps naming Floci's own
+host.
+
+The paths `/login`, `/signup`, `/confirm`, `/forgotPassword`, `/confirmforgotPassword`, `/logout` and
+`/confirmUser` are served at the root only on the host of a domain. On Floci’s own host, prefix these
+paths with `/cognito-idp`. On a domain's host, any other path under `/oauth2/` is answered with AWS's JSON 404, and a
 served path called with a method it does not serve with an empty 405 whose `Allow` header lists
 the methods it does serve. HEAD is answered as GET, as on AWS, except on `/logout`, which AWS
 refuses rather than sign the browser out. AWS answers `GET /oauth2/token` with its managed login
@@ -366,8 +372,8 @@ error page instead; Floci answers 405.
 
 With TLS enabled, a custom domain (`CustomDomainConfig` set) is added to Floci's server
 certificate as soon as it is created, so `https://<domain>` verifies without a restart; see
-[TLS](../configuration/tls.md) for the accepted suffixes. A prefix domain is served under
-`amazoncognito.com` on AWS, not by Floci, and is left alone.
+[TLS](../configuration/tls.md) for the accepted suffixes. The AWS
+name of a prefix domain is covered with `FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true` only.
 
 Custom domains are not available in AWS GovCloud (US)
 ([GovCloud guide](https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-cog.html)), in

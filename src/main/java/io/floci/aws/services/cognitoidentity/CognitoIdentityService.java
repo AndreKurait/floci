@@ -11,6 +11,7 @@ import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -54,6 +55,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -377,6 +379,11 @@ public class CognitoIdentityService implements StoredResourceArns {
             putIdentity(identity);
             return identity.identityId();
         }
+        refuseLogins(pool, presented);
+        return linkLogins(pool, loginKeys(pool, presented), region);
+    }
+
+    private void refuseLogins(IdentityPool pool, Map<String, String> presented) {
         String developerProviderName = pool.getDeveloperProviderName();
         if (developerProviderName != null && presented.containsKey(developerProviderName)) {
             throw new AwsException("InvalidParameterException", "Please provide a valid public provider", 400);
@@ -384,10 +391,11 @@ public class CognitoIdentityService implements StoredResourceArns {
         presented.forEach((provider, token) -> refusePresentedToken(pool, provider, token));
         presented.forEach((provider, token) -> refuseUntrustedProvider(pool, provider, token));
         presented.forEach((provider, token) -> refuseInactiveToken(pool, provider, token));
+    }
 
-        // The identity the logins resolve to, with the unlinked ones linked to it, or a new identity holding them all.
+    /** The identity the logins resolve to, with the unlinked ones linked to it, or a new identity holding them all. */
+    private String linkLogins(IdentityPool pool, Map<String, String> loginKeys, String region) {
         Map<String, String> linked = new LinkedHashMap<>(pool.getDeveloperIdentities());
-        Map<String, String> loginKeys = loginKeys(pool, presented);
         String identityId = null;
         for (String loginKey : loginKeys.values()) {
             String owner = linked.get(loginKey);
@@ -1130,12 +1138,46 @@ public class CognitoIdentityService implements StoredResourceArns {
         }
         if (logins != null && !logins.isEmpty()) {
             validateGetId(poolId, logins);
-            return publicIdentity(resolveIdentity(pool, logins, region), region);
+            return publicIdentity(inAccountOf(pool, region, () -> resolveIdentity(pool, logins, region)), region);
         }
         requireGuest(pool, null);
         CognitoIdentity identity = newIdentity(pool, region, false, List.of());
         putIdentity(identity);
         return identity;
+    }
+
+    /** A public call names no account, so a user pool behind the identity pool is looked up in the pool's own. */
+    private static <T> T inAccountOf(IdentityPool pool, String region, Supplier<T> call) {
+        return RequestScopes.callAs(pool.getAccountId(), region, call);
+    }
+
+    /** Whether each login is one of a user pool, whose tokens Floci can check. */
+    public boolean areUserPoolLogins(Map<String, String> logins) {
+        return userPools != null
+                && logins.keySet().stream().allMatch(provider -> namedUserPoolId(provider).isPresent());
+    }
+
+    /**
+     * Signs an identity in with logins of user pools, as {@code GetCredentialsForIdentity} does: with the checks of
+     * {@code GetId}, and only if one of the logins is this identity's already. The others are linked to it. Returns how
+     * the session is authenticated, the {@code amr} that a role's trust policy can ask for: each user pool, and its user.
+     */
+    public synchronized List<String> signIn(CognitoIdentity identity, Map<String, String> logins, String region) {
+        IdentityPool pool = publicPool(identity.identityPoolId(), region);
+        return inAccountOf(pool, region, () -> {
+            refuseLogins(pool, logins);
+            Map<String, String> loginKeys = loginKeys(pool, logins);
+            Map<String, String> linked = pool.getDeveloperIdentities();
+            if (loginKeys.values().stream().noneMatch(login -> identity.identityId().equals(linked.get(login)))) {
+                throw new AwsException("NotAuthorizedException", "Logins don't match. Please include at least one valid"
+                        + " login for this identity or identity pool.", 400);
+            }
+            linkLogins(pool, loginKeys, region);
+            List<String> methods = new ArrayList<>(List.of("authenticated"));
+            loginKeys.forEach((provider, login) -> methods.addAll(List.of(provider,
+                    provider + ":CognitoSignIn" + login.substring(provider.length()))));
+            return methods;
+        });
     }
 
     public CognitoIdentity publicIdentity(String identityId, String region) {

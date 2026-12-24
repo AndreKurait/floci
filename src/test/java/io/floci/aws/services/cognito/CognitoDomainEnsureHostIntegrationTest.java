@@ -16,9 +16,9 @@ import static org.mockito.Mockito.verify;
 
 /**
  * CreateUserPoolDomain hands a custom domain to the TLS certificate manager on the real wire
- * path. A prefix domain lives under {@code auth.<region>.amazoncognito.com} on AWS, a name Floci
- * does not serve, so it is left alone. The certificate must be an issued ACM certificate, as on
- * AWS, so each custom domain requests one first.
+ * path. A prefix domain lives under {@code auth.<region>.amazoncognito.com}, whose names are on the
+ * certificate from the start or not at all, so it is left alone. The certificate must be an issued
+ * ACM certificate, as on AWS, so each custom domain requests one first.
  */
 @QuarkusTest
 class CognitoDomainEnsureHostIntegrationTest {
