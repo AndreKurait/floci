@@ -13155,16 +13155,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return endpoint;
     }
 
-    /** Makes the network of a {@code pending} endpoint, which is {@code available} or {@code failed} afterwards. */
+    /** How often the network of a new endpoint is tried before the endpoint has failed. */
+    private static final int ENDPOINT_NETWORK_ATTEMPTS = 5;
+
+    /** Between two of those attempts, times the attempts so far; a test shortens it. */
+    Duration endpointNetworkPause = Duration.ofSeconds(1);
+
+    /**
+     * Makes the network of a {@code pending} endpoint, which is {@code available} or {@code failed} afterwards. Nobody
+     * repeats a call that has its answer, so what fails for the moment is tried again: the pass that writes the routes
+     * of all namespaces fails with any one of them.
+     */
     private void finishVpcEndpointCreation(String account, String region, VpcEndpoint endpoint) {
         String id = endpoint.getVpcEndpointId();
-        String state = "available";
-        try {
-            syncPrivateLink(account, endpoint);
-            notifyGatewayEndpointChanged(endpoint);
-        } catch (RuntimeException failure) {
-            LOG.errorv(failure, "Could not put VPC endpoint {0} on the network; it has failed and can be deleted", id);
-            state = "failed";
+        String state = "pending";
+        for (int attempt = 1; "pending".equals(state); attempt++) {
+            try {
+                syncPrivateLink(account, endpoint);
+                notifyGatewayEndpointChanged(endpoint);
+                state = "available";
+            } catch (RuntimeException failure) {
+                if (attempt < ENDPOINT_NETWORK_ATTEMPTS && "pending".equals(endpoint.getState())
+                        && paused(endpointNetworkPause.multipliedBy(attempt))) {
+                    LOG.infov("VPC endpoint {0} could not be put on the network yet and is tried again: {1}", id,
+                            failure.getMessage());
+                    continue;
+                }
+                LOG.errorv(failure, "Could not put VPC endpoint {0} on the network; it has failed and can be deleted", id);
+                state = "failed";
+            }
         }
         synchronized (lockFor(key(region, id))) {
             if (!"pending".equals(endpoint.getState())) {
@@ -13182,6 +13201,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         // Its account was purged, or everything was reset, while the network was made.
         syncPrivateLink(account, endpoint);
+    }
+
+    private static boolean paused(Duration pause) {
+        try {
+            Thread.sleep(pause);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /**
