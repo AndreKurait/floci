@@ -61,6 +61,11 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> TRACKED_ATTRIBUTES = List.of("InlineRoleTargets", "InlineUserTargets",
             "InlineGroupTargets", CfnRollback.ROLLBACK_OWNED_ATTR, CfnWrittenPolicy.CLAIMS_ATTR);
+    /**
+     * What a create overwrote: the document another resource of the stack had written to a principal under the name,
+     * as the entries of {@link #snapshotEntries}. The rollback of the create puts them back.
+     */
+    private static final String TAKEOVER_ATTR = "__FlociInlineTakeover";
     private static final String INLINE_CLEANUP_POLICY_NAME_ATTR = "__FlociInlineCleanupPolicyName";
     private static final String INLINE_CLEANUP_ROLE_TARGETS_ATTR = "__FlociInlineCleanupRoleTargets";
     private static final String INLINE_CLEANUP_USER_TARGETS_ATTR = "__FlociInlineCleanupUserTargets";
@@ -94,6 +99,7 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         r.getAttributes().remove(SNAPSHOT);
+        r.getAttributes().remove(TAKEOVER_ATTR);
         boolean legacyManagedPolicy = isIamManagedPolicyArn(previousPolicyName);
         String policyName = ctx.resolveOptional(props, "PolicyName");
         if (policyName == null || policyName.isBlank()) {
@@ -126,6 +132,7 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         List<String> groupTargets = new ArrayList<>();
         List<InlinePolicyUndo> writtenPolicies = new ArrayList<>();
         List<InlinePolicyUndo> removedPolicies = new ArrayList<>();
+        List<InlinePolicyUndo> overwrittenPolicies = new ArrayList<>();
         try {
             List<String> desiredRoles = resolveInlineTargets(props, "Roles", engine);
             List<String> desiredUsers = resolveInlineTargets(props, "Users", engine);
@@ -139,12 +146,12 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
                 removeRenamedInlinePolicies(previousGroupTargets, desiredGroups,
                         policyAccess("Group", previousPolicyName), peers, removedPolicies);
             }
-            putInlinePolicy(desiredRoles, roleTargets, doc,
-                    policyAccess("Role", name), previousPolicyName != null, writtenPolicies);
-            putInlinePolicy(desiredUsers, userTargets, doc,
-                    policyAccess("User", name), previousPolicyName != null, writtenPolicies);
-            putInlinePolicy(desiredGroups, groupTargets, doc,
-                    policyAccess("Group", name), previousPolicyName != null, writtenPolicies);
+            putInlinePolicy(desiredRoles, roleTargets, doc, policyAccess("Role", name),
+                    previousPolicyName != null, writtenPolicies, peers, overwrittenPolicies);
+            putInlinePolicy(desiredUsers, userTargets, doc, policyAccess("User", name),
+                    previousPolicyName != null, writtenPolicies, peers, overwrittenPolicies);
+            putInlinePolicy(desiredGroups, groupTargets, doc, policyAccess("Group", name),
+                    previousPolicyName != null, writtenPolicies, peers, overwrittenPolicies);
 
             if (legacyManagedPolicy) {
                 migrateLegacyManagedPolicy(r);
@@ -161,6 +168,7 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
                 r.setPhysicalId(policyName);
                 recordInlinePolicyTargets(r, roleTargets, userTargets, groupTargets);
                 claimInlinePolicyTargets(r, name, roleTargets, userTargets, groupTargets, doc);
+                recordOverwrittenPolicies(r, overwrittenPolicies);
             } else {
                 rollbackInlinePolicyUpdate(r, failure, policyName, writtenPolicies, removedPolicies);
             }
@@ -171,6 +179,7 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove("Arn");
         recordInlinePolicyTargets(r, roleTargets, userTargets, groupTargets);
         claimInlinePolicyTargets(r, name, roleTargets, userTargets, groupTargets, doc);
+        recordOverwrittenPolicies(r, overwrittenPolicies);
         if (previousPolicyName != null && !legacyManagedPolicy) {
             saveSnapshot(r, previousPolicyName, previousAttributes, writtenPolicies, removedPolicies);
         }
@@ -179,13 +188,80 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT);
+        resource.getAttributes().remove(TAKEOVER_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT);
+        resource.getAttributes().remove(TAKEOVER_ATTR);
         ReplacementCleanup.clear(resource);
+    }
+
+    /**
+     * Puts back the document another resource of the stack had written to a principal, when this resource's create
+     * overwrote it and is now rolled back, so the delete that follows does not take that resource's policy off. A
+     * principal that holds something other than what the create wrote is left to that delete. A restore that fails
+     * stays recorded for the retry, after the others were tried. False: the resource is deleted for the rest.
+     */
+    @Override
+    public boolean undoTakeover(StackResource resource, String region) {
+        JsonNode overwritten = CfnRollback.updateSnapshot(resource, TAKEOVER_ATTR);
+        if (overwritten == null) {
+            return false;
+        }
+        ArrayNode owed = MAPPER.createArrayNode();
+        List<RuntimeException> failures = new ArrayList<>();
+        for (JsonNode entry : overwritten) {
+            try {
+                String kind = CfnRollback.snapshotText(entry, "kind");
+                String principal = CfnRollback.snapshotText(entry, "principal");
+                if (holdsWhatTheResourceWrote(resource, kind, principal, CfnRollback.snapshotText(entry, "policy"))) {
+                    restoreEntry(kind, principal, CfnRollback.snapshotText(entry, "policy"),
+                            CfnRollback.snapshotText(entry, "previous"));
+                    dropTarget(resource, kind, principal);
+                }
+            } catch (RuntimeException failure) {
+                failures.add(failure);
+                owed.add(entry);
+            }
+        }
+        if (failures.isEmpty()) {
+            resource.getAttributes().remove(TAKEOVER_ATTR);
+            return false;
+        }
+        resource.getAttributes().put(TAKEOVER_ATTR, owed.toString());
+        RuntimeException first = failures.get(0);
+        failures.stream().skip(1).forEach(first::addSuppressed);
+        throw first;
+    }
+
+    /** Whether the principal holds a document this resource wrote under the name, as its claims say. */
+    private boolean holdsWhatTheResourceWrote(StackResource resource, String kind, String principal,
+                                              String policyName) {
+        Set<String> wrote = CfnWrittenPolicy.claimed(List.of(resource.getAttributes()),
+                claimKey(kind, principal, policyName));
+        return policyAccess(kind, policyName).document().apply(principal)
+                .map(document -> CfnWrittenPolicy.holdsClaimed(wrote, document)).orElse(false);
+    }
+
+    /** Takes the principal off the targets the resource takes the policy off when it is deleted. */
+    private static void dropTarget(StackResource resource, String kind, String principal) {
+        String attribute = "Inline" + kind + "Targets";
+        String targets = resource.getAttributes().get(attribute);
+        if (targets != null) {
+            resource.getAttributes().put(attribute, String.join("\n",
+                    targets.lines().filter(target -> !target.equals(principal)).toList()));
+        }
+    }
+
+    private static void recordOverwrittenPolicies(StackResource r, List<InlinePolicyUndo> overwritten) {
+        if (!overwritten.isEmpty()) {
+            ArrayNode entries = MAPPER.createArrayNode();
+            snapshotEntries(entries, overwritten);
+            r.getAttributes().put(TAKEOVER_ATTR, entries.toString());
+        }
     }
 
     /**
@@ -332,17 +408,22 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
      */
     private boolean claimedByPeer(InlinePolicyAccess access, String principal,
                                   Collection<Map<String, String>> peers) {
-        Set<String> claimed = CfnWrittenPolicy.claimed(peers, claimKey(access.kind(), principal, access.name()));
-        if (claimed.isEmpty()) {
-            return false;
-        }
-        boolean claimedByAPeer = access.document().apply(principal)
-                .map(document -> CfnWrittenPolicy.holdsClaimed(claimed, document)).orElse(false);
+        boolean claimedByAPeer = documentPeerWrote(access, principal, peers).isPresent();
         if (claimedByAPeer) {
             LOG.debugv("{0} {1} holds inline policy {2} that another resource of the stack wrote, left as it is",
                     access.kind(), principal, access.name());
         }
         return claimedByAPeer;
+    }
+
+    /** The document the principal holds under the name when another resource of the stack ({@code peers}) wrote it. */
+    private Optional<String> documentPeerWrote(InlinePolicyAccess access, String principal,
+                                               Collection<Map<String, String>> peers) {
+        Set<String> claimed = CfnWrittenPolicy.claimed(peers, claimKey(access.kind(), principal, access.name()));
+        if (claimed.isEmpty()) {
+            return Optional.empty();
+        }
+        return access.document().apply(principal).filter(document -> CfnWrittenPolicy.holdsClaimed(claimed, document));
     }
 
     /** Records that the resource put {@code document} under {@code policyName} on each principal it holds. */
@@ -407,15 +488,24 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         return targets;
     }
 
+    /**
+     * Puts the document on each target. An update keeps what each held, to put back. A create has no such record, so
+     * the document another resource of the stack ({@code peers}) wrote to a target is added to
+     * {@code overwrittenPolicies} as the create replaces it.
+     */
     private void putInlinePolicy(List<String> targets, List<String> successfulTargets,
                                  String document, InlinePolicyAccess access,
-                                 boolean updating, List<InlinePolicyUndo> writtenPolicies) {
+                                 boolean updating, List<InlinePolicyUndo> writtenPolicies,
+                                 Collection<Map<String, String>> peers, List<InlinePolicyUndo> overwrittenPolicies) {
         for (String name : targets) {
             if (updating) {
                 InlinePolicyChange change = access.update().apply(name, document);
                 writtenPolicies.add(new InlinePolicyUndo(access, name, change));
             } else {
+                Optional<String> peerDocument = documentPeerWrote(access, name, peers);
                 access.write().accept(name, document);
+                peerDocument.ifPresent(previous -> overwrittenPolicies.add(
+                        new InlinePolicyUndo(access, name, new InlinePolicyChange(previous, () -> { }))));
             }
             successfulTargets.add(name);
         }

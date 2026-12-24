@@ -9,16 +9,23 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.IamInlinePolicyMock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.invocation.InvocationOnMock;
+import org.mockito.stubbing.Answer;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -27,6 +34,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -48,6 +56,9 @@ class IamPolicyCfnProvisionerTest {
             """;
     private static final String OTHER_DOCUMENT =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
+    /** Statements that make the document of {@code EVERY_KIND}, whose own is empty, another one. */
+    private static final String DENY_STATEMENT = "[{\"Effect\": \"Deny\"}]";
+    private static final String ALLOW_STATEMENT = "[{\"Effect\": \"Allow\"}]";
 
     private final IamService iam = mock(IamService.class);
     private final IamPolicyCfnProvisioner provisioner =
@@ -463,6 +474,154 @@ class IamPolicyCfnProvisionerTest {
         assertFalse(r.getAttributes().containsKey(CfnRollback.IAM_POLICY_UPDATE_SNAPSHOT_ATTR));
     }
 
+    @Test
+    void anUndoneCreatePutsBackThePolicyOfAnotherResourceItOverwroteOnEveryKindOfPrincipal() throws Exception {
+        Map<String, String> held = principalsHoldWhatIsPut();
+        StackResource earlier = resource();
+        provisioner.provision(earlier, props(EVERY_KIND), ctx(null));
+        Map<String, String> before = new HashMap<>(held);
+        StackResource moved = provisionedWithStatement(DENY_STATEMENT, earlier);
+        assertNotEquals(before, held);
+
+        UndoneCreates.undo(provisioner, moved, earlier);
+
+        // Catches: a stack update that creates a second resource putting its own document under the same name, then
+        // fails, whose rollback takes the policy off the principal altogether: the resource the update never touched
+        // has lost the policy it wrote, a Deny in it too.
+        assertEquals(before, held);
+    }
+
+    @Test
+    void anUndoneCreateThatFailedPartwayPutsBackWhatItOverwroteAndTakesOffTheRest() throws Exception {
+        Map<String, String> held = principalsHoldWhatIsPut();
+        StackResource earlier = resource();
+        provisioner.provision(earlier, props("""
+                {"PolicyName": "app-policy",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+                 "Roles": ["first-role"]}
+                """), ctx(null));
+        String earlierDocument = held.get("Role:first-role:app-policy");
+        doThrow(new AwsException("LimitExceeded", "full", 409))
+                .when(iam).putRolePolicy(eq("last-role"), any(), any());
+        StackResource moved = resource();
+        assertThrows(AwsException.class, () -> provisioner.provision(moved, props("""
+                {"PolicyName": "app-policy",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Deny"}]},
+                 "Roles": ["first-role", "new-role", "last-role"]}
+                """), ctx(null, earlier)));
+
+        UndoneCreates.undo(provisioner, moved, earlier);
+
+        // Catches: a create that failed after it overwrote the other resource's policy leaving no record of what it
+        // overwrote, and an undo that put the policy back on a role the create only added it to.
+        assertEquals(earlierDocument, held.get("Role:first-role:app-policy"));
+        assertFalse(held.containsKey("Role:new-role:app-policy"));
+    }
+
+    @Test
+    void anUndoneCreateLeavesAPolicyAnotherResourceWroteAfterIt() throws Exception {
+        Map<String, String> held = principalsHoldWhatIsPut();
+        StackResource earlier = resource();
+        provisioner.provision(earlier, props(EVERY_KIND), ctx(null));
+        StackResource moved = provisionedWithStatement(DENY_STATEMENT, earlier);
+        StackResource later = provisionedWithStatement(ALLOW_STATEMENT);
+        Map<String, String> laterDocuments = new HashMap<>(held);
+
+        UndoneCreates.undo(provisioner, moved, earlier, later);
+
+        // Catches: an undo that puts the earlier document back over the one a third resource of the stack put after
+        // the create, as the create is no longer what the principal holds.
+        assertEquals(laterDocuments, held);
+    }
+
+    @Test
+    void anUndoneCreateThatCannotPutAPolicyBackKeepsItForARetry() throws Exception {
+        Map<String, String> held = principalsHoldWhatIsPut();
+        StackResource earlier = resource();
+        provisioner.provision(earlier, props(EVERY_KIND), ctx(null));
+        Map<String, String> before = new HashMap<>(held);
+        StackResource moved = provisionedWithStatement(DENY_STATEMENT, earlier);
+        doThrow(new AwsException("AccessDenied", "nope", 403))
+                .when(iam).restoreRolePolicy(eq("web-role"), any(), any());
+
+        AwsException failure = assertThrows(AwsException.class, () -> UndoneCreates.undo(provisioner, moved, earlier));
+        doAnswer(storing(held, "Role")).when(iam).restoreRolePolicy(anyString(), anyString(), anyString());
+        UndoneCreates.undo(provisioner, moved, earlier);
+
+        // Catches: an undo that stopped at the first principal it could not restore and then forgot what the create
+        // had overwritten, so the retry took the policy off instead.
+        assertEquals("AccessDenied", failure.getErrorCode());
+        assertEquals(before, held);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFinishedUpdateDoesNotKeepWhatACreateOverwrote(boolean committed) throws Exception {
+        Map<String, String> held = principalsHoldWhatIsPut();
+        StackResource earlier = resource();
+        provisioner.provision(earlier, props(EVERY_KIND), ctx(null));
+        StackResource moved = provisionedWithStatement(DENY_STATEMENT, earlier);
+        Map<String, String> movedDocuments = new HashMap<>(held);
+        if (committed) {
+            provisioner.completeUpdate(moved);
+        } else {
+            provisioner.clearUpdate(moved);
+        }
+
+        // Catches: a resource that keeps the old document of a finished update, which a later undo would put back over
+        // the document the stack has now.
+        assertFalse(provisioner.undoTakeover(moved, "us-east-1"));
+        assertEquals(movedDocuments, held);
+    }
+
+    /** A policy resource of the stack that puts a document with {@code statement} under the name on every principal. */
+    private StackResource provisionedWithStatement(String statement, StackResource... peers) throws Exception {
+        StackResource created = resource();
+        provisioner.provision(created, props(EVERY_KIND.replace("\"Statement\": []", "\"Statement\": " + statement)),
+                ctx(null, peers));
+        return created;
+    }
+
+    /** The principals hold what is put to them and give it back as IAM does, by {@code kind:principal:policy name}. */
+    private Map<String, String> principalsHoldWhatIsPut() {
+        Map<String, String> held = new HashMap<>();
+        when(iam.getRolePolicy(anyString(), anyString())).thenAnswer(holding(held, "Role"));
+        doAnswer(storing(held, "Role")).when(iam).putRolePolicy(anyString(), anyString(), anyString());
+        doAnswer(storing(held, "Role")).when(iam).restoreRolePolicy(anyString(), anyString(), anyString());
+        doAnswer(removing(held, "Role")).when(iam).deleteRolePolicy(anyString(), anyString());
+        when(iam.getUserPolicy(anyString(), anyString())).thenAnswer(holding(held, "User"));
+        doAnswer(storing(held, "User")).when(iam).putUserPolicy(anyString(), anyString(), anyString());
+        doAnswer(storing(held, "User")).when(iam).restoreUserPolicy(anyString(), anyString(), anyString());
+        doAnswer(removing(held, "User")).when(iam).deleteUserPolicy(anyString(), anyString());
+        when(iam.getGroupPolicy(anyString(), anyString())).thenAnswer(holding(held, "Group"));
+        doAnswer(storing(held, "Group")).when(iam).putGroupPolicy(anyString(), anyString(), anyString());
+        doAnswer(storing(held, "Group")).when(iam).restoreGroupPolicy(anyString(), anyString(), anyString());
+        doAnswer(removing(held, "Group")).when(iam).deleteGroupPolicy(anyString(), anyString());
+        return held;
+    }
+
+    private static String heldKey(String kind, InvocationOnMock call) {
+        return kind + ":" + call.getArgument(0) + ":" + call.getArgument(1);
+    }
+
+    private static Answer<Object> holding(Map<String, String> held, String kind) {
+        return call -> held.get(heldKey(kind, call));
+    }
+
+    private static Answer<Object> storing(Map<String, String> held, String kind) {
+        return call -> {
+            held.put(heldKey(kind, call), call.getArgument(2));
+            return null;
+        };
+    }
+
+    private static Answer<Object> removing(Map<String, String> held, String kind) {
+        return call -> {
+            held.remove(heldKey(kind, call));
+            return null;
+        };
+    }
+
     /** A second policy resource of the stack that puts its own document under the same name on the same principals. */
     private StackResource provisionedWithAnotherDocument() throws Exception {
         StackResource replacement = resource();
@@ -491,8 +650,11 @@ class IamPolicyCfnProvisionerTest {
         return r;
     }
 
-    private ProvisionContext ctx(String priorPhysicalId) {
+    /** The context of a provision; {@code peers} are the other policy resources of the stack, with what they claim. */
+    private ProvisionContext ctx(String priorPhysicalId, StackResource... peers) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.attributesOfOtherResources(any()))
+                .thenReturn(Arrays.stream(peers).map(StackResource::getAttributes).toList());
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);
