@@ -396,7 +396,7 @@ Every container and volume Floci creates carries three reserved labels for disco
 | `floci_emulator` | `floci-aws` | Per-emulator discriminator |
 | `floci_namespace` | *(the configured namespace)* | Only present when `resource-namespace` is set |
 
-Add your own labels with `extra-labels` — they are applied to every container **and** volume Floci creates (Lambda functions and code volumes, RDS databases, ElastiCache, OpenSearch, MSK, ECS, ...):
+Add your own labels with `extra-labels` — they are applied to every container, volume **and** network Floci creates (Lambda functions and code volumes, RDS databases, ElastiCache, OpenSearch, MSK, ECS, ...):
 
 ```yaml
 floci:
