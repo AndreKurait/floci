@@ -31,6 +31,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.net.InterfaceLaunches;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
+import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.elb.model.ClassicLoadBalancerAttributes;
 import io.floci.aws.services.elbv2.ElbResourceType;
@@ -302,7 +303,8 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
                     namespace.helperId(), eni.getPrivateIpAddress()).isEmpty()) {
                 throw new IllegalStateException("Classic frontend could not attach to its VPC");
             }
-            if ("internet-facing".equals(loadBalancer.getScheme())) {
+            boolean internetFacing = "internet-facing".equals(loadBalancer.getScheme());
+            if (internetFacing) {
                 routing.attachPublicFrontend(account, region, eni, namespace.helperId());
             }
             List<SecurityGroup> groups = ec2.describeSecurityGroups(region,
@@ -327,8 +329,10 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
                     .map(entry -> new ElbClassicProxyConfig.Backend(entry.getKey(), entry.getValue())).toList();
             String owner = AwsArnUtils.Arn.of("elasticloadbalancing", region, account,
                     ElbResourceType.LOAD_BALANCER.prefix() + loadBalancer.getLoadBalancerName()).toString();
+            // Clients outside every VPC come in at the address on the network they share with Floci.
             ElbClassicProxyConfig.Rendered rendered = ElbClassicProxyConfig.render(loadBalancer,
-                    eni.getPrivateIpAddress(), backends,
+                    internetFacing ? List.of(eni.getPrivateIpAddress(), namespace.transportAddress())
+                            : List.of(eni.getPrivateIpAddress()), backends,
                     reference -> certificates.publishedMaterial(owner, region, reference));
             if (loadBalancer.getListeners().isEmpty()) {
                 return pending.withConfiguration(rendered.servers(), addresses);
@@ -349,6 +353,11 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
                     ElbClassicProxyConfig.DIRECTORY, name, content, 0600));
             lifecycle.startCreated(proxy, spec);
             awaitReady(pending);
+            if (internetFacing) {
+                routing.publishFrontendListeners(account, region, eni.getNetworkInterfaceId(), namespace.helperId(),
+                        loadBalancer.getListeners().stream().map(ClassicListener::getLoadBalancerPort)
+                                .collect(Collectors.toSet()), namespace.transportAddress());
+            }
             Frontend configured = pending.withConfiguration(rendered.servers(), addresses);
             ElbClassicBackendRuntime runtime = new ElbClassicBackendRuntime(
                     loadBalancer.getListeners(), rendered.servers(), addresses,
@@ -434,12 +443,29 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
         });
     }
 
+    /** The nodes' addresses as a client in a VPC gets them. */
     List<String> addresses(ClassicLoadBalancer loadBalancer) {
+        return addresses(loadBalancer, false);
+    }
+
+    /**
+     * The nodes' addresses: those of an internal load balancer are private for every client, as on AWS. An
+     * internet-facing one has a public address on the VPCs' routes, and for a client {@code outside} every VPC one on
+     * the network that it shares with Floci.
+     */
+    List<String> addresses(ClassicLoadBalancer loadBalancer, boolean outside) {
         Frontends current = frontends.get(key(loadBalancer));
         return current == null ? List.of() : current.nodes().stream()
                 .filter(frontend -> !current.retired().contains(frontend.eni()))
-                .map(frontend -> routing.publicAddress(
-                frontend.account(), frontend.region(), frontend.eni()).orElse(frontend.address())).toList();
+                .flatMap(frontend -> {
+                    Optional<String> address = routing.publicAddress(frontend.account(), frontend.region(),
+                            frontend.eni());
+                    if (address.isEmpty()) {
+                        return Stream.of(frontend.address());
+                    }
+                    return (outside ? routing.publicFrontendTransport(frontend.account(), frontend.region(),
+                            frontend.eni()) : address).stream();
+                }).toList();
     }
 
     Optional<String> address(ClassicLoadBalancer loadBalancer) {

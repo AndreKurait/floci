@@ -25,9 +25,10 @@ final class ElbClassicProxyConfig {
 
     private ElbClassicProxyConfig() {}
 
-    static Rendered render(ClassicLoadBalancer loadBalancer, String address, List<Backend> backends,
+    /** @param addresses the node's own addresses, at each of which every listener is served */
+    static Rendered render(ClassicLoadBalancer loadBalancer, List<String> addresses, List<Backend> backends,
                            Function<String, CertificateMaterial> certificates) {
-        String bindAddress = ipv4(address);
+        List<String> bindAddresses = addresses.stream().map(ElbClassicProxyConfig::ipv4).toList();
         int idleTimeout = loadBalancer.getAttributes().getIdleTimeout();
         if (idleTimeout < 1 || idleTimeout > 4000) {
             throw new IllegalArgumentException("Classic idle timeout must be between 1 and 4000 seconds");
@@ -58,8 +59,7 @@ final class ElbClassicProxyConfig {
                 throw new IllegalArgumentException("Incompatible Classic frontend and backend protocols");
             }
             String section = "listener_" + port;
-            text.append("listen ").append(section).append("\n")
-                    .append("    bind ").append(bindAddress).append(":").append(port);
+            StringBuilder options = new StringBuilder();
             if (tls) {
                 CertificateMaterial certificate = certificates.apply(listener.getSslCertificateId());
                 if (certificate == null || certificate.certificateBody() == null || certificate.privateKey() == null) {
@@ -70,14 +70,18 @@ final class ElbClassicProxyConfig {
                         + (certificate.certificateChain() == null ? "" : certificate.certificateChain().strip() + "\n")
                         + certificate.privateKey().strip() + "\n";
                 files.put(file, pem.getBytes(StandardCharsets.UTF_8));
-                text.append(" ssl crt ").append(DIRECTORY).append("/").append(file).append(" no-alpn");
+                options.append(" ssl crt ").append(DIRECTORY).append("/").append(file).append(" no-alpn");
             }
             if (http) {
                 // Classic terminates HTTP/1.x; HAProxy otherwise advertises HTTP/2 on TLS by default.
-                text.append(" proto h1");
+                options.append(" proto h1");
             }
             if (tls) {
-                text.append(ClassicSslPolicies.options(ClassicSslPolicies.effective(loadBalancer, listener)));
+                options.append(ClassicSslPolicies.options(ClassicSslPolicies.effective(loadBalancer, listener)));
+            }
+            text.append("listen ").append(section);
+            for (String bindAddress : bindAddresses) {
+                text.append("\n    bind ").append(bindAddress).append(":").append(port).append(options);
             }
             text.append("\n    mode ").append(http ? "http" : "tcp")
                     .append("\n    balance roundrobin\n");
