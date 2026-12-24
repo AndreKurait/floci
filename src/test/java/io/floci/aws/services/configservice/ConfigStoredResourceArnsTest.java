@@ -3,6 +3,7 @@ package io.floci.aws.services.configservice;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.configservice.model.AccountAggregationSource;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
+import io.floci.aws.services.configservice.model.RemediationConfiguration;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -53,7 +54,7 @@ class ConfigStoredResourceArnsTest {
     void onlyAResourceConfigHoldsAnswersItsTags() {
         ConfigFixtures.Stored arns = ConfigFixtures.stored(config, REGION);
         config.tagResource(REGION, arns.rule(), List.of(Map.of("Key", "team", "Value", "blue")));
-        String aggregator = "arn:aws:config:" + REGION + ":000000000000:stored-query/q-x";
+        String aggregator = "arn:aws:config:" + REGION + ":000000000000:organization-conformance-pack/q-x";
         config.tagResource(REGION, aggregator, List.of(Map.of("Key", "team", "Value", "blue")));
 
         assertEquals(Map.of("team", "blue"), stored.storedTags(arns.rule()));
@@ -89,6 +90,19 @@ class ConfigStoredResourceArnsTest {
         assertEquals(Optional.empty(), stored.find("ConfigurationAggregator", List.of("other"), REGION));
         assertEquals(Map.of("team", "blue"), stored.storedTags(arn));
         assertEquals(Map.of(), stored.storedTags(arn.replace(REGION, "zz-nowhere-9")));
+    }
+
+    /** A remediation configuration is found by the name of its rule, and by no rule's that has none. */
+    @Test
+    void aRemediationConfigurationIsFoundByItsRulesName() {
+        ConfigFixtures.stored(config, REGION);
+        assertEquals(Optional.empty(), stored.find("RemediationConfiguration", List.of("versioning"), REGION));
+        config.putRemediationConfigurations(REGION, List.of(new RemediationConfiguration("versioning", "SSM_DOCUMENT",
+                "AWS-ConfigureS3BucketVersioning", null, null, null, null, null, null, null, null)));
+        String arn = config.describeRemediationConfigurations(REGION, List.of("versioning")).getFirst().arn();
+
+        assertEquals(Optional.of(arn), stored.find("RemediationConfiguration", List.of("versioning"), REGION));
+        assertEquals(Optional.empty(), stored.find("RemediationConfiguration", List.of("versioning"), "eu-west-1"));
     }
 
     /** An organization config rule is found by name under its minted ARN, and its tags answer an aws:ResourceTag. */

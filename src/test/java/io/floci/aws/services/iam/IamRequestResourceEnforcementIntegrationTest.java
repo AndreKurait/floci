@@ -52,6 +52,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
@@ -5250,6 +5252,46 @@ class IamRequestResourceEnforcementIntegrationTest {
         user.policy(allowOn(start, "*") + "," + denyOn(start, arn));
         refusedJson(evaluate(user, both), start);
         evaluate(user, "\"" + second + "\"").statusCode(200);
+    }
+
+    /** A rule's remediation is changed, read and deleted by the rule's name, and checked on the ARN it has. */
+    @Test
+    void aRemediationIsCheckedOnTheArnConfigStoresItUnder() {
+        String put = "config:PutRemediationConfigurations";
+        String describe = "config:DescribeRemediationConfigurations";
+        String delete = "config:DeleteRemediationConfiguration";
+        String first = configRule("res-remedy-a-" + suffix());
+        String second = configRule("res-remedy-b-" + suffix());
+        config("PutRemediationConfigurations", remediations(first, second)).statusCode(200);
+        cleanup.register(() -> config("DeleteRemediationConfiguration", "{\"ConfigRuleName\":\"" + second + "\"}"));
+        String arn = config("DescribeRemediationConfigurations", "{\"ConfigRuleNames\":[\"" + first + "\"]}")
+                .statusCode(200).extract().jsonPath().getString("RemediationConfigurations[0].Arn");
+        User user = user("res-config-remedy");
+
+        user.policy(String.join(",", allowOn(put, "*"), allowOn(describe, "*"), allowOn(delete, "*"),
+                denyOn("config:*", arn)));
+        refusedJson(remedy(user, "PutRemediationConfigurations", remediations(second, first)), put);
+        refusedJson(remedy(user, "DescribeRemediationConfigurations", "{\"ConfigRuleNames\":[\"" + first + "\"]}"),
+                describe);
+        refusedJson(remedy(user, "DeleteRemediationConfiguration", "{\"ConfigRuleName\":\"" + first + "\"}"), delete);
+        remedy(user, "PutRemediationConfigurations", remediations(second)).statusCode(200);
+
+        user.policy(String.join(",", allowOn(put, arn), allowOn(describe, arn), allowOn(delete, arn)));
+        refusedJson(remedy(user, "PutRemediationConfigurations", remediations(second)), put);
+        remedy(user, "PutRemediationConfigurations", remediations(first)).statusCode(200);
+        remedy(user, "DescribeRemediationConfigurations", "{\"ConfigRuleNames\":[\"" + first + "\"]}").statusCode(200);
+        remedy(user, "DeleteRemediationConfiguration", "{\"ConfigRuleName\":\"" + first + "\"}").statusCode(200);
+        refusedJson(remedy(user, "PutRemediationConfigurations", remediations(first)), put);
+    }
+
+    private static String remediations(String... rules) {
+        return "{\"RemediationConfigurations\":[" + Stream.of(rules).map(rule -> "{\"ConfigRuleName\":\"" + rule
+                + "\",\"TargetType\":\"SSM_DOCUMENT\",\"TargetId\":\"AWS-RestartEC2Instance\"}")
+                .collect(Collectors.joining(",")) + "]}";
+    }
+
+    private static ValidatableResponse remedy(User user, String operation, String body) {
+        return send(user, "config", "StarlingDoveService." + operation, "1.1", body);
     }
 
     private static ValidatableResponse evaluate(User user, String rules) {

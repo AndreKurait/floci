@@ -2839,6 +2839,15 @@ def test_the_vendored_file_is_well_formed():
         {"type": "ConfigRule", "fill": {}, "find": ["ConfigRuleNames[]"]}]
     assert without_apis(operations["config:DeleteConformancePack"]["resources"]) == [
         {"type": "ConformancePack", "fill": {"ConformancePackName": "ConformancePackName"}}]
+    # A rule's remediation configuration is found by the rule's name, each of a list of them and of a put.
+    remediated = {"type": "RemediationConfiguration", "fill": {}}
+    assert without_apis(operations["config:DeleteRemediationConfiguration"]["resources"]) == [
+        remediated | {"find": ["ConfigRuleName"]}]
+    assert without_apis(operations["config:DescribeRemediationConfigurations"]["resources"]) == [
+        remediated | {"find": ["ConfigRuleNames[]"]}]
+    assert without_apis(operations["config:PutRemediationConfigurations"]["resources"]) == [
+        {"types": ["RemediationConfiguration"], "arn": "RemediationConfigurations[].Arn"},
+        remediated | {"find": ["RemediationConfigurations[].ConfigRuleName"], "made": True}]
     # An aggregation authorization is the caller's, its path the account and Region it authorizes; a recorder put
     # names its recorder in the ConfigurationRecorder structure, the one it makes, not one an ARN there names.
     for operation in ("PutAggregationAuthorization", "DeleteAggregationAuthorization"):
@@ -7489,6 +7498,16 @@ def test_legacy_configuration_reader_rejects_model_or_reference_drift(change):
         formats["configurationprofile"] += "/version/${Version}"
     with pytest.raises(ValueError, match="review"):
         r.with_appconfig_resource_reads([], "appconfig:GetConfiguration", types, formats, inputs)
+
+
+def test_a_remediation_configuration_named_by_no_rule_is_refused():
+    types = ["RemediationConfiguration"]
+    named = model({"DeleteRemediationConfiguration": {"ConfigRuleName": "String"}})
+    assert r.with_remediated_rules([], "config:DeleteRemediationConfiguration", types, {"config": named}) == [
+        {"type": "RemediationConfiguration", "fill": {}, "find": ["ConfigRuleName"]}]
+    unnamed = model({"DeleteRemediationConfiguration": {"Name": "String"}})
+    with pytest.raises(ValueError, match="review"):
+        r.with_remediated_rules([], "config:DeleteRemediationConfiguration", types, {"config": unnamed})
 
 
 LOG_DELIVERY_FORMATS = {

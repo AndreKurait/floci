@@ -6267,6 +6267,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     resources = with_logs_delivery_source(resources, operation, types, formats, members)
     resources = with_sso_provisioned_accounts(resources, operation, types, formats, models)
     resources = with_appconfig_resource_reads(resources, operation, types, formats, members, models)
+    resources = with_remediated_rules(resources, operation, types, models)
     uses = MEASURED.get(operation, (None, ""))[0]
     # An entry naming only another action AWS checks gives the operation no resources of its own.
     if uses is not None and not (uses and all("action" in use for use in uses)):
@@ -6703,6 +6704,28 @@ def with_appconfig_resource_reads(resources: list[dict], operation: str, types: 
         # The additional legacy profile read must not leak onto the new cloud-extension JSON API.
         extra = dict(extra, endpoint="appconfig", apis=apis_of(legacy_models, sorted(legacy_models)))
     return resources if extra in resources else resources + [extra]
+
+
+def with_remediated_rules(resources: list[dict], operation: str, types: list[str],
+                          models: dict[str, dict]) -> list[dict]:
+    """The resources, the remediation configuration AWS Config keeps for a rule found by that rule's name.
+
+    Its ARN is an id Config mints, and no member is named after it: DeleteRemediationConfiguration takes "The name of
+    the Config rule for which you want to delete remediation configuration", DescribeRemediationConfigurations "A list
+    of Config rule names of remediation configurations for which you want details", and PutRemediationConfigurations
+    "Adds or updates the remediation configuration with a specific Config rule", the ARN of one it updates optional.
+    """
+    kind = "RemediationConfiguration"
+    if not operation.startswith("config:") or kind not in types:
+        return resources
+    given = _request_member_paths(models, operation.split(":", 1)[1])
+    named = [member for member in ("ConfigRuleName", "ConfigRuleNames[]", "RemediationConfigurations[].ConfigRuleName")
+             if member.removesuffix("[]") in given]
+    if len(named) != 1:
+        raise ValueError(f"{operation}'s members changed; review the rule it names a remediation configuration by")
+    made = {"made": True} if operation.split(":", 1)[1].startswith("Put") else {}
+    return [resource for resource in resources if resource.get("type") != kind] + [
+        {"type": kind, "fill": {}, "find": named, **made}]
 
 
 def body_only_identifiers(types: list[str], formats: dict[str, str], resources: list[dict], models: dict[str, dict],

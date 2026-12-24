@@ -9,7 +9,9 @@ public enum AwsConfigResourceType implements ArnResourcePrefix {
     CONFORMANCE_PACK("conformance-pack/"),
     AGGREGATION_AUTHORIZATION("aggregation-authorization/"),
     ORGANIZATION_CONFIG_RULE("organization-config-rule/"),
-    CONFIGURATION_AGGREGATOR("config-aggregator/");
+    CONFIGURATION_AGGREGATOR("config-aggregator/"),
+    REMEDIATION_CONFIGURATION("remediation-configuration/"),
+    STORED_QUERY("stored-query/");
 
     private final String prefix;
 

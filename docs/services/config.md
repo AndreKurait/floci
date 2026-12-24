@@ -96,6 +96,28 @@ An omitted or empty list selects all recorders; one unknown name returns
 | `DescribeConfigurationAggregators` | List aggregators, optionally by name (unknown name fails with `NoSuchConfigurationAggregatorException`), paginated via `Limit`/`NextToken` (default page 100) |
 | `DeleteConfigurationAggregator` | Delete an aggregator and its tags |
 
+### Remediation
+
+| Action | Description |
+|---|---|
+| `PutRemediationConfigurations` | Create or replace the remediation of rules that exist. One invalid configuration keeps all of them out, so `FailedBatches` is always empty. An `Automatic` one needs the parameter `AutomationAssumeRole` |
+| `DescribeRemediationConfigurations` | Return the remediations of the rules named, leaving out rules without one |
+| `DeleteRemediationConfiguration` | Delete a rule's remediation |
+
+A remediation is kept, and its SSM document is never run or looked up. A rule that has one is not deleted:
+`DeleteConfigRule` fails with `ResourceInUseException` until its remediation is.
+
+### Stored Queries
+
+| Action | Description |
+|---|---|
+| `PutStoredQuery` | Save a query under a name, or change its expression and description. Tags are only read when the query is new, as [AWS's reference says](https://docs.aws.amazon.com/config/latest/APIReference/API_PutStoredQuery.html) |
+| `GetStoredQuery` | Return a query by name |
+| `ListStoredQueries` | List queries by name without their expressions, paginated via `MaxResults`/`NextToken` |
+| `DeleteStoredQuery` | Delete a query and its tags |
+
+A query's expression is not checked, and nothing runs it.
+
 ### Tagging
 
 | Action | Description |
@@ -121,9 +143,9 @@ A stack makes `AWS::Config::ConfigRule`, `ConfigurationRecorder`, `DeliveryChann
 ## IAM enforcement
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
-Reference lists for it, read from the request. A config rule, a configuration recorder and a
-conformance pack carry an id Config mints in their ARNs (`config-rule/<id>`,
-`configuration-recorder/<name>/<id>`, `conformance-pack/<name>/<id>`), so a request naming one by
+Reference lists for it, read from the request. A config rule, a configuration recorder, a
+conformance pack and a stored query carry an id Config mints in their ARNs (`config-rule/<id>`,
+`configuration-recorder/<name>/<id>`, `conformance-pack/<name>/<id>`, `stored-query/<name>/<id>`), so a request naming one by
 its name is checked on the ARN Config stores it under. One Config holds none of is checked on its
 name with the id open (`conformance-pack/<name>/*`), or on `config-rule/*` for a rule. The tag
 calls are checked on their `ResourceArn`.
@@ -136,9 +158,12 @@ rule it updates (below), and on `*` when it names neither, as a new rule does an
 `DeleteAggregationAuthorization` are checked on
 `arn:aws:config:<region>:<account>:aggregation-authorization/<AuthorizedAccountId>/<AuthorizedAwsRegion>`,
 in the caller's account, the ARN Config gives the authorization. `StartConfigRulesEvaluation` is
-checked on each rule its `ConfigRuleNames` lists, and on `*` when it lists none. The delivery channel
-and retention calls and the Describe and compliance summaries that name no single rule are checked
-on `*`.
+checked on each rule its `ConfigRuleNames` lists, and on `*` when it lists none.
+`PutRemediationConfigurations`, `DescribeRemediationConfigurations` and `DeleteRemediationConfiguration`
+are checked on the remediation configuration of each rule they name, the ARN Config stores it under, or
+`remediation-configuration/*` for a rule without one; an `Arn` a put gives is checked as well. The
+delivery channel and retention calls and the Describe and compliance summaries that name no single rule
+are checked on `*`.
 
 ## Configuration
 

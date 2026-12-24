@@ -29,7 +29,9 @@ import io.floci.aws.services.configservice.model.EvaluationResultQualifier;
 import io.floci.aws.services.configservice.model.OrganizationAggregationSource;
 import io.floci.aws.services.configservice.model.OrganizationConfigRule;
 import io.floci.aws.services.configservice.model.OrganizationConfigRuleStatus;
+import io.floci.aws.services.configservice.model.RemediationConfiguration;
 import io.floci.aws.services.configservice.model.RetentionConfiguration;
+import io.floci.aws.services.configservice.model.StoredQuery;
 import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -82,6 +84,10 @@ public class AwsConfigService {
     private Map<String, Map<String, AggregationAuthorization>> aggregationAuthorizations = new ConcurrentHashMap<>();
     // account|region -> aggregatorName -> aggregator (nested)
     private Map<String, Map<String, ConfigurationAggregator>> configurationAggregators = new ConcurrentHashMap<>();
+    // region -> ruleName -> remediation configuration (nested)
+    private Map<String, Map<String, RemediationConfiguration>> remediationConfigurations = new ConcurrentHashMap<>();
+    // region -> queryName -> stored query (nested)
+    private Map<String, Map<String, StoredQuery>> storedQueries = new ConcurrentHashMap<>();
     // region -> ruleName -> resourceKey("Type|Id") -> evaluation (doubly nested)
     private Map<String, Map<String, Map<String, ConfigEvaluation>>> evaluations = new ConcurrentHashMap<>();
 
@@ -133,6 +139,10 @@ public class AwsConfigService {
                 new TypeReference<Map<String, Map<String, AggregationAuthorization>>>() {});
         this.configurationAggregators = storageBacked("config-aggregators.json",
                 new TypeReference<Map<String, Map<String, ConfigurationAggregator>>>() {});
+        this.remediationConfigurations = storageBacked("config-remediation-configurations.json",
+                new TypeReference<Map<String, Map<String, RemediationConfiguration>>>() {});
+        this.storedQueries = storageBacked("config-stored-queries.json",
+                new TypeReference<Map<String, Map<String, StoredQuery>>>() {});
         this.evaluations = storageBacked("config-evaluations.json",
                 new TypeReference<Map<String, Map<String, Map<String, ConfigEvaluation>>>>() {});
         this.configurationRecorders = storageBacked("config-recorders.json",
@@ -154,6 +164,8 @@ public class AwsConfigService {
         normalizeRegionMaps(organizationConfigRules);
         normalizeRegionMaps(aggregationAuthorizations);
         normalizeRegionMaps(configurationAggregators);
+        normalizeRegionMaps(remediationConfigurations);
+        normalizeRegionMaps(storedQueries);
         normalizeRegionMaps(tags);
         normalizeEvaluationMaps();
     }
@@ -285,6 +297,10 @@ public class AwsConfigService {
         }
         synchronized (lockFor(ruleKey(region, ruleName))) {
             Map<String, ConfigRule> store = rulesFor(region);
+            if (remediationsFor(region).containsKey(ruleName) && store.containsKey(ruleName)) {
+                throw new AwsException("ResourceInUseException", "The ConfigRule '" + ruleName
+                        + "' has a remediation action. Delete it before deleting the rule.", 400);
+            }
             ConfigRule removed = store.remove(ruleName);
             if (removed == null) {
                 throw noSuchConfigRule(ruleName);
@@ -1288,6 +1304,160 @@ public class AwsConfigService {
                 400);
     }
 
+    // --- Remediation Configurations ---
+
+    /**
+     * Stores the configuration of each rule, in place of the one it has, or none of them when one is invalid. "The
+     * Config rule must already exist", and an automatic remediation needs a value for {@code AutomationAssumeRole}
+     * (https://docs.aws.amazon.com/config/latest/APIReference/API_PutRemediationConfigurations.html). Whether the SSM
+     * document exists is not checked, as Floci has few of the documents AWS owns.
+     */
+    public void putRemediationConfigurations(String region, List<RemediationConfiguration> requested) {
+        for (RemediationConfiguration remediation : requested) {
+            requireRemediation(region, remediation);
+        }
+        for (RemediationConfiguration remediation : requested) {
+            String ruleName = remediation.configRuleName();
+            synchronized (lockFor(ruleKey(region, ruleName))) {
+                String arn = requireRemediation(region, remediation);
+                if (arn == null) {
+                    arn = AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
+                            AwsConfigResourceType.REMEDIATION_CONFIGURATION.prefix() + UUID.randomUUID()).toString();
+                }
+                remediationsFor(region).put(ruleName, remediation.withArn(arn));
+                persistRegion(remediationConfigurations, region);
+            }
+        }
+    }
+
+    /** The ARN of the configuration {@code remediation} replaces, which an ARN it gives has to name; null for none. */
+    private String requireRemediation(String region, RemediationConfiguration remediation) {
+        String ruleName = remediation.configRuleName();
+        if (!rulesFor(region).containsKey(ruleName)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "The ConfigRule '" + ruleName + "' of the remediation configuration does not exist.", 400);
+        }
+        if (Boolean.TRUE.equals(remediation.automatic()) && (remediation.parameters() == null
+                || !remediation.parameters().has("AutomationAssumeRole"))) {
+            throw new AwsException("InvalidParameterValueException",
+                    "An automatic remediation needs the parameter AutomationAssumeRole.", 400);
+        }
+        RemediationConfiguration existing = remediationsFor(region).get(ruleName);
+        String arn = existing == null ? null : existing.arn();
+        if (!isBlank(remediation.arn()) && !remediation.arn().equals(arn)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "The Arn " + remediation.arn() + " does not name the rule's remediation configuration.", 400);
+        }
+        return arn;
+    }
+
+    /** The configurations of the rules named that have one. */
+    public List<RemediationConfiguration> describeRemediationConfigurations(String region, List<String> ruleNames) {
+        Map<String, RemediationConfiguration> store = remediationConfigurations.getOrDefault(region, Map.of());
+        return ruleNames.stream().distinct().map(store::get).filter(Objects::nonNull).toList();
+    }
+
+    public void deleteRemediationConfiguration(String region, String ruleName) {
+        synchronized (lockFor(ruleKey(region, ruleName))) {
+            if (remediationsFor(region).remove(ruleName) == null) {
+                throw new AwsException("NoSuchRemediationConfigurationException",
+                        "No RemediationConfiguration for rule exists: " + ruleName + ".", 400);
+            }
+            persistRegion(remediationConfigurations, region);
+        }
+    }
+
+    private Map<String, RemediationConfiguration> remediationsFor(String region) {
+        return remediationConfigurations.computeIfAbsent(region, r -> new ConcurrentHashMap<>());
+    }
+
+    // --- Stored Queries ---
+
+    /**
+     * Saves a query, or changes the expression and the description, when given, of the one of that name. "Tags are
+     * added at creation and cannot be updated"
+     * (https://docs.aws.amazon.com/config/latest/APIReference/API_PutStoredQuery.html).
+     */
+    public StoredQuery putStoredQuery(String region, StoredQuery requested, List<Map<String, String>> tagList) {
+        String name = requested.queryName();
+        synchronized (lockFor(storedQueryLockKey(region, name))) {
+            Map<String, StoredQuery> store = queriesFor(region);
+            StoredQuery existing = store.get(name);
+            requireSameQuery(requested, existing);
+            String expression = requested.expression();
+            if (expression == null && existing == null) {
+                throw new AwsException("ValidationException", "A new query needs an Expression.", 400);
+            }
+            StoredQuery query;
+            if (existing == null) {
+                String id = "query-" + shortId();
+                String arn = AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
+                        AwsConfigResourceType.STORED_QUERY.prefix() + name + "/" + id).toString();
+                query = new StoredQuery(id, arn, name, requested.description(), expression);
+                if (tagList != null && !tagList.isEmpty()) {
+                    applyTags(arn, tagList);
+                }
+            } else {
+                query = new StoredQuery(existing.queryId(), existing.queryArn(), name,
+                        requested.description() == null ? existing.description() : requested.description(),
+                        expression == null ? existing.expression() : expression);
+            }
+            store.put(name, query);
+            persistRegion(storedQueries, region);
+            return query;
+        }
+    }
+
+    /** An ID or ARN given with a name has to be that query's, so no query is changed that the request does not name. */
+    private static void requireSameQuery(StoredQuery requested, StoredQuery existing) {
+        boolean another = !isBlank(requested.queryArn())
+                && (existing == null || !requested.queryArn().equals(existing.queryArn()))
+                || !isBlank(requested.queryId())
+                && (existing == null || !requested.queryId().equals(existing.queryId()));
+        if (another) {
+            throw new AwsException("ValidationException",
+                    "The QueryArn or QueryId does not name the query " + requested.queryName() + ".", 400);
+        }
+    }
+
+    public StoredQuery getStoredQuery(String region, String name) {
+        StoredQuery query = storedQueries.getOrDefault(region, Map.of()).get(name);
+        if (query == null) {
+            throw noSuchStoredQuery(name);
+        }
+        return query;
+    }
+
+    public Paged<StoredQuery> listStoredQueries(String region, Integer limit, String nextToken) {
+        return paginate(storedQueries.getOrDefault(region, Map.of()).values().stream()
+                .sorted(Comparator.comparing(StoredQuery::queryName)).map(StoredQuery::withoutExpression).toList(),
+                limit, nextToken, 100);
+    }
+
+    /** The query's tags go with it, so a later query of the same name starts untagged. */
+    public void deleteStoredQuery(String region, String name) {
+        synchronized (lockFor(storedQueryLockKey(region, name))) {
+            StoredQuery removed = queriesFor(region).remove(name);
+            if (removed == null) {
+                throw noSuchStoredQuery(name);
+            }
+            persistRegion(storedQueries, region);
+            tags.remove(removed.queryArn());
+        }
+    }
+
+    private static AwsException noSuchStoredQuery(String name) {
+        return new AwsException("ResourceNotFoundException", "The stored query " + name + " does not exist.", 400);
+    }
+
+    private Map<String, StoredQuery> queriesFor(String region) {
+        return storedQueries.computeIfAbsent(region, r -> new ConcurrentHashMap<>());
+    }
+
+    private String storedQueryLockKey(String region, String name) {
+        return "stored-query|" + runtimeKey(region) + "|" + name;
+    }
+
     private Map<String, ConfigurationAggregator> aggregatorsFor(String region) {
         return configurationAggregators.computeIfAbsent(runtimeKey(region), r -> new ConcurrentHashMap<>());
     }
@@ -1300,7 +1470,7 @@ public class AwsConfigService {
 
     /** TagResource, UntagResource and ListTagsForResource each model ResourceNotFoundException.
      *  For the kinds Floci stores (config rules, conformance packs, aggregation authorizations,
-     *  configuration recorders) the ARN must name a resource that exists in the caller's account
+     *  configuration recorders, stored queries) the ARN must name a resource that exists in the caller's account
      *  and the request Region, so a deleted resource, or one in another account, Region or
      *  partition, is not found. The check and the tag write run under the lock that resource's
      *  delete takes, so a delete cannot land between them and leave an orphan tag entry for a
@@ -1404,6 +1574,11 @@ public class AwsConfigService {
                         .map(a -> aggregatorLockKey(region, a.configurationAggregatorName()))
                         .findFirst().orElse(null);
             }
+            case STORED_QUERY -> {
+                String queryName = parts.length > 1 ? parts[1] : "";
+                StoredQuery query = storedQueries.getOrDefault(region, Map.of()).get(queryName);
+                yield query != null && arn.equals(query.queryArn()) ? storedQueryLockKey(region, queryName) : null;
+            }
             case null, default -> null;
         };
         if (lockKey == null) {
@@ -1460,6 +1635,14 @@ public class AwsConfigService {
                 exists = () -> {
                     ConfigurationAggregator a = aggregatorsFor(region).get(aggregatorName);
                     return a != null && arn.equals(a.configurationAggregatorArn());
+                };
+            }
+            case STORED_QUERY -> {
+                String queryName = parts.length > 1 ? parts[1] : "";
+                lockKey = storedQueryLockKey(region, queryName);
+                exists = () -> {
+                    StoredQuery query = queriesFor(region).get(queryName);
+                    return query != null && arn.equals(query.queryArn());
                 };
             }
             case CONFIG_RULE -> {
@@ -1519,9 +1702,10 @@ public class AwsConfigService {
     }
 
     /**
-     * The ARN the Region's config rule, configuration recorder, conformance pack or configuration aggregator of the name is stored under, which
-     * carries the id the service minted for it; empty for a name it holds none of, any other type, or a recorder saved
-     * before recorders had an ARN. Reads the stores without adding a Region to them.
+     * The ARN the Region's config rule, configuration recorder, conformance pack, configuration aggregator or stored
+     * query of the name, or the remediation configuration of the rule of the name, is stored under, which carries the
+     * id the service minted for it; empty for a name it holds none of, any other type, or a recorder saved before
+     * recorders had an ARN. Reads the stores without adding a Region to them.
      */
     public Optional<String> storedArn(String type, String region, String name) {
         return switch (type) {
@@ -1537,6 +1721,11 @@ public class AwsConfigService {
             case "ConfigurationAggregator" -> Optional.ofNullable(
                     configurationAggregators.getOrDefault(runtimeKey(region), Map.of()).get(name))
                     .map(ConfigurationAggregator::configurationAggregatorArn);
+            case "StoredQuery" -> Optional.ofNullable(storedQueries.getOrDefault(region, Map.of()).get(name))
+                    .map(StoredQuery::queryArn);
+            case "RemediationConfiguration" -> Optional.ofNullable(
+                    remediationConfigurations.getOrDefault(region, Map.of()).get(name))
+                    .map(RemediationConfiguration::arn);
             default -> Optional.empty();
         };
     }

@@ -20,7 +20,9 @@ import io.floci.aws.services.configservice.model.EvaluationResult;
 import io.floci.aws.services.configservice.model.OrganizationAggregationSource;
 import io.floci.aws.services.configservice.model.OrganizationConfigRule;
 import io.floci.aws.services.configservice.model.OrganizationConfigRuleStatus;
+import io.floci.aws.services.configservice.model.RemediationConfiguration;
 import io.floci.aws.services.configservice.model.RetentionConfiguration;
+import io.floci.aws.services.configservice.model.StoredQuery;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -88,6 +90,13 @@ public class ConfigServiceJsonHandler {
             case "PutConfigurationAggregator" -> () -> putConfigurationAggregator(request, region);
             case "DescribeConfigurationAggregators" -> () -> describeConfigurationAggregators(request, region);
             case "DeleteConfigurationAggregator" -> () -> deleteConfigurationAggregator(request, region);
+            case "PutRemediationConfigurations" -> () -> putRemediationConfigurations(request, region);
+            case "DescribeRemediationConfigurations" -> () -> describeRemediationConfigurations(request, region);
+            case "DeleteRemediationConfiguration" -> () -> deleteRemediationConfiguration(request, region);
+            case "PutStoredQuery" -> () -> putStoredQuery(request, region);
+            case "GetStoredQuery" -> () -> getStoredQuery(request, region);
+            case "ListStoredQueries" -> () -> listStoredQueries(request, region);
+            case "DeleteStoredQuery" -> () -> deleteStoredQuery(request, region);
             case "TagResource" -> () -> tagResource(request, region);
             case "UntagResource" -> () -> untagResource(request, region);
             case "ListTagsForResource" -> () -> listTagsForResource(request, region);
@@ -419,6 +428,53 @@ public class ConfigServiceJsonHandler {
 
     private Response deleteConfigurationAggregator(JsonNode req, String region) {
         service.deleteConfigurationAggregator(region, JsonNodes.asText(req.path("ConfigurationAggregatorName"), null));
+        return Response.ok(mapper.createObjectNode()).build();
+    }
+
+    // --- Remediation Configurations ---
+
+    private Response putRemediationConfigurations(JsonNode req, String region) throws Exception {
+        service.putRemediationConfigurations(region, Arrays.asList(
+                mapper.treeToValue(req.get("RemediationConfigurations"), RemediationConfiguration[].class)));
+        ObjectNode resp = mapper.createObjectNode();
+        resp.putArray("FailedBatches");
+        return Response.ok(resp).build();
+    }
+
+    private Response describeRemediationConfigurations(JsonNode req, String region) {
+        ObjectNode resp = mapper.createObjectNode();
+        resp.set("RemediationConfigurations", mapper.valueToTree(
+                service.describeRemediationConfigurations(region, extractStringList(req, "ConfigRuleNames"))));
+        return Response.ok(resp).build();
+    }
+
+    private Response deleteRemediationConfiguration(JsonNode req, String region) {
+        service.deleteRemediationConfiguration(region, JsonNodes.asText(req.path("ConfigRuleName"), null));
+        return Response.ok(mapper.createObjectNode()).build();
+    }
+
+    // --- Stored Queries ---
+
+    private Response putStoredQuery(JsonNode req, String region) throws Exception {
+        StoredQuery query = service.putStoredQuery(region, mapper.treeToValue(req.get("StoredQuery"),
+                StoredQuery.class), extractCreationTags(req, "ValidationException"));
+        return Response.ok(mapper.createObjectNode().put("QueryArn", query.queryArn())).build();
+    }
+
+    private Response getStoredQuery(JsonNode req, String region) {
+        ObjectNode resp = mapper.createObjectNode();
+        resp.set("StoredQuery", mapper.valueToTree(service.getStoredQuery(region,
+                JsonNodes.asText(req.path("QueryName"), null))));
+        return Response.ok(resp).build();
+    }
+
+    private Response listStoredQueries(JsonNode req, String region) {
+        return Response.ok(pagedResponse("StoredQueryMetadata",
+                service.listStoredQueries(region, extractLimit(req), extractNextToken(req)))).build();
+    }
+
+    private Response deleteStoredQuery(JsonNode req, String region) {
+        service.deleteStoredQuery(region, JsonNodes.asText(req.path("QueryName"), null));
         return Response.ok(mapper.createObjectNode()).build();
     }
 
