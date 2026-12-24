@@ -37,13 +37,15 @@ public class DynamoDbJsonHandler {
     private final DynamoDbOperations operations;
     private final RegionResolver regionResolver;
     private final DynamoDbTableKeyAuthorizer tableKeys;
+    private final DynamoDbRequestMetrics metrics;
 
     @Inject
     public DynamoDbJsonHandler(DynamoDbOperations operations, RegionResolver regionResolver,
-                               DynamoDbTableKeyAuthorizer tableKeys) {
+                               DynamoDbTableKeyAuthorizer tableKeys, DynamoDbRequestMetrics metrics) {
         this.operations = operations;
         this.regionResolver = regionResolver;
         this.tableKeys = tableKeys;
+        this.metrics = metrics;
     }
 
     /** For this package's tests, whose requests name no caller: IAM enforcement refuses them the KMS key of a table. */
@@ -61,8 +63,14 @@ public class DynamoDbJsonHandler {
 
     /** Serves a request of {@code caller}'s: its signer, or the role another service makes it as. */
     public Response handle(String action, JsonNode input, String region, Caller caller) throws Exception {
-        JsonNode request = DynamoDbLoneSurrogates.replace(input);
-        Scope scope = scope(region);
+        return toResponse(metrics.observing(this::serve).execute(new Call(scope(region), Api.DYNAMODB, action,
+                DynamoDbLoneSurrogates.replace(input), caller)));
+    }
+
+    private Reply serve(Call call) throws Exception {
+        String action = call.action();
+        JsonNode request = call.body();
+        Scope scope = call.scope();
         if (CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action) && request != null) {
             DynamoDbTableNames.requireTableCallArn(JsonNodes.asText(request.path("TableName"), null),
                     scope.region(), regionResolver.partitionForRegion(scope.region()), scope.accountId());
@@ -76,13 +84,13 @@ public class DynamoDbJsonHandler {
                 DynamoDbTableNames.requireCallerAccount(table, scope.accountId());
             }
         }
-        return toResponse(tableKeys.checking(operations, caller)
-                .execute(new Call(scope, Api.DYNAMODB, action, request, caller)));
+        return tableKeys.checking(operations, call.caller()).execute(call);
     }
 
     public Response handleLegacy(String action, JsonNode request, String region, String authorization)
             throws Exception {
-        return toResponse(new DynamoDbLegacyProtocol(tableKeys.checking(operations, Caller.signer(authorization)),
+        return toResponse(new DynamoDbLegacyProtocol(
+                metrics.observing(tableKeys.checking(operations, Caller.signer(authorization))),
                 scope(region)).execute(action, DynamoDbLoneSurrogates.replace(request)));
     }
 

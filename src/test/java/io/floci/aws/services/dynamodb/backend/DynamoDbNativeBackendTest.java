@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.DynamoDbBulkOperationService;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
 import io.floci.aws.services.dynamodb.DynamoDbReplicaAutoScalingService;
+import io.floci.aws.services.dynamodb.DynamoDbRequestMetrics;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService;
 import io.floci.aws.services.dynamodb.DynamoDbStreamsJsonHandler;
@@ -448,11 +449,13 @@ class DynamoDbNativeBackendTest {
         RegionResolver resolver = new RegionResolver("eu-west-1", "111122223333");
         DynamoDbTableKeyAuthorizer keys = new DynamoDbTableKeyAuthorizer(null, null, mock(DynamoDbTableAccess.class),
                 resolver);
+        DynamoDbRequestMetrics metrics = new DynamoDbRequestMetrics(null, null,
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
         JsonNode request = mapper.createObjectNode();
 
-        Response response = new DynamoDbJsonHandler(recording, resolver, keys)
+        Response response = new DynamoDbJsonHandler(recording, resolver, keys, metrics)
                 .handle("GetItem", request, "ap-south-1", null);
-        new DynamoDbJsonHandler(recording, resolver, keys).handle("GetItem", request, null, null);
+        new DynamoDbJsonHandler(recording, resolver, keys, metrics).handle("GetItem", request, null, null);
         new DynamoDbStreamsJsonHandler(recording, resolver).handle("ListStreams", request, "ap-south-1");
 
         assertEquals(new Call(new Scope("111122223333", "ap-south-1"), Api.DYNAMODB, "GetItem", request),

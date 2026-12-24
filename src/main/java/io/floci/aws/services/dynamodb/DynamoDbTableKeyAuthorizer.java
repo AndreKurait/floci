@@ -283,7 +283,7 @@ public class DynamoDbTableKeyAuthorizer {
     }
 
     /** The tables the request of an item call, a statement, an export or a bulk write names. */
-    private static Set<String> tablesOf(JsonNode body) {
+    static Set<String> tablesOf(JsonNode body) {
         Set<String> names = new LinkedHashSet<>();
         add(names, text(body, "TableName"));
         add(names, text(body, "TableArn"));
