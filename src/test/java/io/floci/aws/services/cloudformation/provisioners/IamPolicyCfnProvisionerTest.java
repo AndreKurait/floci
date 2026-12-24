@@ -17,6 +17,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -780,6 +781,30 @@ class IamPolicyCfnProvisionerTest {
 
         assertFalse(r.getAttributes().containsKey(CfnRollback.IAM_POLICY_UPDATE_SNAPSHOT_ATTR));
         assertFalse(owner.rollbackUpdate(r));
+    }
+
+    /** A stack whose rollback failed under an earlier version of Floci stored the earlier documents alone. */
+    @Test
+    void aSnapshotWithoutTheChangesPutsTheEarlierDocumentsBack() throws Exception {
+        IamService realIam = realIam();
+        IamPolicyCfnProvisioner owner = new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        StackResource r = resource();
+        owner.provision(r, props(policy("app", "s3:GetObject", "first")), ctx(null));
+        String original = realIam.getRolePolicy("first", "app");
+        owner.provision(r, props(policy("app", "s3:*", "first", "second")), ctx("app"));
+        ObjectNode snapshot = (ObjectNode) CfnRollback.updateSnapshot(r, CfnRollback.IAM_POLICY_UPDATE_SNAPSHOT_ATTR);
+        for (JsonNode entry : snapshot.path("written")) {
+            JsonNode before = ((ObjectNode) entry).remove("change").path("before");
+            if (!before.isNull()) {
+                ((ObjectNode) entry).set("previous", before);
+            }
+        }
+        r.getAttributes().put(CfnRollback.IAM_POLICY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(Map.of("app", original), realIam.getRole("first").getInlinePolicies());
+        assertEquals(Map.of(), realIam.getRole("second").getInlinePolicies());
     }
 
     /** A stack deleted after a rollback that failed takes off what is on the principals: the old policy and the new. */

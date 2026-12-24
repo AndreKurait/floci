@@ -315,15 +315,21 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
             String kind = CfnRollback.snapshotText(entry, "kind");
             String principal = CfnRollback.snapshotText(entry, "principal");
             String policyName = CfnRollback.snapshotText(entry, "policy");
-            StoredInlinePolicyChange change = MAPPER.convertValue(entry.path("change"),
-                    StoredInlinePolicyChange.class);
+            // A snapshot stored before the change was kept with it has the earlier document alone.
+            StoredInlinePolicyChange change = entry.has("change")
+                    ? MAPPER.convertValue(entry.path("change"), StoredInlinePolicyChange.class) : null;
+            String before = change == null ? CfnRollback.snapshotText(entry, "previous") : change.before();
             try {
-                iam.undoInlinePolicyChange(kind, principal, policyName, change);
+                if (change == null) {
+                    restoreEntry(kind, principal, policyName, before);
+                } else {
+                    iam.undoInlinePolicyChange(kind, principal, policyName, change);
+                }
             } catch (RuntimeException failure) {
                 LOG.warnv("Could not roll back inline policy {0} on {1}: {2}", policyName, principal,
                         failure.getMessage());
                 failures.add(failure);
-                if (change.before() == null && !writtenSince(failure)) {
+                if (before == null && !writtenSince(failure)) {
                     leftovers.add(kind, principal, policyName);
                 }
             }
