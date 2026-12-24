@@ -109,7 +109,7 @@ public final class ReplacementCleanup {
                 }
             });
             if (!priorIsStub && !prior.equals(r.getPhysicalId())) {
-                addDisplaced(cleanup, prior, r.getResourceType(), ctx.region(), true);
+                addDisplaced(cleanup, prior, r.getResourceType(), ctx.region(), true, attributesBeforeProvision);
             }
         }
         if (replaced && !replacementCreated) {
@@ -155,13 +155,14 @@ public final class ReplacementCleanup {
                 return true;
             }
             return deleteReplacement(r, cleanup, deleter, JsonNodes.asText(owed.path("resourceType"), r.getResourceType()),
-                    undeleted);
+                    undeleted, attributes(owed.path("attributes")));
         }
         if (cleanup == null || JsonNodes.asText(cleanup.path("priorPhysicalId"), null) == null) {
             return false;
         }
         String prior = JsonNodes.asText(cleanup.path("priorPhysicalId"));
         String replacement = r.getPhysicalId();
+        Map<String, String> attempted = new HashMap<>(r.getAttributes());
         r.setPhysicalId(prior);
         Iterator<String> keys = r.getAttributes().keySet().iterator();
         while (keys.hasNext()) {
@@ -177,7 +178,7 @@ public final class ReplacementCleanup {
         cleanup.remove("replacementPreexisting");
         removeDisplaced(cleanup, prior);
         if (kept) {
-            addDisplaced(cleanup, replacement, r.getResourceType(), region(cleanup), false);
+            addDisplaced(cleanup, replacement, r.getResourceType(), region(cleanup), false, attempted);
         }
         write(r, cleanup);
         if (replacementPreexisting || kept) {
@@ -186,7 +187,7 @@ public final class ReplacementCleanup {
         if (prior.equals(replacement) && !CfnResourceDispatcher.isStub(prior, r.getAttributes())) {
             return true;
         }
-        return deleteReplacement(r, cleanup, deleter, r.getResourceType(), replacement);
+        return deleteReplacement(r, cleanup, deleter, r.getResourceType(), replacement, attempted);
     }
 
     /** The replacement {@link #rollback} would delete, or null when it deletes none. */
@@ -235,11 +236,12 @@ public final class ReplacementCleanup {
 
     /** Deletes a rolled-back replacement; one whose delete throws stays owed and named for the retry. */
     private static boolean deleteReplacement(StackResource r, ObjectNode cleanup, Deleter deleter,
-                                             String resourceType, String replacement) {
+                                             String resourceType, String replacement,
+                                             Map<String, String> attributes) {
         try {
             deleter.delete(resourceType, replacement, region(cleanup));
         } catch (RuntimeException deleteFailure) {
-            addDisplaced(cleanup, replacement, resourceType, region(cleanup), false);
+            addDisplaced(cleanup, replacement, resourceType, region(cleanup), false, attributes);
             cleanup.put("undeletedReplacement", replacement);
             write(r, cleanup);
             throw deleteFailure;
@@ -390,7 +392,8 @@ public final class ReplacementCleanup {
             }
             String physicalId = JsonNodes.asText(entry.path("physicalId"));
             refusal.of(JsonNodes.asText(entry.path("resourceType"), r.getResourceType()), physicalId,
-                    physicalId.equals(prior) ? attributes(cleanup.path("priorAttributes")) : Map.of())
+                    attributes(entry.has("attributes") || !physicalId.equals(prior) ? entry.path("attributes")
+                            : cleanup.path("priorAttributes")))
                     .ifPresent(reason -> ((ObjectNode) entry).put("cleanupAttempts", MAX_ATTEMPTS)
                             .put("cleanupFailureReason", reason));
         }
@@ -480,7 +483,7 @@ public final class ReplacementCleanup {
         if (region != null) {
             cleanup.put("region", region);
         }
-        addDisplaced(cleanup, physicalId, resourceType, region, false);
+        addDisplaced(cleanup, physicalId, resourceType, region, false, Map.of());
         write(r, cleanup);
     }
 
@@ -519,8 +522,9 @@ public final class ReplacementCleanup {
         write(into, target);
     }
 
+    /** @param attributes those the entity had, whose public ones say what a delete is allowed on ({@link #refuse}) */
     private static void addDisplaced(ObjectNode cleanup, String physicalId, String resourceType, String region,
-                                     boolean retainable) {
+                                     boolean retainable, Map<String, String> attributes) {
         ArrayNode displaced = cleanup.withArray("displaced");
         for (JsonNode entry : displaced) {
             if (physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
@@ -533,6 +537,12 @@ public final class ReplacementCleanup {
         entry.put("region", region);
         entry.put("retainable", retainable);
         entry.put("cleanupAttempts", 0);
+        ObjectNode known = entry.putObject("attributes");
+        attributes.forEach((name, value) -> {
+            if (!name.startsWith("__Floci") && value != null) {
+                known.put(name, value);
+            }
+        });
     }
 
     private static void removeDisplaced(ObjectNode cleanup, String physicalId) {

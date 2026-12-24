@@ -454,6 +454,28 @@ class ReplacementCleanupTest {
         assertFalse(ReplacementCleanup.hasReplacement(r));
     }
 
+    /** Each entity is asked for with what was known of it, also one an earlier update left behind. */
+    @Test
+    void refuse_knowsEachEntityByItsOwnAttributes() {
+        StackResource r = resource("subnet-2");
+        r.getAttributes().put("VpcId", "vpc-attempted");
+        ReplacementCleanup.record(r, update("subnet-1"), Map.of("VpcId", "vpc-old"));
+        assertThrows(IllegalStateException.class, () -> ReplacementCleanup.rollback(r, (type, id, region) -> {
+            throw new IllegalStateException("DependencyViolation");
+        }));
+        r.setPhysicalId("subnet-3");
+        ReplacementCleanup.record(r, update("subnet-1"), Map.of("VpcId", "vpc-old", "__FlociUsesGroup", "sg-1"));
+        Map<String, Map<String, String>> known = new HashMap<>();
+
+        ReplacementCleanup.refuse(r, (type, id, attributes) -> {
+            known.put(id, attributes);
+            return Optional.empty();
+        });
+
+        assertEquals(Map.of("subnet-1", Map.of("VpcId", "vpc-old"), "subnet-2", Map.of("VpcId", "vpc-attempted")),
+                known);
+    }
+
     @Test
     void refuse_asksNothingForAnEntityThatIsRetained() {
         StackResource r = resource("subnet-2");
