@@ -465,8 +465,14 @@ class EksAutoModeIngressesTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
         "auth-type|oidc", "auth-type|cognito", "auth-type|None", "auth-type|", "inbound-cidrs|10.0.0.0/8",
+        "inbound-cidrs|10.0.0.0/8, 192.168.0.0/16", "inbound-cidrs|::/0", "inbound-cidrs|0.0.0.0/01", "inbound-cidrs|",
         "security-group-prefix-lists|pl-00000000", "security-groups|sg-0123", "wafv2-acl-arn|arn:aws:wafv2:acl",
         "wafv2-acl-name|acl", "waf-acl-id|acl", "web-acl-id|acl", "mutual-authentication|[{'port': 443, 'mode': 'verify'}]",
+        "mutual-authentication|[{'port': 443, 'mode': 'off'}, {'port': 8443, 'mode': 'passthrough'}]",
+        "mutual-authentication|[{'port': 443, 'mode': 'off', 'Mode': 'verify'}]", "mutual-authentication|[{'port': 443}]",
+        "mutual-authentication|[{'port': 443, 'mode': 'off'}", "mutual-authentication|{'port': 443, 'mode': 'off'}",
+        "mutual-authentication|[{'port': 443, 'mode': 'off'}] [{'port': 443, 'mode': 'verify'}]",
+        "mutual-authentication|[null]", "mutual-authentication|[]", "mutual-authentication|",
         "jwt-validation|{'issuer': 'https://issuer.example.com'}",
         "conditions.web|[{'field':'source-ip','sourceIpConfig':{'values':['10.0.0.0/8']}}]",
         "actions.blocked|{'type':'fixed-response','fixedResponseConfig':{'statusCode':'403'}}", "actions.blocked|{",
@@ -490,6 +496,8 @@ class EksAutoModeIngressesTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {"auth-type|none", "auth-idp-oidc|{}", "tags|a=b",
+        "inbound-cidrs|0.0.0.0/0", "inbound-cidrs|10.0.0.0/8, 0.0.0.0/0,::/0",
+        "mutual-authentication|[{'port': 443, 'mode': 'off'}, {'port': 8443, 'mode': 'off'}]",
         "actions.web|{'Type':'redirect','RedirectConfig':{'Port':'443'}}", "actions.web|{'type':'forward'}"})
     void anIngressWhoseAnnotationsLimitNobodyIsServed(String annotation, String value) {
         Cluster cluster = cluster();
@@ -558,6 +566,7 @@ class EksAutoModeIngressesTest {
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {"inboundCIDRs|['10.0.0.0/8']|true", "prefixListsIDs|['pl-1']|true",
         "PrefixListsIDs|['pl-1']|true", "namespaceSelector|{'matchLabels':{'environment':'prod'}}|true",
         "wafv2AclArn|'arn:aws:wafv2:acl'|true", "wafv2AclName|'acl'|true", "inboundCIDRs|[]|false",
+        "inboundCIDRs|['10.0.0.0/8','0.0.0.0/0']|false", "inboundCIDRs|['::/0']|true", "inboundCIDRs|'10.0.0.0/8'|true",
         "namespaceSelector|{}|false", "namespaceSelector|null|false", "group|{'name':'shared'}|false"})
     void anIngressOfAClassThatLimitsItsCallersIsNotServed(String field, String value, boolean limited) throws Exception {
         String params = PARAMS.replace("\"scheme\"", "\"" + field + "\": " + value.replace('\'', '"') + ", \"scheme\"");

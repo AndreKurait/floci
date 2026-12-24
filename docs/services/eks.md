@@ -860,11 +860,12 @@ Floci doesn't apply the settings that limit who gets through an Ingress's load b
 them gets no load balancer, and loses the one it had, with a warning that names the setting:
 
 - the annotations (`alb.ingress.kubernetes.io/...`) `auth-type`, unless it is `none`, also on a backend's Service,
-  `inbound-cidrs`, `security-group-prefix-lists`, `security-groups`, `wafv2-acl-arn`, `wafv2-acl-name`, `waf-acl-id`,
-  `web-acl-id`, `mutual-authentication`, `jwt-validation`, any `conditions.*`, and an `actions.*` that neither forwards
-  nor redirects;
-- the class's `IngressClassParams` fields `inboundCIDRs`, `prefixListsIDs` and `namespaceSelector`, also the
-  `wafv2AclArn` and `wafv2AclName` of the AWS Load Balancer Controller.
+  `inbound-cidrs`, unless `0.0.0.0/0` is among its CIDR blocks, `security-group-prefix-lists`, `security-groups`,
+  `wafv2-acl-arn`, `wafv2-acl-name`, `waf-acl-id`, `web-acl-id`, `mutual-authentication`, unless the `mode` of every
+  listener it lists is `off`, `jwt-validation`, any `conditions.*`, and an `actions.*` that neither forwards nor
+  redirects;
+- the class's `IngressClassParams` fields `inboundCIDRs`, unless `0.0.0.0/0` is among them, `prefixListsIDs` and
+  `namespaceSelector`, also the `wafv2AclArn` and `wafv2AclName` of the AWS Load Balancer Controller.
 
 With `group.name` in the `IngressClassParams`, a setting that holds for the whole load balancer, on AWS shared by the
 group, leaves every Ingress of the group without one.

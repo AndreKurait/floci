@@ -18,8 +18,10 @@ import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.node.MissingNode;
 
 import java.util.ArrayList;
@@ -33,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 /**
  * EKS Auto Mode's load balancing capability for Ingresses: while a cluster has it on, an Ingress whose IngressClass
@@ -70,6 +73,9 @@ final class EksAutoModeIngresses {
 
     private static final Logger LOG = Logger.getLogger(EksAutoModeIngresses.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** Refuses a document with more after it. */
+    private static final ObjectReader WHOLE_DOCUMENT =
+            MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     static final String ALB_CONTROLLER = "eks.amazonaws.com/alb"; // partition-literal: a Kubernetes controller name
     static final String STACK_TAG = "ingress.eks.amazonaws.com/stack"; // partition-literal: a tag key, not a host
     static final String RESOURCE_TAG = "ingress.eks.amazonaws.com/resource"; // partition-literal: a tag key
@@ -80,15 +86,21 @@ final class EksAutoModeIngresses {
     private static final String JWT_VALIDATION_ANNOTATION = "alb.ingress.kubernetes.io/jwt-validation";
     private static final String CONDITIONS_ANNOTATION = "alb.ingress.kubernetes.io/conditions.";
     private static final String ACTIONS_ANNOTATION = "alb.ingress.kubernetes.io/actions.";
-    /** The annotations that limit who gets through a whole load balancer, that of the Ingress's group included. */
+    private static final String INBOUND_CIDRS_ANNOTATION = "alb.ingress.kubernetes.io/inbound-cidrs";
+    private static final String MUTUAL_AUTHENTICATION_ANNOTATION = "alb.ingress.kubernetes.io/mutual-authentication";
+    /**
+     * The annotations that limit who gets through a whole load balancer, that of the Ingress's group included,
+     * besides {@link #INBOUND_CIDRS_ANNOTATION} and {@link #MUTUAL_AUTHENTICATION_ANNOTATION}, which may let everybody
+     * through.
+     */
     private static final List<String> LOAD_BALANCER_LIMITS = List.of(
-            "alb.ingress.kubernetes.io/inbound-cidrs", "alb.ingress.kubernetes.io/security-group-prefix-lists",
-            "alb.ingress.kubernetes.io/security-groups", "alb.ingress.kubernetes.io/mutual-authentication",
+            "alb.ingress.kubernetes.io/security-group-prefix-lists", "alb.ingress.kubernetes.io/security-groups",
             "alb.ingress.kubernetes.io/wafv2-acl-arn", "alb.ingress.kubernetes.io/wafv2-acl-name",
             "alb.ingress.kubernetes.io/waf-acl-id", "alb.ingress.kubernetes.io/web-acl-id");
-    /** The IngressClassParams fields that do, as the Load Balancer Controller or Auto Mode spells them. */
-    private static final List<String> CLASS_LIMITS = List.of("inboundCIDRs", "prefixListsIDs", "PrefixListsIDs",
-            "wafv2AclArn", "wafv2AclName");
+    private static final String INBOUND_CIDRS_FIELD = "inboundCIDRs";
+    /** The other IngressClassParams fields that do, as the Load Balancer Controller or Auto Mode spells them. */
+    private static final List<String> CLASS_LIMITS = List.of("prefixListsIDs", "PrefixListsIDs", "wafv2AclArn",
+            "wafv2AclName");
     /** The port name of a backend that is no Service but the custom action of an annotation. */
     private static final String USE_ANNOTATION = "use-annotation";
     /** The longest host or path pattern a rule takes. */
@@ -444,8 +456,21 @@ final class EksAutoModeIngresses {
     /** The {@link #limits} that hold for the whole load balancer. */
     private static List<String> loadBalancerLimits(JsonNode annotations, JsonNode classParams) {
         List<String> limits = new ArrayList<>();
+        if (annotations.has(INBOUND_CIDRS_ANNOTATION) && !EksAutoModeLoadBalancers.takeEverybody(
+                Stream.of(JsonNodes.asText(annotations.path(INBOUND_CIDRS_ANNOTATION)).split(",")))) {
+            limits.add("annotation " + INBOUND_CIDRS_ANNOTATION);
+        }
+        if (annotations.has(MUTUAL_AUTHENTICATION_ANNOTATION)
+                && !asksForNoCertificate(JsonNodes.asText(annotations.path(MUTUAL_AUTHENTICATION_ANNOTATION)))) {
+            limits.add("annotation " + MUTUAL_AUTHENTICATION_ANNOTATION);
+        }
         LOAD_BALANCER_LIMITS.stream().filter(annotations::has).forEach(name -> limits.add("annotation " + name));
         if (classParams != null) {
+            JsonNode inbound = classParams.path(INBOUND_CIDRS_FIELD);
+            if (isSet(inbound)
+                    && !EksAutoModeLoadBalancers.takeEverybody(inbound.valueStream().map(JsonNodes::asText))) {
+                limits.add("IngressClassParams field " + INBOUND_CIDRS_FIELD);
+            }
             CLASS_LIMITS.stream().filter(field -> isSet(classParams.path(field)))
                     .forEach(field -> limits.add("IngressClassParams field " + field));
         }
@@ -459,13 +484,28 @@ final class EksAutoModeIngresses {
     /** Whether a custom action passes its requests on, to targets or another URL; one that can't be read doesn't. */
     private static boolean sendsOn(String action) {
         try {
-            List<String> types = MAPPER.readTree(action).properties().stream()
-                    .filter(field -> "type".equalsIgnoreCase(field.getKey()))
-                    .map(field -> JsonNodes.asText(field.getValue())).toList();
-            return !types.isEmpty() && Set.of("forward", "redirect").containsAll(types);
+            return says(MAPPER.readTree(action), "type", Set.of("forward", "redirect"));
         } catch (JacksonException e) {
             return false;
         }
+    }
+
+    /** Whether mutual authentication is off for every listener it names; one that can't be read isn't. */
+    private static boolean asksForNoCertificate(String mutualAuthentication) {
+        try {
+            JsonNode listeners = WHOLE_DOCUMENT.readTree(mutualAuthentication);
+            return listeners.isArray() && !listeners.isEmpty()
+                    && listeners.valueStream().allMatch(listener -> says(listener, "mode", Set.of("off")));
+        } catch (JacksonException e) {
+            return false;
+        }
+    }
+
+    /** Whether each field of {@code settings} of that name, letter case aside, has one of the values, and there is one. */
+    private static boolean says(JsonNode settings, String name, Set<String> values) {
+        List<String> given = settings.properties().stream().filter(field -> name.equalsIgnoreCase(field.getKey()))
+                .map(field -> JsonNodes.asText(field.getValue())).toList();
+        return !given.isEmpty() && values.containsAll(given);
     }
 
     /** Whether an IngressClassParams field says something: an empty list or selector is as good as none. */

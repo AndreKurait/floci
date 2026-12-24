@@ -304,16 +304,21 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
     private static List<String> limits(JsonNode spec, JsonNode annotations) {
         List<String> limits = new ArrayList<>();
         List<String> ranges = new ArrayList<>();
-        spec.path("loadBalancerSourceRanges").forEach(range -> ranges.add(JsonNodes.asText(range).strip()));
-        if (!ranges.isEmpty() && !ranges.contains(ANYWHERE)) {
+        spec.path("loadBalancerSourceRanges").forEach(range -> ranges.add(JsonNodes.asText(range)));
+        if (!ranges.isEmpty() && !takeEverybody(ranges.stream())) {
             limits.add("spec.loadBalancerSourceRanges");
         }
-        if (annotations.has(SOURCE_RANGES_ANNOTATION) && Stream.of(JsonNodes.asText(annotations.path(SOURCE_RANGES_ANNOTATION))
-                .split(",")).map(String::strip).noneMatch(ANYWHERE::equals)) {
+        if (annotations.has(SOURCE_RANGES_ANNOTATION) && !takeEverybody(
+                Stream.of(JsonNodes.asText(annotations.path(SOURCE_RANGES_ANNOTATION)).split(",")))) {
             limits.add("annotation " + SOURCE_RANGES_ANNOTATION);
         }
         LIMITS.stream().filter(annotations::has).forEach(name -> limits.add("annotation " + name));
         return List.copyOf(limits);
+    }
+
+    /** Whether every IPv4 address is among a load balancer's source ranges, so that they limit nobody. */
+    static boolean takeEverybody(Stream<String> ranges) {
+        return ranges.map(String::strip).anyMatch(ANYWHERE::equals);
     }
 
     private static Map<String, String> tags(Cluster cluster, NlbService service) {
