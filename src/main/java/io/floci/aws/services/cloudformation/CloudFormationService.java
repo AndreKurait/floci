@@ -3660,10 +3660,11 @@ public class CloudFormationService implements ResourceProvider {
         // Original (also the default, matching real AWS) is the template exactly as the caller
         // submitted it. originalTemplateBody is only absent for stacks persisted by a floci version
         // predating this field, hence the fallback to templateBody; getTemplateSummary reads the
-        // same field for the same reason.
+        // same field for the same reason. templateBody is only absent while a new stack waits for its
+        // operation thread, hence the fallback the other way: without a transform the two are the same.
         String body = STAGE_PROCESSED.equals(stage) ? stack.getTemplateBody() : stack.getOriginalTemplateBody();
         if (body == null) {
-            body = stack.getTemplateBody();
+            body = STAGE_PROCESSED.equals(stage) ? stack.getOriginalTemplateBody() : stack.getTemplateBody();
         }
         return new TemplateResponse(body != null ? body : "{}", TEMPLATE_STAGES_AVAILABLE);
     }

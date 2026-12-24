@@ -52,6 +52,7 @@ class CloudFormationTemplateOnCreateTest {
             runs.add(create(service, "queued", QUEUED));
 
             assertEquals(QUEUED, service.getTemplate("queued", null, null, REGION).body());
+            assertEquals(QUEUED, service.getTemplate("queued", null, "Processed", REGION).body());
             assertEquals(List.of("AWS::SQS::Queue"),
                     service.getTemplateSummary("queued", null, null, REGION).resourceTypes());
             release.countDown();
