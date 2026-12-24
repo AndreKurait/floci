@@ -79,12 +79,6 @@ public class CloudWatchLogsDeliveryService {
         this.destinations = destinations;
         this.deliveries = deliveries;
         this.regionResolver = regionResolver;
-        AccountAwareStorageBackend.registerLegacyOwner(sources,
-                source -> AwsArnUtils.accountOrDefault(source.getArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(destinations,
-                destination -> AwsArnUtils.accountOrDefault(destination.getArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(deliveries,
-                delivery -> AwsArnUtils.accountOrDefault(delivery.getArn(), null));
     }
 
     // ── Delivery sources ──

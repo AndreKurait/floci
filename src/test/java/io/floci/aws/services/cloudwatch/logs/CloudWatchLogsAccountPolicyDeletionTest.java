@@ -222,12 +222,11 @@ class CloudWatchLogsAccountPolicyDeletionTest {
         putOriginal();
         AccountPolicy legacy = MAPPER.convertValue(
                 service.describeAccountPolicies(TRANSFORMER, NAME, REGION).getFirst(), AccountPolicy.class);
-        // The policy belongs to a third account: starting the service moves it under that account's key, and
-        // neither the default account nor another caller ever claims or removes it.
+        // The policy belongs to a third account and sits under a key with no account: neither the default account
+        // nor another caller ever claims or removes it.
         legacy.setAccountId(LEGACY_OWNER);
         JsonNode legacyBefore = MAPPER.valueToTree(legacy);
         String key = REGION + "::" + TRANSFORMER + "::" + NAME;
-        String ownersKey = LEGACY_OWNER + "/" + key;
         InMemoryStorage<String, AccountPolicy> raw = new InMemoryStorage<>();
         raw.put(key, legacy);
         CloudWatchLogsCrossAccountService scopedService = scopedService(raw, callerAccount);
@@ -235,8 +234,8 @@ class CloudWatchLogsAccountPolicyDeletionTest {
         missing(() -> scopedService.describeAccountPolicies(TRANSFORMER, NAME, REGION));
         missing(() -> scopedService.deleteAccountPolicy(NAME, TRANSFORMER, REGION));
 
-        assertEquals(Set.of(ownersKey), raw.keys());
-        assertEquals(legacyBefore, MAPPER.valueToTree(raw.get(ownersKey).orElseThrow()));
+        assertEquals(Set.of(key), raw.keys());
+        assertEquals(legacyBefore, MAPPER.valueToTree(raw.get(key).orElseThrow()));
         AccountPolicy scoped = MAPPER.convertValue(legacy, AccountPolicy.class);
         scoped.setAccountId(callerAccount);
         scoped.setPolicyDocument("[{\"parseJSON\":{\"destination\":\"owned\"}}]");
@@ -247,12 +246,12 @@ class CloudWatchLogsAccountPolicyDeletionTest {
 
         scopedService.deleteAccountPolicy(NAME, TRANSFORMER, REGION);
 
-        assertEquals(Set.of(ownersKey), raw.keys());
-        assertEquals(legacyBefore, MAPPER.valueToTree(raw.get(ownersKey).orElseThrow()));
+        assertEquals(Set.of(key), raw.keys());
+        assertEquals(legacyBefore, MAPPER.valueToTree(raw.get(key).orElseThrow()));
         missing(() -> scopedService.describeAccountPolicies(TRANSFORMER, NAME, REGION));
         missing(() -> scopedService.deleteAccountPolicy(NAME, TRANSFORMER, REGION));
-        assertEquals(Set.of(ownersKey), raw.keys());
-        assertEquals(legacyBefore, MAPPER.valueToTree(raw.get(ownersKey).orElseThrow()));
+        assertEquals(Set.of(key), raw.keys());
+        assertEquals(legacyBefore, MAPPER.valueToTree(raw.get(key).orElseThrow()));
     }
 
     @SuppressWarnings("unchecked")
