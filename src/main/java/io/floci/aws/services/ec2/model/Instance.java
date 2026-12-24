@@ -149,6 +149,10 @@ public class Instance {
     @JsonIgnore
     private volatile boolean interfacesFreed;
 
+    // What the console showed last, once the instance's container is removed. Not stored.
+    @JsonIgnore
+    private volatile String lastConsoleOutput;
+
     // Security-group ingress ports published on the host via socat sidecars:
     // container app port -> allocated host port. Not part of the AWS wire format.
     private Map<Integer, Integer> publishedPorts = new LinkedHashMap<>();
@@ -347,6 +351,9 @@ public class Instance {
 
     public boolean isInterfacesFreed() { return interfacesFreed; }
     public void setInterfacesFreed(boolean interfacesFreed) { this.interfacesFreed = interfacesFreed; }
+
+    public String getLastConsoleOutput() { return lastConsoleOutput; }
+    public void setLastConsoleOutput(String lastConsoleOutput) { this.lastConsoleOutput = lastConsoleOutput; }
 
     public long getTerminatedAt() { return terminatedAt; }
     public void setTerminatedAt(long terminatedAt) { this.terminatedAt = terminatedAt; }
