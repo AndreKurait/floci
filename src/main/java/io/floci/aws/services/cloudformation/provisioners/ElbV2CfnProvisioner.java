@@ -143,18 +143,14 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         UPDATE_SNAPSHOTS.forEach(r.getAttributes()::remove);
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         switch (r.getResourceType()) {
             case LOAD_BALANCER -> provisionLoadBalancer(r, props, ctx);
-            case TARGET_GROUP -> provisionTargetGroup(r, props, ctx, attributesBefore);
+            case TARGET_GROUP -> provisionTargetGroup(r, props, ctx, Map.copyOf(r.getAttributes()));
             case LISTENER -> provisionListener(r, props, ctx);
             case LISTENER_RULE -> provisionListenerRule(r, props, ctx);
             case LISTENER_CERTIFICATE -> provisionListenerCertificate(r, props, ctx);
             default -> throw new IllegalStateException("ElbV2CfnProvisioner cannot handle " + r.getResourceType());
         }
-        // A provision that left the resource with a new physical id replaced the entity: the
-        // displaced one is deleted once the update commits, or restored if the update rolls back.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**
