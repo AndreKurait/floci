@@ -80,6 +80,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final String REQUEST_VALIDATOR_KIND = "REQUEST_VALIDATOR";
     /** Where a {@link Location} names a stage: the stage name in place of the resource id. */
     private static final String STAGE_KIND = "STAGE";
+    /** Where a {@link Location} names a deployment: the deployment id in place of the resource id. */
+    private static final String DEPLOYMENT_KIND = "DEPLOYMENT";
     private static final Map<String, String> ACCESS_LOG_FIELDS = Map.of("DestinationArn", "destinationArn", "Format", "format");
     private static final Map<String, String> METHOD_SETTING_FIELDS = Map.of(
             "CacheDataEncrypted", "cacheDataEncrypted", "CacheTtlInSeconds", "cacheTtlInSeconds",
@@ -137,13 +139,16 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /**
      * A Resource or Method can sit on an API outside the stack, where no RestApi delete cascades to
      * it, so each removes its own entity, found through the location recorded for it. A Deployment
-     * has no delete of its own yet. An Authorizer or Stage is deleted at the API recorded for it; one
-     * created before its location was recorded is not deleted.
+     * is deleted only as the one an update replaced: a stack delete leaves it to the RestApi delete, as
+     * the stage its StageName made would still point at it. An Authorizer or Stage is deleted at the API
+     * recorded for it; one created before its location was recorded is not deleted.
      */
     @Override
     public void delete(StackResource resource, String region) {
         deletePendingStage(resource);
-        deleteEntity(resource, resource.getPhysicalId(), region);
+        if (!DEPLOYMENT.equals(resource.getResourceType())) {
+            deleteEntity(resource, resource.getPhysicalId(), region);
+        }
     }
 
     @Override
@@ -186,6 +191,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         } else if (location.stage()) {
             CfnDeletes.safeDelete("API stage", physicalId, () -> apiGatewayService.deleteStage(
                     region, location.restApiId(), location.resourceId()), "NotFoundException");
+        } else if (location.deployment()) {
+            CfnDeletes.safeDelete("API deployment", physicalId,
+                    () -> deleteUnusedDeployment(region, location.restApiId(), location.resourceId()),
+                    "NotFoundException");
         } else if (location.model()) {
             CfnDeletes.safeDelete("API model", physicalId, () -> apiGatewayService.deleteModel(
                     region, location.restApiId(), location.resourceId()), "NotFoundException");
@@ -203,6 +212,22 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             CfnDeletes.safeDelete("API method", physicalId, () -> apiGatewayService.deleteMethod(
                     region, location.restApiId(), location.resourceId(), location.httpMethod()), "NotFoundException");
         }
+    }
+
+    /**
+     * Deletes the deployment unless a stage still serves it, which AWS refuses with a BadRequestException
+     * (recorded, DeleteDeployment on a deployment a stage points at). The refusal keeps the deployment
+     * owed to the next cleanup, once the stage has moved.
+     */
+    private void deleteUnusedDeployment(String region, String restApiId, String deploymentId) {
+        for (Stage stage : apiGatewayService.getStages(region, restApiId)) {
+            Stage.CanarySettings canary = stage.getCanarySettings();
+            if (deploymentId.equals(stage.getDeploymentId()) || canary != null && deploymentId.equals(canary.deploymentId())) {
+                throw new AwsException("BadRequestException",
+                        "Active stages pointing to this deployment must be moved or deleted", 400);
+            }
+        }
+        apiGatewayService.deleteDeployment(region, restApiId, deploymentId);
     }
 
     /**
@@ -428,6 +453,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         /** A stage, recorded with {@link #STAGE_KIND} and its name as the resource id. */
         boolean stage() {
             return STAGE_KIND.equals(httpMethod);
+        }
+
+        /** A deployment, recorded with {@link #DEPLOYMENT_KIND} and its id as the resource id. */
+        boolean deployment() {
+            return DEPLOYMENT_KIND.equals(httpMethod);
         }
     }
 
@@ -1492,7 +1522,17 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         return result;
     }
 
+    /**
+     * Every update makes another deployment, whose id replaces the old one on the resource, so the old
+     * deployment is deleted once the update commits, unless {@code UpdateReplacePolicy: Retain} keeps it or
+     * a stage still serves it. A rollback deletes the new one and names the old one again. A stage that
+     * StageName made points at the new deployment and is not moved back, so that delete is refused.
+     */
     private void provisionDeployment(StackResource r, JsonNode props, ProvisionContext ctx) {
+        if (ctx.isUpdate()) {
+            ReplacementCleanup.endRollbackRetry(r);
+        }
+        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String region = ctx.region();
         String apiId = ctx.resolveOptional(props, "RestApiId");
         Map<String, Object> req = new HashMap<>();
@@ -1513,6 +1553,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         Deployment deployment = apiGatewayService.createDeployment(region, apiId, req);
         r.setPhysicalId(deployment.id());
         r.getAttributes().put("DeploymentId", deployment.id());
+        recordLocation(r, ctx, new Location(apiId, deployment.id(), DEPLOYMENT_KIND));
+        ReplacementCleanup.record(r, ctx, attributesBefore);
 
         // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
         // stage pointing at this deployment, with no separate AWS::ApiGateway::Stage resource.

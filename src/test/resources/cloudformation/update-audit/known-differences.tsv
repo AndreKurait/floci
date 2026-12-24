@@ -22,7 +22,6 @@ Database	ba	rds-instances.preferredBackupWindow	AWS keeps it when an update drop
 Database	ba	rds-instances.promotionTier	AWS keeps it when an update drops it
 Cluster	ba	ecs-clusters.configuration	open: no AWS page says what dropping it does
 Cluster	ba	ecs-clusters.configuration.executeCommandConfiguration.logging	open: no AWS page says what dropping it does
-Deployment	both	apigateway-deployment	a deployment cannot be changed, so the update makes another one
 EksClusterAuto	ba	eks-access-entries	open: no AWS page says what turning Auto Mode off does to the node role's entry
 EksClusterOneWay	ab	eks-clusters.k3sVersion	an update changes the version a cluster reports, not the one its node runs
 EventInvoke	ba	lambda-event-invoke-configs	open: no AWS page says what dropping it does

@@ -1664,6 +1664,93 @@ class ApiGatewayRestApiCfnProvisionerTest {
         verify(api, never()).createDeployment(any(), any(), anyMap());
     }
 
+    // Catches: a deployment replaced by an update staying on its API, which no resource of the stack names.
+    @Test
+    void aReplacedDeploymentIsDeletedAtItsOwnApiOnceTheUpdateCommits() throws Exception {
+        StackResource r = replacedDeployment();
+
+        assertEquals("dep-2", r.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        verify(api, never()).deleteDeployment(anyString(), anyString(), anyString());
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(api).deleteDeployment("us-east-1", "api-1", "dep-1");
+        verify(api, never()).deleteDeployment("us-east-1", "api-2", "dep-2");
+    }
+
+    // Catches: a deployment deleted while a stage still serves it, which AWS refuses.
+    @Test
+    void aReplacedDeploymentAStageStillServesStaysOwed() throws Exception {
+        StackResource r = replacedDeployment();
+        Stage serving = new Stage();
+        serving.setStageName("prod");
+        serving.setDeploymentId("dep-1");
+        when(api.getStages("us-east-1", "api-1")).thenReturn(List.of(serving));
+
+        assertFalse(provisioner.completeUpdate(r).complete());
+
+        verify(api, never()).deleteDeployment(anyString(), anyString(), anyString());
+    }
+
+    // Catches: a deployment the stage's canary release serves being deleted with its stage still on it.
+    @Test
+    void aReplacedDeploymentAStageCanaryStillServesStaysOwed() throws Exception {
+        StackResource r = replacedDeployment();
+        Stage serving = new Stage();
+        serving.setStageName("prod");
+        serving.setDeploymentId("dep-0");
+        serving.setCanarySettings(new Stage.CanarySettings(10.0, "dep-1", null, null));
+        when(api.getStages("us-east-1", "api-1")).thenReturn(List.of(serving));
+
+        assertFalse(provisioner.completeUpdate(r).complete());
+
+        verify(api, never()).deleteDeployment(anyString(), anyString(), anyString());
+    }
+
+    // Catches: a rolled-back update keeping the replacement deployment, or leaving the resource on its id.
+    @Test
+    void aRolledBackDeploymentNamesTheOldOneAgainAndDeletesTheNewOne() throws Exception {
+        StackResource r = replacedDeployment();
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("dep-1", r.getPhysicalId());
+        assertEquals("dep-1", r.getAttributes().get("DeploymentId"));
+        verify(api).deleteDeployment("us-east-1", "api-2", "dep-2");
+        verify(api, never()).deleteDeployment("us-east-1", "api-1", "dep-1");
+    }
+
+    // Catches: a stack delete removing the deployment from under the stage its StageName made.
+    @Test
+    void deletingTheStackLeavesTheDeploymentToTheRestApiDelete() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-1", null, 0L));
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1"}
+                """), ctx());
+
+        provisioner.delete(r, "us-east-1");
+
+        verify(api, never()).deleteDeployment(anyString(), anyString(), anyString());
+    }
+
+    /** A deployment of api-1 that an update replaced with dep-2 on api-2, its cleanup not yet run. */
+    private StackResource replacedDeployment() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-1", null, 0L));
+        when(api.createDeployment(eq("us-east-1"), eq("api-2"), anyMap()))
+                .thenReturn(new Deployment("dep-2", null, 0L));
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1"}
+                """), ctx());
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-2"}
+                """), ctx("dep-1"));
+        return r;
+    }
+
     @Test
     void stageUsesTheStageNameAsPhysicalId() throws Exception {
         StackResource r = resource("AWS::ApiGateway::Stage", "Stage");

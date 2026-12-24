@@ -7,7 +7,7 @@ AWS::ApiGateway::Account	none:the update keeps a property the template drops
 AWS::ApiGateway::ApiKey	own
 AWS::ApiGateway::Authorizer	own
 AWS::ApiGateway::BasePathMapping	none:the update keeps a property the template drops
-AWS::ApiGateway::Deployment	none:no property is updated in place
+AWS::ApiGateway::Deployment	own
 AWS::ApiGateway::DocumentationPart	own
 AWS::ApiGateway::DocumentationVersion	own
 AWS::ApiGateway::DomainName	none:the update cannot clear every property
