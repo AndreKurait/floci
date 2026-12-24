@@ -192,6 +192,13 @@ AWS::SSO::Assignment
 AWS::SSO::Instance
 AWS::SecretsManager::RotationSchedule
 AWS::SecretsManager::SecretTargetAttachment
+AWS::SecurityHub::ConfigurationPolicy
+AWS::SecurityHub::DelegatedAdmin
+AWS::SecurityHub::FindingAggregator
+AWS::SecurityHub::Hub
+AWS::SecurityHub::OrganizationConfiguration
+AWS::SecurityHub::PolicyAssociation
+AWS::SecurityHub::Standard
 AWS::ServiceDiscovery::HttpNamespace
 AWS::ServiceDiscovery::PublicDnsNamespace
 AWS::Signer::ProfilePermission

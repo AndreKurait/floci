@@ -391,6 +391,13 @@ AWS::SecretsManager::ResourcePolicy	engine
 AWS::SecretsManager::RotationSchedule	engine
 AWS::SecretsManager::Secret	engine
 AWS::SecretsManager::SecretTargetAttachment	unchecked:not read yet
+AWS::SecurityHub::ConfigurationPolicy	engine
+AWS::SecurityHub::DelegatedAdmin	engine
+AWS::SecurityHub::FindingAggregator	engine
+AWS::SecurityHub::Hub	engine
+AWS::SecurityHub::OrganizationConfiguration	engine
+AWS::SecurityHub::PolicyAssociation	engine
+AWS::SecurityHub::Standard	engine
 AWS::ServiceDiscovery::HttpNamespace	engine
 AWS::ServiceDiscovery::PrivateDnsNamespace	engine
 AWS::ServiceDiscovery::PublicDnsNamespace	engine

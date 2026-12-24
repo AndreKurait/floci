@@ -391,6 +391,13 @@ AWS::SecretsManager::ResourcePolicy	own
 AWS::SecretsManager::RotationSchedule	own
 AWS::SecretsManager::Secret	none:the update cannot clear every property
 AWS::SecretsManager::SecretTargetAttachment	replay
+AWS::SecurityHub::ConfigurationPolicy	own
+AWS::SecurityHub::DelegatedAdmin	own
+AWS::SecurityHub::FindingAggregator	own
+AWS::SecurityHub::Hub	own
+AWS::SecurityHub::OrganizationConfiguration	own
+AWS::SecurityHub::PolicyAssociation	own
+AWS::SecurityHub::Standard	own
 AWS::ServiceDiscovery::HttpNamespace	own
 AWS::ServiceDiscovery::PrivateDnsNamespace	own
 AWS::ServiceDiscovery::PublicDnsNamespace	own

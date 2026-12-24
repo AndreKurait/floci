@@ -365,6 +365,18 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         save(region, state);
     }
 
+    /** DisableSecurityHub: the hub's settings, tags and enabled standards end with it. */
+    public synchronized void disableSecurityHub(String region) {
+        SecurityHubState state = requireSubscribed(region);
+        SecurityHubState initial = new SecurityHubState();
+        state.setEnabled(false);
+        state.setAutoEnableControls(initial.isAutoEnableControls());
+        state.setControlFindingGenerator(initial.getControlFindingGenerator());
+        state.setHubTags(initial.getHubTags());
+        state.setStandardsSubscriptions(initial.getStandardsSubscriptions());
+        save(region, state);
+    }
+
     // ── Standards ─────────────────────────────────────────────────────────────
 
     /** A standard Security Hub offers: its path after the ARN's resource type, name, and scope. */
@@ -555,6 +567,15 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         return state;
     }
 
+    public synchronized void deleteFindingAggregator(String region, String findingAggregatorArn) {
+        requireEnabled(region);
+        SecurityHubState state = getFindingAggregator(region, findingAggregatorArn);
+        state.setAggregatorArn(null);
+        state.setRegionLinkingMode(null);
+        state.setRegions(null);
+        save(region, state);
+    }
+
     public synchronized void updateOrganizationConfiguration(String region, JsonNode request) {
         SecurityHubState state = requireAdministrator(region);
         JsonNode autoEnable = request.get("AutoEnable");
@@ -671,6 +692,21 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         state.getPolicies().put(id, merged);
         save(region, state);
         return merged;
+    }
+
+    /** DeleteConfigurationPolicy: one that a target still has is refused, as AWS wants it disassociated first. */
+    public synchronized void deleteConfigurationPolicy(String region, String identifier) {
+        String id = normalizePolicyId(identifier);
+        SecurityHubState state = requireAdministrator(region);
+        if (!state.getPolicies().containsKey(id)) {
+            throw notFound("The configuration policy was not found.");
+        }
+        if (state.getAssociations().values().stream()
+                .anyMatch(association -> id.equals(association.getPolicyId()) && !association.isDisassociating())) {
+            throw conflict("The configuration policy is associated with a target.");
+        }
+        state.getPolicies().remove(id);
+        save(region, state);
     }
 
     public synchronized SecurityHubAssociation associate(String region, JsonNode request) {

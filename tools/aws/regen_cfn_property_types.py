@@ -164,6 +164,13 @@ RESOURCE_TYPES = [
     'AWS::SQS::QueuePolicy',
     'AWS::SSM::PatchBaseline',
     'AWS::SSM::ResourceDataSync',
+    'AWS::SecurityHub::ConfigurationPolicy',
+    'AWS::SecurityHub::DelegatedAdmin',
+    'AWS::SecurityHub::FindingAggregator',
+    'AWS::SecurityHub::Hub',
+    'AWS::SecurityHub::OrganizationConfiguration',
+    'AWS::SecurityHub::PolicyAssociation',
+    'AWS::SecurityHub::Standard',
     'AWS::XRay::SamplingRule',
 ]
 

@@ -30,6 +30,7 @@ order:
   - AWS::SSM
   - AWS::KMS
   - AWS::SecretsManager
+  - AWS::SecurityHub
   - AWS::ECR
   - AWS::ECS
   - AWS::EFS
@@ -218,6 +219,7 @@ service_labels:
   AWS::AccessAnalyzer: IAM Access Analyzer
   AWS::RAM: Resource Access Manager
   AWS::CE: Cost Explorer
+  AWS::SecurityHub: Security Hub
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -269,6 +271,13 @@ notes:
   AWS::CodeBuild::ReportGroup: '`Ref` returns the ARN; `DeleteReports` is ignored, as builds make no reports'
   AWS::CodeBuild::SourceCredential: '`Ref` returns the ARN; it fails when the account has a credential for the provider and the kind of sign-in; the token is not kept, as builds sign in to no provider, and `Username` is ignored'
   AWS::SES::ContactList: '`Ref` returns the name; an account has one list in a Region, so a second one fails; an update leaves a description or topics that the template drops'
+  AWS::SecurityHub::ConfigurationPolicy: '`Ref` returns the ARN; an update leaves a description that the template drops'
+  AWS::SecurityHub::DelegatedAdmin: '`Ref` returns `<account>/<Region>`; only the management account of an organization can make it'
+  AWS::SecurityHub::FindingAggregator: '`Ref` returns the ARN; it fails when the account has one'
+  AWS::SecurityHub::Hub: '`Ref` returns the ARN; it fails when Security Hub is on already; another `EnableDefaultStandards` changes nothing later'
+  AWS::SecurityHub::OrganizationConfiguration: '`Ref` returns `<account>/<Region>/securityhub-organization-configuration`; a deleted one leaves local configuration that enables nothing in new accounts'
+  AWS::SecurityHub::PolicyAssociation: '`Ref` returns `<TargetType>/<TargetId>`; it fails when the target has a policy of its own already'
+  AWS::SecurityHub::Standard: '`Ref` returns the ARN of the subscription; it fails when the standard is enabled already, as those of `EnableDefaultStandards` are; `DisabledStandardsControls` is ignored'
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region

@@ -12,6 +12,7 @@ import io.floci.aws.services.securityhub.model.SecurityHubMember;
 import io.floci.aws.services.securityhub.model.SecurityHubState;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
@@ -198,6 +199,13 @@ public class SecurityHubController {
         return empty();
     }
 
+    @DELETE
+    @Path("/accounts")
+    public Response disableSecurityHub(@Context HttpHeaders headers) {
+        securityHubService.disableSecurityHub(region(headers));
+        return empty();
+    }
+
     @GET
     @Path("/standards")
     public Response describeStandards(@Context HttpHeaders headers,
@@ -330,6 +338,14 @@ public class SecurityHubController {
         return Response.ok(response).build();
     }
 
+    @DELETE
+    @Path("/findingAggregator/delete/{findingAggregatorArn: .+}")
+    public Response deleteFindingAggregator(@Context HttpHeaders headers,
+                                            @PathParam("findingAggregatorArn") String findingAggregatorArn) {
+        securityHubService.deleteFindingAggregator(region(headers), findingAggregatorArn);
+        return empty();
+    }
+
     @GET
     @Path("/organization/configuration")
     public Response describeOrganizationConfiguration(@Context HttpHeaders headers) {
@@ -391,6 +407,13 @@ public class SecurityHubController {
         String region = region(headers);
         return Response.ok(policyDocument(region, id,
                 securityHubService.updateConfigurationPolicy(region, id, readTree(body)))).build();
+    }
+
+    @DELETE
+    @Path("/configurationPolicy/{id: .+}")
+    public Response deleteConfigurationPolicy(@Context HttpHeaders headers, @PathParam("id") String id) {
+        securityHubService.deleteConfigurationPolicy(region(headers), id);
+        return empty();
     }
 
     @POST

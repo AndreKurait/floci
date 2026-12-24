@@ -20,6 +20,7 @@ Floci implements the AWS Security Hub CSPM organization and central-configuratio
 | `DescribeHub` | - |
 | `EnableSecurityHub` | - |
 | `UpdateSecurityHubConfiguration` | - |
+| `DisableSecurityHub` | - |
 | `DescribeStandards` | Lists the standards Security Hub offers: CIS 1.2.0, 1.4.0, 3.0.0 and 5.0.0, AFSBP, NIST 800-53 Rev5, PCI DSS 3.2.1 and 4.0.1, and the resource tagging standard |
 | `BatchEnableStandards` | Subscribes standards (`READY` at once); an unknown standards ARN is `InvalidInputException`, a disabled hub `InvalidAccessException`. `EnableSecurityHub` subscribes AFSBP and CIS 1.2.0 unless `EnableDefaultStandards` is false |
 | `BatchDisableStandards` | Removes subscriptions, answered as `DELETING`; an unknown one is `ResourceNotFoundException`, and then none of the batch is removed |
@@ -30,12 +31,14 @@ Floci implements the AWS Security Hub CSPM organization and central-configuratio
 | `CreateFindingAggregator` | - |
 | `GetFindingAggregator` | - |
 | `UpdateFindingAggregator` | - |
+| `DeleteFindingAggregator` | - |
 | `DescribeOrganizationConfiguration` | - |
 | `UpdateOrganizationConfiguration` | - |
 | `ListConfigurationPolicies` | - |
 | `CreateConfigurationPolicy` | - |
 | `GetConfigurationPolicy` | - |
 | `UpdateConfigurationPolicy` | - |
+| `DeleteConfigurationPolicy` | - |
 | `GetConfigurationPolicyAssociation` | - |
 | `StartConfigurationPolicyAssociation` | - |
 | `StartConfigurationPolicyDisassociation` | - |
@@ -64,6 +67,17 @@ Finding aggregators support `ALL_REGIONS`, `ALL_REGIONS_EXCEPT_SPECIFIED`, `SPEC
 Central organization configuration models asynchronous convergence. Changing to `CENTRAL` first reports organization status `PENDING`; a subsequent poll converges to `ENABLED`. Central configuration forces `AutoEnable` to `false` and `AutoEnableStandards` to `NONE`, as AWS does in the home and linked Regions. Configuration-policy association behaves similarly with `PENDING` followed by `SUCCESS`. Disassociation is represented as a pending transition before the association disappears.
 
 Configuration-policy and hub tags are persisted and returned through the shared Security Hub tagging routes. Tag keys and values use the AWS Security Hub constraints, including the reserved `aws:` prefix restriction.
+
+`DisableSecurityHub` turns the hub off, and its settings, tags and enabled standards end with it; imported findings stay. `DeleteConfigurationPolicy` refuses a policy that a target still has.
+
+## CloudFormation
+
+A stack makes [`AWS::SecurityHub::Hub`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-securityhub-hub.html), [`Standard`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-securityhub-standard.html), [`FindingAggregator`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-securityhub-findingaggregator.html), [`DelegatedAdmin`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-securityhub-delegatedadmin.html), [`OrganizationConfiguration`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-securityhub-organizationconfiguration.html), [`ConfigurationPolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-securityhub-configurationpolicy.html) and [`PolicyAssociation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-securityhub-policyassociation.html).
+
+- What the account has already fails the stack, so a `Standard` of the defaults needs a hub with `EnableDefaultStandards: false`. The organization's configuration is always there: a stack takes it over, a rollback puts back what it was, and a delete leaves local configuration that enables Security Hub in no new account.
+- `EnableDefaultStandards` counts only when the hub is made. `DisabledStandardsControls` is ignored, as controls are not evaluated.
+- With IAM enforcement on, `DelegatedAdmin`, `OrganizationConfiguration` and `PolicyAssociation`, which act on other accounts, need the permission of the direct calls for the stack's role, or for who runs the stack operation.
+- The other `AWS::SecurityHub` types do nothing yet.
 
 ## AWS-compatible failures
 

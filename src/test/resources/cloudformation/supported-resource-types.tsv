@@ -391,6 +391,13 @@ AWS::SecretsManager::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::SecretsManager::RotationSchedule	SecretRotationScheduleCfnProvisioner
 AWS::SecretsManager::Secret	SecretsManagerCfnProvisioner
 AWS::SecretsManager::SecretTargetAttachment	SecretTargetAttachmentCfnProvisioner
+AWS::SecurityHub::ConfigurationPolicy	SecurityHubCfnProvisioner
+AWS::SecurityHub::DelegatedAdmin	SecurityHubCfnProvisioner
+AWS::SecurityHub::FindingAggregator	SecurityHubCfnProvisioner
+AWS::SecurityHub::Hub	SecurityHubCfnProvisioner
+AWS::SecurityHub::OrganizationConfiguration	SecurityHubCfnProvisioner
+AWS::SecurityHub::PolicyAssociation	SecurityHubCfnProvisioner
+AWS::SecurityHub::Standard	SecurityHubCfnProvisioner
 AWS::ServiceDiscovery::HttpNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::PrivateDnsNamespace	CloudMapCfnProvisioner
 AWS::ServiceDiscovery::PublicDnsNamespace	CloudMapCfnProvisioner

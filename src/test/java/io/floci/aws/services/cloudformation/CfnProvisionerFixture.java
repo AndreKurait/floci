@@ -224,6 +224,7 @@ import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleGroupC
 import io.floci.aws.services.cloudformation.provisioners.SecretRotationScheduleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecretTargetAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecretsManagerCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SecurityHubCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesContactListCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesEventDestinationCfnProvisioner;
@@ -360,6 +361,7 @@ import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.securityhub.SecurityHubService;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesContactService;
 import io.floci.aws.services.ses.SesIdentityService;
@@ -699,6 +701,8 @@ final class CfnProvisionerFixture {
             discovered.add(new MskCfnProvisioner(mock(MskService.class), mock(MskScramSecretsService.class),
                     mock(CfnResourceAccess.class)));
             discovered.add(new DlmCfnProvisioner(mock(DlmService.class)));
+            discovered.add(new SecurityHubCfnProvisioner(mock(SecurityHubService.class), mock(RegionResolver.class),
+                    mock(CfnResourceAccess.class)));
             discovered.add(new ApiGatewayVpcLinkCfnProvisioner(mock(ApiGatewayService.class)));
             discovered.add(new CodeBuildReportGroupCfnProvisioner(mock(CodeBuildService.class),
                     mock(RegionResolver.class)));

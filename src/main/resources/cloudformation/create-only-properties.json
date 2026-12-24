@@ -1816,6 +1816,20 @@
   "AWS::SecretsManager::SecretTargetAttachment": [
     "SecretId"
   ],
+  "AWS::SecurityHub::ConfigurationPolicy": [],
+  "AWS::SecurityHub::DelegatedAdmin": [
+    "AdminAccountId"
+  ],
+  "AWS::SecurityHub::FindingAggregator": [],
+  "AWS::SecurityHub::Hub": [],
+  "AWS::SecurityHub::OrganizationConfiguration": [],
+  "AWS::SecurityHub::PolicyAssociation": [
+    "TargetId",
+    "TargetType"
+  ],
+  "AWS::SecurityHub::Standard": [
+    "StandardsArn"
+  ],
   "AWS::ServiceDiscovery::HttpNamespace": [
     "Name"
   ],

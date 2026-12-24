@@ -115,6 +115,13 @@
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
     "AWS::SSM::PatchBaseline": "AWS::SSM::PatchBaseline",
     "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync",
+    "AWS::SecurityHub::ConfigurationPolicy": "AWS::SecurityHub::ConfigurationPolicy",
+    "AWS::SecurityHub::DelegatedAdmin": "AWS::SecurityHub::DelegatedAdmin",
+    "AWS::SecurityHub::FindingAggregator": "AWS::SecurityHub::FindingAggregator",
+    "AWS::SecurityHub::Hub": "AWS::SecurityHub::Hub",
+    "AWS::SecurityHub::OrganizationConfiguration": "AWS::SecurityHub::OrganizationConfiguration",
+    "AWS::SecurityHub::PolicyAssociation": "AWS::SecurityHub::PolicyAssociation",
+    "AWS::SecurityHub::Standard": "AWS::SecurityHub::Standard",
     "AWS::XRay::SamplingRule": "AWS::XRay::SamplingRule"
   },
   "shapes": {
@@ -13126,6 +13133,336 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 64
+    },
+    "AWS::SecurityHub::ConfigurationPolicy": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::SecurityHub::ConfigurationPolicy.Arn",
+        "Name": "AWS::SecurityHub::ConfigurationPolicy.Name",
+        "Description": "AWS::SecurityHub::ConfigurationPolicy.Description",
+        "ConfigurationPolicy": "AWS::SecurityHub::ConfigurationPolicy/Policy",
+        "Id": "AWS::SecurityHub::ConfigurationPolicy.Id",
+        "CreatedAt": "String",
+        "UpdatedAt": "String",
+        "ServiceEnabled": "Boolean",
+        "Tags": "AWS::SecurityHub::ConfigurationPolicy/Tags"
+      },
+      "required": [
+        "ConfigurationPolicy",
+        "Name"
+      ]
+    },
+    "AWS::SecurityHub::ConfigurationPolicy.Arn": {
+      "type": "string",
+      "pattern": "^arn:aws\\S*:securityhub:[a-z0-9-]+:[0-9]{12}:configuration-policy/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "AWS::SecurityHub::ConfigurationPolicy.Description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 512
+    },
+    "AWS::SecurityHub::ConfigurationPolicy.Id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "AWS::SecurityHub::ConfigurationPolicy.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/ParameterConfiguration": {
+      "type": "structure",
+      "members": {
+        "ValueType": "String",
+        "Value": "AWS::SecurityHub::ConfigurationPolicy/ParameterValue"
+      },
+      "required": [
+        "ValueType"
+      ]
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/ParameterValue": {
+      "type": "structure",
+      "members": {
+        "Boolean": "Boolean",
+        "Double": "Double",
+        "Enum": "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.Enum",
+        "EnumList": "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.EnumList",
+        "Integer": "Integer",
+        "IntegerList": "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.IntegerList",
+        "String": "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.String",
+        "StringList": "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.StringList"
+      }
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.Enum": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.EnumList": {
+      "type": "list",
+      "member": "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.EnumList[]",
+      "maxItems": 100,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.EnumList[]": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.IntegerList": {
+      "type": "list",
+      "member": "Integer",
+      "maxItems": 100,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.String": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.StringList": {
+      "type": "list",
+      "member": "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.StringList[]",
+      "maxItems": 100,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/ParameterValue.StringList[]": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/Policy": {
+      "type": "structure",
+      "members": {
+        "SecurityHub": "AWS::SecurityHub::ConfigurationPolicy/SecurityHubPolicy"
+      }
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityControlCustomParameter": {
+      "type": "structure",
+      "members": {
+        "Parameters": "AWS::SecurityHub::ConfigurationPolicy/SecurityControlCustomParameter.Parameters",
+        "SecurityControlId": "AWS::SecurityHub::ConfigurationPolicy/SecurityControlCustomParameter.SecurityControlId"
+      }
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityControlCustomParameter.Parameters": {
+      "type": "map",
+      "value": "AWS::SecurityHub::ConfigurationPolicy/ParameterConfiguration"
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityControlCustomParameter.SecurityControlId": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration": {
+      "type": "structure",
+      "members": {
+        "DisabledSecurityControlIdentifiers": "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration.DisabledSecurityControlIdentifiers",
+        "EnabledSecurityControlIdentifiers": "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration.EnabledSecurityControlIdentifiers",
+        "SecurityControlCustomParameters": "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration.SecurityControlCustomParameters"
+      }
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration.DisabledSecurityControlIdentifiers": {
+      "type": "list",
+      "member": "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration.DisabledSecurityControlIdentifiers[]",
+      "maxItems": 1000,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration.DisabledSecurityControlIdentifiers[]": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration.EnabledSecurityControlIdentifiers": {
+      "type": "list",
+      "member": "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration.EnabledSecurityControlIdentifiers[]",
+      "maxItems": 1000,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration.EnabledSecurityControlIdentifiers[]": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration.SecurityControlCustomParameters": {
+      "type": "list",
+      "member": "AWS::SecurityHub::ConfigurationPolicy/SecurityControlCustomParameter",
+      "maxItems": 1000,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityHubPolicy": {
+      "type": "structure",
+      "members": {
+        "EnabledStandardIdentifiers": "AWS::SecurityHub::ConfigurationPolicy/SecurityHubPolicy.EnabledStandardIdentifiers",
+        "ServiceEnabled": "Boolean",
+        "SecurityControlsConfiguration": "AWS::SecurityHub::ConfigurationPolicy/SecurityControlsConfiguration"
+      }
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityHubPolicy.EnabledStandardIdentifiers": {
+      "type": "list",
+      "member": "AWS::SecurityHub::ConfigurationPolicy/SecurityHubPolicy.EnabledStandardIdentifiers[]",
+      "maxItems": 1000,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/SecurityHubPolicy.EnabledStandardIdentifiers[]": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/Tags": {
+      "type": "map",
+      "value": "AWS::SecurityHub::ConfigurationPolicy/Tags.*"
+    },
+    "AWS::SecurityHub::ConfigurationPolicy/Tags.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::SecurityHub::DelegatedAdmin": {
+      "type": "structure",
+      "members": {
+        "DelegatedAdminIdentifier": "AWS::SecurityHub::DelegatedAdmin.DelegatedAdminIdentifier",
+        "AdminAccountId": "AWS::SecurityHub::DelegatedAdmin.AdminAccountId",
+        "Status": "String"
+      },
+      "required": [
+        "AdminAccountId"
+      ]
+    },
+    "AWS::SecurityHub::DelegatedAdmin.AdminAccountId": {
+      "type": "string",
+      "pattern": "^[0-9]{12}$"
+    },
+    "AWS::SecurityHub::DelegatedAdmin.DelegatedAdminIdentifier": {
+      "type": "string",
+      "pattern": "^[0-9]{12}/[a-zA-Z0-9-]{1,32}$"
+    },
+    "AWS::SecurityHub::FindingAggregator": {
+      "type": "structure",
+      "members": {
+        "FindingAggregatorArn": "AWS::SecurityHub::FindingAggregator.FindingAggregatorArn",
+        "RegionLinkingMode": "String",
+        "Regions": "AWS::SecurityHub::FindingAggregator.Regions",
+        "FindingAggregationRegion": "AWS::SecurityHub::FindingAggregator/Region"
+      },
+      "required": [
+        "RegionLinkingMode"
+      ]
+    },
+    "AWS::SecurityHub::FindingAggregator.FindingAggregatorArn": {
+      "type": "string",
+      "pattern": "arn:aws\\S*:securityhub:\\S*"
+    },
+    "AWS::SecurityHub::FindingAggregator.Regions": {
+      "type": "list",
+      "member": "AWS::SecurityHub::FindingAggregator/Region",
+      "minItems": 1,
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::FindingAggregator/Region": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9-]{1,32}$"
+    },
+    "AWS::SecurityHub::Hub": {
+      "type": "structure",
+      "members": {
+        "ARN": "AWS::SecurityHub::Hub.ARN",
+        "EnableDefaultStandards": "Boolean",
+        "ControlFindingGenerator": "AWS::SecurityHub::Hub.ControlFindingGenerator",
+        "AutoEnableControls": "Boolean",
+        "Tags": "AWS::SecurityHub::Hub/Tags",
+        "SubscribedAt": "String"
+      }
+    },
+    "AWS::SecurityHub::Hub.ARN": {
+      "type": "string",
+      "pattern": "^arn:.*"
+    },
+    "AWS::SecurityHub::Hub.ControlFindingGenerator": {
+      "type": "string",
+      "pattern": "^(SECURITY_CONTROL|STANDARD_CONTROL)$"
+    },
+    "AWS::SecurityHub::Hub/Tags": {
+      "type": "map",
+      "value": "AWS::SecurityHub::Hub/Tags.*"
+    },
+    "AWS::SecurityHub::Hub/Tags.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::SecurityHub::OrganizationConfiguration": {
+      "type": "structure",
+      "members": {
+        "AutoEnable": "Boolean",
+        "AutoEnableStandards": "String",
+        "ConfigurationType": "String",
+        "Status": "String",
+        "StatusMessage": "String",
+        "MemberAccountLimitReached": "Boolean",
+        "OrganizationConfigurationIdentifier": "AWS::SecurityHub::OrganizationConfiguration.OrganizationConfigurationIdentifier"
+      },
+      "required": [
+        "AutoEnable"
+      ]
+    },
+    "AWS::SecurityHub::OrganizationConfiguration.OrganizationConfigurationIdentifier": {
+      "type": "string",
+      "pattern": "^[0-9]{12}/[a-zA-Z0-9-]{1,32}/securityhub-organization-configuration$"
+    },
+    "AWS::SecurityHub::PolicyAssociation": {
+      "type": "structure",
+      "members": {
+        "ConfigurationPolicyId": "AWS::SecurityHub::PolicyAssociation.ConfigurationPolicyId",
+        "AssociationStatus": "String",
+        "AssociationType": "String",
+        "AssociationStatusMessage": "String",
+        "TargetId": "String",
+        "TargetType": "String",
+        "UpdatedAt": "String",
+        "AssociationIdentifier": "String"
+      },
+      "required": [
+        "TargetId",
+        "TargetType",
+        "ConfigurationPolicyId"
+      ]
+    },
+    "AWS::SecurityHub::PolicyAssociation.ConfigurationPolicyId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$|^SELF_MANAGED_SECURITY_HUB$"
+    },
+    "AWS::SecurityHub::Standard": {
+      "type": "structure",
+      "members": {
+        "StandardsSubscriptionArn": "AWS::SecurityHub::Standard.StandardsSubscriptionArn",
+        "StandardsArn": "AWS::SecurityHub::Standard.StandardsArn",
+        "DisabledStandardsControls": "AWS::SecurityHub::Standard.DisabledStandardsControls"
+      },
+      "required": [
+        "StandardsArn"
+      ]
+    },
+    "AWS::SecurityHub::Standard.DisabledStandardsControls": {
+      "type": "list",
+      "member": "AWS::SecurityHub::Standard/StandardsControl",
+      "minItems": 0,
+      "maxItems": 100,
+      "uniqueItems": true
+    },
+    "AWS::SecurityHub::Standard.StandardsArn": {
+      "type": "string",
+      "pattern": "arn:aws\\S*:securityhub:\\S"
+    },
+    "AWS::SecurityHub::Standard.StandardsSubscriptionArn": {
+      "type": "string",
+      "pattern": "arn:aws\\S*:securityhub:\\S*"
+    },
+    "AWS::SecurityHub::Standard/StandardsControl": {
+      "type": "structure",
+      "members": {
+        "StandardsControlArn": "AWS::SecurityHub::Standard/StandardsControl.StandardsControlArn",
+        "Reason": "String"
+      },
+      "required": [
+        "StandardsControlArn"
+      ]
+    },
+    "AWS::SecurityHub::Standard/StandardsControl.StandardsControlArn": {
+      "type": "string",
+      "pattern": "arn:aws\\S*:securityhub:\\S*"
     },
     "AWS::XRay::SamplingRule": {
       "type": "structure",

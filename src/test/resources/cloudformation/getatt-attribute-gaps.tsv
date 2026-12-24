@@ -72,6 +72,7 @@ AWS::RDS::GlobalCluster	GlobalEndpoint	the global writer endpoint, which follows
 AWS::RDS::Integration	Statistics	the replication lag and table counts AWS gives for an Amazon S3 Tables target, which Floci's integrations do not have
 AWS::Redshift::Cluster	DeferMaintenanceIdentifier	Floci does not emulate deferred maintenance windows
 AWS::RedshiftServerless::Namespace	Namespace	the whole Namespace object has no scalar GetAtt form; its members are set under the dotted Namespace.* attributes instead, the form AWS's GetAtt exposes
+AWS::SecurityHub::OrganizationConfiguration	StatusMessage	Floci has none: a change of the configuration does not fail
 AWS::Transfer::Server	As2ServiceManagedEgressIpAddresses	AS2 managed egress IP allocation is not emulated by the Transfer management-plane service
 AWS::SecretsManager::Secret	Id	Fn::GetAtt Id on a secret is its ARN, which the provisioner already sets as the physical id and as Arn; closable, deferred to a follow-up PR to keep this one a pure move
 AWS::EKS::Cluster	EncryptionConfigKeyArn	not modeled: Floci does not apply envelope encryption, so no KMS key arn is resolved

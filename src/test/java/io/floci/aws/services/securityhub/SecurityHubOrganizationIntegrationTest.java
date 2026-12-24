@@ -155,6 +155,43 @@ class SecurityHubOrganizationIntegrationTest {
     }
 
     @Test
+    void theHubTheAggregatorAndAPolicyThatNoTargetHasCanBeRemoved() {
+        String management = "920000000051";
+        String administrator = "920000000052";
+        createOrganization(management, administrator);
+        designateAdministrator(management, administrator);
+        String aggregator = given().contentType("application/json").header("Authorization", auth(administrator))
+                .body("{\"RegionLinkingMode\":\"ALL_REGIONS\"}").post("/findingAggregator/create")
+                .then().statusCode(200).extract().path("FindingAggregatorArn");
+        String policy = given().contentType("application/json").header("Authorization", auth(administrator))
+                .body("{\"Name\":\"removed-policy\",\"ConfigurationPolicy\":{"
+                        + "\"SecurityHub\":{\"ServiceEnabled\":true}}}")
+                .post("/configurationPolicy/create").then().statusCode(200).extract().path("Id");
+        String target = "\"Target\":{\"AccountId\":\"" + administrator + "\"}";
+        String association = "{\"ConfigurationPolicyIdentifier\":\"" + policy + "\"," + target + "}";
+        given().contentType("application/json").header("Authorization", auth(administrator)).body(association)
+                .post("/configurationPolicyAssociation/associate").then().statusCode(200);
+
+        given().header("Authorization", auth(administrator)).delete("/configurationPolicy/" + policy)
+                .then().statusCode(409).body("__type", equalTo("ResourceConflictException"));
+        given().contentType("application/json").header("Authorization", auth(administrator)).body(association)
+                .post("/configurationPolicyAssociation/disassociate").then().statusCode(200);
+        given().header("Authorization", auth(administrator)).delete("/configurationPolicy/" + policy)
+                .then().statusCode(200);
+        given().header("Authorization", auth(administrator)).delete("/configurationPolicy/" + policy)
+                .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
+
+        given().header("Authorization", auth(administrator)).delete("/findingAggregator/delete/" + aggregator)
+                .then().statusCode(200);
+        given().header("Authorization", auth(administrator)).get("/findingAggregator/list").then().statusCode(200)
+                .body("FindingAggregators", hasSize(0));
+
+        given().header("Authorization", auth(administrator)).delete("/accounts").then().statusCode(200);
+        given().header("Authorization", auth(administrator)).get("/accounts")
+                .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
     void invalidAdminAccountIdReturnsValidationException() {
         given().contentType("application/json").header("Authorization", auth("920000000041"))
                 .body("{\"AdminAccountId\":\"bad\"}").post("/organization/admin/enable")
