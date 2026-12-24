@@ -302,8 +302,8 @@ public class MemoryDbContainerManager implements ShutdownHook {
      * timeout throws without ever returning the handle to the caller. In that case rollback
      * can't go through {@link #stop} (it has no handle), so it cleans up by name instead. Falls
      * back to the deterministic container name to catch a container that failed before it was
-     * registered, removing it only when this Floci created it. Idempotent: a no-op when nothing is
-     * running for the name.
+     * registered, removing it only when this Floci created it and leaving another's alone.
+     * Idempotent: a no-op when nothing is running for the name.
      */
     public void stopByClusterName(String clusterName) {
         stopByClusterName(clusterName, regionResolver.getAccountId(), resolvedRegion(), clusterName);
@@ -315,15 +315,15 @@ public class MemoryDbContainerManager implements ShutdownHook {
             stop(handle);
             return;
         }
-        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager,
-                containerName(accountId, region, logicalName), true);
+        removeUntracked(containerName(accountId, region, logicalName));
     }
 
     /**
      * Removes a stored cluster's container, and its volume as a delete does, or throws when one of them may still be
      * there. The container is looked for under the cluster's name too: a restore that failed clears it from the
      * record, and may have left one of an earlier run of Floci. A cluster with none on record where no Docker daemon
-     * answers was made without one, as {@link #tryStart} says, or lost it to a restore that failed.
+     * answers was made without one, as {@link #tryStart} says, or lost it to a restore that failed. Another's container
+     * under that name is left alone.
      */
     public void removeCluster(String runtimeIdentity, String accountId, String region, Cluster cluster) {
         MemoryDbContainerHandle active = activeContainers.get(runtimeIdentity);
@@ -338,9 +338,13 @@ public class MemoryDbContainerManager implements ShutdownHook {
             }
             return;
         }
-        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager,
-                containerName(accountId, region, cluster.getName()), true);
+        removeUntracked(containerName(accountId, region, cluster.getName()));
         removeStorage(runtimeIdentity, cluster.getVolumeId());
+    }
+
+    private void removeUntracked(String containerName) {
+        ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager, containerName)
+                .ifPresent(id -> lifecycleManager.removeIfExistsStrict(id, true));
     }
 
     /** As {@link #removeCluster}, unless a reset gives up the container of an earlier run of Floci. */

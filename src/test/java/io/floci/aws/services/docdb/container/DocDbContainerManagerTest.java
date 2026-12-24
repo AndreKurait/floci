@@ -16,6 +16,7 @@ import io.floci.aws.services.docdb.model.DocDbCluster;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
@@ -441,6 +442,9 @@ class DocDbContainerManagerTest {
                     .when(lifecycle).stopAndRemoveStrict(eq("container-id"), any(), eq(5), eq(true));
             doThrow(new IllegalStateException("volume in use")).doNothing()
                     .when(lifecycle).removeOwnedVolumeStrict("floci-aws-docdb-vol-1");
+            // One an earlier run left under the cluster's name goes too, by its ID.
+            when(lifecycle.ownContainerId(eq("floci-aws-docdb-000000000000-us-east-1-cluster1"), any()))
+                    .thenReturn(Optional.of("left-id"));
             DocDbCluster cluster = cluster("container-id", "vol-1");
 
             assertThrows(IllegalStateException.class,
@@ -451,9 +455,27 @@ class DocDbContainerManagerTest {
             manager.removeCluster("000000000000", "us-east-1", cluster);
 
             verify(lifecycle, times(2)).removeOwnedVolumeStrict("floci-aws-docdb-vol-1");
-            verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(
-                    eq("floci-aws-docdb-000000000000-us-east-1-cluster1"), eq(true), any());
+            verify(lifecycle, times(2)).removeIfExistsStrict("left-id", true);
         }
+    }
+
+    // Catches: a delete or a reset that another Floci's container under the cluster's name fails for good, or that
+    // removes that container.
+    @Test
+    void anotherFlocisContainerUnderTheClustersNameStaysAndHoldsNothingUp() {
+        String name = "floci-aws-docdb-000000000000-us-east-1-cluster1";
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis(name, "docdb");
+        DocDbContainerManager manager = newManager(SharedDaemon.lifecycleOn(docker),
+                mock(ContainerBuilder.Builder.class), storage("memory", null, true));
+        DocDbCluster cluster = cluster(null, "vol-1");
+
+        SharedDaemon.assertLeavesAlone(docker, name,
+                () -> manager.removeCluster("000000000000", "us-east-1", cluster));
+        SharedDaemon.assertLeavesAlone(docker, name,
+                () -> manager.removeClusterForReset("000000000000", "us-east-1", cluster));
+
+        // Each went on to the cluster's volume.
+        verify(docker, times(2)).inspectVolumeCmd("floci-aws-docdb-vol-1");
     }
 
     // Catches: a container of this process given up for want of Docker, or a reset that fails for one that is not.

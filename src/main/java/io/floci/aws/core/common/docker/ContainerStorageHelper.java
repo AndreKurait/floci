@@ -496,6 +496,18 @@ public final class ContainerStorageHelper {
                 .toList();
     }
 
+    /**
+     * As {@link #ownContainerIds} for one exact name that has no legacy spelling, by the rule of
+     * {@link #removeStaleExactNameStrict}. A start that needs the name free uses that method instead: it fails on
+     * another's container, which this one leaves under the name.
+     */
+    public static Optional<String> ownExactNameContainerId(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name) {
+        return lifecycleManager.ownContainerId(name, createdUnderExactName(config));
+    }
+
     private static Predicate<Map<String, String>> createdUnderExactName(EmulatorConfig config) {
         return createdUnder(config, true);
     }

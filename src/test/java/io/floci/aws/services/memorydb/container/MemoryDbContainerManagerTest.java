@@ -1,5 +1,6 @@
 package io.floci.aws.services.memorydb.container;
 
+import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BackendNetworks;
@@ -12,6 +13,7 @@ import io.floci.aws.services.memorydb.model.Cluster;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -141,10 +143,12 @@ class MemoryDbContainerManagerTest {
         // No container was ever registered for this name (e.g. it failed before registration).
         // Rollback still looks under the deterministic name, but removes only a container whose labels
         // show this Floci created it, by its inspected ID.
+        when(lifecycleManager.ownContainerId(eq("floci-aws-memorydb-my-cluster"), any()))
+                .thenReturn(Optional.of("left-id"));
         manager.stopByClusterName("my-cluster");
 
-        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-aws-memorydb-my-cluster"), eq(true), any());
-        verify(lifecycleManager, Mockito.never()).removeIfExistsStrict(anyString(), anyBoolean());
+        verify(lifecycleManager).removeIfExistsStrict("left-id", true);
+        verify(lifecycleManager, times(1)).removeIfExistsStrict(anyString(), anyBoolean());
     }
 
     /** The backend's data volume is mounted only when this Floci created it (with owner labels on a new one). */
@@ -308,6 +312,8 @@ class MemoryDbContainerManagerTest {
                     .when(lifecycle).stopAndRemoveStrict(eq("container-id"), any(), eq(5), eq(true));
             doThrow(new IllegalStateException("volume in use")).doNothing()
                     .when(lifecycle).removeOwnedVolumeStrict("floci-aws-memorydb-vol-1");
+            // One an earlier run left under the cluster's name goes too, by its ID.
+            when(lifecycle.ownContainerId(eq("floci-aws-memorydb-cluster1"), any())).thenReturn(Optional.of("left-id"));
             Cluster cluster = cluster("container-id");
 
             assertThrows(IllegalStateException.class, () -> remove(manager, cluster));
@@ -316,9 +322,27 @@ class MemoryDbContainerManagerTest {
             remove(manager, cluster);
 
             verify(lifecycle, times(2)).removeOwnedVolumeStrict("floci-aws-memorydb-vol-1");
-            verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(
-                    eq("floci-aws-memorydb-cluster1"), eq(true), any());
+            verify(lifecycle, times(2)).removeIfExistsStrict("left-id", true);
         }
+    }
+
+    // Catches: a delete, a reset or the rollback of a refused start that another Floci's container under the cluster's
+    // name fails for good, or that removes that container.
+    @Test
+    void anotherFlocisContainerUnderTheClustersNameStaysAndHoldsNothingUp() {
+        String name = "floci-aws-memorydb-cluster1";
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis(name, "memorydb");
+        MemoryDbContainerManager manager = removingVolumes(SharedDaemon.lifecycleOn(docker));
+        Cluster cluster = cluster(null);
+
+        SharedDaemon.assertLeavesAlone(docker, name, () -> remove(manager, cluster));
+        SharedDaemon.assertLeavesAlone(docker, name,
+                () -> manager.removeClusterForReset(IDENTITY, "000000000000", "us-east-1", cluster));
+        SharedDaemon.assertLeavesAlone(docker, name,
+                () -> manager.stopByClusterName(IDENTITY, "000000000000", "us-east-1", "cluster1"));
+
+        // The delete and the reset each went on to the cluster's volume.
+        verify(docker, times(2)).inspectVolumeCmd("floci-aws-memorydb-vol-1");
     }
 
     // Catches: a container of this process given up for want of Docker, or a reset that fails for one that is not.
@@ -517,9 +541,10 @@ class MemoryDbContainerManagerTest {
                 () -> manager.start("111111111111-eu-west-1-cache", "valkey/valkey:8", null,
                         "111111111111", "eu-west-1", "cache")));
         manager.stopByClusterName("111111111111-eu-west-1-cache", "111111111111", "eu-west-1", "cache");
-        verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(eq("floci-aws-memorydb-cache"), eq(true), any());
-        verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(
-                eq("floci-aws-memorydb-111111111111_eu-west-1_cache"), eq(true), any());
+        for (String name : List.of("floci-aws-memorydb-cache", "floci-aws-memorydb-111111111111_eu-west-1_cache")) {
+            verify(lifecycle).removeIfFlociCreatedExistsStrict(eq(name), eq(true), any());
+            verify(lifecycle).ownContainerId(eq(name), any());
+        }
         verify(lifecycle, Mockito.never()).removeIfExistsStrict(anyString(), anyBoolean());
     }
 

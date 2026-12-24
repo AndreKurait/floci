@@ -420,7 +420,8 @@ public class NeptuneContainerManager implements ShutdownHook {
      * Removes a stored cluster's container, and its volume as a delete does, or throws when one of them may still be
      * there. The container is looked for under the cluster's name too: a restore that failed clears it from the
      * record, and may have left one of an earlier run of Floci. A cluster with none on record where no Docker daemon
-     * answers was made without one, as {@link #tryStart} says, or lost it to a restore that failed.
+     * answers was made without one, as {@link #tryStart} says, or lost it to a restore that failed. Another's container
+     * under that name is left alone.
      */
     public void removeCluster(String identity, NeptuneCluster cluster) {
         NeptuneContainerHandle active = activeContainers.get(identity);
@@ -435,8 +436,8 @@ public class NeptuneContainerManager implements ShutdownHook {
             }
             return;
         }
-        ContainerStorageHelper.stopAndRemoveStaleExactNameStrict(config, lifecycleManager, containerName(identity),
-                STOP_TIMEOUT_SECONDS, true);
+        ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager, containerName(identity))
+                .ifPresent(id -> lifecycleManager.stopAndRemoveStrict(id, null, STOP_TIMEOUT_SECONDS, true));
         if (cluster.getVolumeId() != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
             ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager,
                     volumeName(cluster.getVolumeId()), storageMode(config));

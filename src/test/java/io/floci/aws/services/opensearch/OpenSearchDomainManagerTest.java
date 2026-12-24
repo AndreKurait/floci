@@ -2,9 +2,6 @@ package io.floci.aws.services.opensearch;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
-import com.github.dockerjava.api.command.InspectContainerCmd;
-import com.github.dockerjava.api.command.InspectContainerResponse;
-import com.github.dockerjava.api.exception.NotFoundException;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
@@ -20,6 +17,7 @@ import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -1159,21 +1157,14 @@ class OpenSearchDomainManagerTest {
     @Test
     void anotherFlocisContainerUnderTheOlderNameStaysAndHoldsNothingUp() {
         String older = "floci-opensearch-000000000000-us-east-1-my-domain";
-        DockerClient docker = daemonWith(older, Map.of(ContainerStorageHelper.SERVICE_LABEL, "opensearch",
-                ContainerStorageHelper.OWNER_LABEL, "another-floci"));
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis(older, "opensearch");
         OpenSearchDomainManager onSharedDaemon = managerOf(docker);
         Domain domain = domain("000000000000", "us-east-1");
 
         for (Consumer<Domain> removal : List.<Consumer<Domain>>of(onSharedDaemon::removeDomainContainers,
                 onSharedDaemon::removeDomain, onSharedDaemon::removeDomainForReset)) {
-            List<String> left = LogCapture.formattedFromThisThread(ContainerLifecycleManager.class,
-                    () -> removal.accept(domain)).stream().filter(line -> line.contains("container")).toList();
-            assertEquals(1, left.size(), left::toString);
-            assertTrue(left.getFirst().startsWith("Left the container " + older + " alone."), left.getFirst());
+            SharedDaemon.assertLeavesAlone(docker, older, () -> removal.accept(domain));
         }
-
-        verify(docker, never()).stopContainerCmd(anyString());
-        verify(docker, never()).removeContainerCmd(anyString());
     }
 
     // Catches: a start, or the rollback of a create whose start failed, that removes a container this Floci did not
@@ -1186,7 +1177,7 @@ class OpenSearchDomainManagerTest {
         Map<String, String> another = new HashMap<>(fromBefore);
         another.put(ContainerStorageHelper.OWNER_LABEL, "another-floci");
         for (Map<String, String> labels : List.of(another, fromBefore, Map.of("com.example.team", "search"))) {
-            DockerClient docker = daemonWith(name, labels);
+            DockerClient docker = SharedDaemon.holding(name, labels);
             OpenSearchDomainManager onSharedDaemon = managerOf(docker);
             Domain domain = domain("000000000000", "us-east-1");
             domain.setHostPort(9405);
@@ -1210,7 +1201,7 @@ class OpenSearchDomainManagerTest {
         Map<String, String> own = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels("opensearch", "my-domain",
                 "000000000000", "us-east-1"));
         own.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
-        DockerClient docker = daemonWith("floci-aws-opensearch-000000000000-us-east-1-my-domain", own);
+        DockerClient docker = SharedDaemon.holding("floci-aws-opensearch-000000000000-us-east-1-my-domain", own);
         // Past the leftover, the start ends at its port.
         when(portAllocator.allocate(9400, 9499)).thenThrow(new IllegalStateException("no port left"));
 
@@ -1218,21 +1209,7 @@ class OpenSearchDomainManagerTest {
                 () -> managerOf(docker).startDomain(domain("000000000000", "us-east-1")));
 
         assertEquals("no port left", ended.getMessage());
-        verify(docker).removeContainerCmd("held-id");
-    }
-
-    /** A Docker daemon that knows one container, "held-id", under {@code name}. */
-    private static DockerClient daemonWith(String name, Map<String, String> labels) {
-        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
-        when(docker.inspectContainerCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
-        when(docker.inspectVolumeCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
-        InspectContainerCmd probe = mock(InspectContainerCmd.class);
-        InspectContainerResponse held = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
-        when(held.getId()).thenReturn("held-id");
-        when(held.getConfig().getLabels()).thenReturn(labels);
-        when(docker.inspectContainerCmd(name)).thenReturn(probe);
-        when(probe.exec()).thenReturn(held);
-        return docker;
+        verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
     }
 
     private OpenSearchDomainManager managerOf(DockerClient docker) {

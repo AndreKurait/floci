@@ -17,6 +17,7 @@ import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -554,6 +555,9 @@ class NeptuneContainerManagerTest {
                     .when(lifecycle).stopAndRemoveStrict(eq("container-id"), any(), eq(30), eq(true));
             doThrow(new IllegalStateException("volume in use")).doNothing()
                     .when(lifecycle).removeOwnedVolumeStrict("floci-aws-neptune-vol-1");
+            // One an earlier run left under the cluster's name goes too, by its ID and as cleanly.
+            when(lifecycle.ownContainerId(eq("floci-aws-neptune-" + IDENTITY), any()))
+                    .thenReturn(Optional.of("left-id"));
             NeptuneCluster cluster = cluster("container-id");
 
             assertThrows(IllegalStateException.class, () -> manager.removeCluster(IDENTITY, cluster));
@@ -562,9 +566,24 @@ class NeptuneContainerManagerTest {
             manager.removeCluster(IDENTITY, cluster);
 
             verify(lifecycle, times(2)).removeOwnedVolumeStrict("floci-aws-neptune-vol-1");
-            verify(lifecycle, times(2)).stopAndRemoveIfFlociCreatedExistsStrict(
-                    eq("floci-aws-neptune-" + IDENTITY), eq(30), eq(true), any());
+            verify(lifecycle, times(2)).stopAndRemoveStrict("left-id", null, 30, true);
         }
+    }
+
+    // Catches: a delete or a reset that another Floci's container under the cluster's name fails for good, or that
+    // removes that container.
+    @Test
+    void anotherFlocisContainerUnderTheClustersNameStaysAndHoldsNothingUp() {
+        String name = "floci-aws-neptune-" + IDENTITY;
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis(name, "neptune");
+        NeptuneContainerManager manager = newManager(SharedDaemon.lifecycleOn(docker),
+                mock(ContainerBuilder.Builder.class), storage("memory", null, true));
+
+        SharedDaemon.assertLeavesAlone(docker, name, () -> manager.removeCluster(IDENTITY, cluster(null)));
+        SharedDaemon.assertLeavesAlone(docker, name, () -> manager.removeClusterForReset(IDENTITY, cluster(null)));
+
+        // Each went on to the cluster's volume.
+        verify(docker, times(2)).inspectVolumeCmd("floci-aws-neptune-vol-1");
     }
 
     // Catches: a container of this process given up for want of Docker, or a reset that fails for one that is not.

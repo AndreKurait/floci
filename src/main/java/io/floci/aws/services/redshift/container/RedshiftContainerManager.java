@@ -96,8 +96,10 @@ public class RedshiftContainerManager {
         requirePositiveLimit(cpuUnits, "container-cpu-units");
         String image = config.services().redshift().imageVersion();
         String containerName = containerName(accountId, clusterIdentifier);
-        // Only the current name: adoptOrStart does not look for legacy-named survivors.
+        // Only the current name: adoptOrStart does not look for legacy-named survivors. A name still held after the
+        // stop is another's: that fails the start, and the container is kept.
         stop(accountId, clusterIdentifier);
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName, true);
 
         String effectiveDb = (databaseName != null && !databaseName.isBlank()) ? databaseName : DEFAULT_DATABASE;
         List<String> envVars = List.of(
@@ -287,9 +289,11 @@ public class RedshiftContainerManager {
         if (containerId != null) {
             lifecycleManager.removeIfExistsStrict(containerId, true);
         } else {
-            // Nothing registered or adopted: only a container this Floci created under the name goes, by its ID.
-            ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager,
-                    containerName(accountId, clusterIdentifier), true);
+            // Nothing registered or adopted: only a container this Floci created under the name goes, by its ID, and
+            // another's is left alone.
+            ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager,
+                            containerName(accountId, clusterIdentifier))
+                    .ifPresent(id -> lifecycleManager.removeIfExistsStrict(id, true));
         }
         releaseHandle(key, handle);
         if (containerId != null && containerId.equals(adoptedId)) {

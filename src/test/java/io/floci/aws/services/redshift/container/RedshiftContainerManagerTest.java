@@ -23,6 +23,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.services.redshift.model.Cluster;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -69,6 +70,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -359,11 +361,34 @@ class RedshiftContainerManagerTest {
     /** With no registered or adopted container, stop removes only a container this Floci created under the name. */
     @Test
     void stopWithNothingRegisteredRemovesOnlyAContainerFlociCreated() {
+        when(lifecycleManager.ownContainerId(eq("floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster"), any()))
+                .thenReturn(Optional.of("left-id"));
+
         manager.stop(ACCOUNT_ID, "test-cluster");
 
-        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
-                eq("floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster"), eq(true), any());
-        verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), eq(true));
+        verify(lifecycleManager).removeIfExistsStrict("left-id", true);
+        verify(lifecycleManager, times(1)).removeIfExistsStrict(anyString(), anyBoolean());
+    }
+
+    // Catches: a delete, a reset or the rollback of a refused start that another Floci's container under the cluster's
+    // name fails for good, or anything that removes that container.
+    @Test
+    void anotherFlocisContainerUnderTheClustersNameStaysAndFailsOnlyAStart() {
+        String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis(name, "redshift");
+        RedshiftContainerManager onSharedDaemon = new RedshiftContainerManager(containerBuilder,
+                SharedDaemon.lifecycleOn(docker), logStreamer, containerDetector, config);
+
+        SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.stop(ACCOUNT_ID, "test-cluster"));
+        SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.stopForReset(ACCOUNT_ID, "test-cluster"));
+        SharedDaemon.assertLeavesAlone(docker, name, () -> {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                    () -> onSharedDaemon.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
+            assertTrue(refused.getMessage().contains(name + ": name held by a container Floci did not create"),
+                    refused.getMessage());
+        });
+        SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster"));
+        verify(docker, never()).createContainerCmd(anyString());
     }
 
     @Test
@@ -986,7 +1011,7 @@ class RedshiftContainerManagerTest {
 
         manager.stopForReset(ACCOUNT_ID, "stored");
 
-        verify(lifecycleManager, never()).removeIfFlociCreatedExistsStrict(anyString(), anyBoolean(), any());
+        verify(lifecycleManager, never()).ownContainerId(anyString(), any());
 
         ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
@@ -1002,7 +1027,7 @@ class RedshiftContainerManagerTest {
     void aResetWithDockerLooksForAContainerThatIsNotHeldHere() {
         manager.stopForReset(ACCOUNT_ID, "stored");
 
-        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(anyString(), anyBoolean(), any());
+        verify(lifecycleManager).ownContainerId(eq("floci-aws-redshift-" + ACCOUNT_ID + "-stored"), any());
     }
 
     @Test
