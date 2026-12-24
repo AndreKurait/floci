@@ -1347,9 +1347,7 @@ class VpcPublicPeerRoutingTest {
         Thread call;
         synchronized (manager) {
             call = Thread.ofPlatform().start(() -> manager.unregisterAll(List.of("zone-a"), eni -> left.get()));
-            while (call.getState() != Thread.State.BLOCKED) {
-                Thread.sleep(5);
-            }
+            awaitWaiting(call);
             left.set(false);
         }
         call.join(TimeUnit.SECONDS.toMillis(15));
@@ -1358,7 +1356,49 @@ class VpcPublicPeerRoutingTest {
         assertTrue(manager.publicAddress(ACCOUNT, REGION, "zone-a").isPresent());
     }
 
-    /** Makes each call in a thread of its own while all wait for the monitor in this order; the failures by name. */
+    /** Until the call waits for its change, which nobody can make while the test holds the monitor, or was refused. */
+    private static void awaitWaiting(Thread call) throws InterruptedException {
+        while (call.isAlive() && call.getState() != Thread.State.WAITING) {
+            Thread.sleep(5);
+        }
+    }
+
+    /** Java gives a monitor to whichever thread it likes: one that is passed over waits behind all that come later. */
+    @Test
+    void aCallReturnsOnceItsChangeIsWrittenWhoeverHoldsTheMonitor() throws Exception {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        synchronized (manager) {
+            Thread call = Thread.ofPlatform().start(() ->
+                    manager.publishFrontendListeners(List.of(listeners("zone-a", 2, Set.of(443)))));
+            awaitWaiting(call);
+            manager.publishFrontendListeners(List.of(listeners("zone-b", 3, Set.of(443))));
+            call.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(call.isAlive(), "the pass of the other call has published its listeners, too");
+        }
+        assertTrue(latest("zone-a").contains(" tcp dport { 443 }"));
+        assertTrue(manager.publicFrontendTransport(ACCOUNT, REGION, "zone-a").isPresent());
+    }
+
+    /** Docker answers for one namespace after another, and every pass waits for whoever asks with the monitor held. */
+    @Test
+    void whatAFrontendPublishesIsLookedUpWithoutTheMonitor() {
+        frontend("zone-a", 2);
+        InspectContainerCmd inspect = docker.inspectContainerCmd("zone-a");
+        List<Boolean> held = new CopyOnWriteArrayList<>();
+        doAnswer(invocation -> {
+            held.add(Thread.holdsLock(manager));
+            return inspect;
+        }).when(docker).inspectContainerCmd("zone-a");
+
+        manager.publishFrontendListeners(List.of(listeners("zone-a", 2, Set.of(443))));
+
+        assertFalse(held.isEmpty());
+        assertFalse(held.contains(true), held.toString());
+        assertTrue(latest("zone-a").contains(" tcp dport { 443 }"));
+    }
+
+    /** Makes each call in a thread of its own while all wait for a pass in this order; the failures by name. */
     private Map<String, RuntimeException> sideBySide(Map<String, Runnable> each) throws Exception {
         Map<String, RuntimeException> failures = new ConcurrentHashMap<>();
         List<Thread> calls = new ArrayList<>();
@@ -1372,9 +1412,7 @@ class VpcPublicPeerRoutingTest {
                     }
                 });
                 calls.add(call);
-                while (call.getState() != Thread.State.BLOCKED) {
-                    Thread.sleep(5);
-                }
+                awaitWaiting(call);
             }
         }
         for (Thread call : calls) {

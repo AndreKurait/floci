@@ -144,8 +144,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     Executor others = task -> Thread.ofVirtual().name("vpc-routes").start(task);
     /** Instances whose helper is joining the transport network, which therefore stays. Used with the monitor held. */
     private int joiningInstances;
-    /** The changes that wait for the monitor. Whoever gets it next makes them all, and one pass writes them. */
+    /** The changes that wait for a pass. One thread takes all of them up, and one pass writes them. */
     private final Queue<Change> changes = new ConcurrentLinkedQueue<>();
+    /** Whether that thread waits for the monitor. Cleared when it begins to read. */
+    private final AtomicBoolean changesQueued = new AtomicBoolean();
     @Inject
     RelayLogs relayLogs;
 
@@ -870,11 +872,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /** A change of what the passes write. Used with the monitor held, but for its construction. */
     private abstract static class Change {
-        /** It is written, or {@link #failure} says why not. */
-        boolean ended;
+        /** Completed once it is written, or once {@link #failure} says why not. */
+        final CompletableFuture<Void> ended = new CompletableFuture<>();
         /** Why a part of it could not be made. The rest of it is written all the same. */
         RuntimeException refused;
         RuntimeException failure;
+        /** How long the passes took that were made for it. */
+        long passNanos;
 
         /** Makes it, for the next pass to write; false when that has nothing to write for it. */
         abstract boolean make();
@@ -891,39 +895,53 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     /**
      * Makes the change and returns once a pass has written it. Changes that wait for a pass in progress share the next
      * one: a pass writes to every namespace, so what starts or leaves together would otherwise wait for a pass of each
-     * of the others.
+     * of the others. Nobody waits for the monitor to learn that a change is written: Java gives it to whichever thread
+     * it likes, and the change of one that is passed over was written long ago.
      */
     private void share(Change own) {
         changes.add(own);
-        long asked = System.nanoTime();
-        synchronized (this) {
-            StartTimes.since(StartTimes.Step.WAITING, asked);
-            if (!own.ended) {
-                makeWaitingChanges();
+        if (Thread.holdsLock(this)) {
+            makeWaitingChanges();
+        } else {
+            long asked = System.nanoTime();
+            if (changesQueued.compareAndSet(false, true)) {
+                Thread.ofVirtual().name("vpc-route-changes").start(this::takeUpChanges);
             }
-            if (own.failure != null) {
-                throw own.failure;
-            }
+            own.ended.join();
+            // That thread counts nothing for this start.
+            StartTimes.spent(StartTimes.Step.ROUTES, own.passNanos);
+            StartTimes.since(StartTimes.Step.WAITING, asked + own.passNanos);
         }
+        if (own.failure != null) {
+            throw own.failure;
+        }
+    }
+
+    private synchronized void takeUpChanges() {
+        // What is asked for from here on gets another thread.
+        changesQueued.set(false);
+        makeWaitingChanges();
     }
 
     /** Called with the monitor held. Each change has its own failure, and none of them another's. */
     private void makeWaitingChanges() {
         List<Change> taken = new ArrayList<>();
+        for (Change next = changes.poll(); next != null; next = changes.poll()) {
+            taken.add(next);
+        }
         try {
             makeAll(taken);
-        } finally {
-            // An Error leaves the others unwritten, too, and their callers must not take them for done.
-            taken.stream().filter(one -> !one.ended).forEach(one ->
-                    fail(one, new IllegalStateException("The change of the VPC's routes was not finished")));
+        } catch (Error error) {
+            // Nobody else hears of it, and none of those that it leaves unwritten may pass for done.
+            LOG.errorv(error, "Could not finish {0} changes of the VPCs' routes", taken.size());
+            taken.stream().filter(one -> !one.ended.isDone()).forEach(one ->
+                    fail(one, new IllegalStateException("The change of the VPC's routes was not finished", error)));
         }
     }
 
-    /** {@code taken} receives each change before it is made. */
     private void makeAll(List<Change> taken) {
         List<Change> made = new ArrayList<>();
-        for (Change next = changes.poll(); next != null; next = changes.poll()) {
-            taken.add(next);
+        for (Change next : taken) {
             try {
                 if (next.make()) {
                     // No longer settled, so that one that changes nothing itself does not end before their pass.
@@ -939,6 +957,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         boolean onlyLeaving = made.stream().allMatch(Leaving.class::isInstance);
         boolean written = false;
         for (Change one : made) {
+            long started = System.nanoTime();
             try {
                 if (!written) {
                     // The first one's pass stands for all, unless it fails: then the next one's tries again.
@@ -948,6 +967,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                         reconcile();
                     }
                     written = true;
+                    one.passNanos = System.nanoTime() - started;
                 }
                 end(one);
             } catch (RuntimeException failure) {
@@ -964,21 +984,34 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         if (change.refused != null) {
             throw change.refused;
         }
-        change.ended = true;
+        change.ended.complete(null);
     }
 
     private static void fail(Change change, RuntimeException failure) {
         change.failure = failure;
-        change.ended = true;
+        change.ended.complete(null);
     }
 
     /** The listeners of frontends that change together. */
     private final class Publication extends Change {
         private final List<FrontendListeners> batch;
         private final Map<FrontendListeners, PublicAddress> addresses = new LinkedHashMap<>();
+        /** The external device of each address that does not publish all of it already. */
+        private final Map<PublicAddress, String> externalDevices = new HashMap<>();
 
+        /** Called without the monitor: Docker takes its time to answer, for one namespace after another. */
         Publication(List<FrontendListeners> batch) {
             this.batch = List.copyOf(batch);
+            requireActive();
+            for (FrontendListeners listeners : this.batch) {
+                PublicAddress address = publishingAddress(listeners);
+                if (!address.publishes(listeners)) {
+                    if (namespaceUnavailable(listeners.helper())) {
+                        throw new IllegalStateException("Public listeners have no matching protected frontend");
+                    }
+                    externalDevices.put(address, externalDevice(listeners, address));
+                }
+            }
         }
 
         @Override
@@ -989,18 +1022,17 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     && addresses.entrySet().stream().allMatch(entry -> entry.getValue().publishes(entry.getKey()))) {
                 return false;
             }
+            // One that publishes all of it already goes on serving while the pass writes the others.
+            addresses.entrySet().removeIf(entry -> entry.getValue().publishes(entry.getKey()));
             // Every frontend is checked before any of them changes.
-            Map<FrontendListeners, String> externalDevices = new HashMap<>();
-            addresses.forEach((listeners, address) ->
-                    externalDevices.put(listeners, externalDevice(listeners, address)));
+            if (!externalDevices.keySet().containsAll(addresses.values())) {
+                throw new IllegalStateException("Public listeners changed while they were published");
+            }
             addresses.forEach((listeners, address) -> {
-                if (!address.publishes(listeners)) {
-                    // One that publishes all of it already goes on serving while the pass writes the others.
-                    address.dnsTransport = null;
-                }
+                address.dnsTransport = null;
                 address.listeners = listeners.ports();
                 address.externalTransport = listeners.externalTransport();
-                address.externalDevice = externalDevices.get(listeners);
+                address.externalDevice = externalDevices.get(address);
                 address.externalIpv6 = listeners.externalIpv6();
             });
             return true;
@@ -1101,7 +1133,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         PublicAddress address = publicAddresses.get(identity);
         Endpoint endpoint = endpoints.get(identity);
         if (address == null || address.transport == null || endpoint == null || !helper.equals(address.namespace.id())
-                || !helper.equals(endpoint.helper) || unavailableNamespaces.contains(helper) || namespaceUnavailable(helper)) {
+                || !helper.equals(endpoint.helper) || unavailableNamespaces.contains(helper)) {
             throw new IllegalStateException("Public listeners have no matching protected frontend");
         }
         return address;
@@ -2781,13 +2813,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private static final class PublicAddress {
         final String address;
         final NetworkNamespaceLease namespace;
-        String transport;
+        volatile String transport;
         String device;
         volatile String externalTransport;
         String externalDevice;
         volatile String dnsTransport;
         volatile String externalIpv6;
-        Set<Integer> listeners = Set.of();
+        volatile Set<Integer> listeners = Set.of();
 
         PublicAddress(String address, NetworkNamespaceLease namespace) {
             this.address = address;
