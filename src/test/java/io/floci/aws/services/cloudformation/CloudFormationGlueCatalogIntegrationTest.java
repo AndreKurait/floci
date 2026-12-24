@@ -6,6 +6,8 @@ import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
@@ -35,6 +37,7 @@ class CloudFormationGlueCatalogIntegrationTest {
             {"Resources": {"Kept": {"Type": "AWS::SQS::Queue"}}}""";
     /** The catalog has one set of encryption settings, so the test for them has a catalog of its own. */
     private static final String ENCRYPTED_ACCOUNT = "482910573816";
+    private static final String ROLLED_BACK_ACCOUNT = "482910573817";
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-catalog");
@@ -107,6 +110,43 @@ class CloudFormationGlueCatalogIntegrationTest {
             assertEquals("DISABLED", ended.encryptionAtRest().catalogEncryptionModeAsString());
             assertFalse(ended.connectionPasswordEncryption().returnConnectionPasswordEncrypted());
         }
+    }
+
+    /**
+     * The settings the catalog had before the stack come back when the stack that took them over rolls back, as its
+     * create or as an update that added the resource, whether it had any or only the defaults.
+     */
+    @ParameterizedTest
+    @CsvSource({"alias/found, false", "alias/found, true", ", true"})
+    void aRolledBackStackPutsBackTheSettingsItFound(String found, boolean addedByUpdate) {
+        String name = stack.name() + "-found";
+        String failing = CfnStackWaits.failingResourceAfter("Settings");
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ROLLED_BACK_ACCOUNT,
+                Region.US_EAST_1);
+             GlueClient catalog = AwsTestClients.create(GlueClient.builder(), ROLLED_BACK_ACCOUNT, Region.US_EAST_1)) {
+            catalog.putDataCatalogEncryptionSettings(request -> request.dataCatalogEncryptionSettings(held(found)));
+            DataCatalogEncryptionSettings before = settings(catalog);
+            if (addedByUpdate) {
+                CfnStackWaits.createStack(cfn, name, KEPT, "CREATE_COMPLETE");
+                CfnStackWaits.updateStack(cfn, name, encryption("alias/stack", failing), "UPDATE_ROLLBACK_COMPLETE");
+            } else {
+                CfnStackWaits.createStack(cfn, name, encryption("alias/stack", failing), "ROLLBACK_COMPLETE");
+            }
+            assertEquals(before, settings(catalog));
+            CfnStackWaits.deleteStack(cfn, name);
+            assertEquals(before, settings(catalog));
+        }
+    }
+
+    private static DataCatalogEncryptionSettings held(String key) {
+        if (key == null) {
+            return DataCatalogEncryptionSettings.builder().build();
+        }
+        return DataCatalogEncryptionSettings.builder()
+                .encryptionAtRest(atRest -> atRest.catalogEncryptionMode("SSE-KMS").sseAwsKmsKeyId(key))
+                .connectionPasswordEncryption(passwords -> passwords.returnConnectionPasswordEncrypted(true)
+                        .awsKmsKeyId(key))
+                .build();
     }
 
     private static void assertEncrypted(String key, DataCatalogEncryptionSettings settings) {

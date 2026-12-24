@@ -103,7 +103,10 @@ public class GlueCatalogCfnProvisioner extends GlueCfnLifecycle {
         settle(r, Map.of(), digest);
     }
 
-    /** The catalog always has settings: a create replaces them, and a delete puts the defaults back. */
+    /**
+     * The catalog always has settings: a create takes them over, so its rollback puts back the ones it found, and a
+     * delete puts the defaults back.
+     */
     private void encryptionSettings(StackResource r, JsonNode props, JsonNode values, boolean stub,
                                     ProvisionContext ctx) {
         boolean kept = ctx.isUpdate() && !stub && !ctx.changes(ENCRYPTION_SETTINGS, props).requiresReplacement();
@@ -117,11 +120,12 @@ public class GlueCatalogCfnProvisioner extends GlueCfnLifecycle {
         }
         ObjectNode request = take(values, "CatalogId");
         request.set("DataCatalogEncryptionSettings", settings);
+        Runnable write = () -> call(PUT_ENCRYPTION_SETTINGS, request, ctx.region());
         if (kept) {
-            change(r, null, Map.of(), ctx, () -> call(PUT_ENCRYPTION_SETTINGS, request, ctx.region()));
+            change(r, null, Map.of(), ctx, write);
         } else {
-            call(PUT_ENCRYPTION_SETTINGS, request, ctx.region());
             r.setPhysicalId(text(values, "CatalogId"));
+            takeOver(r, null, Map.of(), ctx, write);
         }
         settle(r, Map.of(), digest);
     }
