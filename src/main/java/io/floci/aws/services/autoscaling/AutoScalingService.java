@@ -103,6 +103,7 @@ public class AutoScalingService implements PassedRoleLookup {
     // Not final: only the CDI constructor has the configuration.
     private boolean forceDeleteAwaitsInstances;
     private boolean updateAwaitsInstances;
+    private boolean createAwaitsInstances;
 
     public AutoScalingService() {
         this((Event<AutoScalingGroupChanged>) null, null);
@@ -132,6 +133,7 @@ public class AutoScalingService implements PassedRoleLookup {
                 elbClassicService, Clock.systemUTC(), eventPublisher, lifecycleNotifier);
         this.forceDeleteAwaitsInstances = config.services().autoscaling().forceDeleteAwaitsInstances();
         this.updateAwaitsInstances = config.services().autoscaling().updateAwaitsInstances();
+        this.createAwaitsInstances = config.services().autoscaling().createAwaitsInstances();
     }
 
     AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service) {
@@ -971,9 +973,19 @@ public class AutoScalingService implements PassedRoleLookup {
      * on without it, as on AWS.
      */
     void awaitUpdatedInstances(String region, String name) {
-        if (!updateAwaitsInstances) {
-            return;
+        if (updateAwaitsInstances) {
+            awaitDesiredInstances(region, name);
         }
+    }
+
+    /** The same for a new group with {@code floci.services.autoscaling.create-awaits-instances}. */
+    void awaitCreatedInstances(String region, String name) {
+        if (createAwaitsInstances) {
+            awaitDesiredInstances(region, name);
+        }
+    }
+
+    private void awaitDesiredInstances(String region, String name) {
         String key = asgKey(region, name);
         long deadline = System.nanoTime() + INSTANCES_WAIT.toNanos();
         try {

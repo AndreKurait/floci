@@ -608,6 +608,7 @@ Target tracking policies preserve `TargetTrackingConfiguration` for predefined m
 | `FLOCI_SERVICES_AUTOSCALING_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES` | `false` | Let `DeleteAutoScalingGroup` with `ForceDelete` answer only once none of the group's instances uses a network interface any more. See [requests that wait for instances](#requests-that-wait-for-instances) |
 | `FLOCI_SERVICES_AUTOSCALING_UPDATE_AWAITS_INSTANCES` | `false` | Let `UpdateAutoScalingGroup` answer only once the group has its desired number of instances in service. See [requests that wait for instances](#requests-that-wait-for-instances) |
+| `FLOCI_SERVICES_AUTOSCALING_CREATE_AWAITS_INSTANCES` | `false` | Let `CreateAutoScalingGroup` answer only once the group has its desired number of instances in service. See [requests that wait for instances](#requests-that-wait-for-instances) |
 
 ## Usage Example
 
@@ -650,14 +651,18 @@ For scale-in and instance refresh, Classic load balancer deregistration starts b
 
 ### Requests that wait for instances
 
-`UpdateAutoScalingGroup` and `DeleteAutoScalingGroup` with `ForceDelete=true` answer as soon as instances begin to
-launch or to end, as on AWS. A client that looks at the group or at the network interfaces right after the answer
-therefore finds instances that are not in service yet, or interfaces that are still `in-use`. If it then waits a fixed
-time before it looks again, it loses that time, although the instances are ready or gone much earlier here than on EC2.
+`CreateAutoScalingGroup`, `UpdateAutoScalingGroup` and `DeleteAutoScalingGroup` with `ForceDelete=true` answer as soon
+as instances begin to launch or to end, as on AWS. A client that looks at the group or at the network interfaces right
+after the answer therefore finds instances that are not in service yet, or interfaces that are still `in-use`. If it
+then waits a fixed time before it looks again, it loses that time, although the instances are ready or gone much
+earlier here than on EC2.
 
-Two settings spare such a client the wait. The request then answers later, after 25 seconds at the latest. **This is not
-what AWS does**, so both are off by default:
+Three settings spare such a client the wait. The request then answers later, after 25 seconds at the latest. **This is not
+what AWS does**, so they are off by default:
 
+- `FLOCI_SERVICES_AUTOSCALING_CREATE_AWAITS_INSTANCES=true`: `CreateAutoScalingGroup` answers once the group has its
+  desired number of instances in service. A stack that creates a group doesn't wait for that. A client that creates
+  several groups one after the other launches their instances one after the other, too.
 - `FLOCI_SERVICES_AUTOSCALING_UPDATE_AWAITS_INSTANCES=true`: `UpdateAutoScalingGroup` answers once the group has its
   desired number of instances in service. A stack that updates a group doesn't wait for that. An update that makes the
   group smaller waits until the instances it removes are terminated, so a client that sets the capacity to 0 before it
