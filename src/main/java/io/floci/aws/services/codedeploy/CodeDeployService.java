@@ -53,8 +53,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -2419,8 +2421,8 @@ public class CodeDeployService {
         TaskSet greenTaskSet = null;
         TaskSet blueTaskSet = null;
         boolean promoted = false;
-        boolean trafficShifted = false;
-        boolean testTrafficShifted = false;
+        Set<String> movedListeners = new LinkedHashSet<>();
+        Set<String> movedTestListeners = new LinkedHashSet<>();
         String productionTgArn = blueTgArn;
         String replacementTgArn = greenTgArn;
         CodeDeployAgentDeployment.Outcome outcome = null;
@@ -2522,9 +2524,9 @@ public class CodeDeployService {
                         throw new AwsException("InvalidDeploymentConfigException",
                                 "Test traffic requires both deployment target groups", 400);
                     }
-                    testTrafficShifted = true;
                     for (String listenerArn : testListenerArns) {
-                        shiftEcsListener(region, serviceRole, listenerArn, productionTgArn, replacementTgArn, 100);
+                        moveEcsListener(region, serviceRole, listenerArn, productionTgArn, replacementTgArn, 100,
+                                movedTestListeners);
                     }
                     finishLifecycleEvent(testEvent, "Succeeded");
                 } catch (Exception e) {
@@ -2570,9 +2572,8 @@ public class CodeDeployService {
 
             // AllowTraffic: shift ELB traffic blue → green
             if (!listenerArns.isEmpty() && productionTgArn != null && replacementTgArn != null) {
-                trafficShifted = true;
                 executeEcsAllowTraffic(region, deployment, configName, serviceRole, ecsTargetMap,
-                        listenerArns, productionTgArn, replacementTgArn, stopFlag);
+                        listenerArns, productionTgArn, replacementTgArn, movedListeners, stopFlag);
             } else {
                 Map<String, Object> allowEvent = addLifecycleEvent(ecsTargetMap, "AllowTraffic");
                 finishLifecycleEvent(allowEvent, "Succeeded");
@@ -2630,14 +2631,13 @@ public class CodeDeployService {
             outcome = ecsFailed(ecsTargetMap, CodeDeployRoleErrors.failureCode(e, "DeploymentFailed"),
                     e.getMessage());
         } finally {
-            if (trafficShifted && !promoted) {
-                restoreTraffic(region, serviceRole, listenerArns, replacementTgArn, productionTgArn);
-            }
-            if (testTrafficShifted && !promoted) {
-                restoreTraffic(region, serviceRole, testListenerArns, replacementTgArn, productionTgArn);
-            }
-            if (greenTaskSet != null && !promoted) {
-                discardTaskSet(region, serviceRole, target, greenTaskSet);
+            if (!promoted) {
+                boolean restored = restoreTraffic(region, serviceRole, movedListeners, replacementTgArn,
+                        productionTgArn);
+                restored &= restoreTraffic(region, serviceRole, movedTestListeners, replacementTgArn, productionTgArn);
+                if (greenTaskSet != null && restored) {
+                    discardTaskSet(region, serviceRole, target, greenTaskSet);
+                }
             }
             // Last: a deployment that has ended is not taken up after a restart, so nothing may be left to put back.
             if (outcome != null) {
@@ -2663,12 +2663,13 @@ public class CodeDeployService {
      *
      * @return whether all of them are back
      */
-    private boolean restoreTraffic(String region, GroupRole serviceRole, List<String> listenerArns,
+    private boolean restoreTraffic(String region, GroupRole serviceRole, Collection<String> listenerArns,
                                    String replacementTgArn, String productionTgArn) {
         boolean restored = true;
         for (String listenerArn : listenerArns) {
             try {
-                shiftEcsListener(region, serviceRole, listenerArn, replacementTgArn, productionTgArn, 100);
+                requireListenerPermission(serviceRole, listenerArn);
+                elbV2Service.shiftListenerForward(region, listenerArn, replacementTgArn, productionTgArn, 100);
             } catch (Exception e) {
                 LOG.warnv(e, "Could not move listener {0} back to target group {1}", listenerArn, productionTgArn);
                 restored = false;
@@ -2697,15 +2698,16 @@ public class CodeDeployService {
     private void executeEcsAllowTraffic(String region, Deployment deployment, String configName,
                                         GroupRole serviceRole, Map<String, Object> ecsTargetMap,
                                         List<String> listenerArns, String blueTgArn, String greenTgArn,
-                                        AtomicBoolean stopFlag) throws InterruptedException {
+                                        Set<String> movedListeners, AtomicBoolean stopFlag)
+            throws InterruptedException {
         TrafficRoutingInfo trc = getTrafficRoutingInfo(region, configName);
         Map<String, Object> event = addLifecycleEvent(ecsTargetMap, "AllowTraffic");
         try {
             switch (trc.type) {
                 case "TimeBasedCanary" -> {
                     for (String listenerArn : listenerArns) {
-                        shiftEcsListener(region, serviceRole, listenerArn,
-                                blueTgArn, greenTgArn, trc.percentage);
+                        moveEcsListener(region, serviceRole, listenerArn,
+                                blueTgArn, greenTgArn, trc.percentage, movedListeners);
                     }
                     long waitMs = Math.min(trc.intervalSeconds * 1000L, 5000L);
                     if (waitMs > 0 && !stopFlag.get()) {
@@ -2713,8 +2715,8 @@ public class CodeDeployService {
                     }
                     if (!stopFlag.get()) {
                         for (String listenerArn : listenerArns) {
-                            shiftEcsListener(region, serviceRole, listenerArn,
-                                    blueTgArn, greenTgArn, 100);
+                            moveEcsListener(region, serviceRole, listenerArn,
+                                    blueTgArn, greenTgArn, 100, movedListeners);
                         }
                     }
                 }
@@ -2723,8 +2725,8 @@ public class CodeDeployService {
                     for (int step = 1; step <= steps && !stopFlag.get(); step++) {
                         int pct = Math.min(step * trc.percentage, 100);
                         for (String listenerArn : listenerArns) {
-                            shiftEcsListener(region, serviceRole, listenerArn,
-                                    blueTgArn, greenTgArn, pct);
+                            moveEcsListener(region, serviceRole, listenerArn,
+                                    blueTgArn, greenTgArn, pct, movedListeners);
                         }
                         if (pct < 100) {
                             long waitMs = Math.min(trc.intervalSeconds * 1000L, 2000L);
@@ -2736,8 +2738,8 @@ public class CodeDeployService {
                 }
                 default -> {
                     for (String listenerArn : listenerArns) {
-                        shiftEcsListener(region, serviceRole, listenerArn,
-                                blueTgArn, greenTgArn, 100);
+                        moveEcsListener(region, serviceRole, listenerArn,
+                                blueTgArn, greenTgArn, 100, movedListeners);
                     }
                 }
             }
@@ -3026,12 +3028,21 @@ public class CodeDeployService {
                 "AmazonECS");
     }
 
-    /** A listener's change to forward to the replacement target group, which needs {@code ModifyListener} on it. */
-    private void shiftEcsListener(String region, GroupRole serviceRole, String listenerArn, String fromTgArn,
-                                  String toTgArn, int percentage) {
+    /**
+     * Moves a share of a listener's traffic to the replacement target group. {@code moved} takes the listener before it
+     * changes, but not when the role may not change it, for the deployment to know which to move back if it fails.
+     */
+    private void moveEcsListener(String region, GroupRole serviceRole, String listenerArn, String productionTgArn,
+                                 String replacementTgArn, int percentage, Set<String> moved) {
+        requireListenerPermission(serviceRole, listenerArn);
+        moved.add(listenerArn);
+        elbV2Service.shiftListenerForward(region, listenerArn, productionTgArn, replacementTgArn, percentage);
+    }
+
+    /** {@code elasticloadbalancing:ModifyListener} on a listener, which the service role needs to move its traffic. */
+    private void requireListenerPermission(GroupRole serviceRole, String listenerArn) {
         requireRolePermission(serviceRole, "elasticloadbalancing:ModifyListener", listenerArn, Map.of(),
                 "AmazonElasticLoadBalancing");
-        elbV2Service.shiftListenerForward(region, listenerArn, fromTgArn, toTgArn, percentage);
     }
 
     private boolean invokeEcsHook(String region, GroupRole serviceRole, Deployment deployment,

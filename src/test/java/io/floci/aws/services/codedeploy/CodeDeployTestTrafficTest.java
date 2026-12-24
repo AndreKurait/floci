@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -221,6 +222,18 @@ class CodeDeployTestTrafficTest {
         order.verify(elb).shiftListenerForward(REGION, "test", "green", "blue", 100);
         order.verify(ecs).deleteTaskSet("cluster", "service", "green-task-set", true, REGION);
         verify(elb, never()).shiftListenerForward(eq(REGION), eq("prod"), anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    void aDeploymentThatCannotMoveAListenerBackKeepsTheTasksItForwardsTo() throws Exception {
+        failedHook = "AfterAllowTraffic";
+        doThrow(new IllegalStateException("listener unavailable")).when(elb)
+                .shiftListenerForward(REGION, "prod", "green", "blue", 100);
+
+        assertEquals("Failed", deploy(true).getStatus());
+
+        verify(elb).shiftListenerForward(REGION, "test", "green", "blue", 100);
+        verify(ecs, never()).deleteTaskSet(anyString(), anyString(), anyString(), anyBoolean(), anyString());
     }
 
     @Test
