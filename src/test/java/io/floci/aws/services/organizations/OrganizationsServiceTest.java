@@ -975,6 +975,30 @@ class OrganizationsServiceTest {
                 service.describeAccount(MANAGEMENT_ACCOUNT, member).getArn(), OUTSIDER_ACCOUNT));
     }
 
+    /** A member reads its organization as a delegated administrator of any service, and its own account as a member. */
+    @Test
+    void aMemberIsADelegatedAdministratorOfItsOwnOrganizationAlone() {
+        Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        String root = organization.getRoot().getArn();
+        String memberArn = service.describeAccount(MANAGEMENT_ACCOUNT, member).getArn();
+
+        assertTrue(service.isMemberAccount(memberArn, member));
+        assertFalse(service.isMemberAccount(root, member));
+        assertFalse(service.isMemberAccount(memberArn, OUTSIDER_ACCOUNT));
+        assertFalse(service.isMemberAccount(memberArn, null));
+        assertFalse(service.administersOrganizationOf(root, member));
+
+        service.enableAwsServiceAccess(MANAGEMENT_ACCOUNT, "config.amazonaws.com");
+        service.registerDelegatedAdministrator(MANAGEMENT_ACCOUNT, member, "config.amazonaws.com");
+        assertTrue(service.administersOrganizationOf(root, member));
+        assertFalse(service.administersOrganizationOf(root, MANAGEMENT_ACCOUNT));
+        assertFalse(service.administersOrganizationOf(root, OUTSIDER_ACCOUNT));
+        assertFalse(service.administersOrganizationOf(root.replace(MANAGEMENT_ACCOUNT, OUTSIDER_ACCOUNT), member));
+        assertFalse(service.administersOrganizationOf("arn:aws:iam::" + MANAGEMENT_ACCOUNT + ":root", member));
+    }
+
     /**
      * IAM finds an account, OU, root or policy a request names by its id alone in the caller's organization, for a
      * member as for the management account, and a handshake where the caller is one of its two parties, which its

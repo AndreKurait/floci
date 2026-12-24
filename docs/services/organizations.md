@@ -211,11 +211,16 @@ The account an invitation names describes it on its own policies alone too, the 
 allowed and an IAM identity by what it grants, as it is a party to the handshake beside the management
 account that sent it. The organization's resource policy is another account's policy there: its Allow for
 an IAM identity of the invited account grants nothing without the identity's own grant, and a Deny in it
-refuses the identity. Any other account describing a handshake, a member of the organization included,
+refuses the identity. So does a member account read its own effective policy (`DescribeEffectivePolicy`), and
+one registered as a delegated administrator of any service all of the organization's structure and
+policies, with
+[the read-only actions AWS lists for it](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_integrate_delegated_admin.html).
+Any other account describing a handshake, a member of the organization included,
 is judged across accounts like any other request on the organization's resources, the resource policy
-deciding beside its own. `TagResource`, `UntagResource` and `ListTagsForResource`, and the calls naming a
-parent or a target by its id (`ListChildren`, `ListPoliciesForTarget`), are checked on `*`, and
-`AttachPolicy` and `DetachPolicy` on the policy alone, as the generated table reads them. An
+deciding beside its own. A `ResourceId`, `TargetId`, `ParentId` or `ChildId`, which may be the id of any of
+them, is checked on the one it is: `TagResource` on the account, root, OU, policy or resource policy it tags,
+`AttachPolicy` and `DetachPolicy` on the root, OU or account beside the policy, `MoveAccount` on both parents
+beside the account, and `CreateOrganizationalUnit` on the parent beside the OU it makes. An
 `aws:ResourceTag` condition reads the tags Floci keeps on an account, root, OU, policy or resource
 policy.
 

@@ -1386,6 +1386,20 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     }
 
     /**
+     * The ARN of the account, root, OU, policy or resource policy of the caller's organization with that id, for a
+     * request that may name any of them; empty for none.
+     */
+    public Optional<String> findResourceArn(String callerAccountId, String id) {
+        return findAccountArn(callerAccountId, id)
+                .or(() -> findRootArn(callerAccountId, id))
+                .or(() -> findOrganizationalUnitArn(callerAccountId, id))
+                .or(() -> findPolicyArn(callerAccountId, id))
+                .or(() -> findOrganizationForAccount(callerAccountId)
+                        .filter(organization -> id.equals(organization.getResourcePolicyId()))
+                        .map(Organization::getResourcePolicyArn));
+    }
+
+    /**
      * The ARN of the handshake when the caller is its organization's management account or one of its recipients
      * ({@link #isRecipient}), the accounts its handlers let act on it; empty otherwise.
      */
@@ -1418,6 +1432,33 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
      */
     public boolean handshakeAddressedTo(String arn, String accountId) {
         return heldHandshake(arn).filter(handshake -> isInvitee(handshake, accountId)).isPresent();
+    }
+
+    /**
+     * Whether {@code accountId} is a member account of the organization whose management account {@code arn} names,
+     * registered as a delegated administrator of a service of it, whichever the service.
+     */
+    public boolean administersOrganizationOf(String arn, String accountId) {
+        return managedByAnother(arn, accountId)
+                .flatMap(organization -> accountIn(organization, accountId))
+                .filter(account -> !account.getDelegatedServices().isEmpty()).isPresent();
+    }
+
+    /** Whether {@code arn} is the ARN of {@code accountId} as a member account of its organization. */
+    public boolean isMemberAccount(String arn, String accountId) {
+        return managedByAnother(arn, accountId)
+                .flatMap(organization -> accountIn(organization, accountId))
+                .filter(account -> arn.equals(account.getArn())).isPresent();
+    }
+
+    /** The organization of {@code accountId}, when {@code arn} is of its management account and that is another one. */
+    private Optional<Organization> managedByAnother(String arn, String accountId) {
+        if (accountId == null || !AwsArnUtils.isArnFor(arn, "organizations")) {
+            return Optional.empty();
+        }
+        String owner = AwsArnUtils.parse(arn).accountId();
+        return owner.equals(accountId) ? Optional.empty() : findOrganizationForAccount(accountId)
+                .filter(organization -> owner.equals(organization.getMasterAccountId()));
     }
 
     private Optional<Handshake> heldHandshake(String arn) {

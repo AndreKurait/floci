@@ -24951,6 +24951,9 @@
           {
             "action": "organizations:CreateOrganizationalUnit",
             "call": "organizations:CreateOrganizationalUnit",
+            "members": {
+              "ParentId": "ParentId"
+            },
             "requestTags": true
           }
         ],

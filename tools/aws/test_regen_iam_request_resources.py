@@ -7699,6 +7699,24 @@ def test_an_operation_named_after_the_record_it_answers_names_it_by_an_id_the_re
     assert r.with_answered_record([], "svc:StopDBReplication", ["auto-backup"], formats, models) == []
 
 
+def test_a_member_taking_the_ids_of_several_kinds_is_looked_up_for_the_types_they_begin_as():
+    formats = {"account": "arn:${Partition}:svc::${Account}:account/o-${OrganizationId}/${AccountId}",
+               "unit": "arn:${Partition}:svc::${Account}:ou/o-${OrganizationId}/ou-${UnitId}",
+               "policy": "arn:${Partition}:svc::${Account}:policy/o-${OrganizationId}/p-${PolicyId}"}
+    svc = model({"AttachPolicy": {"PolicyId": "PolicyId", "TargetId": "TargetId", "Reason": "String"}})
+    svc["shapes"]["PolicyId"] = {"type": "string", "pattern": "^p-[0-9a-zA-Z_]{8,128}$"}
+    svc["shapes"]["TargetId"] = {"type": "string",
+                                 "pattern": "^(r-[0-9a-z]{4,32})|(\\d{12})|(ou-[0-9a-z]{4,32}-[a-z0-9]{8,32})$"}
+    assert r.pattern_ids(svc["shapes"]["TargetId"]["pattern"]) == {"r-", "AccountId", "ou-"}
+    policy = {"type": "policy", "fill": {"PolicyId": "PolicyId"}}
+    attached = r.with_prefixed_ids([policy], ["account", "policy", "unit"], formats, {"svc": svc}, "AttachPolicy")
+    assert attached == [policy, {"types": ["account", "unit"], "through": "TargetId"}]
+    assert r.with_prefixed_ids(attached, ["account", "policy", "unit"], formats, {"svc": svc}, "AttachPolicy") == attached
+    # A pattern taking anything beside such ids tells nothing.
+    svc["shapes"]["TargetId"]["pattern"] = "(ou-[0-9a-z]{4,32})|([\\s\\S]*)"
+    assert r.with_prefixed_ids([policy], ["account", "policy", "unit"], formats, {"svc": svc}, "AttachPolicy") == [policy]
+
+
 def test_an_encoded_variable_is_filled_by_the_member_holding_its_shape():
     # CodeArtifact's package group ARN holds the group's `PackageGroupPattern` encoded, after its domain.
     formats = {"package-group": "arn:${Partition}:svc:${Region}:${Account}:package-group/${DomainName}"

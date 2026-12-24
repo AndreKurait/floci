@@ -5090,6 +5090,40 @@ def with_ids_for_names(resources: list[dict], types: list[str], formats: dict[st
     return found
 
 
+# One of the ids a member's botocore pattern takes, by what each begins with: `(ou-[0-9a-z]{4,32}-[a-z0-9]{8,32})`,
+# `(^p-[0-9a-zA-Z_]{8,128})`, or an account's `(\\d{12})`.
+PATTERN_ID_RE = re.compile(r"^\^?\(?\^?(?:(?P<prefix>[a-z]+-)\[|(?P<account>\\d\{12}))")
+
+
+def pattern_ids(pattern: str | None) -> set[str]:
+    """What each kind of id a botocore pattern takes begins with, an account's id as `AccountId`; none for a pattern
+    taking anything else."""
+    kinds = [PATTERN_ID_RE.match(part) for part in (pattern or "").split("|")]
+    return {kind.group("prefix") or "AccountId" for kind in kinds} if all(kinds) else set()
+
+
+def with_prefixed_ids(resources: list[dict], types: list[str], formats: dict[str, str], models: dict[str, dict],
+                      operation: str) -> list[dict]:
+    """The resources and, for each string member of the request whose pattern takes the ids of several kinds
+    (`pattern_ids`), the types of the action whose format puts what one of them begins with before its last variable,
+    named through that member: Organizations' `TargetId` is the id of a root (`r-`), an OU (`ou-`) or an account, and
+    so are the `ParentId` and `ResourceId` of its other operations. The reader asks the service which one it is."""
+    ends = {kind: re.search(r"[/:]([a-z]+-)?\$\{(\w+)}$", formats.get(kind, "")) for kind in types}
+    starts = {kind: end.group(1) or end.group(2) for kind, end in ends.items() if end}
+    found = list(resources)
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        for member, ref in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            taken = pattern_ids(model["shapes"][ref["shape"]].get("pattern"))
+            kinds = [kind for kind in types if starts.get(kind) in taken]
+            if len(taken) > 1 and kinds and not any(
+                    member == path for row in found for path in [row.get("through"), *row.get("fill", {}).values()]):
+                found.append({"types": kinds, "through": member})
+    return found
+
+
 RESOURCE_PART_RE = re.compile(r"^arn:\$\{Partition}:[^:]*:[^:]*:[^:]*:([A-Za-z][A-Za-z0-9-]*)(.*)$")
 # An ARN format whose account is a variable of its own, captured: `arn:${Partition}:account::${ManagementAccountId}:`.
 ACCOUNT_SLOT_RE = re.compile(r"^arn:\$\{Partition}:[^:]*:[^:]*:\$\{(\w+)}:")
@@ -9036,6 +9070,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_type_named_members(resources, types, formats, members, stem(SUBJECT_RE.sub("", name)))
     resources = with_labelled_records(resources, types, formats, models, name)
     resources = with_ids_for_names(resources, types, formats, members, things_named(models))
+    resources = with_prefixed_ids(resources, types, formats, models, name)
     resources = with_arn_of(resources, formats, name_or_arn_members(models, name),
                             documented_name_or_arn_members(models, name))
     resources = with_named_arn_parent(resources, models, name)
