@@ -41,6 +41,8 @@ class EsmIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String QUEUE_ARN =
             "arn:aws:sqs:" + REGION + ":" + ACCOUNT_ID + ":" + QUEUE_NAME;
+    /** For a mapping beside one of {@link #QUEUE_ARN}: a function has one mapping of a queue. */
+    private static final String OTHER_QUEUE_ARN = QUEUE_ARN + "-2";
     private static final String FUNCTION_ARN =
             "arn:aws:lambda:" + REGION + ":" + ACCOUNT_ID + ":function:" + FUNCTION_NAME;
     private static final String STREAM_ARN =
@@ -61,15 +63,17 @@ class EsmIntegrationTest {
     @Test
     @Order(1)
     void setupSqsQueue() {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateQueue")
-            .formParam("QueueName", QUEUE_NAME)
-            .formParam("Version", "2012-11-05")
-        .when()
-            .post(SQS_BASE)
-        .then()
-            .statusCode(200);
+        for (String queueArn : List.of(QUEUE_ARN, OTHER_QUEUE_ARN)) {
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "CreateQueue")
+                .formParam("QueueName", queueArn.substring(queueArn.lastIndexOf(':') + 1))
+                .formParam("Version", "2012-11-05")
+            .when()
+                .post(SQS_BASE)
+            .then()
+                .statusCode(200);
+        }
     }
 
     @Test
@@ -103,14 +107,14 @@ class EsmIntegrationTest {
                     "EventSourceArn": "%s",
                     "BatchSize": 5
                 }
-                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+                """.formatted(FUNCTION_NAME, OTHER_QUEUE_ARN))
         .when()
             .post(LAMBDA_BASE + "/event-source-mappings")
         .then()
             .statusCode(202)
             .body("UUID", notNullValue())
             .body("FunctionArn", equalTo(FUNCTION_ARN))
-            .body("EventSourceArn", equalTo(QUEUE_ARN))
+            .body("EventSourceArn", equalTo(OTHER_QUEUE_ARN))
             .body("BatchSize", equalTo(5))
             .body("State", equalTo("Enabled"))
         .extract()
@@ -1093,7 +1097,7 @@ class EsmIntegrationTest {
                     "EventSourceArn": "%s",
                     "BatchSize": 4
                 }
-                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+                """.formatted(FUNCTION_NAME, OTHER_QUEUE_ARN))
         .when()
             .post(LAMBDA_BASE + "/event-source-mappings")
         .then()
@@ -1777,7 +1781,7 @@ class EsmIntegrationTest {
             .contentType("application/json")
             .body("""
                 { "FunctionName": "%s", "EventSourceArn": "%s", "BatchSize": 4 }
-                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+                """.formatted(FUNCTION_NAME, OTHER_QUEUE_ARN))
         .when().post(LAMBDA_BASE + "/event-source-mappings")
         .then().statusCode(202).extract().path("UUID");
 

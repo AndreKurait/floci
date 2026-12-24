@@ -119,8 +119,9 @@ class LambdaListEventSourceMappingsPaginationIntegrationTest {
     void aMarkerIsBoundToTheEventSourceArnFilter() {
         String source = queue(functionName + "-shared");
         String otherSource = queue(functionName + "-shared-other");
+        String version = client.publishVersion(request -> request.functionName(functionName)).version();
         createMapping(functionName, source);
-        createMapping(functionName, source);
+        createMapping(functionName + ":" + version, source);
         createMapping(functionName, otherSource);
         String marker = client.listEventSourceMappings(request -> request
                 .functionName(functionName).eventSourceArn(source).maxItems(1)).nextMarker();
