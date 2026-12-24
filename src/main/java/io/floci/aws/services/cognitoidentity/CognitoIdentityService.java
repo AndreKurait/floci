@@ -485,7 +485,7 @@ public class CognitoIdentityService implements StoredResourceArns {
                     "Invalid login token. Not a valid OpenId Connect identity token.", 400);
         }
         if (userPoolId.isPresent()) {
-            if (!userPoolId.equals(userPools.inAccountOf(userPoolId.get(),
+            if (!userPoolId.equals(inAccountOfUserPool(pool, userPoolId.get(),
                     () -> userPools.verifiedIssuingPoolId(token)))) {
                 throw new AwsException("NotAuthorizedException",
                         "Invalid login token. Couldn't verify signed token.", 400);
@@ -534,10 +534,20 @@ public class CognitoIdentityService implements StoredResourceArns {
         }
         boolean checked = appClientEntries(pool, provider, token).stream()
                 .anyMatch(CognitoIdentityProvider::isServerSideTokenCheck);
-        if (checked && userPools.inAccountOf(userPoolId.get(),
+        if (checked && inAccountOfUserPool(pool, userPoolId.get(),
                 () -> userPools.identityTokenIsInactive(userPoolId.get(), token))) {
             throw new AwsException("NotAuthorizedException", "Token is inactive", 400);
         }
+    }
+
+    // The app clients that the pool's provider entries name tell which account's user pool is meant.
+    private <T> T inAccountOfUserPool(IdentityPool pool, String userPoolId, Supplier<T> call) {
+        List<String> clientIds = pool.getCognitoIdentityProviders().stream()
+                .filter(entry -> namedUserPoolId(entry.getProviderName()).filter(userPoolId::equals).isPresent())
+                .map(CognitoIdentityProvider::getClientId)
+                .filter(clientId -> clientId != null && !clientId.isBlank())
+                .toList();
+        return userPools.inAccountOf(userPoolId, clientIds, call);
     }
 
     // The pool's provider entries of the user pool a provider name names whose app client is the token's aud; an

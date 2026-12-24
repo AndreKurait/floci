@@ -82,7 +82,8 @@ class CognitoIdentityServiceTest {
     private static CognitoService userPools() {
         CognitoService userPools = mock(CognitoService.class);
         when(userPools.getIssuer(anyString())).thenAnswer(call -> FLOCI + "/" + call.getArgument(0));
-        when(userPools.inAccountOf(anyString(), any())).thenAnswer(call -> call.<Supplier<?>>getArgument(1).get());
+        when(userPools.inAccountOf(anyString(), any(), any()))
+                .thenAnswer(call -> call.<Supplier<?>>getArgument(2).get());
         when(userPools.verifiedIssuingPoolId(anyString())).thenAnswer(call -> signingPool(call.getArgument(0)));
         return userPools;
     }
