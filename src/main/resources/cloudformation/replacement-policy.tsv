@@ -328,6 +328,7 @@ AWS::Kinesis::ResourcePolicy	engine
 AWS::Kinesis::Stream	own:Only an existing stream is displaced on rename.
 AWS::Kinesis::StreamConsumer	engine
 AWS::KinesisFirehose::DeliveryStream	engine
+AWS::KinesisVideo::Stream	engine
 AWS::LakeFormation::DataLakeSettings	engine
 AWS::LakeFormation::Permissions	engine
 AWS::LakeFormation::PrincipalPermissions	engine

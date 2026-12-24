@@ -35,6 +35,10 @@ Floci implements the REST JSON control plane of Amazon Kinesis Video Streams for
 
 Under IAM enforcement (`floci.services.iam.enforcement-enabled`), each request is checked as its `kinesisvideo:` action, from the routes and request resources generated from botocore and the AWS Service Reference. A call on a stream is checked on the stream it names, by `StreamName` on the ARN the stream is stored under, creation time included, and `aws:ResourceTag/<key>` reads the tags the stream has; `ListStreams` acts on no resource type and is checked on `*`, and a `CreateStream` with `Tags` also needs `kinesisvideo:TagStream`, with its tags as `aws:RequestTag/<key>` and `aws:TagKeys`. A refusal is `AccessDeniedException` with the 401 status the model declares for the service.
 
+## CloudFormation
+
+A stack makes `AWS::KinesisVideo::Stream`. A changed `Name` replaces the stream; `DeviceName`, `MediaType`, `DataRetentionInHours` and `Tags` change in place. A changed `KmsKeyId` is ignored, as no API changes a stream's key, and so is `StreamStorageConfiguration`.
+
 ## Not implemented
 
 Media ingestion and playback (`GetDataEndpoint` and the `kinesis-video-media` and `kinesis-video-archived-media` data planes), signaling channels and their tagging actions (`TagResource`, `UntagResource` and `ListTagsForResource`), and the image generation, notification, edge and storage configuration actions are not emulated yet.

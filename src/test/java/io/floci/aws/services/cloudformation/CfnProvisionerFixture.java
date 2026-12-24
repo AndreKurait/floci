@@ -190,6 +190,7 @@ import io.floci.aws.services.cloudformation.provisioners.IotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotDomainConfigurationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.KinesisCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.KinesisStreamConsumerCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.KinesisVideoCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.KmsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.KmsReplicaKeyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LakeFormationCfnProvisioner;
@@ -360,6 +361,7 @@ import io.floci.aws.services.iot.IotAuthorizerService;
 import io.floci.aws.services.iot.IotDomainConfigurationService;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.kinesisvideo.KinesisVideoService;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lakeformation.LakeFormationService;
 import io.floci.aws.services.lambda.LambdaCodeSigningConfigService;
@@ -768,6 +770,7 @@ final class CfnProvisionerFixture {
             discovered.add(new LakeFormationPermissionsCfnProvisioner(mock(LakeFormationService.class)));
             discovered.add(new FisCfnProvisioner(mock(FisService.class)));
             discovered.add(new DataSyncCfnProvisioner(mock(DataSyncService.class)));
+            discovered.add(new KinesisVideoCfnProvisioner(mock(KinesisVideoService.class), mock(RegionResolver.class)));
             discovered.add(new DataSyncLocationCfnProvisioner(mock(DataSyncService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));

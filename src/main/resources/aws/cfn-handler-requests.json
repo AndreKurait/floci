@@ -18837,6 +18837,69 @@
         }
       }
     },
+    "AWS::KinesisVideo::Stream": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "kinesisvideo:CreateStream",
+            "call": "kinesisvideo:CreateStream",
+            "members": {
+              "StreamName": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "kinesisvideo:UpdateStream",
+            "call": "kinesisvideo:UpdateStream",
+            "members": {
+              "StreamName": "Name"
+            }
+          },
+          {
+            "action": "kinesisvideo:UpdateDataRetention",
+            "call": "kinesisvideo:UpdateDataRetention",
+            "members": {
+              "StreamName": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "kinesisvideo:DeleteStream",
+            "call": "kinesisvideo:DeleteStream",
+            "members": {
+              "StreamARN": "Name"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "kinesisvideo:TagStream",
+            "call": "kinesisvideo:TagStream"
+          }
+        ],
+        "untag": [
+          {
+            "action": "kinesisvideo:UntagStream",
+            "call": "kinesisvideo:UntagStream"
+          }
+        ]
+      },
+      "writes": {
+        "kinesisvideo:UpdateStream": [
+          "DeviceName",
+          "MediaType"
+        ],
+        "kinesisvideo:UpdateDataRetention": [
+          "DataRetentionInHours"
+        ]
+      }
+    },
     "AWS::LakeFormation::DataLakeSettings": {
       "identifier": [
         "CatalogId",

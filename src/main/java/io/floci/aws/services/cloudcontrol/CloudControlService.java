@@ -815,6 +815,7 @@ public class CloudControlService {
                  "AWS::DataSync::LocationObjectStorage", "AWS::DataSync::LocationS3",
                  "AWS::DataSync::LocationSMB" -> "LocationArn";
             case "AWS::DataSync::Task" -> "TaskArn";
+            case "AWS::KinesisVideo::Stream" -> "Name";
             default -> "Id";
         };
     }

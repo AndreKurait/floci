@@ -136,6 +136,7 @@
     "AWS::IdentityStore::Group": "AWS::IdentityStore::Group",
     "AWS::IdentityStore::GroupMembership": "AWS::IdentityStore::GroupMembership",
     "AWS::IdentityStore::User": "AWS::IdentityStore::User",
+    "AWS::KinesisVideo::Stream": "AWS::KinesisVideo::Stream",
     "AWS::LakeFormation::DataLakeSettings": "AWS::LakeFormation::DataLakeSettings",
     "AWS::LakeFormation::Permissions": "AWS::LakeFormation::Permissions",
     "AWS::LakeFormation::PrincipalPermissions": "AWS::LakeFormation::PrincipalPermissions",
@@ -15295,6 +15296,77 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024
+    },
+    "AWS::KinesisVideo::Stream": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "Name": "AWS::KinesisVideo::Stream.Name",
+        "DataRetentionInHours": "Integer",
+        "DeviceName": "AWS::KinesisVideo::Stream.DeviceName",
+        "KmsKeyId": "AWS::KinesisVideo::Stream.KmsKeyId",
+        "MediaType": "AWS::KinesisVideo::Stream.MediaType",
+        "Tags": "AWS::KinesisVideo::Stream.Tags",
+        "StreamStorageConfiguration": "AWS::KinesisVideo::Stream/StreamStorageConfiguration"
+      }
+    },
+    "AWS::KinesisVideo::Stream.DeviceName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "[a-zA-Z0-9_.-]+"
+    },
+    "AWS::KinesisVideo::Stream.KmsKeyId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": ".+"
+    },
+    "AWS::KinesisVideo::Stream.MediaType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "[\\w\\-\\.\\+]+/[\\w\\-\\.\\+]+(,[\\w\\-\\.\\+]+/[\\w\\-\\.\\+]+)*"
+    },
+    "AWS::KinesisVideo::Stream.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "[a-zA-Z0-9_.-]+"
+    },
+    "AWS::KinesisVideo::Stream.Tags": {
+      "type": "list",
+      "member": "AWS::KinesisVideo::Stream/Tag",
+      "minItems": 1,
+      "maxItems": 50,
+      "uniqueItems": false
+    },
+    "AWS::KinesisVideo::Stream/StreamStorageConfiguration": {
+      "type": "structure",
+      "members": {
+        "DefaultStorageTier": "String"
+      }
+    },
+    "AWS::KinesisVideo::Stream/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::KinesisVideo::Stream/Tag.Key",
+        "Value": "AWS::KinesisVideo::Stream/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::KinesisVideo::Stream/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::KinesisVideo::Stream/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::LakeFormation::DataLakeSettings": {
       "type": "structure",

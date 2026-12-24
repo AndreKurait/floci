@@ -328,6 +328,7 @@ AWS::Kinesis::ResourcePolicy	own
 AWS::Kinesis::Stream	none:the update cannot clear every property
 AWS::Kinesis::StreamConsumer	none:no property is updated in place
 AWS::KinesisFirehose::DeliveryStream	none:the update cannot clear every property
+AWS::KinesisVideo::Stream	own
 AWS::LakeFormation::DataLakeSettings	own
 AWS::LakeFormation::Permissions	own
 AWS::LakeFormation::PrincipalPermissions	own

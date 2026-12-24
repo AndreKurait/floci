@@ -328,6 +328,7 @@ AWS::Kinesis::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::Kinesis::Stream	KinesisCfnProvisioner
 AWS::Kinesis::StreamConsumer	KinesisStreamConsumerCfnProvisioner
 AWS::KinesisFirehose::DeliveryStream	FirehoseCfnProvisioner
+AWS::KinesisVideo::Stream	KinesisVideoCfnProvisioner
 AWS::LakeFormation::DataLakeSettings	LakeFormationCfnProvisioner
 AWS::LakeFormation::Permissions	LakeFormationPermissionsCfnProvisioner
 AWS::LakeFormation::PrincipalPermissions	LakeFormationPermissionsCfnProvisioner

@@ -185,6 +185,7 @@ RESOURCE_TYPES = [
     'AWS::IdentityStore::Group',
     'AWS::IdentityStore::GroupMembership',
     'AWS::IdentityStore::User',
+    'AWS::KinesisVideo::Stream',
     'AWS::LakeFormation::DataLakeSettings',
     'AWS::LakeFormation::Permissions',
     'AWS::LakeFormation::PrincipalPermissions',

@@ -1491,6 +1491,9 @@
     "IcebergDestinationConfiguration/CatalogConfiguration",
     "SnowflakeDestinationConfiguration/SnowflakeVpcConfiguration"
   ],
+  "AWS::KinesisVideo::Stream": [
+    "Name"
+  ],
   "AWS::LakeFormation::DataLakeSettings": [],
   "AWS::LakeFormation::Permissions": [
     "DataLakePrincipal",

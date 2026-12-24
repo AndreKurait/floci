@@ -758,6 +758,10 @@ PAGES = {
     ("AWS::Kinesis::Stream", UPDATE): reference("kinesis", {
         "RetentionPeriodHours": ("kinesis:IncreaseStreamRetentionPeriod", "kinesis:DecreaseStreamRetentionPeriod"),
         "DesiredShardLevelMetrics": ("kinesis:EnableEnhancedMonitoring", "kinesis:DisableEnhancedMonitoring")}),
+    # "Increases or decreases the stream's data retention period by the value that you specify."
+    ("AWS::KinesisVideo::Stream", UPDATE): {
+        "page": "https://docs.aws.amazon.com/kinesisvideostreams/latest/dg/API_UpdateDataRetention.html",
+        "writes": by("kinesisvideo:UpdateDataRetention", "DataRetentionInHours")},
     # "attach an index policy at log group level to optimize search and query", "delete an index policy".
     ("AWS::Logs::LogGroup", UPDATE): reference("logs", {
         "FieldIndexPolicies": ("logs:PutIndexPolicy", "logs:DeleteIndexPolicy")}),

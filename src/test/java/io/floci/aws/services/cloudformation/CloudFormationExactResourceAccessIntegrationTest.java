@@ -48,6 +48,23 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
     }
 
     @Test
+    void aVideoStreamKeepsItsDataForLessTimeOnlyByWhoMayUpdateTheRetention() {
+        deploy("CreateStack", root, videoStream(24), "CREATE_COMPLETE");
+        String stream = "arn:aws:kinesisvideo:us-east-1:" + account + ":stream/" + suffix + "/*";
+        String update = statement("Allow", "kinesisvideo:UpdateStream", stream);
+        deploy("UpdateStack", caller(STACKS_ONLY, update), videoStream(2), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: kinesisvideo:UpdateDataRetention"));
+        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", "kinesisvideo:UpdateDataRetention", stream)),
+                videoStream(2), "UPDATE_COMPLETE");
+    }
+
+    private String videoStream(int retention) {
+        return resource("AWS::KinesisVideo::Stream",
+                "\"Name\": \"" + suffix + "\", \"DataRetentionInHours\": " + retention);
+    }
+
+    @Test
     void whatIsMadeInAWorkspaceNeedsTheRightOnThatWorkspace() {
         try (AmpClient workspaces = AwsTestClients.create(AmpClient.builder(), account, Region.US_EAST_1, baseUri)) {
             String arn = workspaces.createWorkspace(request -> request.alias("one")).arn();
