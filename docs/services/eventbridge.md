@@ -551,6 +551,7 @@ aws events put-targets \
 - If the connection is missing, or its authorization cannot be obtained, the delivery is dropped instead of being sent unauthenticated.
 - Requests to link-local and AWS metadata endpoints (such as `169.254.0.0/16`) are blocked for SSRF protection, including for the OAuth endpoint. The host is resolved once for the check and again when the request is sent, so DNS rebinding is not fully prevented.
 - A delivery that fails with a connection error, HTTP 429 or HTTP 5xx is retried and dead-lettered like any other target (see Target Retry and Dead-Letter Queues). Any other failure is permanent and goes straight to the dead-letter queue: another non-2xx response, an invalid or blocked URL, a missing connection, or an OAuth token request that fails.
+- The dead letter of an endpoint that answers with an error quotes the answer, as on AWS: its `ERROR_MESSAGE` is `ApiDestination returned HTTP status 500 with payload: ` followed by the response body, and its `ERROR_CODE` is `UNKNOWN` for a 5xx and `INVALID_PARAMETER` for an answer that is not retried. Floci quotes the first 1,024 characters.
 - `InvocationRateLimitPerSecond` is enforced per destination with a one-second window. An event over the limit is treated as throttled and retried with backoff.
 - A destination or connection ARN taken before the resource was deleted and recreated under the same name no longer resolves.
 - `ListApiDestinations` supports `Limit` (1 to 100) and `NextToken`.

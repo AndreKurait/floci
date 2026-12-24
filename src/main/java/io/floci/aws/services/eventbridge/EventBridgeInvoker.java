@@ -12,6 +12,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.XmlCharacters;
 import io.floci.aws.services.batch.BatchResourceType;
 import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
@@ -87,6 +88,10 @@ public class EventBridgeInvoker {
     // AWS can't route an event from a sender bus on to a third bus; the second hop is dropped.
     private static final int MAX_BUS_TO_BUS_DEPTH = 1;
     private static final int MAX_IDLE_RATE_WINDOWS = 256;
+    private static final int MAX_QUOTED_ANSWER = 1024;
+
+    /** The dead-letter {@code ERROR_CODE} AWS gives an API destination that answers 5xx. */
+    static final String UNKNOWN_ERROR = "UNKNOWN";
     private static final String EVENTS_PRINCIPAL = ServicePrincipals.of("events");
     private static final Pattern DYNAMIC_PARAMETER_PATH =
             Pattern.compile("\\$(?:\\.[\\w*/-]+|\\[\\d+\\])+");
@@ -955,7 +960,48 @@ public class EventBridgeInvoker {
 
         HttpResponse<String> response = send(request, uri);
         LOG.debugv("API Destination {0} response status: {1}", destination.getName(), response.statusCode());
-        requireSuccess(response.statusCode(), "API destination " + destination.getName(), uri);
+        requireDelivered(response);
+    }
+
+    // AWS words the failure with the endpoint's answer and calls a 5xx UNKNOWN. TargetDispatcher retries that and a
+    // 429; any other non-2xx is permanent.
+    private static void requireDelivered(HttpResponse<String> response) {
+        int status = response.statusCode();
+        if (status / 100 == 2) {
+            return;
+        }
+        String failure = "ApiDestination returned HTTP status " + status;
+        String answer = attributeText(response.body());
+        if (status == 429) {
+            throw new EndpointAnswerException("ThrottlingException", failure, answer, 429);
+        }
+        if (status >= 500) {
+            throw new EndpointAnswerException(UNKNOWN_ERROR, failure, answer, 502);
+        }
+        throw new EndpointAnswerException("InvalidParameterException", failure, answer, 400);
+    }
+
+    /** An endpoint's answer is for the dead letter alone: it may repeat the connection's secret, so no log has it. */
+    static final class EndpointAnswerException extends AwsException {
+        private final String failure;
+
+        EndpointAnswerException(String errorCode, String failure, String answer, int httpStatus) {
+            super(errorCode, failure + " with payload: " + answer, httpStatus);
+            this.failure = failure;
+        }
+
+        String withoutAnswer() {
+            return failure;
+        }
+    }
+
+    // The start of an endpoint's answer, with every character SQS refuses replaced: a long or binary answer must not
+    // cost the dead letter that quotes it.
+    private static String attributeText(String answer) {
+        String start = answer.substring(0, Math.min(answer.length(), MAX_QUOTED_ANSWER));
+        StringBuilder text = new StringBuilder(start.length());
+        start.codePoints().forEach(c -> text.appendCodePoint(XmlCharacters.allowed(c) ? c : 0xFFFD));
+        return text.toString();
     }
 
     private HttpResponse<String> send(HttpRequest request, URI uri) {
@@ -970,7 +1016,7 @@ public class EventBridgeInvoker {
         }
     }
 
-    // 429 and 5xx are retried by TargetDispatcher (THROTTLING / ERROR_FROM_TARGET); any other non-2xx is permanent
+    // Of an OAuth token request. TargetDispatcher retries a 429 and a 5xx; any other non-2xx is permanent.
     private static void requireSuccess(int status, String what, URI uri) {
         if (status / 100 == 2) {
             return;

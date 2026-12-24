@@ -20,7 +20,7 @@ public final class XmlCharacters {
         return -1;
     }
 
-    private static boolean allowed(int c) {
+    public static boolean allowed(int c) {
         return c == 0x9 || c == 0xA || c == 0xD
                 || 0x20 <= c && c <= 0xD7FF
                 || 0xE000 <= c && c <= 0xFFFD

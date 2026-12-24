@@ -50,7 +50,8 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
     private static final String EXHAUSTED_BY_ATTEMPTS = "MaximumRetryAttempts";
     private static final String EXHAUSTED_BY_AGE = "MaximumEventAgeInSeconds";
     private static final String THROTTLING = "THROTTLING";
-    private static final Set<String> RETRYABLE_ERROR_CODES = Set.of(THROTTLING, "ERROR_FROM_TARGET", "INTERNAL_ERROR");
+    private static final Set<String> RETRYABLE_ERROR_CODES = Set.of(THROTTLING, "ERROR_FROM_TARGET", "INTERNAL_ERROR",
+            EventBridgeInvoker.UNKNOWN_ERROR);
 
     private final EventBridgeInvoker invoker;
     private final EventBridgeTargetAccess targetAccess;
@@ -273,7 +274,8 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
                 ? e.getMessage()
                 : e.getClass().getSimpleName();
         LOG.warnv(e instanceof AwsException ? null : e, "EventBridge rule {0} target {1} delivery failed with {2}: {3}",
-                delivery.ruleArn(), target.getId(), errorCode, message);
+                delivery.ruleArn(), target.getId(), errorCode,
+                e instanceof EventBridgeInvoker.EndpointAnswerException answer ? answer.withoutAnswer() : message);
         long backoffSeconds = Math.min(MAXIMUM_BACKOFF_SECONDS, 1L << Math.min(delivery.retryAttempts(), 9));
         Instant backoff = now.plusSeconds(backoffSeconds);
         Instant expiresAt = expiresAt(delivery, target);
@@ -295,6 +297,9 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
         String code = aws.getErrorCode() != null ? aws.getErrorCode() : "";
         if (aws.isThrottling()) {
             return THROTTLING;
+        }
+        if (code.equals(EventBridgeInvoker.UNKNOWN_ERROR)) {
+            return code;
         }
         if (aws.getHttpStatus() >= 500) {
             return "ERROR_FROM_TARGET";

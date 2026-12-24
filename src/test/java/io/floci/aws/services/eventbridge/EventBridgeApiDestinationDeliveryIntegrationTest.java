@@ -4,22 +4,30 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -229,6 +237,93 @@ class EventBridgeApiDestinationDeliveryIntegrationTest {
         }
     }
 
+    /** AWS's codes and message for an endpoint that refuses for good and for one whose only retry fails too. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", textBlock = """
+            403 | INVALID_PARAMETER | - | -
+            500 | UNKNOWN | MaximumRetryAttempts | 1
+            """)
+    void theDeadLetterQuotesTheAnswerOfTheEndpoint(int status, String errorCode, String condition, String retries)
+            throws Exception {
+        Map<String, String> attributes = deadLetterOf(status, "{\"message\":\"Forbidden\"}");
+
+        assertEquals(errorCode, attributes.get("ERROR_CODE"));
+        assertEquals("ApiDestination returned HTTP status " + status
+                + " with payload: {\"message\":\"Forbidden\"}", attributes.get("ERROR_MESSAGE"));
+        assertEquals(condition, attributes.get("EXHAUSTED_RETRY_CONDITION"));
+        assertEquals(retries, attributes.get("RETRY_ATTEMPTS"));
+    }
+
+    /** SQS refuses control characters and very long messages, neither of which may cost the dead letter. */
+    @Test
+    void aLongBinaryAnswerIsQuotedInPart() throws Exception {
+        String message = deadLetterOf(400, "\u0000" + "x".repeat(2_000_000)).get("ERROR_MESSAGE");
+
+        assertEquals("ApiDestination returned HTTP status 400 with payload: \uFFFD" + "x".repeat(1023), message);
+    }
+
+    /** The answer may repeat the connection's secret. */
+    @Test
+    void theLogNamesTheStatusOfTheEndpointAndNotItsAnswer() {
+        List<String> lines = LogCapture.formatted(TargetDispatcher.class, () -> {
+            try {
+                deadLetterOf(500, "refused key v-123");
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+
+        assertTrue(lines.stream().anyMatch(line -> line.endsWith("UNKNOWN: ApiDestination returned HTTP status 500")),
+                lines.toString());
+        assertTrue(lines.stream().noneMatch(line -> line.contains("v-123")), lines.toString());
+    }
+
+    /** The attributes of the dead letter of one event to an endpoint that answers {@code status} with {@code body}. */
+    private Map<String, String> deadLetterOf(int status, String body) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/hook", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            reply(exchange, status, body);
+        });
+        server.start();
+        String name = "answer-" + UUID.randomUUID().toString().substring(0, 8);
+        String queueUrl = sqs("CreateQueue", "{\"QueueName\":\"" + name + "\"}").getString("QueueUrl");
+        try {
+            String queueArn = sqs("GetQueueAttributes", "{\"QueueUrl\":\"" + queueUrl
+                    + "\",\"AttributeNames\":[\"QueueArn\"]}").getString("Attributes.QueueArn");
+            String connectionArn = createConnection(name, """
+                    {"ApiKeyAuthParameters": {"ApiKeyName": "k", "ApiKeyValue": "v"}}
+                    """, "API_KEY");
+            String destinationArn = createDestination(name, connectionArn,
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/hook");
+            routeEventsTo(name, name, destinationArn, """
+                    , "RetryPolicy": {"MaximumRetryAttempts": 1}, "DeadLetterConfig": {"Arn": "%s"}
+                    """.formatted(queueArn));
+
+            putEvent(name);
+            clock.advance(Duration.ofMinutes(1));
+            dispatcher.tick();
+
+            Map<String, Map<String, String>> attributes = sqs("ReceiveMessage", "{\"QueueUrl\":\"" + queueUrl
+                    + "\",\"MessageAttributeNames\":[\"All\"]}").getMap("Messages[0].MessageAttributes");
+            return attributes.entrySet().stream()
+                    .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().get("StringValue")));
+        } finally {
+            server.stop(0);
+            sqs("DeleteQueue", "{\"QueueUrl\":\"" + queueUrl + "\"}");
+        }
+    }
+
+    private static JsonPath sqs(String action, String body) {
+        return given()
+                .contentType("application/x-amz-json-1.0")
+                .header("X-Amz-Target", "AmazonSQS." + action)
+                .body(body)
+                .when().post("/")
+                .then().statusCode(200)
+                .extract().jsonPath();
+    }
+
     @Test
     void eventsToARateLimitedDestinationAreEventuallyDelivered() throws Exception {
         CountDownLatch delivered = new CountDownLatch(2);
@@ -344,8 +439,12 @@ class EventBridgeApiDestinationDeliveryIntegrationTest {
     }
 
     private static void reply(HttpExchange exchange, String body) throws IOException {
+        reply(exchange, 200, body);
+    }
+
+    private static void reply(HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(bytes);
         }
@@ -376,6 +475,10 @@ class EventBridgeApiDestinationDeliveryIntegrationTest {
     }
 
     private static void routeEventsTo(String rule, String source, String destinationArn) {
+        routeEventsTo(rule, source, destinationArn, "");
+    }
+
+    private static void routeEventsTo(String rule, String source, String destinationArn, String moreTargetMembers) {
         given()
                 .contentType(EB_CT)
                 .header("X-Amz-Target", "AWSEvents.PutRule")
@@ -386,8 +489,8 @@ class EventBridgeApiDestinationDeliveryIntegrationTest {
         given()
                 .contentType(EB_CT)
                 .header("X-Amz-Target", "AWSEvents.PutTargets")
-                .body(String.format("{\"Rule\": \"%s\", \"Targets\": [{\"Id\": \"t1\", \"Arn\": \"%s\"}]}",
-                        rule, destinationArn))
+                .body(String.format("{\"Rule\": \"%s\", \"Targets\": [{\"Id\": \"t1\", \"Arn\": \"%s\"%s}]}",
+                        rule, destinationArn, moreTargetMembers))
                 .when().post("/")
                 .then().statusCode(200);
     }
