@@ -1682,12 +1682,20 @@ class BatchServiceTest {
         String second = taggedDefinition(service);
         service.deregisterJobDefinition(json("{\"jobDefinition\":\"" + first + "\"}"));
         service.tagResource(first, Map.of("revision", "inactive"));
-        String latest = second.substring(0, second.lastIndexOf(':'));
-        service.tagResource(latest, Map.of("revision", "latest"));
+        service.tagResource(second, Map.of("revision", "latest"));
         assertEquals(Map.of("owner", "local", "revision", "inactive"), service.listTagsForResource(first));
         assertEquals(Map.of("owner", "local", "revision", "latest"), service.listTagsForResource(second));
+
+        String latest = second.substring(0, second.lastIndexOf(':'));
         assertEquals(service.listTagsForResource(second), service.storedTags(latest));
-        service.untagResource(latest, List.of("revision"));
+        for (Executable call : List.<Executable>of(
+                () -> service.tagResource(latest, Map.of("revision", "changed")),
+                () -> service.untagResource(latest, List.of("revision")),
+                () -> service.listTagsForResource(latest))) {
+            assertEquals("ClientException", assertThrows(AwsException.class, call).getErrorCode());
+        }
+
+        service.untagResource(second, List.of("revision"));
         assertEquals(Map.of("owner", "local"), service.listTagsForResource(second));
         assertEquals("inactive", service.listTagsForResource(first).get("revision"));
     }

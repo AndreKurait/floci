@@ -622,11 +622,14 @@ public class BatchService {
 
     /**
      * The tags Batch holds on the compute environment, job queue, scheduling policy, job definition revision or job
-     * the ARN names; none for a resource it holds none of. Reads only.
+     * the ARN names; none for a resource it holds none of. A job definition's ARN without a revision, which
+     * {@link #tagResource} refuses, has the tags of the revision a submitted job runs. Reads only.
      */
     synchronized Map<String, String> storedTags(String resourceArn) {
         try {
-            return Map.copyOf(StoredResourceArns.withEmptyValues(taggable(resourceArn).tags()));
+            String stored = AwsArnUtils.isArnFor(resourceArn, "batch")
+                    ? currentJobDefinitionArn(resourceArn).orElse(resourceArn) : resourceArn;
+            return Map.copyOf(StoredResourceArns.withEmptyValues(taggable(stored).tags()));
         } catch (AwsException expected) {
             // taggable refuses a resource Batch does not hold, which has no stored tags.
             return Map.of();
