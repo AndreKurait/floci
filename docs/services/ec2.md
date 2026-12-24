@@ -2153,6 +2153,9 @@ one, fails with `InvalidParameterCombination`, and a count outside 1 to 31 with
 `AWS::EC2::NatGateway` whose secondary addresses change is still updated in place, as on AWS: it
 keeps its id, a secondary the template still names keeps its address, a dropped Elastic IP is handed
 back, and a new address that is already held fails the update and leaves the gateway as it was.
+`MaxDrainDurationSeconds` is accepted and ignored: Floci's gateway carries no connections to wait for,
+so an address the template drops is released at once, not after the drain time AWS allows (350 seconds
+by default).
 
 ### EC2 Instance Connect Endpoints
 
