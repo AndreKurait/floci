@@ -86,7 +86,7 @@ public final class AwsRequestIds {
     }
 
     /** The HTTP request being served, or null off one: a background worker, or a plain unit test. */
-    private static RoutingContext currentRequest() {
+    static RoutingContext currentRequest() {
         ArcContainer container = Arc.container();
         if (container == null || !container.isRunning() || !container.requestContext().isActive()) {
             return null;
