@@ -692,6 +692,15 @@ def test_every_create_from_something_else_is_beside_one_from_nothing():
         assert {each for need in needs for each in need.get("with", ())} <= set(surface[name]), name
 
 
+def test_a_member_that_names_something_else_than_the_property_is_left_open():
+    types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
+
+    assert types["AWS::EC2::SubnetNetworkAclAssociation"]["needs"]["delete"][0]["members"] == {
+        "AssociationId": "AssociationId"}
+    assert types["AWS::MemoryDB::Cluster"]["needs"]["delete"][0]["members"] == {
+        "ClusterName": "ClusterName", "FinalSnapshotName": "FinalSnapshotName"}
+
+
 def test_what_only_moves_an_address_neither_makes_nor_releases_one():
     address = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]["AWS::EC2::EIP"]
 

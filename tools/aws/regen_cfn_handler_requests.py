@@ -210,15 +210,16 @@ JOINING = {"Association": {CREATE: "Associate", DELETE: "Disassociate"},
 # What else a handler that lists it may make instead of the request named after the type, where no page says which.
 EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",)}
 # What an AWS page says of a type's needs that no source above does. `alone`: the one property naming what the action is
-# asked for on, where the page's policies name none of the request's others. `instead`: the actions of other services
-# any one of which is needed instead of the type's own, each on the resource the property `on` gives, of that service.
-# `members`: the property giving a request member where the two are named apart. `needs`: the one action the page says
-# is needed, which takes a property away too. `names`: the action a listed name that is none stands for. `covers`: the
-# properties it gives with no action of their own. `own`: the actions of a property that says who may use the resource,
-# where the two are named apart, and `unless` the value of one that a create gives without it. `with`: the properties of
-# which a create has one when it makes this request. `elsewhere`: those of them that are of another resource than the
-# type's, with the members that name it. `writes`: the actions of an update of which any one writes a property where no
-# request says so, none where a part of it decides.
+# asked for on, where the page's policies name none of the request's others. `open`: the members of the request that
+# name something else than the property they are named as. `instead`: the actions of other services any one of which is
+# needed instead of the type's own, each on the resource the property `on` gives, of that service. `members`: the
+# property giving a request member where the two are named apart. `needs`: the one action the page says is needed, which
+# takes a property away too. `names`: the action a listed name that is none stands for. `covers`: the properties it
+# gives with no action of their own. `own`: the actions of a property that says who may use the resource, where the two
+# are named apart, and `unless` the value of one that a create gives without it. `with`: the properties of which a
+# create has one when it makes this request. `elsewhere`: those of them that are of another resource than the type's,
+# with the members that name it. `writes`: the actions of an update of which any one writes a property where no request
+# says so, none where a part of it decides.
 CACHE_CLUSTER = {
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
             "aws-resource-elasticache-cachecluster.html",
@@ -568,8 +569,8 @@ PAGES = {
     ("AWS::EC2::VPCEndpointServicePermissions", UPDATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", DELETE): ENDPOINT_PERMISSIONS,
     # "You can allocate an Elastic IP address from an address pool", "can, optionally, associate it with an Amazon EC2
-    # instance". Floci takes over no address with a TransferAddress but allocates one. The API's ReleaseAddress "releases
-    # the specified Elastic IP address", and DisassociateAddress only takes it from what it is with.
+    # instance". Floci takes over no address with a TransferAddress but allocates one. ReleaseAddress "releases the
+    # specified Elastic IP address", and DisassociateAddress only takes it from what it is with.
     ("AWS::EC2::EIP", CREATE): ADDRESS | {"needs": "ec2:AllocateAddress", "covers": ("Address",),
                                           "own": {"InstanceId": ("ec2:AssociateAddress",)}},
     ("AWS::EC2::EIP", DELETE): ADDRESS | {"needs": "ec2:ReleaseAddress"},
@@ -587,7 +588,12 @@ PAGES = {
     # one and not that of the template.
     ("AWS::EC2::SubnetNetworkAclAssociation", DELETE): {
         "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReplaceNetworkAclAssociation.html",
-        "alone": "AssociationId"},
+        "open": ("NetworkAclId",)},
+    # "MultiRegionClusterName": "The name of the multi-Region cluster to be deleted", and not of the one "that this
+    # cluster belongs to", as the property is.
+    ("AWS::MemoryDB::Cluster", DELETE): {
+        "page": "https://docs.aws.amazon.com/memorydb/latest/APIReference/API_DeleteCluster.html",
+        "open": ("MultiRegionClusterName",)},
     ("AWS::EC2::VPCGatewayAttachment", CREATE): GATEWAY,
     ("AWS::EC2::VPCGatewayAttachment", UPDATE): GATEWAY,
     ("AWS::ApiGateway::DomainName", CREATE): DOMAIN_CERTIFICATES,
@@ -1242,7 +1248,8 @@ class Needs:
                                if name in identifier or name.lower() == member.removesuffix("[]").lower()}
             # A create makes the identifier, so `parentId` is the parent's there and not what the variable is named as.
             members |= by_identifier | by_property if operation == CREATE else by_property | by_identifier
-        members = {member: name for member, name in members.items() if alone in (None, name)}
+        members = {member: name for member, name in members.items()
+                   if alone in (None, name) and member not in page.get("open", ())}
         members |= {member: name for member, name in page.get("members", {}).items()
                     if any(member in each for each in naming)}
         if operation in VERBS:
