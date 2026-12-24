@@ -140,17 +140,30 @@ class ElastiCacheServerlessServiceTest {
         assertEquals(code, assertThrows(AwsException.class, action::run).getErrorCode());
     }
 
+    @Test
+    void aTaggingActionFindsOnlyTheServerlessCacheWithThatArn() {
+        String arn = service.createServerlessCache(create("tagged", "valkey", null)).getArn();
+        assertEquals(Map.of("team", "local"), service.listTagsForResource(arn, "us-east-1"));
+
+        String capitals = arn.replace(":tagged", ":TaGgEd");
+        error("ServerlessCacheNotFoundFault", () -> service.listTagsForResource(capitals, "us-east-1"));
+        error("ServerlessCacheNotFoundFault", () -> service.addTagsToResource(capitals, Map.of("team", "red"),
+                "us-east-1"));
+        error("ServerlessCacheNotFoundFault", () -> service.removeTagsFromResource(capitals, List.of("team"),
+                "us-east-1"));
+        assertEquals(Map.of("team", "local"), service.listTagsForResource(arn, "us-east-1"));
+    }
+
     /**
-     * IAM reads the tags of the serverless cache an ARN names, in the ARN's Region and whatever case it spells the name
-     * in, as the handlers find it, as a copy; an ARN of another Region, account or kind, or naming no serverless
-     * cache, has none.
+     * IAM reads the tags of the serverless cache whose ARN it is, as the handlers find it, as a copy; an ARN in another
+     * letter case, of another Region, account or kind, or naming no serverless cache, has none.
      */
     @Test
     void storedTagsReadTheServerlessCacheTheArnNames() {
         String arn = service.createServerlessCache(create("tagged", "valkey", null)).getArn();
 
         assertEquals(Map.of("team", "local"), service.storedTags(arn));
-        assertEquals(Map.of("team", "local"), service.storedTags(arn.replace(":tagged", ":TaGgEd")));
+        assertEquals(Map.of(), service.storedTags(arn.replace(":tagged", ":TaGgEd")));
         service.storedTags(arn).put("forged", "yes");
         assertEquals(Map.of("team", "local"), service.storedTags(arn));
         assertEquals(Map.of(), service.storedTags(arn.replace(":us-east-1:", ":eu-west-1:")));
@@ -391,7 +404,7 @@ class ElastiCacheServerlessServiceTest {
         context.setAccountId("111111111111");
         context.setRegion("cn-north-1");
         runtime.createUser("alice", "alice", AuthMode.PASSWORD, List.of("owner-secret"), "on ~* +@all", "valkey");
-        runtime.createUserGroup("team", "valkey", List.of("alice"), "us-east-1");
+        runtime.createUserGroup("team", "valkey", List.of("alice"), "cn-north-1");
         ServerlessCache original = service.createServerlessCache(create("account-cache", "valkey", "team"));
         assertTrue(original.getArn().startsWith("arn:aws-cn:elasticache:cn-north-1:111111111111:"));
         context.setAccountId("000000000000");
@@ -470,15 +483,18 @@ class ElastiCacheServerlessServiceTest {
         service.createServerlessCache(create("multi-cache", "valkey", "team"));
 
         context.setRegion("eu-west-1");
-        service.createServerlessCache(create("multi-cache", "valkey", "team"));
+        error("UserGroupNotFound", () -> service.createServerlessCache(create("multi-cache", "valkey", "team")));
+        runtime.createUserGroup("team-eu", "valkey", List.of(), "eu-west-1");
+        service.createServerlessCache(create("multi-cache", "valkey", "team-eu"));
 
         // Delete cache in eu-west-1
         service.deleteServerlessCache("multi-cache");
+        assertNotNull(runtime.deleteUserGroup("team-eu"));
 
         // The user group should still be associated with the us-east-1 cache
+        context.setRegion("us-east-1");
         error("InvalidUserGroupState", () -> runtime.deleteUserGroup("team"));
 
-        context.setRegion("us-east-1");
         service.deleteServerlessCache("multi-cache");
 
         assertNotNull(runtime.deleteUserGroup("team"));

@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -251,31 +252,40 @@ public class ElastiCacheServerlessService implements Resettable {
 
     /**
      * The tags of the serverless cache the ARN names, in the caller's account and the ARN's Region, as
-     * {@code ListTagsForResource} reads them; empty for an ARN of another account or kind, or naming no serverless
-     * cache this service holds as that ARN. The cache is the one the handlers find under the name, which they read in
-     * lower case, so a request spelling it in another case is checked with its tags. Read in place, never moving a
-     * pre-multi-account entry into the caller's
-     * account as the handlers' lookup does. A tag change stores a new map, so the copy read is of one whole set.
+     * {@code ListTagsForResource} reads them, none for one without tags; empty for an ARN of another account or kind,
+     * or that is not the whole ARN of a serverless cache this service holds. Read in place, never moving a
+     * pre-multi-account entry into the caller's account as the handlers' lookup does. A tag change stores a new map, so
+     * the copy read is of one whole set.
      */
-    public Map<String, String> storedTags(String arn) {
+    public Optional<Map<String, String>> storedResourceTags(String arn) {
         AwsArnUtils.Arn parsed;
         try {
             parsed = AwsArnUtils.parse(arn);
         } catch (IllegalArgumentException expected) {
             // Not an ARN: it names no serverless cache.
-            return Map.of();
+            return Optional.empty();
         }
         String resource = parsed.resource();
         if (!"elasticache".equals(parsed.service()) || !resource.startsWith(ElastiCacheResourceType.SERVERLESS_CACHE.prefix())
                 || !resolver.getAccountId().equals(parsed.accountId())) {
-            return Map.of();
+            return Optional.empty();
         }
-        // The handlers find a cache by its name in lower case, whatever case a request spells it in.
-        String name = resource.substring(ElastiCacheResourceType.SERVERLESS_CACHE.prefix().length()).toLowerCase(Locale.ROOT);
+        String name = resource.substring(ElastiCacheResourceType.SERVERLESS_CACHE.prefix().length());
         return AccountAwareStorageBackend.readInAccount(caches, parsed.accountId(), key(parsed.region(), name))
                 .filter(cache -> arn.equals(cache.getArn()))
-                .map(ServerlessCache::getTags)
-                .orElse(Map.of());
+                .map(ServerlessCache::getTags);
+    }
+
+    /** {@link #storedResourceTags}, none for an ARN that names no serverless cache this service holds. */
+    public Map<String, String> storedTags(String arn) {
+        return storedResourceTags(arn).orElse(Map.of());
+    }
+
+    public Map<String, String> listTagsForResource(String resourceArn, String region) {
+        TagResourceRef ref = parseTagResourceArn(resourceArn, region);
+        ServerlessCache cache = requireCache(ref.id());
+        requireResourceArn(cache.getArn(), ref.resourceArn(), ref.id());
+        return cache.getTags();
     }
 
     public Map<String, String> addTagsToResource(String resourceArn, Map<String, String> tags, String region) {

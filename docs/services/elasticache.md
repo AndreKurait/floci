@@ -374,6 +374,10 @@ a user group by its `UserGroupId` (and, for `ModifyUserGroup`, each user its `Us
 calls are checked on the resource whose ARN their `ResourceName` gives, and find it by that whole ARN
 alone. A Describe action naming no resource is checked on `*`.
 
+Floci keeps the letter case of a name, which AWS stores
+["as a lowercase string"](https://docs.aws.amazon.com/AmazonElastiCache/latest/APIReference/API_CreateReplicationGroup.html),
+and checks a request that names such a resource on the ARN with those letters.
+
 A user whose authentication mode is IAM signs in only when the credential that signed its token may
 connect, as the ElastiCache guide says: "The IAM identity needs an associated policy to grant the
 `elasticache:Connect` action to the ElastiCache cache and ElastiCache user". The proxy checks

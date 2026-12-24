@@ -37,13 +37,23 @@ public class ElastiCacheStoredResourceArns implements StoredResourceArns {
         return Optional.empty();
     }
 
+    /** Whether the caller holds the resource; unknown for an ARN ElastiCache finds nothing under. */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        return storedResourceTags(arn).isPresent() || elastiCache.holdsMemberCluster(arn) ? Optional.of(true)
+                : Optional.empty();
+    }
+
     @Override
     public Map<String, String> storedTags(String arn) {
+        return storedResourceTags(arn).map(StoredResourceArns::withEmptyValues).orElse(Map.of());
+    }
+
+    private Optional<Map<String, String>> storedResourceTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "elasticache")) {
-            return Map.of();
+            return Optional.empty();
         }
-        Map<String, String> tags = AwsArnUtils.parse(arn).resource().startsWith(ElastiCacheResourceType.SERVERLESS_CACHE.prefix())
-                ? serverless.storedTags(arn) : elastiCache.storedTags(arn);
-        return StoredResourceArns.withEmptyValues(tags);
+        return AwsArnUtils.parse(arn).resource().startsWith(ElastiCacheResourceType.SERVERLESS_CACHE.prefix())
+                ? serverless.storedResourceTags(arn) : elastiCache.storedResourceTags(arn);
     }
 }

@@ -247,7 +247,9 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
      */
     public CompletableFuture<Void> restorePersistedRuntime() {
         List<CacheCluster> toRestore = new ArrayList<>();
-        List<CacheCluster> records = new ArrayList<>(listCacheClusters(null));
+        // Every Region's: no request is behind a restore.
+        List<CacheCluster> records = new ArrayList<>(clusters.scan(k -> true).stream()
+                .filter(cluster -> cluster.getServerlessCacheName() == null).toList());
         records.addAll(clusters.scanAllAccounts().stream()
                 .filter(cluster -> cluster.getServerlessCacheName() != null).toList());
         for (CacheCluster cluster : records) {

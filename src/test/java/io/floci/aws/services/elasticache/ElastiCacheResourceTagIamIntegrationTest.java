@@ -11,11 +11,14 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
@@ -183,6 +186,54 @@ class ElastiCacheResourceTagIamIntegrationTest {
             tagCall("ListTagsForResource", admin, arn).then().statusCode(200)
                     .body(containsString("<Key>team</Key>")).body(not(containsString("<Key>added</Key>")));
         }
+    }
+
+    /** Floci keeps the letters of a name, so one with capitals is checked as the resource stored under it. */
+    @ParameterizedTest
+    @CsvSource({"user, UserId, User", "parametergroup, CacheParameterGroupName, CacheParameterGroup",
+            "subnetgroup, CacheSubnetGroupName, CacheSubnetGroup"})
+    void aNameWithCapitalsIsCheckedAsTheResourceStoredUnderIt(String type, String member, String kind) {
+        String admin = auth(ACCOUNT, REGION, "elasticache");
+        String name = "Named-" + suffix();
+        // The same name in lower case is another resource, which the Deny does not cover.
+        String other = name.toLowerCase(Locale.ROOT);
+        for (String id : List.of(name, other)) {
+            RequestSpecification create = query("Create" + kind, admin).formParam(member, id);
+            switch (type) {
+                case "user" -> create.formParam("UserName", id).formParam("Engine", "redis")
+                        .formParam("AccessString", "on ~* +@all")
+                        .formParam("AuthenticationMode.Type", "no-password-required");
+                case "parametergroup" -> create.formParam("CacheParameterGroupFamily", "redis7")
+                        .formParam("Description", "named");
+                default -> create.formParam("CacheSubnetGroupDescription", "named")
+                        .formParam("SubnetIds.SubnetIdentifier.1", subnet());
+            }
+            create.when().post("/").then().statusCode(200);
+            cleanup.register(() -> query("Delete" + kind, admin).formParam(member, id).when().post("/"));
+        }
+        String user = "tags-" + suffix();
+        String iam = auth(ACCOUNT, REGION, "iam");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), iam, user);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iam, user, "all-but-one", """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"elasticache:*","Resource":"*"},
+                {"Effect":"Deny","Action":"elasticache:*",
+                 "Resource":"arn:aws:elasticache:%s:%s:%s:%s"}]}""".formatted(REGION, ACCOUNT, type, name));
+        String caller = auth(credentials.accessKeyId(), REGION, "elasticache");
+
+        for (String action : List.of("Describe" + kind + "s", "Delete" + kind)) {
+            assertEquals(List.of(403, 200), Stream.of(name, other)
+                    .map(id -> query(action, caller).formParam(member, id).when().post("/").statusCode()).toList(),
+                    action);
+        }
+        query("Describe" + kind + "s", admin).formParam(member, name).when().post("/").then().statusCode(200)
+                .body(containsString(name));
+    }
+
+    private String subnet() {
+        return given().port(endpoint.getPort()).header("Authorization", auth(ACCOUNT, REGION, "ec2"))
+                .formParam("Action", "DescribeSubnets").formParam("Version", "2016-11-15").when().post("/")
+                .then().statusCode(200).extract().path("DescribeSubnetsResponse.subnetSet.item[0].subnetId");
     }
 
     private Response tagCall(String action, String authorization, String arn) {

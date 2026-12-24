@@ -77,6 +77,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -2868,6 +2869,16 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         return members;
     }
 
+    /** Whether {@code arn} is the ARN of a cluster of a replication group, which has no record of its own. */
+    boolean holdsMemberCluster(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "elasticache", ElastiCacheResourceType.CLUSTER.stem())) {
+            return false;
+        }
+        String id = AwsArnUtils.parse(arn).resourceAfterType();
+        return arn.equals(regionResolver.buildArn("elasticache", regionResolver.getRegion(),
+                ElastiCacheResourceType.CLUSTER.resource(id))) && !listMemberCacheClusters(id).isEmpty();
+    }
+
     public List<MemberCacheCluster> memberCacheClusters(ReplicationGroup group) {
         List<MemberCacheCluster> members = new ArrayList<>();
         if (group.isClusterEnabled() && !group.getClusterNodes().isEmpty()) {
@@ -3268,7 +3279,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     /**
      * The tags of the user, user group, replication group, cache cluster, snapshot, subnet group or parameter group the
      * ARN names, in the caller's account, the ones {@code ListTagsForResource} reads, copied under the lock their tag
-     * changes hold; empty for an ARN of another account, of another kind (a serverless cache is {@link
+     * changes hold, none for one without tags; empty for an ARN of another account, of another kind (a serverless cache is {@link
      * ElastiCacheServerlessService#storedTags}), or naming no resource this service holds. A resource stored with its
      * ARN is matched on the whole ARN, as the handlers find it, save the built-in default user, which every Region has;
      * a subnet group, stored without one, only in the request's Region; a parameter group in the ARN's Region. Read in
@@ -3276,18 +3287,18 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
      * account, which a read made before the request is allowed must not do. The resource is found before its lock is
      * taken, so an ARN naming nothing leaves no lock behind, and found again under it, so a delete in between is seen.
      */
-    public Map<String, String> storedTags(String arn) {
+    public Optional<Map<String, String>> storedResourceTags(String arn) {
         AwsArnUtils.Arn parsed;
         try {
             parsed = AwsArnUtils.parse(arn);
         } catch (IllegalArgumentException expected) {
             // Not an ARN: it names no resource.
-            return Map.of();
+            return Optional.empty();
         }
         String[] resource = parsed.resource().split(":", 2);
         if (!"elasticache".equals(parsed.service()) || resource.length != 2
                 || !regionResolver.getAccountId().equals(parsed.accountId())) {
-            return Map.of();
+            return Optional.empty();
         }
         String account = parsed.accountId();
         String region = parsed.region();
@@ -3310,12 +3321,17 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                     ? heldTags(arn, () -> readInAccount(subnetGroups, account, id)
                                     .filter(group -> inRequestRegion(group, regionResolver)), group -> arn,
                             CacheSubnetGroup::getTags, () -> lockFor("sng:" + id))
-                    : Map.of();
+                    : Optional.empty();
             case PARAMETER_GROUP -> heldTags(arn,
                     () -> readInAccount(parameterGroups, account, parameterGroupKey(region, id)), group -> arn,
                     CacheParameterGroup::getTags, () -> lockFor(parameterGroupKey(region, id)));
-            case null, default -> Map.of();
+            case null, default -> Optional.empty();
         };
+    }
+
+    /** {@link #storedResourceTags}, none for an ARN that names no resource this service holds. */
+    public Map<String, String> storedTags(String arn) {
+        return storedResourceTags(arn).orElseGet(LinkedHashMap::new);
     }
 
     /** The locks this service keeps; tests read this to see that a read of a resource it does not hold leaves none. */
@@ -3327,16 +3343,16 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
      * A copy of the tags of the resource {@code find} gives when its ARN ({@code arnOf}) is {@code arn}, taken under
      * {@code lock}, which is asked for only once the resource is found.
      */
-    private static <T> Map<String, String> heldTags(String arn, Supplier<Optional<T>> find, Function<T, String> arnOf,
-                                                    Function<T, Map<String, String>> tagsOf, Supplier<Object> lock) {
+    private static <T> Optional<Map<String, String>> heldTags(String arn, Supplier<Optional<T>> find,
+                                                              Function<T, String> arnOf,
+                                                              Function<T, Map<String, String>> tagsOf,
+                                                              Supplier<Object> lock) {
         if (find.get().filter(resource -> arn.equals(arnOf.apply(resource))).isEmpty()) {
-            return Map.of();
+            return Optional.empty();
         }
         synchronized (lock.get()) {
             return find.get().filter(resource -> arn.equals(arnOf.apply(resource)))
-                    .map(tagsOf)
-                    .<Map<String, String>>map(LinkedHashMap::new)
-                    .orElse(Map.of());
+                    .map(resource -> new LinkedHashMap<>(Objects.requireNonNullElse(tagsOf.apply(resource), Map.of())));
         }
     }
 

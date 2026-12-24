@@ -1057,7 +1057,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
 
             Map<String, String> tags = Map.of();
             if (ElastiCacheResourceType.SERVERLESS_CACHE.stem().equals(arn[5])) {
-                tags = serverlessHandler.getTags(arn[6]);
+                tags = serverlessHandler.listTagsForResource(resourceName, regionResolver.getRegion());
             }
             if (ElastiCacheResourceType.REPLICATION_GROUP.stem().equals(arn[5])) {
                 // the store keys groups by id alone; the record must be the one the ARN names

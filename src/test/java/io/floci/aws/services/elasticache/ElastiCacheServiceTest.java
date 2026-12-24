@@ -381,6 +381,23 @@ class ElastiCacheServiceTest {
         }
     }
 
+    /** A cluster of a group is held under its own name, which has the group's letters, though it has no record. */
+    @Test
+    void aMemberClusterIsHeldUnderTheNameItsGroupGivesIt() {
+        service.createReplicationGroup("Named-Group", "test", AuthMode.NO_AUTH, null, "us-east-1");
+        ElastiCacheStoredResourceArns stored = new ElastiCacheStoredResourceArns(service,
+                mock(ElastiCacheServerlessService.class));
+        String arn = "arn:aws:elasticache:us-east-1:000000000000:cluster:Named-Group-001";
+
+        assertEquals(Optional.of(true), stored.holds(arn));
+        assertEquals(Map.of(), stored.storedTags(arn));
+        for (String other : List.of(arn.replace("-001", "-009"), arn.replace("Named", "named"),
+                arn.replace("us-east-1", "eu-west-1"), arn.replace(":000000000000:", ":111122223333:"),
+                arn.replace(":cluster:", ":user:"))) {
+            assertEquals(Optional.empty(), stored.holds(other), other);
+        }
+    }
+
     @Test
     void tagResourceDerivesPartitionFromRequestedRegion() {
         ElastiCacheService inGov = new ElastiCacheService(containerManager, memcachedContainerManager, proxyManager,

@@ -60,8 +60,8 @@ public class ElastiCacheServerlessQueryHandler {
         }
     }
 
-    public Map<String, String> getTags(String name) {
-        return service.getServerlessCache(name).getTags();
+    public Map<String, String> listTagsForResource(String resourceArn, String region) {
+        return service.listTagsForResource(resourceArn, region);
     }
 
     public Map<String, String> addTagsToResource(String resourceArn, Map<String, String> tags, String region) {

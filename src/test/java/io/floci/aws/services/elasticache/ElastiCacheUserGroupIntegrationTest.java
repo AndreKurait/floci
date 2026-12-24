@@ -94,14 +94,23 @@ class ElastiCacheUserGroupIntegrationTest {
 
     @Test
     @Order(3)
-    void userGroupArnCarriesTheRequestRegion() {
-        given()
-            .formParam("Action", "CreateUserGroup")
+    void aUserGroupIsOfTheRequestRegionAndItsUsersAreToo() {
+        String mumbai = AUTH_HEADER.replace("us-east-1", "ap-south-1");
+        request("CreateUserGroup", mumbai)
             .formParam("UserGroupId", "ug-it-regional")
             .formParam("Engine", "redis")
             .formParam("UserIds.member.1", DEFAULT_USER)
-            .header("Authorization",
-                    "AWS4-HMAC-SHA256 Credential=test/20260412/ap-south-1/elasticache/aws4_request")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(404)
+            .body("ErrorResponse.Error.Code", equalTo("UserNotFound"));
+
+        // The built-in default user is in every Region.
+        request("CreateUserGroup", mumbai)
+            .formParam("UserGroupId", "ug-it-regional")
+            .formParam("Engine", "redis")
+            .formParam("UserIds.member.1", "default")
         .when()
             .post("/")
         .then()
@@ -109,6 +118,14 @@ class ElastiCacheUserGroupIntegrationTest {
             .body(CREATE + "ARN", containsString(":ap-south-1:"));
 
         request("DeleteUserGroup")
+            .formParam("UserGroupId", "ug-it-regional")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(404)
+            .body("ErrorResponse.Error.Code", equalTo("UserGroupNotFound"));
+
+        request("DeleteUserGroup", mumbai)
             .formParam("UserGroupId", "ug-it-regional")
         .when()
             .post("/")
