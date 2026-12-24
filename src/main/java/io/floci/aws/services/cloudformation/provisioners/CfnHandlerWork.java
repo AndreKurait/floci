@@ -296,7 +296,14 @@ public final class CfnHandlerWork {
             return;
         }
         access.require(operation, body, ctx.region());
-        if (undone && ctx.isUpdate()) {
+        if (undone) {
+            undoneBy(resource, operation, body, ctx);
+        }
+    }
+
+    /** Has the rollback of the update ask for the request {@code operation} with {@code body}. */
+    void undoneBy(StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
+        if (!restores && access.enforces() && ctx.isUpdate()) {
             ArrayNode calls = calls(resource);
             calls.addObject().put("operation", operation).set("body", body);
             resource.getAttributes().put(CALLS_ATTR, calls.toString());

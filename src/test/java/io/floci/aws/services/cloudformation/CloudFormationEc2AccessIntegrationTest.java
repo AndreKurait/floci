@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -15,6 +16,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Address;
 import software.amazon.awssdk.services.ec2.model.Filter;
+import software.amazon.awssdk.services.ec2.model.IamInstanceProfile;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerSchemeEnum;
@@ -30,6 +32,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** A stack does to EC2's resources only what whoever runs it may do to them directly. */
 @QuarkusTest
@@ -176,6 +179,79 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
                 statement("Allow", disassociate, arn("network-interface/" + address.networkInterfaceId()))));
         assertEquals(List.of(), ec2.describeAddresses(request -> request.filters(filter("instance-id", instance)))
                 .addresses());
+    }
+
+    /** EC2 names an instance's profile by an association, so what the stack asks for says which instance it is on. */
+    @Test
+    void anInstancesProfileIsChangedOnlyByWhoMayChangeItThere() {
+        Stream.of("first", "second").forEach(this::instanceProfile);
+        String none = "\"ImageId\":\"ami-12345678\",\"InstanceType\":\"t3.micro\"";
+        String with = none + ",\"IamInstanceProfile\":\"%s-" + suffix + "\"";
+        String type = "AWS::EC2::Instance";
+        deploy("CreateStack", root, resource(type, with.formatted("first")), "CREATE_COMPLETE");
+        String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
+
+        assertProfileChanged(id, "ec2:ReplaceIamInstanceProfileAssociation",
+                resource(type, with.formatted("second")), "first", "second");
+        assertProfileChanged(id, "ec2:DisassociateIamInstanceProfile", resource(type, none), "second", null);
+        assertProfileChanged(id, "ec2:AssociateIamInstanceProfile", resource(type, with.formatted("first")), null,
+                "first");
+    }
+
+    /** Putting a dropped profile back is a request of its own, on the instance that has none by then. */
+    @Test
+    void aDroppedProfileIsPutBackOnlyByWhoMayAssociateItThere() {
+        instanceProfile("first");
+        String associate = "ec2:AssociateIamInstanceProfile";
+        String none = "\"ImageId\":\"ami-12345678\",\"InstanceType\":\"t3.micro\"";
+        deploy("CreateStack", root, resource("AWS::EC2::Instance", none + ",\"IamInstanceProfile\":\"first-" + suffix
+                + "\""), "CREATE_COMPLETE");
+        String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
+        String on = arn("instance/" + id);
+
+        String failing = resource("AWS::EC2::Instance", none).replace("\"Resources\":{", "\"Resources\":{\"Later\":{"
+                + "\"Type\":\"AWS::SNS::Topic\",\"DependsOn\":\"Resource\"},");
+        deploy("UpdateStack", deployer(statement("Allow", "ec2:DisassociateIamInstanceProfile", on), allow(associate),
+                statement("Deny", associate, on)), failing, "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + associate + " on resource: " + on));
+        assertNull(profile(id));
+
+        cfn("ContinueUpdateRollback", deployer(statement("Allow", associate, on), allow("iam:PassRole"))).when()
+                .post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertEquals("first-" + suffix, profile(id));
+    }
+
+    /** The update takes the instance from one profile to the other with the action on that instance alone. */
+    private void assertProfileChanged(String id, String action, String template, String from, String to) {
+        String all = allow("ec2:AssociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation",
+                "ec2:DisassociateIamInstanceProfile", "iam:PassRole");
+        String on = arn("instance/" + id);
+        assertUpdateRefused(template, action, all, statement("Deny", action, on));
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("on resource: " + on));
+        assertEquals(from == null ? null : from + "-" + suffix, profile(id));
+        deploy("UpdateStack", deployer(statement("Allow", action, on), allow("iam:PassRole")), template,
+                "UPDATE_COMPLETE");
+        assertEquals(to == null ? null : to + "-" + suffix, profile(id));
+    }
+
+    /** The name of the profile the instance has, or null for none. */
+    private String profile(String instance) {
+        IamInstanceProfile held = ec2.describeInstances(request -> request.instanceIds(instance)).reservations()
+                .getFirst().instances().getFirst().iamInstanceProfile();
+        return held == null ? null : held.arn().substring(held.arn().lastIndexOf('/') + 1);
+    }
+
+    private void instanceProfile(String name) {
+        String named = name + "-" + suffix;
+        EnforcementFixtures.createRole(cleanup, port(), account, "/", named, TRUST_EC2, NOTHING);
+        iam("CreateInstanceProfile", "InstanceProfileName", named).statusCode(200);
+        iam("AddRoleToInstanceProfile", "InstanceProfileName", named, "RoleName", named).statusCode(200);
+        cleanup.register(() -> {
+            iam("RemoveRoleFromInstanceProfile", "InstanceProfileName", named, "RoleName", named);
+            iam("DeleteInstanceProfile", "InstanceProfileName", named);
+        });
     }
 
     @ParameterizedTest

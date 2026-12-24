@@ -250,6 +250,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 ctx.passRoles(r, props, List.of(
                         new RoleRequest("ec2:AssociateIamInstanceProfile", profileRequest(iamInstanceProfileArn))));
             }
+            requireProfileChange(r, prior, iamInstanceProfileArn, attributesBefore.get(DECLARED_IAM_PROFILE_ATTR), ctx);
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
@@ -641,31 +642,61 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /**
-     * Associates the profile {@code desiredArn}, or replaces the instance's with it. With none desired,
-     * disassociates the instance's profile only when {@code priorDeclaredArn} says the stack declared
-     * one last time, on the instance or its launch template. Returns whether it changed the profile.
-     */
-    private boolean reconcileIamInstanceProfile(String region, Instance prior, String desiredArn,
-                                                String priorDeclaredArn) {
-        String currentArn = prior.getIamInstanceProfileArn();
-        String associationId = Ec2Service.iamInstanceProfileAssociationId(prior.getInstanceId());
-        if (desiredArn != null) {
-            if (currentArn == null) {
-                ec2Service.associateIamInstanceProfile(region, prior.getInstanceId(), desiredArn);
-                return true;
-            } else if (!desiredArn.equals(currentArn)) {
-                ec2Service.replaceIamInstanceProfileAssociation(region, associationId, desiredArn);
-                return true;
-            }
-        } else if (priorDeclaredArn != null && currentArn != null) {
-            ec2Service.disassociateIamInstanceProfile(region, associationId);
-            return true;
-        }
-        return false;
+    /** The request that changes an instance's profile. */
+    private enum ProfileChange {
+        NONE, ASSOCIATE, REPLACE, DISASSOCIATE
     }
 
-    private static JsonNode profileRequest(String profileArn) {
+    /**
+     * What gives the instance the profile {@code desiredArn}. With none desired, its profile is disassociated only
+     * when {@code priorDeclaredArn} says the stack declared one last time, on the instance or its launch template.
+     */
+    private static ProfileChange profileChange(Instance prior, String desiredArn, String priorDeclaredArn) {
+        String currentArn = prior.getIamInstanceProfileArn();
+        if (desiredArn == null) {
+            return priorDeclaredArn != null && currentArn != null ? ProfileChange.DISASSOCIATE : ProfileChange.NONE;
+        }
+        return currentArn == null ? ProfileChange.ASSOCIATE
+                : desiredArn.equals(currentArn) ? ProfileChange.NONE : ProfileChange.REPLACE;
+    }
+
+    /**
+     * Requires the request that {@link #reconcileIamInstanceProfile} is about to make. The generated needs hold no
+     * instance for one that names it by its association, whose ID no template has.
+     */
+    private static void requireProfileChange(StackResource r, Instance prior, String desiredArn,
+                                             String priorDeclaredArn, ProvisionContext ctx) {
+        String associationId = Ec2Service.iamInstanceProfileAssociationId(prior.getInstanceId());
+        switch (profileChange(prior, desiredArn, priorDeclaredArn)) {
+            case ASSOCIATE -> ctx.requireCall(r, "ec2:AssociateIamInstanceProfile",
+                    profileRequest(desiredArn).put("InstanceId", prior.getInstanceId()));
+            case REPLACE -> ctx.requireCall(r, "ec2:ReplaceIamInstanceProfileAssociation",
+                    profileRequest(desiredArn).put("AssociationId", associationId));
+            case DISASSOCIATE -> {
+                ctx.requireUpdateCall(r, "ec2:DisassociateIamInstanceProfile",
+                        MAPPER.createObjectNode().put("AssociationId", associationId));
+                ctx.undoneBy(r, "ec2:AssociateIamInstanceProfile",
+                        profileRequest(prior.getIamInstanceProfileArn()).put("InstanceId", prior.getInstanceId()));
+            }
+            case NONE -> { }
+        }
+    }
+
+    /** Makes the {@link #profileChange} there is. Returns whether it changed the profile. */
+    private boolean reconcileIamInstanceProfile(String region, Instance prior, String desiredArn,
+                                                String priorDeclaredArn) {
+        String associationId = Ec2Service.iamInstanceProfileAssociationId(prior.getInstanceId());
+        ProfileChange change = profileChange(prior, desiredArn, priorDeclaredArn);
+        switch (change) {
+            case ASSOCIATE -> ec2Service.associateIamInstanceProfile(region, prior.getInstanceId(), desiredArn);
+            case REPLACE -> ec2Service.replaceIamInstanceProfileAssociation(region, associationId, desiredArn);
+            case DISASSOCIATE -> ec2Service.disassociateIamInstanceProfile(region, associationId);
+            case NONE -> { }
+        }
+        return change != ProfileChange.NONE;
+    }
+
+    private static ObjectNode profileRequest(String profileArn) {
         ObjectNode request = MAPPER.createObjectNode();
         request.putObject("IamInstanceProfile").put("Arn", profileArn);
         return request;

@@ -563,6 +563,11 @@ again and the instance is terminated.
 An `AWS::EC2::EIP` that is on an instance needs `ec2:DisassociateAddress` for its delete, on the address and on the
 network interface it is on, besides `ec2:ReleaseAddress`.
 
+An update that changes the profile of an `AWS::EC2::Instance` needs the request it makes on that instance:
+`ec2:AssociateIamInstanceProfile` for its first, `ec2:ReplaceIamInstanceProfileAssociation` for another and
+`ec2:DisassociateIamInstanceProfile` for a dropped one. A rollback that puts a dropped profile back needs
+`ec2:AssociateIamInstanceProfile` on it.
+
 An `AWS::EC2::VPCPeeringConnection` with a VPC of another account needs
 [`PeerRoleArn`](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/peer-with-vpc-in-another-account.html),
 a role of that account. It has to exist, to trust the stack's service role, else the caller of the stack operation, who

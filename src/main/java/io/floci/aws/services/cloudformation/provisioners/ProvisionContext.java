@@ -193,6 +193,16 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
+    /**
+     * Has the rollback ask for the request {@code operation} that undoes one of {@link #requireUpdateCall}: one that
+     * takes something away names what is gone by then, so asking for that again would check it on nothing.
+     */
+    void undoneBy(StackResource resource, String operation, JsonNode body) {
+        if (handlerWork != null) {
+            handlerWork.undoneBy(resource, operation, body, this);
+        }
+    }
+
     /** Requires what deleting the resource an update replaces needs, for a provisioner that does so itself. */
     void requireDelete(StackResource resource) {
         if (handlerWork != null && isUpdate()) {
