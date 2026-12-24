@@ -10,10 +10,12 @@ import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.rds.RdsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
@@ -46,6 +48,7 @@ class AppSyncDataSourceAuthorizerTest {
             """;
 
     private final IamService iam = mock(IamService.class);
+    private final RdsService rds = mock(RdsService.class);
     private final RegionResolver regionResolver = mock(RegionResolver.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EmulatorConfig config = mock(EmulatorConfig.class);
@@ -69,7 +72,7 @@ class AppSyncDataSourceAuthorizerTest {
         }
     };
     private final AppSyncDataSourceAuthorizer authorizer = AppSyncAuthorizers.authorizer(
-            iam, regionResolver, mapper, config, dynamoDb);
+            iam, rds, regionResolver, mapper, config, dynamoDb);
 
     @BeforeEach
     void enableIamEnforcement() {
@@ -448,6 +451,29 @@ class AppSyncDataSourceAuthorizerTest {
         denied(source);
         role(TRUST, allow("rds-data:ExecuteStatement", cluster));
         authorizer.authorize(source, "us-east-1");
+    }
+
+    /** The role is checked on the ARN the statement runs against, which holds the identifier as RDS stores it. */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"products", "Products"})
+    void rdsAuthorizationReadsTheClusterIdentifierAsItIsStored(String stored) {
+        when(regionResolver.getAccountId()).thenReturn("000000000000");
+        String cluster = "arn:aws:rds:us-east-1:000000000000:cluster:" + stored;
+        when(rds.holds(cluster)).thenReturn(true);
+        DataSource source = dataSource(DataSourceType.RELATIONAL_DATABASE);
+        source.setRelationalDatabaseConfig(Map.of("rdsHttpEndpointConfig", Map.of(
+                "dbClusterIdentifier", "Products", "awsSecretStoreArn",
+                "arn:aws:secretsmanager:us-east-1:000000000000:secret:products")));
+        String policy = """
+                {"Statement":[
+                  {"Effect":"Allow","Action":"*","Resource":"*"},
+                  {"Effect":"%s","Action":"rds-data:ExecuteStatement","Resource":"%s"}
+                ]}
+                """;
+        role(TRUST, policy.formatted("Allow", cluster));
+        authorizer.authorize(source, "us-east-1");
+        role(TRUST, policy.formatted("Deny", cluster));
+        denied(source);
     }
 
     @Test

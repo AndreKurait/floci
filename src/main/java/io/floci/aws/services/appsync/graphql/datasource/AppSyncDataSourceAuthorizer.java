@@ -16,7 +16,7 @@ import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
-import io.floci.aws.services.rds.RdsResourceType;
+import io.floci.aws.services.rds.RdsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -37,6 +37,7 @@ public class AppSyncDataSourceAuthorizer {
     private final IamService iamService;
     private final AssumeRolePolicyEvaluator trustEvaluator;
     private final RoleResourceAccessAuthorizer access;
+    private final RdsService rdsService;
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
 
@@ -44,11 +45,13 @@ public class AppSyncDataSourceAuthorizer {
     public AppSyncDataSourceAuthorizer(IamService iamService,
                                        AssumeRolePolicyEvaluator trustEvaluator,
                                        RoleResourceAccessAuthorizer access,
+                                       RdsService rdsService,
                                        RegionResolver regionResolver,
                                        EmulatorConfig config) {
         this.iamService = iamService;
         this.trustEvaluator = trustEvaluator;
         this.access = access;
+        this.rdsService = rdsService;
         this.regionResolver = regionResolver;
         this.config = config;
     }
@@ -189,9 +192,8 @@ public class AppSyncDataSourceAuthorizer {
             return List.of();
         }
         String endpointRegion = text(endpoint, "awsRegion");
-        String clusterArn = AwsArnUtils.looksLikeArn(cluster) ? cluster
-                : AwsArnUtils.Arn.of("rds", endpointRegion == null ? region : endpointRegion,
-                        regionResolver.getAccountId(), RdsResourceType.DB_CLUSTER.prefix() + cluster).toString();
+        String clusterArn = RelationalClusterArn.of(rdsService, cluster,
+                endpointRegion == null ? region : endpointRegion, regionResolver.getAccountId());
         return List.of(new Permission("rds-data:ExecuteStatement", clusterArn));
     }
 

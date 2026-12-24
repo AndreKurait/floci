@@ -6,8 +6,11 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -43,10 +46,11 @@ class RelationalDataSourceInvokerTest {
     private static final String ROLE = "arn:aws:iam::000000000000:role/data-source";
 
     private final RdsDataService rdsData = mock(RdsDataService.class);
+    private final RdsService rds = mock(RdsService.class);
     private final RegionResolver regionResolver = mock(RegionResolver.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RelationalDataSourceInvoker invoker =
-            new RelationalDataSourceInvoker(rdsData, regionResolver, mapper);
+            new RelationalDataSourceInvoker(rdsData, rds, regionResolver, mapper);
 
     private DataSource dataSource() {
         DataSource ds = new DataSource();
@@ -243,6 +247,25 @@ class RelationalDataSourceInvokerTest {
         // A structured parameter binds as its JSON text, which is what a json/jsonb column takes.
         assertEquals("{\"a\":1}", parameters.get(0).path("value").path("stringValue").asString());
         assertTrue(parameters.get(1).path("value").path("booleanValue").asBoolean());
+    }
+
+    /** RDS stores the identifier in lower case; an older build stored the letters of the request. */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"orders-db", "Orders-DB"})
+    void aClusterIdentifierWithCapitalsNamesTheClusterAsItIsStored(String stored) {
+        answersOneRow();
+        String cluster = "arn:aws:rds:eu-west-1:000000000000:cluster:" + stored;
+        when(rds.holds(cluster)).thenReturn(true);
+        DataSource ds = dataSource();
+        ds.setRelationalDatabaseConfig(Map.of("rdsHttpEndpointConfig", Map.of(
+                "awsRegion", "eu-west-1",
+                "dbClusterIdentifier", "Orders-DB",
+                "databaseName", "accountdb",
+                "awsSecretStoreArn", "arn:secret")));
+
+        invoker.invoke(ds, "SELECT 1", "us-east-1");
+
+        assertEquals(cluster, captureRequest().path("resourceArn").asString());
     }
 
     @Test

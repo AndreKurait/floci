@@ -11,6 +11,7 @@ import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
+import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.testing.StoredResourceKeys;
 import jakarta.enterprise.inject.Instance;
 import tools.jackson.databind.ObjectMapper;
@@ -27,8 +28,9 @@ final class AppSyncAuthorizers {
     }
 
     @SuppressWarnings("unchecked")
-    static AppSyncDataSourceAuthorizer authorizer(IamService iam, RegionResolver regions, ObjectMapper mapper,
-                                                  EmulatorConfig config, StoredResourceArns... stores) {
+    static AppSyncDataSourceAuthorizer authorizer(IamService iam, RdsService rds, RegionResolver regions,
+                                                  ObjectMapper mapper, EmulatorConfig config,
+                                                  StoredResourceArns... stores) {
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(ignored -> List.<ResourcePolicyProvider>of().iterator());
@@ -38,6 +40,6 @@ final class AppSyncAuthorizers {
                 new ResourceArnBuilder(), StoredResourceKeys.resolver("000000000000", "us-east-1", stores),
                 new PassedRoleLookups(iam, List.of()));
         return new AppSyncDataSourceAuthorizer(iam, new AssumeRolePolicyEvaluator(mapper, evaluator), access,
-                regions, config);
+                rds, regions, config);
     }
 }

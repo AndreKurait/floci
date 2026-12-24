@@ -1,13 +1,12 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
-import io.floci.aws.services.rds.RdsResourceType;
+import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -39,14 +38,17 @@ import java.util.Set;
 public class RelationalDataSourceInvoker implements AppSyncDataSourceInvoker {
 
     private final RdsDataService rdsDataService;
+    private final RdsService rdsService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public RelationalDataSourceInvoker(RdsDataService rdsDataService,
+                                       RdsService rdsService,
                                        RegionResolver regionResolver,
                                        ObjectMapper objectMapper) {
         this.rdsDataService = rdsDataService;
+        this.rdsService = rdsService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -283,12 +285,9 @@ public class RelationalDataSourceInvoker implements AppSyncDataSourceInvoker {
                     "Data source " + dataSource.getName()
                             + " has no rdsHttpEndpointConfig.dbClusterIdentifier", 500);
         }
-        if (AwsArnUtils.looksLikeArn(identifier)) {
-            return identifier;
-        }
         String endpointRegion = text(endpoint.get("awsRegion"));
-        return AwsArnUtils.Arn.of("rds", endpointRegion == null ? region : endpointRegion,
-                regionResolver.getAccountId(), RdsResourceType.DB_CLUSTER.prefix() + identifier).toString();
+        return RelationalClusterArn.of(rdsService, identifier, endpointRegion == null ? region : endpointRegion,
+                regionResolver.getAccountId());
     }
 
     private String text(Object value) {
