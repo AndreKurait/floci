@@ -10,6 +10,7 @@ import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -47,6 +48,31 @@ class ElbClassicCfnProvisionerTest {
         when(service.requireLoadBalancer(REGION, "web")).thenReturn(loadBalancer);
         when(service.createLoadBalancer(eq(REGION), eq("web"), anyList(), anyList(),
                 anyList(), anyList(), anyString(), anyMap())).thenReturn(loadBalancer);
+    }
+
+    // Catches: nodes that start anew for each setting of a new load balancer.
+    @Test
+    void theNodesStartOnceWithAllSettingsOfTheTemplate() {
+        provisioner.provision(resource, properties(), context(null, null));
+
+        InOrder calls = inOrder(service);
+        calls.verify(service).holdNodes(REGION, "web");
+        calls.verify(service).createLoadBalancer(eq(REGION), eq("web"), anyList(), anyList(), anyList(), anyList(),
+                anyString(), anyMap());
+        calls.verify(service).modifyLoadBalancerAttributes(eq(REGION), eq("web"), any());
+        calls.verify(service).startNodes(REGION, "web");
+        verify(service, times(1)).startNodes(anyString(), anyString());
+    }
+
+    @Test
+    void aFailureLeavesNoNodesHeld() {
+        doThrow(new AwsException("ValidationError", "bad attributes", 400))
+                .when(service).modifyLoadBalancerAttributes(eq(REGION), eq("web"), any());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource, properties(), context(null, null)));
+
+        verify(service, never()).startNodes(anyString(), anyString());
+        verify(service).releaseNodes(REGION, "web");
     }
 
     @Test

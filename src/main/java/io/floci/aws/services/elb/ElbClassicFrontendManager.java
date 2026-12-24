@@ -28,6 +28,7 @@ import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.net.InterfaceLaunches;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
@@ -46,6 +47,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -58,6 +60,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -82,6 +85,8 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
     private final Map<String, PendingCleanup> pendingCleanups = new ConcurrentHashMap<>();
     private final AccountAwareStorageBackend<Ownership> ownership;
     private final Map<String, Ownership> pendingAllocations = new ConcurrentHashMap<>();
+    /** The load balancers whose nodes stay as they are for now, while several of their settings change. */
+    private final Set<String> held = ConcurrentHashMap.newKeySet();
     private final ScheduledExecutorService drainWorker = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().daemon().name("floci-classic-drain").factory());
     private boolean recovered;
@@ -119,12 +124,24 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
         return mapper.convertValue(source, ClassicLoadBalancer.class);
     }
 
+    /** Leaves the load balancer's nodes as they are, whatever is reconciled, until {@link #release}. */
+    void hold(ClassicLoadBalancer loadBalancer) {
+        held.add(key(loadBalancer));
+    }
+
+    void release(ClassicLoadBalancer loadBalancer) {
+        held.remove(key(loadBalancer));
+    }
+
     /** The service serializes this with other writes to this account/Region/name. */
     boolean reconcile(ClassicLoadBalancer loadBalancer) {
         if (!enabled()) {
             return false;
         }
         validate(loadBalancer);
+        if (held.contains(key(loadBalancer))) {
+            return false;
+        }
         recoverOrphans();
         return RequestScopes.callAs(account(loadBalancer), loadBalancer.getRegion(), () -> {
             String key = key(loadBalancer);
@@ -209,16 +226,24 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
         }
     }
 
+    /** Gives every subnet its interface and starts the nodes behind them at once. When one fails, none stays. */
     private Frontends create(ClassicLoadBalancer loadBalancer, String state) {
-        List<Frontend> nodes = new ArrayList<>();
+        // What is released here after a failure, by interface. A node that fails releases itself.
+        Map<String, Frontend> standing = Collections.synchronizedMap(new LinkedHashMap<>());
         try {
+            List<NetworkInterface> interfaces = new ArrayList<>();
             for (String subnet : loadBalancer.getSubnets()) {
-                nodes.add(create(loadBalancer, state, subnet));
+                interfaces.add(allocate(loadBalancer, state, subnet, standing));
             }
-            return new Frontends(state, nodes);
+            return new Frontends(state, InterfaceLaunches.together(account(loadBalancer), loadBalancer.getRegion(),
+                    interfaces.stream().<Supplier<Frontend>>map(eni -> () -> {
+                        Frontend started = start(loadBalancer, eni, standing.remove(eni.getNetworkInterfaceId()));
+                        standing.put(started.eni(), started);
+                        return started;
+                    }).toList()));
         } catch (RuntimeException failure) {
             try {
-                releaseOrRetain(key(loadBalancer), new Frontends(state, nodes));
+                releaseOrRetain(key(loadBalancer), new Frontends(state, List.copyOf(standing.values())));
             } catch (RuntimeException cleanupFailure) {
                 failure.addSuppressed(cleanupFailure);
             }
@@ -226,7 +251,9 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
         }
     }
 
-    private Frontend create(ClassicLoadBalancer loadBalancer, String state, String subnetId) {
+    /** The interface of a node, recorded before it is made and again with its identity. */
+    private NetworkInterface allocate(ClassicLoadBalancer loadBalancer, String state, String subnetId,
+                                      Map<String, Frontend> standing) {
         String account = account(loadBalancer);
         String region = loadBalancer.getRegion();
         String resource = loadBalancer.getLoadBalancerName() + "-" + UUID.randomUUID();
@@ -241,6 +268,31 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
                     eni.getPrivateIpAddress(), null, null, Map.of(), Map.of(), resource);
             saveOwnership(allocation.withEni(eni.getNetworkInterfaceId()));
             ec2.holdNetworkInterfaceForService(region, eni.getNetworkInterfaceId());
+            standing.put(pending.eni(), pending);
+            return eni;
+        } catch (RuntimeException failure) {
+            try {
+                if (pending == null) {
+                    pendingAllocations.put(resource, allocation);
+                    recoverAllocation(allocation);
+                    pendingAllocations.remove(resource);
+                } else {
+                    releaseOrRetain(key(loadBalancer), pending);
+                }
+            } catch (RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+    }
+
+    /** Starts the node behind an interface; {@code allocated} holds that interface alone. */
+    private Frontend start(ClassicLoadBalancer loadBalancer, NetworkInterface eni, Frontend allocated) {
+        String account = allocated.account();
+        String region = allocated.region();
+        String resource = allocated.ownershipId();
+        Frontend pending = allocated;
+        try {
             SecurityGroupFirewallManager.Namespace namespace = firewall.createNamespace(SERVICE, resource,
                     account, region, Optional.empty(), Map.of(), Map.of(ENI_LABEL, eni.getNetworkInterfaceId()));
             pending = pending.withNamespace(new NetworkNamespaceLease(namespace.helperId(), null));
@@ -305,13 +357,7 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
             return configured.withRuntime(runtime);
         } catch (RuntimeException failure) {
             try {
-                if (pending == null) {
-                    pendingAllocations.put(resource, allocation);
-                    recoverAllocation(allocation);
-                    pendingAllocations.remove(resource);
-                } else {
-                    releaseOrRetain(key(loadBalancer), pending);
-                }
+                releaseOrRetain(key(loadBalancer), pending);
             } catch (RuntimeException cleanupFailure) {
                 failure.addSuppressed(cleanupFailure);
             }
@@ -525,32 +571,22 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
     }
 
     private void releaseNodes(String key, Frontends frontends, boolean retainUnpublished) {
-        RuntimeException firstFailure = null;
-        for (Frontend frontend : frontends.nodes()) {
-            if (frontends.retired().contains(frontend.eni())) {
-                continue;
-            }
-            try {
-                RequestScopes.callAs(frontend.account(), frontend.region(), () -> {
-                    if (retainUnpublished) {
-                        releaseOrRetain(key, frontend);
-                    } else {
-                        release(frontend);
-                    }
-                    return null;
-                });
-                frontends.retired().add(frontend.eni());
-            } catch (RuntimeException failure) {
-                if (firstFailure == null) {
-                    firstFailure = failure;
-                } else if (firstFailure != failure) {
-                    firstFailure.addSuppressed(failure);
-                }
-            }
+        List<Frontend> leaving = frontends.nodes().stream()
+                .filter(frontend -> !frontends.retired().contains(frontend.eni())).toList();
+        if (leaving.isEmpty()) {
+            return;
         }
-        if (firstFailure != null) {
-            throw firstFailure;
-        }
+        InterfaceLaunches.together(leaving.getFirst().account(), leaving.getFirst().region(),
+                leaving.stream().<Supplier<Frontend>>map(frontend -> () ->
+                        RequestScopes.callAs(frontend.account(), frontend.region(), () -> {
+                            if (retainUnpublished) {
+                                releaseOrRetain(key, frontend);
+                            } else {
+                                release(frontend);
+                            }
+                            frontends.retired().add(frontend.eni());
+                            return frontend;
+                        })).toList());
     }
 
     private void releaseOrRetain(String key, Frontend frontend) {

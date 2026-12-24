@@ -656,6 +656,44 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
         lb.setListenerPolicies(bindings);
     }
 
+    // ── Nodes ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Keeps the nodes of a protected load balancer as they are while a stack makes it or changes several of its
+     * settings, as each change of a listener, of the health check or of an attribute starts them anew.
+     * {@link #startNodes} then starts them once, with all of them, and {@link #releaseNodes} ends it after a failure.
+     */
+    public void holdNodes(String region, String name) {
+        if (frontends != null) {
+            frontends.hold(identity(region, name));
+        }
+    }
+
+    public void releaseNodes(String region, String name) {
+        if (frontends != null) {
+            frontends.release(identity(region, name));
+        }
+    }
+
+    public void startNodes(String region, String name) {
+        releaseNodes(region, name);
+        if (frontends != null && frontends.enabled()) {
+            try (RuntimeWrite ignored = runtimeWrite(region, name)) {
+                persist(region, mutableLoadBalancer(region, name));
+            }
+        }
+    }
+
+    private ClassicLoadBalancer identity(String region, String name) {
+        ClassicLoadBalancer identity = new ClassicLoadBalancer();
+        identity.setLoadBalancerName(name);
+        identity.setRegion(region);
+        if (regionResolver != null) {
+            identity.setAccountId(regionResolver.getAccountId());
+        }
+        return identity;
+    }
+
     // ── Health ────────────────────────────────────────────────────────────────
 
     public ClassicHealthCheck configureHealthCheck(String region, String name, ClassicHealthCheck healthCheck) {

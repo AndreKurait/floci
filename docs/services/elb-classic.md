@@ -173,9 +173,11 @@ and requires fresh health admission; other healthy instances retain their state.
 See [connection draining](../design/classic-connection-draining.md) for the API
 states, tests and Auto Scaling integration.
 
-This mode reconstructs the runtime on listener, health-check, subnet,
+The nodes of all selected subnets start at once, up to eight at a time, and leave at once. This mode
+reconstructs the runtime on listener, health-check, subnet,
 group-attachment, cross-zone or idle-timeout changes; the private address can change, and clients
-must resolve it again after those updates. Security-group rule edits reconcile
+must resolve it again after those updates. A CloudFormation stack makes all settings of its template
+first and starts the nodes once, with all of them. Security-group rule edits reconcile
 the existing firewall directly. IPv6, access logging and
 automatic DNS withdrawal of zones without healthy targets are not supported in
 this mode. Route53 aliases need separate
