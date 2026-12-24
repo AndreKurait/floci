@@ -1162,6 +1162,11 @@ class Needs:
         members = {}
         for each in naming:
             by_property, by_identifier = giving(each, properties, False), giving(each, identifier, single)
+            # `Id` is also what an experiment template's ARN and that of an action it runs each name their own by.
+            by_property, by_identifier = (
+                {member: name for member, name in found.items()
+                 if name.lower() != each[member].lower() or name.lower() not in BARE
+                 or may_name(resource_type, member, name)} for found in (by_property, by_identifier))
             if operation == DELETE:
                 # Nobody gives a delete its properties: the stack may hold what a request member is named as.
                 by_property = {member: name for member, name in by_property.items()

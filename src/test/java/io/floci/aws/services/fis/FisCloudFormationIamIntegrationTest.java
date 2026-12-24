@@ -53,6 +53,28 @@ class FisCloudFormationIamIntegrationTest {
         }
     }
 
+    @Test
+    void whoMayUseSomeActionsAloneMakesAndChangesATemplateOfThem() {
+        String iam = auth(ACCOUNT, "iam");
+        String user = uniqueName("cfn-");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
+        try (CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
+                credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            EnforcementFixtures.putUserPolicy(RestAssured.port, iam, user, "stacks", policyOf(
+                    statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "iam:PassRole", "*") + ","
+                            + statement("Allow", "fis:*ExperimentTemplate", "arn:aws:fis:*:*:experiment-template/*")
+                            + "," + statement("Allow", "fis:*ExperimentTemplate",
+                            "arn:aws:fis:*:*:action/aws:ec2:stop-*") + "," + statement("Allow",
+                            "fis:*ExperimentTemplate", "arn:aws:fis:*:*:action/aws:ec2:reboot-*")));
+            String stack = uniqueName("fis-");
+            CfnStackWaits.createStack(caller, stack, template("stop-instances"), "CREATE_COMPLETE");
+            CfnStackWaits.updateStack(caller, stack, template("terminate-instances"), "UPDATE_ROLLBACK_COMPLETE");
+            assertReason(stack, "fis:UpdateExperimentTemplate");
+            CfnStackWaits.updateStack(caller, stack, template("reboot-instances"), "UPDATE_COMPLETE");
+            CfnStackWaits.deleteStack(caller, stack);
+        }
+    }
+
     private static String template(String action) {
         return """
                 {"Resources": {"Template": {"Type": "AWS::FIS::ExperimentTemplate", "Properties": {

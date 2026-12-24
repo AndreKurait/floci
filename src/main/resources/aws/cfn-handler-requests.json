@@ -15677,9 +15677,6 @@
           {
             "action": "fis:CreateExperimentTemplate",
             "call": "fis:CreateExperimentTemplate",
-            "members": {
-              "actions{}.actionId": "Id"
-            },
             "requestTags": true
           }
         ],
@@ -15688,8 +15685,7 @@
             "action": "fis:UpdateExperimentTemplate",
             "call": "fis:UpdateExperimentTemplate",
             "members": {
-              "id": "Id",
-              "actions{}.actionId": "Id"
+              "id": "Id"
             }
           }
         ],

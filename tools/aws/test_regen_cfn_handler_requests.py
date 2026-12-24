@@ -465,6 +465,16 @@ def test_a_create_takes_a_member_from_the_property_of_its_name_before_the_identi
     assert needed["update"][0]["members"] == {"Size": "ThingName"}
 
 
+def test_the_id_of_another_thing_is_not_the_identifier_though_its_arn_calls_it_id_too():
+    fills = {call: [fill("Id", "id"), {"type": "part", "fill": {"Id": "parts{}.partId"}}]
+             for call in ("test:CreateThing", "test:UpdateThing")}
+    needed, _ = needs({"create": ["test:CreateThing"], "update": ["test:UpdateThing"]}, operations=fills,
+                      identifier=("Id",), properties=("Id", "Size"))
+
+    assert needed["update"][0]["members"] == {"id": "Id"}
+    assert "parts{}.partId" not in needed["create"][0].get("members", {})
+
+
 def test_a_delete_is_named_by_the_properties_named_as_its_members_too():
     fills = {"test:DeleteThing": [{"type": "thing", "fill": {"Thing": "thingName", "Of": "size", "Part": "PartId"}}]}
     needed, _ = needs({"delete": ["test:DeleteThing"]}, operations=fills, identifier=("Id",),
