@@ -4361,6 +4361,91 @@
         ]
       }
     },
+    "AWS::Backup::RestoreTestingPlan": {
+      "identifier": [
+        "RestoreTestingPlanName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "backup:CreateRestoreTestingPlan",
+            "call": "backup:CreateRestoreTestingPlan",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "backup:UpdateRestoreTestingPlan",
+            "call": "backup:UpdateRestoreTestingPlan",
+            "members": {
+              "RestoreTestingPlanName": "RestoreTestingPlanName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "backup:DeleteRestoreTestingPlan",
+            "call": "backup:DeleteRestoreTestingPlan",
+            "members": {
+              "RestoreTestingPlanName": "RestoreTestingPlanName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "backup:TagResource",
+            "call": "backup:TagResource",
+            "members": {
+              "ResourceArn": "RestoreTestingPlanArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "backup:UntagResource",
+            "call": "backup:UntagResource",
+            "members": {
+              "ResourceArn": "RestoreTestingPlanArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Backup::RestoreTestingSelection": {
+      "identifier": [
+        "RestoreTestingPlanName",
+        "RestoreTestingSelectionName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "backup:CreateRestoreTestingSelection",
+            "call": "backup:CreateRestoreTestingSelection",
+            "members": {
+              "RestoreTestingPlanName": "RestoreTestingPlanName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "backup:UpdateRestoreTestingSelection",
+            "call": "backup:UpdateRestoreTestingSelection",
+            "members": {
+              "RestoreTestingPlanName": "RestoreTestingPlanName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "backup:DeleteRestoreTestingSelection",
+            "call": "backup:DeleteRestoreTestingSelection",
+            "members": {
+              "RestoreTestingPlanName": "RestoreTestingPlanName"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Batch::ComputeEnvironment": {
       "identifier": [
         "ComputeEnvironmentArn"

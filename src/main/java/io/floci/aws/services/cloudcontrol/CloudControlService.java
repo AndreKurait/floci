@@ -271,7 +271,8 @@ public class CloudControlService {
     /** Types identified by several of their own properties, which the desired state already names. */
     private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of(
             "AWS::ApiGateway::DocumentationVersion", "AWS::Athena::PreparedStatement",
-            "AWS::Backup::LogicallyAirGappedBackupVault", "AWS::ECS::PrimaryTaskSet",
+            "AWS::Backup::LogicallyAirGappedBackupVault", "AWS::Backup::RestoreTestingSelection",
+            "AWS::ECS::PrimaryTaskSet",
             "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Cognito::UserPoolRiskConfigurationAttachment",
             "AWS::Cognito::UserPoolUICustomizationAttachment", "AWS::Config::AggregationAuthorization",
             "AWS::EC2::GatewayRouteTableAssociation", "AWS::EC2::SecurityGroupVpcAssociation",
@@ -922,6 +923,7 @@ public class CloudControlService {
             case "AWS::Logs::LogAnomalyDetector" -> "AnomalyDetectorArn";
             case "AWS::ElasticLoadBalancingV2::TrustStoreRevocation" -> "RevocationId";
             case "AWS::ElasticLoadBalancingV2::TrustStore" -> "TrustStoreArn";
+            case "AWS::Backup::RestoreTestingPlan" -> "RestoreTestingPlanName";
             default -> "Id";
         };
     }

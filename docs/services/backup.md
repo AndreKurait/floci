@@ -239,6 +239,15 @@ makes a logically air-gapped vault, and `Ref` returns its ARN. Its access policy
 place. A policy or notifications that the template drops are deleted. `MpaApprovalTeamArn` is accepted and ignored, as
 Floci has no multi-party approval.
 
+A stack makes the restore testing plans and selections described above too:
+[`AWS::Backup::RestoreTestingPlan`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-backup-restoretestingplan.html),
+whose `Ref` is the plan's name, and
+[`AWS::Backup::RestoreTestingSelection`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-backup-restoretestingselection.html),
+whose `Ref` is `plan|selection`. Both change in place, apart from their names and the selection's resource type. A
+property that the template drops keeps its value, like a member that an update request leaves out; to go from
+conditions to ARNs, give an empty `ProtectedResourceConditions`. Whoever deploys the stack needs `iam:PassRole` for the
+selection's `IamRoleArn`, passed to `restore-testing.backup.amazonaws.com`.
+
 ## Constraints
 
 - **DeleteBackupVault** returns `InvalidRequestException` (400) if the vault contains recovery points.

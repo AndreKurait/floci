@@ -316,6 +316,14 @@
   "AWS::Backup::ReportPlan": [
     "ReportPlanName"
   ],
+  "AWS::Backup::RestoreTestingPlan": [
+    "RestoreTestingPlanName"
+  ],
+  "AWS::Backup::RestoreTestingSelection": [
+    "ProtectedResourceType",
+    "RestoreTestingPlanName",
+    "RestoreTestingSelectionName"
+  ],
   "AWS::Batch::ComputeEnvironment": [
     "ComputeResources/SpotIamFleetRole",
     "ComputeEnvironmentName",

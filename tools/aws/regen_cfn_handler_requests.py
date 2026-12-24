@@ -640,6 +640,13 @@ PAGES = {
         "needs": "sagemaker:UpdateDomain"},
     ("AWS::Backup::LogicallyAirGappedBackupVault", CREATE): AIR_GAPPED_VAULT,
     ("AWS::Backup::LogicallyAirGappedBackupVault", UPDATE): AIR_GAPPED_VAULT,
+    # "The ARN that uniquely identifies the resource.": it ends in more than the plan's name.
+    ("AWS::Backup::RestoreTestingPlan", "tag"): {
+        "page": "https://docs.aws.amazon.com/aws-backup/latest/APIReference/API_TagResource.html",
+        "members": {"ResourceArn": "RestoreTestingPlanArn"}},
+    ("AWS::Backup::RestoreTestingPlan", "untag"): {
+        "page": "https://docs.aws.amazon.com/aws-backup/latest/APIReference/API_UntagResource.html",
+        "members": {"ResourceArn": "RestoreTestingPlanArn"}},
     # "The Amazon Resource Name (ARN) of the resource to add tags to", of a type whose identifier has no ARN: with the
     # ID named here, the request is taken to be on what its other requests name.
     ("AWS::ECS::TaskSet", "tag"): {

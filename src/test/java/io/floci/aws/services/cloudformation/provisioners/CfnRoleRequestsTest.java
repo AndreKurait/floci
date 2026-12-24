@@ -90,6 +90,7 @@ class CfnRoleRequestsTest {
             AWS::AutoScaling::LifecycleHook | {"RoleARN":"@a"} | a>autoscaling
             AWS::Backup::BackupPlan | {"BackupPlan":{"ScanSettings":[{"ScannerRoleArn":"@a"}]}} | a>malware-protection.guardduty
             AWS::Backup::BackupSelection | {"BackupSelection":{"IamRoleArn":"@a"}} | a>backup
+            AWS::Backup::RestoreTestingSelection | {"IamRoleArn":"@a"} | a>restore-testing.backup
             AWS::Batch::ComputeEnvironment | {"ServiceRole":"@a","ComputeResources":{"InstanceRole":"%1$s","SpotIamFleetRole":"@b"}} | a>batch b>spotfleet launched>ec2
             AWS::Batch::JobDefinition | {"ContainerProperties":{"JobRoleArn":"@a","ExecutionRoleArn":"@b"},"EcsProperties":{"TaskProperties":[{"TaskRoleArn":"@c"}]},"NodeProperties":{"NodeRangeProperties":[{"Container":{"JobRoleArn":"@d"}}]}} | a>ecs-tasks b>ecs-tasks c>ecs-tasks d>ecs-tasks
             AWS::BedrockAgentCore::BrowserCustom | {"ExecutionRoleArn":"@a"} | a>bedrock-agentcore

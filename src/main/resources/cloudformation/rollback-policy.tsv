@@ -73,6 +73,8 @@ AWS::Backup::BackupVault	own
 AWS::Backup::Framework	own
 AWS::Backup::LogicallyAirGappedBackupVault	own
 AWS::Backup::ReportPlan	own
+AWS::Backup::RestoreTestingPlan	own
+AWS::Backup::RestoreTestingSelection	own
 AWS::Batch::ComputeEnvironment	own
 AWS::Batch::JobDefinition	own
 AWS::Batch::JobQueue	own

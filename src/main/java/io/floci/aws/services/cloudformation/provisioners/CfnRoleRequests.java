@@ -72,6 +72,7 @@ final class CfnRoleRequests {
             entry("AWS::AutoScaling::LifecycleHook", same("autoscaling:PutLifecycleHook", "RoleARN")),
             entry("AWS::Backup::BackupPlan", same("backup:CreateBackupPlan", "BackupPlan")),
             entry("AWS::Backup::BackupSelection", same("backup:CreateBackupSelection", "BackupSelection")),
+            entry("AWS::Backup::RestoreTestingSelection", new Roles(List.of("IamRoleArn"), CfnRoleRequests::restoreTesting)),
             entry("AWS::Batch::ComputeEnvironment",
                     lower("batch:CreateComputeEnvironment", "ServiceRole", "ComputeResources")),
             entry("AWS::Batch::JobDefinition",
@@ -342,6 +343,13 @@ final class CfnRoleRequests {
     }
 
     /** The API writes the name of the role's member another way. */
+    /** The request has the selection's role in a structure the template does not have. */
+    private static List<RoleRequest> restoreTesting(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.set("RestoreTestingSelection", props);
+        return List.of(new RoleRequest("backup:CreateRestoreTestingSelection", body));
+    }
+
     private static List<RoleRequest> realtimeLogs(ObjectNode props) {
         ObjectNode body = props.deepCopy();
         body.path("EndPoints").forEach(endPoint -> {

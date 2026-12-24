@@ -73,6 +73,8 @@ AWS::Backup::BackupVault	BackupVaultCfnProvisioner
 AWS::Backup::Framework	BackupPlanCfnProvisioner
 AWS::Backup::LogicallyAirGappedBackupVault	BackupAirGappedVaultCfnProvisioner
 AWS::Backup::ReportPlan	BackupPlanCfnProvisioner
+AWS::Backup::RestoreTestingPlan	BackupRestoreTestingCfnProvisioner
+AWS::Backup::RestoreTestingSelection	BackupRestoreTestingCfnProvisioner
 AWS::Batch::ComputeEnvironment	BatchCfnProvisioner
 AWS::Batch::JobDefinition	BatchCfnProvisioner
 AWS::Batch::JobQueue	BatchCfnProvisioner

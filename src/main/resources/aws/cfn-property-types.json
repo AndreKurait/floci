@@ -33,6 +33,8 @@
     "AWS::Backup::Framework": "AWS::Backup::Framework",
     "AWS::Backup::LogicallyAirGappedBackupVault": "AWS::Backup::LogicallyAirGappedBackupVault",
     "AWS::Backup::ReportPlan": "AWS::Backup::ReportPlan",
+    "AWS::Backup::RestoreTestingPlan": "AWS::Backup::RestoreTestingPlan",
+    "AWS::Backup::RestoreTestingSelection": "AWS::Backup::RestoreTestingSelection",
     "AWS::Batch::SchedulingPolicy": "AWS::Batch::SchedulingPolicy",
     "AWS::BedrockAgentCore::ApiKeyCredentialProvider": "AWS::BedrockAgentCore::ApiKeyCredentialProvider",
     "AWS::BedrockAgentCore::BrowserCustom": "AWS::BedrockAgentCore::BrowserCustom",
@@ -3005,6 +3007,135 @@
       "type": "string",
       "minLength": 0,
       "maxLength": 256
+    },
+    "AWS::Backup::RestoreTestingPlan": {
+      "type": "structure",
+      "members": {
+        "RecoveryPointSelection": "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointSelection",
+        "RestoreTestingPlanArn": "String",
+        "RestoreTestingPlanName": "String",
+        "ScheduleExpression": "String",
+        "ScheduleExpressionTimezone": "String",
+        "StartWindowHours": "Integer",
+        "Tags": "AWS::Backup::RestoreTestingPlan.Tags"
+      },
+      "required": [
+        "RecoveryPointSelection",
+        "ScheduleExpression",
+        "RestoreTestingPlanName"
+      ]
+    },
+    "AWS::Backup::RestoreTestingPlan.Tags": {
+      "type": "list",
+      "member": "AWS::Backup::RestoreTestingPlan/Tag",
+      "uniqueItems": true
+    },
+    "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointSelection": {
+      "type": "structure",
+      "members": {
+        "Algorithm": "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointSelectionAlgorithm",
+        "SelectionWindowDays": "Integer",
+        "RecoveryPointTypes": "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointSelection.RecoveryPointTypes",
+        "IncludeVaults": "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointSelection.IncludeVaults",
+        "ExcludeVaults": "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointSelection.ExcludeVaults"
+      },
+      "required": [
+        "Algorithm",
+        "RecoveryPointTypes",
+        "IncludeVaults"
+      ]
+    },
+    "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointSelection.ExcludeVaults": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointSelection.IncludeVaults": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointSelection.RecoveryPointTypes": {
+      "type": "list",
+      "member": "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointType"
+    },
+    "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointSelectionAlgorithm": {
+      "type": "string"
+    },
+    "AWS::Backup::RestoreTestingPlan/RestoreTestingRecoveryPointType": {
+      "type": "string"
+    },
+    "AWS::Backup::RestoreTestingPlan/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Backup::RestoreTestingPlan/Tag.Key",
+        "Value": "AWS::Backup::RestoreTestingPlan/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Backup::RestoreTestingPlan/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Backup::RestoreTestingPlan/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Backup::RestoreTestingSelection": {
+      "type": "structure",
+      "members": {
+        "IamRoleArn": "String",
+        "ProtectedResourceArns": "AWS::Backup::RestoreTestingSelection.ProtectedResourceArns",
+        "ProtectedResourceConditions": "AWS::Backup::RestoreTestingSelection/ProtectedResourceConditions",
+        "ProtectedResourceType": "String",
+        "RestoreMetadataOverrides": "AWS::Backup::RestoreTestingSelection/SensitiveStringMap",
+        "RestoreTestingPlanName": "String",
+        "RestoreTestingSelectionName": "String",
+        "ValidationWindowHours": "Integer"
+      },
+      "required": [
+        "IamRoleArn",
+        "ProtectedResourceType",
+        "RestoreTestingPlanName",
+        "RestoreTestingSelectionName"
+      ]
+    },
+    "AWS::Backup::RestoreTestingSelection.ProtectedResourceArns": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Backup::RestoreTestingSelection/KeyValue": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Backup::RestoreTestingSelection/ProtectedResourceConditions": {
+      "type": "structure",
+      "members": {
+        "StringEquals": "AWS::Backup::RestoreTestingSelection/ProtectedResourceConditions.StringEquals",
+        "StringNotEquals": "AWS::Backup::RestoreTestingSelection/ProtectedResourceConditions.StringNotEquals"
+      }
+    },
+    "AWS::Backup::RestoreTestingSelection/ProtectedResourceConditions.StringEquals": {
+      "type": "list",
+      "member": "AWS::Backup::RestoreTestingSelection/KeyValue"
+    },
+    "AWS::Backup::RestoreTestingSelection/ProtectedResourceConditions.StringNotEquals": {
+      "type": "list",
+      "member": "AWS::Backup::RestoreTestingSelection/KeyValue"
+    },
+    "AWS::Backup::RestoreTestingSelection/SensitiveStringMap": {
+      "type": "map",
+      "value": "String"
     },
     "AWS::Batch::SchedulingPolicy": {
       "type": "structure",

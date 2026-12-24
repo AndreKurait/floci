@@ -73,6 +73,8 @@ AWS::Backup::BackupVault	unchecked:not read yet
 AWS::Backup::Framework	engine
 AWS::Backup::LogicallyAirGappedBackupVault	engine
 AWS::Backup::ReportPlan	engine
+AWS::Backup::RestoreTestingPlan	engine
+AWS::Backup::RestoreTestingSelection	engine
 AWS::Batch::ComputeEnvironment	provisioner
 AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.
 AWS::Batch::JobQueue	provisioner
