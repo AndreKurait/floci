@@ -894,7 +894,8 @@ public class S3TablesService {
         }
     }
 
-    private String bucketArn(String region, String name) {
+    /** The ARN a table bucket of this name has, or would have, in the region. */
+    public String bucketArn(String region, String name) {
         return AwsArnUtils.Arn.of("s3tables", region, regionResolver.getAccountId(), BUCKET_PREFIX + name).toString();
     }
 

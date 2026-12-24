@@ -31,6 +31,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -209,6 +210,7 @@ class S3TablesCfnProvisionerTest {
         verify(service, never()).putTableBucketStorageClass(anyString(), any(), anyString());
         verify(service, never()).putTableBucketMetricsConfiguration(anyString(), anyString());
         verify(service, never()).deleteTableBucketMetricsConfiguration(anyString(), anyString());
+        verify(service, never()).putTableBucketMaintenance(anyString(), anyString(), any(), anyString());
 
         StackResource allowed = provisionAs(prior, properties, priorProperties,
                 Stream.concat(Stream.of(action), Stream.of(others)).toArray(String[]::new));
@@ -396,6 +398,185 @@ class S3TablesCfnProvisionerTest {
         verify(service, never()).putTableBucketMetricsConfiguration(anyString(), anyString());
         assertEquals("CREATE_COMPLETE", provisionAs(null, METRICS_ONLY, null, "s3tables:CreateTableBucket",
                 "s3tables:PutTableBucketMetricsConfiguration").getStatus());
+    }
+
+    private static final String REMOVAL_TYPE = "icebergUnreferencedFileRemoval";
+    private static final String REMOVE_AFTER_3_AND_10 = """
+            {"TableBucketName":"analytics",
+             "UnreferencedFileRemoval":{"Status":"Enabled","UnreferencedDays":3,"NoncurrentDays":10}}""";
+    private static final Map<String, Object> ENABLED_3_AND_10 = removal("enabled", 3, 10);
+
+    /** What the API holds for an unreferenced file removal. */
+    private static Map<String, Object> removal(String status, int unreferencedDays, int noncurrentDays) {
+        return Map.of("status", status, "settings", Map.of(REMOVAL_TYPE,
+                Map.of("unreferencedDays", unreferencedDays, "noncurrentDays", noncurrentDays)));
+    }
+
+    private static TableBucket bucketHolding(Map<String, Object> removal) {
+        TableBucket bucket = bucket("analytics", null, Map.of());
+        bucket.setMaintenanceConfigurations(removal == null ? Map.of() : Map.of(REMOVAL_TYPE, removal));
+        return bucket;
+    }
+
+    // Catches: an UnreferencedFileRemoval that create accepts and drops.
+    @Test
+    void bucketCreatePutsTheUnreferencedFileRemovalOnTheNewBucket() throws Exception {
+        when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+                .thenReturn(bucket("analytics", null, Map.of()));
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json(REMOVE_AFTER_3_AND_10), context(null));
+
+        verify(service).putTableBucketMaintenance(BUCKET_ARN, REMOVAL_TYPE, ENABLED_3_AND_10, REGION);
+    }
+
+    // Catches: a maintenance configuration put for a bucket whose template has none.
+    @Test
+    void bucketCreateWithoutAnUnreferencedFileRemovalPutsNoMaintenance() throws Exception {
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+                .thenReturn(bucket("analytics", null, Map.of()));
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json(PLAIN), context(null));
+
+        verify(service, never()).putTableBucketMaintenance(anyString(), anyString(), any(), anyString());
+    }
+
+    // Catches: a Status without days, or days without a Status, that is dropped or given a made-up half.
+    @Test
+    void bucketCreateKeepsAStatusWithoutDaysAndDaysWithoutAStatus() throws Exception {
+        when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
+                .thenReturn(bucket("analytics", null, Map.of()));
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json("""
+                {"TableBucketName":"analytics","UnreferencedFileRemoval":{"Status":"Disabled"}}"""), context(null));
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json("""
+                {"TableBucketName":"analytics","UnreferencedFileRemoval":{"NoncurrentDays":7}}"""), context(null));
+
+        verify(service).putTableBucketMaintenance(BUCKET_ARN, REMOVAL_TYPE, Map.of("status", "disabled"), REGION);
+        verify(service).putTableBucketMaintenance(BUCKET_ARN, REMOVAL_TYPE,
+                Map.of("settings", Map.of(REMOVAL_TYPE, Map.of("noncurrentDays", 7))), REGION);
+    }
+
+    // Catches: a Status or day count the schema does not allow that is stored, or refused after the bucket is made.
+    @Test
+    void bucketCreateRefusesAStatusAndDaysTheSchemaDoesNotAllowBeforeCreatingAnything() {
+        for (String removal : List.of("{\"Status\":\"enabled\"}", "{\"Status\":\"Paused\"}",
+                "{\"Status\":\"Enabled\",\"UnreferencedDays\":0}", "{\"NoncurrentDays\":-1}",
+                "{\"UnreferencedDays\":\"soon\"}")) {
+            AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("TableBucket"),
+                    ProvisionContexts.json("{\"TableBucketName\":\"analytics\",\"UnreferencedFileRemoval\":"
+                            + removal + "}"), context(null)), removal);
+
+            assertEquals("ValidationError", error.getErrorCode(), removal);
+        }
+        verifyNoInteractions(service);
+    }
+
+    // Catches: an update that skips the change, or puts it twice.
+    @Test
+    void bucketUpdateDrivesTheUnreferencedFileRemovalToTheTemplateOnce() throws Exception {
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(bucketHolding(removal("disabled", 1, 2)));
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json(REMOVE_AFTER_3_AND_10),
+                ProvisionContexts.update(REGION, "000000000000", "MyStack", BUCKET_ARN, PLAIN));
+
+        verify(service, times(1)).putTableBucketMaintenance(anyString(), anyString(), any(), anyString());
+        verify(service).putTableBucketMaintenance(BUCKET_ARN, REMOVAL_TYPE, ENABLED_3_AND_10, REGION);
+    }
+
+    // Catches: a put of the value the bucket already holds.
+    @Test
+    void bucketUpdateLeavesAnUnreferencedFileRemovalTheBucketAlreadyHas() throws Exception {
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(bucketHolding(ENABLED_3_AND_10));
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json(REMOVE_AFTER_3_AND_10),
+                ProvisionContexts.update(REGION, "000000000000", "MyStack", BUCKET_ARN, PLAIN));
+
+        verify(service, never()).putTableBucketMaintenance(anyString(), anyString(), any(), anyString());
+    }
+
+    // Catches: a change made outside the stack that is put back by an update that does not change it.
+    @Test
+    void bucketUpdateLeavesAnUnreferencedFileRemovalItDoesNotChange() throws Exception {
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(bucketHolding(removal("disabled", 1, 2)));
+        String tagged = REMOVE_AFTER_3_AND_10.replace("}}", "},\"Tags\":[{\"Key\":\"stack\",\"Value\":\"v2\"}]}");
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json(tagged),
+                ProvisionContexts.update(REGION, "000000000000", "MyStack", BUCKET_ARN, REMOVE_AFTER_3_AND_10));
+
+        verify(service).tagResource(BUCKET_ARN, Map.of("stack", "v2"), REGION);
+        verify(service, never()).putTableBucketMaintenance(anyString(), anyString(), any(), anyString());
+    }
+
+    // Catches: a dropped UnreferencedFileRemoval that writes something: the API has no call that clears one.
+    @Test
+    void bucketUpdateThatDropsTheUnreferencedFileRemovalLeavesTheConfiguration() throws Exception {
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(bucketHolding(ENABLED_3_AND_10));
+
+        provisioner.provision(resource("TableBucket"), ProvisionContexts.json(PLAIN),
+                ProvisionContexts.update(REGION, "000000000000", "MyStack", BUCKET_ARN, REMOVE_AFTER_3_AND_10));
+
+        verify(service, never()).putTableBucketMaintenance(anyString(), anyString(), any(), anyString());
+    }
+
+    // Catches: a rollback that leaves the unreferenced file removal the failed update put.
+    @Test
+    void bucketRollbackPutsBackTheUnreferencedFileRemovalTheUpdateStartedFrom() throws Exception {
+        Map<String, Object> before = removal("disabled", 1, 2);
+        TableBucket existing = bucketHolding(before);
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(existing);
+        StackResource resource = resource("TableBucket");
+        provisioner.provision(resource, ProvisionContexts.json(REMOVE_AFTER_3_AND_10), context(BUCKET_ARN));
+        verify(service, never()).putTableBucketMaintenance(BUCKET_ARN, REMOVAL_TYPE, before, REGION);
+        existing.setMaintenanceConfigurations(Map.of(REMOVAL_TYPE, ENABLED_3_AND_10));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(service).putTableBucketMaintenance(BUCKET_ARN, REMOVAL_TYPE, before, REGION);
+    }
+
+    // The API has no call that removes a configuration, so the first one an update makes stays.
+    @Test
+    void bucketRollbackLeavesAnUnreferencedFileRemovalTheBucketHadNoneBefore() throws Exception {
+        TableBucket existing = bucketHolding(null);
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(existing);
+        StackResource resource = resource("TableBucket");
+        provisioner.provision(resource, ProvisionContexts.json(REMOVE_AFTER_3_AND_10), context(BUCKET_ARN));
+        existing.setMaintenanceConfigurations(Map.of(REMOVAL_TYPE, ENABLED_3_AND_10));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(service, times(1)).putTableBucketMaintenance(anyString(), anyString(), any(), anyString());
+    }
+
+    // Catches: a rollback that writes a configuration the update did not change.
+    @Test
+    void bucketRollbackWritesNoUnreferencedFileRemovalTheUpdateDidNotChange() throws Exception {
+        TableBucket existing = bucketHolding(removal("disabled", 1, 2));
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(existing);
+        StackResource resource = resource("TableBucket");
+        provisioner.provision(resource, ProvisionContexts.json(REMOVE_AFTER_3_AND_10),
+                ProvisionContexts.update(REGION, "000000000000", "MyStack", BUCKET_ARN, REMOVE_AFTER_3_AND_10));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(service, never()).putTableBucketMaintenance(anyString(), anyString(), any(), anyString());
+    }
+
+    // Catches: a role that may create or tag a bucket putting its unreferenced file removal, or the bucket being
+    // made before the refusal.
+    @Test
+    void aBucketsUnreferencedFileRemovalNeedsItsOwnAction() throws Exception {
+        TableBucket stored = bucketHolding(removal("disabled", 1, 2));
+        when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(stored);
+        when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
+        when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION))).thenReturn(stored);
+
+        assertNeeds("s3tables:PutTableBucketMaintenanceConfiguration", null, REMOVE_AFTER_3_AND_10, null,
+                "s3tables:CreateTableBucket");
+        assertNeeds("s3tables:PutTableBucketMaintenanceConfiguration", BUCKET_ARN, REMOVE_AFTER_3_AND_10, PLAIN,
+                "s3tables:PutTableBucketLogging", "s3tables:TagResource");
     }
 
     @Test

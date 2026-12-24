@@ -8,12 +8,14 @@ import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.TableBucket;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -26,13 +28,17 @@ import java.util.Set;
  * no attribute, and its {@code Ref} is the schema's composite primary identifier, the bucket ARN and
  * the namespace name joined by {@code |}. Both types are createOnly in every property that names
  * them, so a changed name is refused as a replacement. A table bucket's tags, encryption
- * configuration, storage class and metrics configuration update in place and are restored when the
- * update rolls back. A StorageClassConfiguration that an update removes leaves the class as it was, as
- * the API has no call that clears it; a MetricsConfiguration that an update removes, or whose Status is
- * Disabled, deletes the bucket's metrics configuration.
+ * configuration, storage class, metrics configuration and unreferenced file removal update in place and
+ * are restored when the update rolls back. A StorageClassConfiguration that an update removes leaves the
+ * class as it was, as the API has no call that clears it; a MetricsConfiguration that an update removes,
+ * or whose Status is Disabled, deletes the bucket's metrics configuration.
  *
- * <p>UnreferencedFileRemoval, ReplicationConfiguration and LoggingConfiguration are accepted without
- * effect: the API has counterparts for some of them, but the provisioner does not wire them through yet.
+ * <p>UnreferencedFileRemoval is the bucket's {@code icebergUnreferencedFileRemoval} maintenance
+ * configuration. An update that removes it leaves the configuration as it was, and a rolled back update
+ * that first configured it leaves that configuration, as the API has no call that removes one.
+ *
+ * <p>ReplicationConfiguration and LoggingConfiguration are accepted without effect: the API has
+ * counterparts for some of them, but the provisioner does not wire them through yet.
  */
 @ApplicationScoped
 public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
@@ -41,8 +47,11 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
     private static final String NAMESPACE_TYPE = "AWS::S3Tables::Namespace";
     private static final String NOT_FOUND = "NotFoundException";
     private static final char NAMESPACE_SEPARATOR = '|';
+    private static final String UNREFERENCED_FILE_REMOVAL = "icebergUnreferencedFileRemoval";
     static final String SNAPSHOT_ATTR = "__FlociS3TablesBucketUpdateSnapshot";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final TypeReference<Map<String, Object>> MEMBERS = new TypeReference<>() {
+    };
 
     private final S3TablesService service;
 
@@ -72,10 +81,11 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> encryption = encryption(props, ctx);
         Map<String, String> storageClass = storageClass(props, ctx);
         boolean metrics = metricsEnabled(props, ctx);
+        Map<String, Object> removal = unreferencedFileRemoval(props, ctx);
 
         boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
         if (ctx.isUpdate() && !stub) {
-            updateBucketInPlace(r, props, ctx, name, tags, encryption, storageClass, metrics);
+            updateBucketInPlace(r, props, ctx, name, tags, encryption, storageClass, metrics, removal);
             return;
         }
         ObjectNode request = MAPPER.createObjectNode().put("name", name);
@@ -89,10 +99,16 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             request.set("tags", MAPPER.valueToTree(tags));
         }
         ctx.requireCall(r, "s3tables:CreateTableBucket", request);
+        if (removal != null) {
+            requireRemoval(r, service.bucketArn(ctx.region(), name), removal, ctx);
+        }
         TableBucket created = service.createTableBucket(name, encryption, storageClass, tags, ctx.region());
         recordBucket(r, created);
         if (stub) {
             recordCreatedFromStub(r, ctx);
+        }
+        if (removal != null) {
+            service.putTableBucketMaintenance(created.getArn(), UNREFERENCED_FILE_REMOVAL, removal, ctx.region());
         }
         if (metrics) {
             ctx.requireCall(r, "s3tables:PutTableBucketMetricsConfiguration",
@@ -102,13 +118,15 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Updates the bucket's encryption and tags, having snapshotted both so that a failure here or in a
-     * later resource puts them back. A bucket removed outside the stack fails the update. A property
-     * that the update leaves as it was, or that neither template declares, is not written.
+     * Updates the bucket's encryption, tags, storage class, metrics and unreferenced file removal, having
+     * snapshotted them so that a failure here or in a later resource puts them back. A bucket removed
+     * outside the stack fails the update. A property that the update leaves as it was, or that neither
+     * template declares, is not written.
      */
     private void updateBucketInPlace(StackResource r, JsonNode props, ProvisionContext ctx, String name,
                                      Map<String, String> tags, Map<String, String> encryption,
-                                     Map<String, String> storageClass, boolean metrics) {
+                                     Map<String, String> storageClass, boolean metrics,
+                                     Map<String, Object> removal) {
         TableBucket bucket = service.getTableBucket(ctx.priorPhysicalId(), ctx.region());
         if (!bucket.getName().equals(name)) {
             throw replacementNotSupported("TableBucketName");
@@ -122,6 +140,8 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
                 && !ctx.leaves(BUCKET_TYPE, props, "EncryptionConfiguration");
         boolean retags = (props.has("Tags") || ctx.previouslyDeclared("Tags"))
                 && !ctx.leaves(BUCKET_TYPE, props, "Tags");
+        boolean cleans = removal != null && !ctx.leaves(BUCKET_TYPE, props, "UnreferencedFileRemoval")
+                && !removal.equals(bucket.getMaintenanceConfigurations().get(UNREFERENCED_FILE_REMOVAL));
         if (encrypts) {
             requireEncryption(r, bucket, encryption, ctx);
         }
@@ -139,8 +159,11 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
                             : "s3tables:DeleteTableBucketMetricsConfiguration",
                     MAPPER.createObjectNode().put("tableBucketARN", bucket.getArn()));
         }
+        if (cleans) {
+            requireRemoval(r, bucket.getArn(), removal, ctx);
+        }
         recordBucket(r, bucket);
-        ObjectNode snapshot = snapshot(bucket, ctx.region());
+        ObjectNode snapshot = snapshot(bucket, ctx.region(), cleans);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () -> {
             if (encrypts) {
@@ -154,6 +177,9 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             }
             if (remeters) {
                 reconcileMetrics(bucket.getArn(), metrics, ctx.region());
+            }
+            if (cleans) {
+                reconcileRemoval(bucket.getArn(), removal, ctx.region());
             }
         });
     }
@@ -245,6 +271,14 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
                         .put("resourceArn", bucket.getArn()).set("tags", MAPPER.valueToTree(changed))));
     }
 
+    /** Asks for the request {@link #reconcileRemoval} then makes. */
+    private static void requireRemoval(StackResource r, String arn, Map<String, Object> removal,
+                                       ProvisionContext ctx) {
+        ctx.requireCall(r, "s3tables:PutTableBucketMaintenanceConfiguration", MAPPER.createObjectNode()
+                .put("tableBucketARN", arn).put("type", UNREFERENCED_FILE_REMOVAL)
+                .set("value", MAPPER.valueToTree(removal)));
+    }
+
     private void provisionNamespace(StackResource r, JsonNode props, ProvisionContext ctx) {
         String bucketArn = required(ctx.resolveOptional(props, "TableBucketARN"), "TableBucketARN", NAMESPACE_TYPE);
         String namespace = required(ctx.resolveOptional(props, "Namespace"), "Namespace", NAMESPACE_TYPE);
@@ -289,6 +323,63 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         return encryption;
     }
 
+    /**
+     * The API's maintenance configuration for the template's {@code UnreferencedFileRemoval}: its Status
+     * as {@code enabled} or {@code disabled} and its two day counts under {@code settings}. Null when the
+     * template has none or it names nothing. A Status other than Enabled or Disabled, or a day count below
+     * one, is refused, as the schema allows no other.
+     */
+    private static Map<String, Object> unreferencedFileRemoval(JsonNode props, ProvisionContext ctx) {
+        if (!props.has("UnreferencedFileRemoval")) {
+            return null;
+        }
+        JsonNode config = ctx.engine().resolveNode(props.get("UnreferencedFileRemoval"));
+        if (!config.isObject()) {
+            return null;
+        }
+        ObjectNode value = MAPPER.createObjectNode();
+        String status = ctx.resolveOptional(config, "Status");
+        if (status != null && !status.isEmpty()) {
+            if (!"Enabled".equals(status) && !"Disabled".equals(status)) {
+                throw new AwsException("ValidationError",
+                        "UnreferencedFileRemoval Status must be Enabled or Disabled, but was " + status + ".", 400);
+            }
+            value.put("status", status.toLowerCase(Locale.ROOT));
+        }
+        ObjectNode days = MAPPER.createObjectNode();
+        putDays(days, "unreferencedDays", config, "UnreferencedDays", ctx);
+        putDays(days, "noncurrentDays", config, "NoncurrentDays", ctx);
+        if (!days.isEmpty()) {
+            value.putObject("settings").set(UNREFERENCED_FILE_REMOVAL, days);
+        }
+        return value.isEmpty() ? null : members(value);
+    }
+
+    private static void putDays(ObjectNode days, String member, JsonNode config, String property,
+                                ProvisionContext ctx) {
+        Integer count = ctx.resolveOptionalInt(config, property);
+        if (count == null) {
+            return;
+        }
+        if (count < 1) {
+            throw new AwsException("ValidationError",
+                    "UnreferencedFileRemoval " + property + " must be at least 1, but was " + count + ".", 400);
+        }
+        days.put(member, count);
+    }
+
+    private void reconcileRemoval(String arn, Map<String, Object> desired, String region) {
+        Object current = service.getTableBucket(arn, region).getMaintenanceConfigurations()
+                .get(UNREFERENCED_FILE_REMOVAL);
+        if (!desired.equals(current)) {
+            service.putTableBucketMaintenance(arn, UNREFERENCED_FILE_REMOVAL, desired, region);
+        }
+    }
+
+    private static Map<String, Object> members(JsonNode structure) {
+        return structure.isObject() ? MAPPER.convertValue(structure, MEMBERS) : null;
+    }
+
     private void reconcileEncryption(String arn, Map<String, String> desired, String region) {
         Object current = service.getTableBucket(arn, region).getEncryptionConfiguration();
         if (Objects.equals(current, desired)) {
@@ -327,7 +418,11 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         return bucket.getTags() == null ? Map.of() : new LinkedHashMap<>(bucket.getTags());
     }
 
-    private ObjectNode snapshot(TableBucket bucket, String region) {
+    /**
+     * The settings an update puts back. The unreferenced file removal is kept only when the update
+     * changes it and the bucket had one, as there is no call that removes one.
+     */
+    private ObjectNode snapshot(TableBucket bucket, String region, boolean cleans) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("arn", bucket.getArn());
         snapshot.put("region", region);
@@ -335,6 +430,10 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         snapshot.set("encryption", MAPPER.valueToTree(bucket.getEncryptionConfiguration()));
         snapshot.set("storageClass", MAPPER.valueToTree(service.getTableBucketStorageClass(bucket.getArn(), region)));
         snapshot.put("metrics", bucket.isMetricsConfigurationEnabled());
+        Object removal = bucket.getMaintenanceConfigurations().get(UNREFERENCED_FILE_REMOVAL);
+        if (cleans && removal != null) {
+            snapshot.set("unreferencedFileRemoval", MAPPER.valueToTree(removal));
+        }
         return snapshot;
     }
 
@@ -347,6 +446,10 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         reconcileStorageClass(arn, stringMap(snapshot.path("storageClass")), region);
         if (snapshot.has("metrics")) {
             reconcileMetrics(arn, snapshot.path("metrics").asBoolean(false), region);
+        }
+        Map<String, Object> removal = members(snapshot.path("unreferencedFileRemoval"));
+        if (removal != null) {
+            reconcileRemoval(arn, removal, region);
         }
     }
 

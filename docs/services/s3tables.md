@@ -148,6 +148,8 @@ name of a table and, for a policy, the ARN of the table or table bucket it belon
 - [A changed `TableName` or `Namespace`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3tables-table.html)
   renames the table, which keeps its ARN and its data.
 - A table that drops `Compaction` or `SnapshotManagement` keeps the settings it has.
+- A table bucket's `UnreferencedFileRemoval` is put as its `icebergUnreferencedFileRemoval` maintenance configuration,
+  once, when the bucket is made or when the template changes it. A bucket that drops it keeps the configuration it has.
 - A policy fails when its table or table bucket already has one, so a stack does not overwrite a policy made outside it.
 - With IAM enforcement on, the stack's caller needs the `s3tables` permissions of the calls that the stack makes for
   these three types, such as `s3tables:PutTablePolicy`.

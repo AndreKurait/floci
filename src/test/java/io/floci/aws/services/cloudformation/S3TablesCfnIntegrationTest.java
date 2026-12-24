@@ -14,6 +14,7 @@ import static io.floci.aws.testing.S3TablesRequests.s3tables;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -204,6 +205,82 @@ class S3TablesCfnIntegrationTest {
         } finally {
             deleteStack(name);
         }
+    }
+
+    private static final String REMOVAL_AFTER_3_AND_10 = """
+        ,
+                "UnreferencedFileRemoval": {"Status": "Enabled", "UnreferencedDays": 3, "NoncurrentDays": 10}""";
+    private static final String NO_REMOVAL_AFTER_5_AND_20 = """
+        ,
+                "UnreferencedFileRemoval": {"Status": "Disabled", "UnreferencedDays": 5, "NoncurrentDays": 20}""";
+
+    // Catches: an UnreferencedFileRemoval that the stack accepts and the bucket never gets.
+    @Test
+    void aBucketsUnreferencedFileRemovalIsAppliedUpdatedAndRestored() {
+        String name = "s3tables-cfn-ufr-" + System.nanoTime();
+        try {
+            CfnRequests.deploy("CreateStack", name, SETTINGS_TEMPLATE.formatted(name, REMOVAL_AFTER_3_AND_10, ""),
+                    CFN_AUTH, "CREATE_COMPLETE");
+            String arn = CfnRequests.output(CfnRequests.describe(name, CFN_AUTH), "BucketArn");
+            unreferencedFileRemoval(arn, "enabled", 3, 10);
+
+            CfnRequests.deploy("UpdateStack", name,
+                    SETTINGS_TEMPLATE.formatted(name, NO_REMOVAL_AFTER_5_AND_20, FAILING_NAMESPACE),
+                    CFN_AUTH, "UPDATE_ROLLBACK_COMPLETE");
+            unreferencedFileRemoval(arn, "enabled", 3, 10);
+
+            CfnRequests.deploy("UpdateStack", name, SETTINGS_TEMPLATE.formatted(name, NO_REMOVAL_AFTER_5_AND_20, ""),
+                    CFN_AUTH, "UPDATE_COMPLETE");
+            unreferencedFileRemoval(arn, "disabled", 5, 20);
+
+            CfnRequests.deploy("UpdateStack", name, SETTINGS_TEMPLATE.formatted(name, "", ""),
+                    CFN_AUTH, "UPDATE_COMPLETE");
+            unreferencedFileRemoval(arn, "disabled", 5, 20);
+        } finally {
+            deleteStack(name);
+        }
+    }
+
+    // Catches: a bucket made without the property that an update then cannot configure.
+    @Test
+    void anUpdateConfiguresTheUnreferencedFileRemovalOfABucketMadeWithout() {
+        String name = "s3tables-cfn-ufr-new-" + System.nanoTime();
+        try {
+            CfnRequests.deploy("CreateStack", name, SETTINGS_TEMPLATE.formatted(name, "", ""),
+                    CFN_AUTH, "CREATE_COMPLETE");
+            String arn = CfnRequests.output(CfnRequests.describe(name, CFN_AUTH), "BucketArn");
+            get("/buckets/", arn, "/maintenance").statusCode(200)
+                    .body("configuration.icebergUnreferencedFileRemoval", nullValue());
+
+            CfnRequests.deploy("UpdateStack", name, SETTINGS_TEMPLATE.formatted(name, REMOVAL_AFTER_3_AND_10, ""),
+                    CFN_AUTH, "UPDATE_COMPLETE");
+            unreferencedFileRemoval(arn, "enabled", 3, 10);
+        } finally {
+            deleteStack(name);
+        }
+    }
+
+    @Test
+    void anInvalidUnreferencedFileRemovalCreatesNoBucket() {
+        String name = "s3tables-cfn-ufr-bad-" + System.nanoTime();
+        try {
+            CfnRequests.deploy("CreateStack", name, SETTINGS_TEMPLATE.formatted(name,
+                    ", \"UnreferencedFileRemoval\": {\"Status\": \"Paused\"}", ""), CFN_AUTH, "ROLLBACK_COMPLETE");
+
+            s3tables().queryParam("prefix", name).get("/buckets").then().statusCode(200)
+                    .body("tableBuckets", empty());
+        } finally {
+            deleteStack(name);
+        }
+    }
+
+    private static void unreferencedFileRemoval(String arn, String status, int unreferencedDays, int noncurrentDays) {
+        get("/buckets/", arn, "/maintenance").statusCode(200)
+                .body("configuration.icebergUnreferencedFileRemoval.status", equalTo(status))
+                .body("configuration.icebergUnreferencedFileRemoval.settings.icebergUnreferencedFileRemoval"
+                        + ".unreferencedDays", equalTo(unreferencedDays))
+                .body("configuration.icebergUnreferencedFileRemoval.settings.icebergUnreferencedFileRemoval"
+                        + ".noncurrentDays", equalTo(noncurrentDays));
     }
 
     private static void namespaces(String arn) {
