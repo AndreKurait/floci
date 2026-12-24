@@ -49,6 +49,10 @@ class Ec2RequestSpotFleetIamIntegrationTest {
                 spec(allowed).keyName("denied-key").build()));
         assertEquals("UnauthorizedOperation", launching(allowAllBut(PREFIX + "security-group/sg-0denied"),
                 spec(allowed).securityGroups(g -> g.groupId("sg-0denied")).build()));
+        // And one of a network interface's own groups, not only its first.
+        assertEquals("UnauthorizedOperation", launching(allowAllBut(PREFIX + "security-group/sg-0denied"),
+                spec(null).networkInterfaces(n -> n.deviceIndex(0).subnetId(allowed).groups("sg-0allowed", "sg-0denied"))
+                        .build()));
         assertEquals("UnauthorizedOperation", launching(allowAllBut(PREFIX + "placement-group/denied-group"),
                 spec(allowed).placement(p -> p.groupName("denied-group")).build()));
         assertEquals("UnauthorizedOperation", launching(allowAllBut("arn:aws:ec2:us-east-1::image/" + IMAGE),

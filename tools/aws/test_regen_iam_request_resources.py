@@ -2564,7 +2564,7 @@ def with_a_create() -> dict:
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(fixed={"GroupId": "x"}), "neither an ARN member"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(made=False), "not true"),
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(made="true"), "not true"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[].Values[]"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[].Values[].Name"),
      "no variables"),
     (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[].Value.Item.Name"),
      "no variables"),
@@ -5262,6 +5262,75 @@ def test_a_member_documented_as_given_on_each_element_of_a_list_instead_is_read_
     # A member documented otherwise is read at its own path alone.
     ec2["shapes"]["RunInstancesIn"]["members"]["SubnetId"]["documentation"] = "<p>The ID of the subnet.</p>"
     assert "SubnetId" not in r.instead_fields({"ec2": ec2}, "RunInstances")
+
+
+def test_a_launch_specification_names_what_the_launch_it_describes_names():
+    # RequestSpotInstances' `LaunchSpecification`, "Describes the launch specification for an instance.", holds
+    # RunInstances' members, so it names each resource there by the path RunInstances does; RequestSpotFleet's is each
+    # of a list inside its config, a path it holds otherwise (a list of structures for one of ids) naming none.
+    ec2 = launch_model()
+    run = ec2["shapes"]["RunInstancesIn"]["members"]
+    ec2["shapes"]["RunInstancesIn"]["members"]["KeyName"] = {"shape": "String",
+                                                             "documentation": "<p>The name of the key pair.</p>"}
+    described = "<p>Describes the launch specification for an instance.</p>"
+    ec2["shapes"].update({
+        "Spec": {"type": "structure", "documentation": described, "members": {
+            name: {key: value for key, value in run[name].items() if key != "documentation"}
+            for name in ("KeyName", "SecurityGroupIds", "NetworkInterfaces")}},
+        "FleetSpec": {"type": "structure", "documentation": described, "members": {
+            "KeyName": {"shape": "String"}, "SecurityGroupIds": {"shape": "Interfaces"},
+            "NetworkInterfaces": {"shape": "Interfaces"}}},
+        "FleetSpecs": {"type": "list", "member": {"shape": "FleetSpec"}},
+        "Config": {"type": "structure", "members": {"LaunchSpecifications": {"shape": "FleetSpecs"}}},
+        "SpotIn": {"type": "structure", "members": {"LaunchSpecification": {"shape": "Spec"}}},
+        "SpotFleetIn": {"type": "structure", "members": {"Config": {"shape": "Config"}}}})
+    ec2["operations"].update({"RequestSpot": {"input": {"shape": "SpotIn"}},
+                              "RequestSpotFleet": {"input": {"shape": "SpotFleetIn"}}})
+    prefix = "arn:${Partition}:ec2:${Region}:${Account}:"
+    formats = {"key-pair": prefix + "key-pair/${KeyPairName}", "subnet": prefix + "subnet/${SubnetId}",
+               "security-group": prefix + "security-group/${SecurityGroupId}"}
+    types = ["key-pair", "security-group", "subnet"]
+
+    def named(operation: str, kinds: list[str] = types) -> set[tuple[str, str]]:
+        return {(row["type"], path) for row in r.with_launch_specifications(
+            [], operation, kinds, formats, {"ec2": ec2}) for path in row["fill"].values()}
+
+    assert named("ec2:RequestSpot") == {
+        ("key-pair", "LaunchSpecification.KeyName"),
+        ("security-group", "LaunchSpecification.SecurityGroupIds[]"),
+        ("security-group", "LaunchSpecification.NetworkInterfaces[].Groups[]"),
+        ("subnet", "LaunchSpecification.NetworkInterfaces[].SubnetId")}
+    assert named("ec2:RequestSpotFleet") == {
+        ("key-pair", "Config.LaunchSpecifications[].KeyName"),
+        ("security-group", "Config.LaunchSpecifications[].NetworkInterfaces[].Groups[]"),
+        ("subnet", "Config.LaunchSpecifications[].NetworkInterfaces[].SubnetId")}
+    # A type the action does not act on is not named, and neither is any by the launch itself, by a structure
+    # documented otherwise, or where the service has no such launch.
+    assert named("ec2:RequestSpot", ["key-pair"]) == {("key-pair", "LaunchSpecification.KeyName")}
+    assert named("ec2:RunInstances") == set()
+    ec2["shapes"]["Spec"]["documentation"] = "<p>Describes an instance.</p>"
+    assert named("ec2:RequestSpot") == set()
+    del ec2["operations"]["RunInstances"]
+    assert named("ec2:RequestSpotFleet") == set()
+
+
+def test_the_vendored_table_reads_a_spot_requests_launch_specification_as_a_launch():
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    entry, run = operations["ec2:RequestSpotInstances"], operations["ec2:RunInstances"]
+    rows = {(row["type"], *row["fill"].values()) for row in entry["resources"] if row.get("fill")}
+    spec = "LaunchSpecification."
+    assert rows == {("image", spec + "ImageId"), ("key-pair", spec + "KeyName"),
+                    ("network-interface", spec + "NetworkInterfaces[].NetworkInterfaceId"),
+                    ("placement-group", spec + "Placement.GroupName"),
+                    ("security-group", spec + "SecurityGroupIds[]"),
+                    ("security-group", spec + "NetworkInterfaces[].Groups[]"),
+                    ("snapshot", spec + "BlockDeviceMappings[].Ebs.SnapshotId"),
+                    ("subnet", spec + "SubnetId"), ("subnet", spec + "NetworkInterfaces[].SubnetId")}
+    # Each is a launch's own, but those a specification has no member for.
+    assert rows == {(row["type"], spec + path) for row in run["resources"] for path in row.get("fill", {}).values()
+                    if row["type"] in entry["types"]}
+    assert entry["ec2Query"][spec + "SecurityGroupIds[]"] == spec + "SecurityGroupId"
+    assert entry["ec2Query"][spec + "NetworkInterfaces[].Groups[]"] == spec + "NetworkInterface.SecurityGroupId"
 
 
 def test_ec2_query_names_each_step_of_a_path_into_a_list_of_structures():
@@ -9282,6 +9351,7 @@ def test_the_vendored_table_reads_each_spot_fleet_launch_specification_and_templ
     assert rows == {("image", (specs + "ImageId",)), ("key-pair", (specs + "KeyName",)),
                     ("placement-group", (specs + "Placement.GroupName",)),
                     ("security-group", (specs + "SecurityGroups[].GroupId",)),
+                    ("security-group", (specs + "NetworkInterfaces[].Groups[]",)),
                     ("snapshot", (specs + "BlockDeviceMappings[].Ebs.SnapshotId",)),
                     ("subnet", (specs + "SubnetId",)), ("subnet", (specs + "NetworkInterfaces[].SubnetId",)),
                     ("subnet", (configs + "Overrides[].SubnetId",)),
@@ -9292,6 +9362,9 @@ def test_the_vendored_table_reads_each_spot_fleet_launch_specification_and_templ
     # Sent under the names botocore gives: a specification's security groups as `GroupSet`.
     assert entry["ec2Query"][specs + "SecurityGroups[].GroupId"] == \
         "SpotFleetRequestConfig.LaunchSpecifications.GroupSet.GroupId"
+    # And each of its network interfaces' as RunInstances names them, a list each structure of a nested list holds.
+    assert entry["ec2Query"][specs + "NetworkInterfaces[].Groups[]"] == \
+        "SpotFleetRequestConfig.LaunchSpecifications.NetworkInterfaceSet.SecurityGroupId"
 
 
 def test_the_vendored_table_has_run_instances_take_the_parameters_of_its_launch_template():

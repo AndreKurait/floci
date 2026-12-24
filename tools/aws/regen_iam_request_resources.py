@@ -193,7 +193,11 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   specify LaunchTemplateConfigs"), its fields, its structures' and each structure of its lists'; both also one step
   inside a top-level structure (RequestSpotFleet's `SpotFleetRequestConfig`). A launch's field names a type by its
   documentation too, as a launch's own member does (`LaunchSpecifications[].KeyName`, "The name of the key pair"), and
-  each of a launch's fields named as a type's variable names one of its own (a spot fleet's subnets);
+  each of a launch's fields named as a type's variable names one of its own (a spot fleet's subnets); a structure
+  documented as describing a launch ("Describes the launch specification for an instance.") names each resource by the
+  path its service's `RunInstances` does (RequestSpotInstances' `LaunchSpecification.KeyName`,
+  `LaunchSpecification.SecurityGroupIds[]` and `LaunchSpecification.NetworkInterfaces[].Groups[]`), and so does each of
+  a list of them (RequestSpotFleet's);
 - the id a create answers beside another type's ARN is that type's (`RunJobFlow`: `JobFlowId`, `ClusterArn`), an
   account id member fills a type's `AccountId`, a member qualified by the type's name fills it first
   (`SnapshotClusterIdentifier` for a snapshot), and a variable the reference names `ResourceId` is the type's own
@@ -8872,6 +8876,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_partial_arns(resources, partial_arn_members(models, name, formats))
     resources = with_partial_arns(resources, prefixed_members(models, operation, formats))
     resources = with_map_keys(resources, types, formats, models, name)
+    resources = with_launch_specifications(resources, operation, types, formats, models)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
 
@@ -8927,6 +8932,62 @@ def with_instead_fields(resources: list[dict], fields: dict[str, list[str]]) -> 
             added += [{"type": resource["type"], "fill": {variable: field}} for field in fields.get(path, [])]
     return resources + [resource for index, resource in enumerate(added)
                         if resource not in resources and resource not in added[:index]]
+
+
+# botocore's documentation of a structure holding the parameters of a launch, as its service's `LAUNCH` operation takes
+# them: RequestSpotInstances' `LaunchSpecification`, "Describes the launch specification for an instance."
+LAUNCH_SPECIFICATION_RE = re.compile(r"^describes the launch specification (?:for|of) ")
+LAUNCH = "RunInstances"
+
+
+def launch_specifications(model: dict, operation: str) -> dict[str, dict]:
+    """The structures of the operation's request documented as describing a launch (`LAUNCH_SPECIFICATION_RE`),
+    top-level or one step inside a top-level structure, alone or each of a list of them, by path, each with its shape:
+    RequestSpotInstances' `LaunchSpecification` and RequestSpotFleet's
+    `SpotFleetRequestConfig.LaunchSpecifications[]`."""
+    shapes = model["shapes"]
+    spec = model["operations"].get(operation)
+    if spec is None or "input" not in spec:
+        return {}
+    found: dict[str, dict] = {}
+
+    def structures(prefix: str, structure: dict) -> list[tuple[str, dict]]:
+        held = []
+        for name, member in structure.get("members", {}).items():
+            shape, marker = shapes[member["shape"]], ""
+            if shape["type"] == "list":
+                shape, marker = shapes[shape["member"]["shape"]], "[]"
+            if shape["type"] == "structure" and member.get("location") in BODY_LOCATIONS:
+                held.append((f"{prefix}{name}{marker}", shape))
+        return held
+
+    for path, shape in structures("", shapes[spec["input"]["shape"]]):
+        for inner, described in [(path, shape), *(structures(f"{path}.", shape) if "[]" not in path else ())]:
+            if LAUNCH_SPECIFICATION_RE.search(_lead_text(described.get("documentation"))):
+                found[inner] = described
+    return found
+
+
+def with_launch_specifications(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                               models: dict[str, dict]) -> list[dict]:
+    """The resources, and each one of the action's types that the namespace's launch (`LAUNCH`) is read to name by a
+    path of its own request which a launch specification of this one holds too (`launch_specifications`), named by it
+    there: RequestSpotInstances' key pair by `LaunchSpecification.KeyName`, its security groups by
+    `LaunchSpecification.SecurityGroupIds[]` and `LaunchSpecification.NetworkInterfaces[].Groups[]`, as RunInstances'
+    are by `KeyName`, `SecurityGroupIds[]` and `NetworkInterfaces[].Groups[]`."""
+    namespace, name = operation.split(":", 1)
+    added = []
+    for model in models.values():
+        specifications = launch_specifications(model, name) if LAUNCH in model["operations"] and name != LAUNCH else {}
+        launched = read_resources(f"{namespace}:{LAUNCH}", types, formats, models) if specifications else []
+        for resource in launched:
+            fill = resource.get("fill", {})
+            if "type" not in resource or len(fill) != 1 or set(resource) - {"type", "fill"}:
+                continue
+            (variable, path), = fill.items()
+            added += [{"type": resource["type"], "fill": {variable: f"{prefix}.{path}"}}
+                      for prefix, shape in specifications.items() if _ec2_wire_path(model, shape, path) is not None]
+    return resources + added
 
 
 def typed_target_fields(models: dict[str, dict], operation: str) -> dict[str, list[str]]:
@@ -10935,10 +10996,11 @@ BODY_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*
 # `ReservedCapacityOptions.CapacityReservationTarget.CapacityReservationIds[]`), or of each element of
 # a list of structures, one value for each, or each of a list each element holds (`NetworkInterfaces[].Groups[]`), or a
 # field of each structure of that list or of a structure inside it (`LaunchTemplateConfigs[].Overrides[].SubnetId`,
-# `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`).
+# `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`), or each of a list each structure of that list holds
+# (`SpotFleetRequestConfig.LaunchSpecifications[].NetworkInterfaces[].Groups[]`).
 FILL_PATH_RE = re.compile(r"^" + IN_STRUCTURE
                           + r"[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*"
-                          r"|\[](\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\{}"
+                          r"|\[](\.[A-Za-z][A-Za-z0-9_]*(\[]|\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\{}"
                           r"|\{}\.[A-Za-z][A-Za-z0-9_]*|\.[A-Za-z][A-Za-z0-9_]*(\[]|\.[A-Za-z][A-Za-z0-9_]*(\[])?)?)?$")
 # ARN paths can traverse structures, array elements ([]) and map values ({}).
 ARN_PATH_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)?"

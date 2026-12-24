@@ -14,12 +14,16 @@ import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.HealthCheckPathRequestObject;
 import software.amazon.awssdk.services.ec2.model.HealthCheckPathSourceRequestObject;
 import software.amazon.awssdk.services.ec2.model.InstanceBlockDeviceMappingSpecification;
+import software.amazon.awssdk.services.ec2.model.RequestSpotLaunchSpecification;
+import software.amazon.awssdk.services.ec2.model.ResourceType;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRuleUpdate;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.IamTestPolicies.allowAllBut;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -28,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
  * A request is checked on what a structure of each element of its lists names, and what each element of a list inside
  * it names, where nothing else in it names that type: a launch on the snapshot each of its block device mappings makes
  * a volume from, as the Service Reference has {@code ec2:RunInstances} act on a {@code snapshot}, and an application
- * status check on the subnet of each destination of each of its paths.
+ * status check on the subnet of each destination of each of its paths. A spot request is checked on what its launch
+ * specification names as a launch is on its own.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -166,6 +171,87 @@ class Ec2HeldResourceIamIntegrationTest {
         assertNotEquals(DENIED, code(policy, ec2 -> ec2.requestSpotInstances(r -> r.dryRun(true)
                 .launchSpecification(l -> l.imageId(IMAGE).instanceType("t3.micro")
                         .networkInterfaces(n -> n.deviceIndex(0).networkInterfaceId("eni-0allowed"))))));
+    }
+
+    @Test
+    void aSpotRequestIsCheckedOnTheKeyPairAndTheSecurityGroupsItsLaunchSpecificationNames() throws Exception {
+        assertChecked("key-pair/denied-key", l -> l.keyName("denied-key"), l -> l.keyName("allowed-key"));
+        // The second group, as an instance is in each.
+        assertChecked("security-group/sg-0denied", l -> l.securityGroupIds("sg-0allowed", "sg-0denied"),
+                l -> l.securityGroupIds("sg-0allowed"));
+    }
+
+    @Test
+    void aSpotRequestIsCheckedOnTheSecurityGroupsAndSubnetOfEachOfItsNetworkInterfaces() throws Exception {
+        assertChecked("security-group/sg-0denied",
+                l -> l.networkInterfaces(n -> n.deviceIndex(0).groups("sg-0allowed"),
+                        n -> n.deviceIndex(1).groups("sg-0allowed", "sg-0denied")),
+                l -> l.networkInterfaces(n -> n.deviceIndex(0).groups("sg-0allowed")));
+        assertChecked("subnet/subnet-0denied",
+                l -> l.networkInterfaces(n -> n.deviceIndex(0).subnetId("subnet-0denied")),
+                l -> l.networkInterfaces(n -> n.deviceIndex(0).subnetId("subnet-0allowed")));
+    }
+
+    /**
+     * A grant on exactly what a spot request names is enough for it, one leaving any of them out is not, and a
+     * condition on a key pair's tags reads those of the key pair the specification names.
+     */
+    @Test
+    void aSpotRequestNeedsAGrantOnExactlyWhatItsLaunchSpecificationNames() throws Exception {
+        String name = "held-" + UUID.randomUUID();
+        String subnet = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            admin.createKeyPair(r -> r.keyName(name).tagSpecifications(s -> s.resourceType(ResourceType.KEY_PAIR)
+                    .tags(t -> t.key("team").value("blue"))));
+            try {
+                String group = admin.createSecurityGroup(r -> r.groupName(name).description("held")).groupId();
+                try {
+                    Consumer<RequestSpotLaunchSpecification.Builder> spec =
+                            l -> l.keyName(name).securityGroupIds(group).subnetId(subnet);
+                    List<String> named = List.of("arn:aws:ec2:us-east-1::image/" + IMAGE, PREFIX + "key-pair/" + name,
+                            PREFIX + "security-group/" + group, PREFIX + "subnet/" + subnet,
+                            PREFIX + "spot-instances-request/*");
+                    String action = "\"ec2:RequestSpotInstances\"";
+                    assertEquals("DryRunOperation", spot(allow(action, named.toArray(String[]::new)), spec));
+                    for (String left : named) {
+                        assertEquals(DENIED, spot(allow(action, named.stream().filter(arn -> !arn.equals(left))
+                                .toArray(String[]::new)), spec), left);
+                    }
+                    assertEquals(DENIED, spot(denyingKeyPairsTagged("blue"), spec));
+                    assertEquals("DryRunOperation", spot(denyingKeyPairsTagged("red"), spec));
+                } finally {
+                    admin.deleteSecurityGroup(r -> r.groupId(group));
+                }
+            } finally {
+                admin.deleteKeyPair(r -> r.keyName(name));
+            }
+        }
+    }
+
+    /**
+     * A deny on {@code resource} refuses a spot request whose launch specification names it, as {@code naming} sets,
+     * and not one naming what {@code another} sets.
+     */
+    private void assertChecked(String resource, Consumer<RequestSpotLaunchSpecification.Builder> naming,
+                               Consumer<RequestSpotLaunchSpecification.Builder> another) throws Exception {
+        String policy = allowAllBut("ec2:RequestSpotInstances", PREFIX + resource);
+        assertEquals(DENIED, spot(policy, naming), resource);
+        assertNotEquals(DENIED, spot(policy, another), resource);
+    }
+
+    /** The error code a dry run of a spot request of the image and what {@code spec} sets gets. */
+    private String spot(String policy, Consumer<RequestSpotLaunchSpecification.Builder> spec) throws Exception {
+        return code(policy, ec2 -> ec2.requestSpotInstances(r -> r.dryRun(true)
+                .launchSpecification(l -> spec.accept(l.imageId(IMAGE).instanceType("t3.micro")))));
+    }
+
+    /** Allows spot requests, but for one using a key pair tagged with {@code team}. */
+    private static String denyingKeyPairsTagged(String team) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":"ec2:RequestSpotInstances","Resource":"*"},
+                 {"Effect":"Deny","Action":"ec2:RequestSpotInstances","Resource":"%skey-pair/*",
+                  "Condition":{"StringEquals":{"ec2:ResourceTag/team":"%s"}}}]}""".formatted(PREFIX, team);
     }
 
     /** The error code {@code call} gets as a caller holding {@code policy}, or {@code OK} where it succeeds. */

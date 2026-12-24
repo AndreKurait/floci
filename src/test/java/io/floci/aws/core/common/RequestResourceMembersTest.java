@@ -1082,7 +1082,7 @@ class RequestResourceMembersTest {
         // An ARN member past one structure, a member filling a variable past two, or one filling it past a structure
         // of a list's structure's list.
         assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"A[].B.ThingArn\"}")));
-        for (String bad : List.of("A[].Names[].Value.Item.Name", "A[].Names[].Values[]", "A[].B.C.Name")) {
+        for (String bad : List.of("A[].Names[].Value.Item.Name", "A[].Names[].Values[].Name", "A[].B.C.Name")) {
             assertThrows(IllegalStateException.class, () -> parse(document(formats,
                     "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
         }
@@ -1112,6 +1112,13 @@ class RequestResourceMembersTest {
                         new Member("Item", false, new Member("Name", false))))),
                 parseUnchecked(document(formats,
                         "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A[].Items[].Item.Name\"}}"))
+                        .operations().get("a:Op").getFirst().fill());
+        // Each of a list each of those structures holds fills one too, one value each (RequestSpotFleet's
+        // `SpotFleetRequestConfig.LaunchSpecifications[].NetworkInterfaces[].Groups[]`).
+        assertEquals(Map.of("ThingName", new Member("Fleet", false, new Member("Specs", true,
+                        new Member("Items", true, new Member("Names", true))))),
+                parseUnchecked(document(formats,
+                        "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"Fleet.Specs[].Items[].Names[]\"}}"))
                         .operations().get("a:Op").getFirst().fill());
         // Each of a list each of a list's structures holds fills a variable, one value each (RunInstances'
         // `NetworkInterfaces[].Groups[]`), and an EC2 Query request sends it under each step's wire name.

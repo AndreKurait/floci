@@ -729,7 +729,7 @@ class RequestResourcesTest {
 
     /**
      * A spot fleet is checked on what each of its launch specifications names, as a launch is: its image, key pair,
-     * placement group, security groups and subnet, the subnet of each of its network interfaces too.
+     * placement group, security groups and subnet, the subnet and security groups of each of its network interfaces too.
      */
     @Test
     void aSpotFleetIsCheckedOnWhatEachLaunchSpecificationNames() {
@@ -738,11 +738,41 @@ class RequestResourcesTest {
         String fleet = "Action=RequestSpotFleet&SpotFleetRequestConfig.TargetCapacity=2"
                 + "&" + specs + "1.ImageId=ami-0one&" + specs + "1.KeyName=deploy&" + specs + "1.SubnetId=subnet-0one"
                 + "&" + specs + "1.Placement.GroupName=cluster&" + specs + "1.GroupSet.1.GroupId=sg-0one"
-                + "&" + specs + "2.ImageId=ami-0two&" + specs + "2.NetworkInterfaceSet.1.SubnetId=subnet-0two";
+                + "&" + specs + "2.ImageId=ami-0two&" + specs + "2.NetworkInterfaceSet.1.SubnetId=subnet-0two"
+                + "&" + specs + "2.NetworkInterfaceSet.1.SecurityGroupId.1=sg-0two"
+                + "&" + specs + "2.NetworkInterfaceSet.2.SecurityGroupId.1=sg-0three"
+                + "&" + specs + "2.NetworkInterfaceSet.2.SecurityGroupId.2=sg-0four";
         assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0one", "arn:aws:ec2:us-east-1::image/ami-0two",
                 prefix + "key-pair/deploy", prefix + "placement-group/cluster", prefix + "security-group/sg-0one",
+                prefix + "security-group/sg-0two", prefix + "security-group/sg-0three",
+                prefix + "security-group/sg-0four",
                 prefix + "subnet/subnet-0one", prefix + "subnet/subnet-0two", prefix + "spot-fleet-request/*"),
                 Set.copyOf(of("ec2:RequestSpotFleet", form(fleet))));
+    }
+
+    /**
+     * A spot request is checked on what its launch specification names, each read as RunInstances' own: its key pair,
+     * security groups and subnet, and the security groups and subnet of each of its network interfaces.
+     */
+    @Test
+    void aSpotRequestIsCheckedOnWhatItsLaunchSpecificationNames() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        String spec = "&LaunchSpecification.";
+        assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0one", prefix + "key-pair/deploy",
+                prefix + "placement-group/cluster", prefix + "security-group/sg-0one", prefix + "security-group/sg-0two",
+                prefix + "subnet/subnet-0one", prefix + "spot-instances-request/*"),
+                Set.copyOf(of("ec2:RequestSpotInstances", form("Action=RequestSpotInstances&InstanceCount=1"
+                        + spec + "ImageId=ami-0one" + spec + "KeyName=deploy" + spec + "Placement.GroupName=cluster"
+                        + spec + "SecurityGroupId.1=sg-0one" + spec + "SecurityGroupId.2=sg-0two"
+                        + spec + "SubnetId=subnet-0one"))));
+        assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0one", prefix + "network-interface/eni-0one",
+                prefix + "security-group/sg-0one", prefix + "security-group/sg-0two", prefix + "subnet/subnet-0two",
+                prefix + "spot-instances-request/*"),
+                Set.copyOf(of("ec2:RequestSpotInstances", form("Action=RequestSpotInstances&InstanceCount=1"
+                        + spec + "ImageId=ami-0one" + spec + "NetworkInterface.1.NetworkInterfaceId=eni-0one"
+                        + spec + "NetworkInterface.2.SubnetId=subnet-0two"
+                        + spec + "NetworkInterface.2.SecurityGroupId.1=sg-0one"
+                        + spec + "NetworkInterface.2.SecurityGroupId.2=sg-0two"))));
     }
 
     /**
