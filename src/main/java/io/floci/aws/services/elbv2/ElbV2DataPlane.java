@@ -1794,6 +1794,13 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         return new ClientSSLOptions().setTrustAll(true).setHostnameVerificationAlgorithm("");
     }
 
+    /** {@code target} after the header that says whose connection it gets, which stands before all else, also before TLS. */
+    private static Future<NetSocket> introduced(NetSocket target, byte[] header, boolean encrypts) {
+        target.write(Buffer.buffer(header));
+        return encrypts ? target.upgradeToSsl(targetTls()).map(target).onFailure(failure -> target.close())
+                : Future.succeededFuture(target);
+    }
+
     private void relayTcpConnection(NetSocket socket, RoutedListener listener, ListenerBinding binding) {
         RequestScopes.runAs(AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
                 () -> dispatchTcpConnection(socket, listener, binding));
@@ -1849,6 +1856,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         int port = endpoint.port();
         String host = endpoint.host();
         boolean encryptsAgain = socket.isSsl() && "TLS".equalsIgnoreCase(tg.getProtocol());
+        byte[] header = ElbV2ProxyProtocol.enabled(tg)
+                ? ElbV2ProxyProtocol.header(socket.remoteAddress(), socket.localAddress()) : null;
         NetClient upstreamClient = nativeNode ? vertx.createNetClient(new NetClientOptions()
                 .setConnectTimeout(5000).setTcpKeepAlive(true).setProxyOptions(proxy.vertxProxy())) : tcpClient;
         AtomicBoolean disconnected = new AtomicBoolean();
@@ -1860,9 +1869,11 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         });
         vertx.executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
                 .compose(address -> disconnected.get() ? Future.<NetSocket>failedFuture("Client disconnected")
-                        : upstreamClient.connect(encryptsAgain
+                        : upstreamClient.connect(encryptsAgain && header == null
                                 ? new ConnectOptions().setHost(address).setPort(port).setSsl(true).setSslOptions(targetTls())
                                 : new ConnectOptions().setHost(address).setPort(port)))
+                .compose(upstream -> header == null ? Future.succeededFuture(upstream)
+                        : introduced(upstream, header, encryptsAgain))
                 .onSuccess(upstream -> {
                     if (disconnected.get()) {
                         upstream.close();

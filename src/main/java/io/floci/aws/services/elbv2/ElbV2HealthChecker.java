@@ -24,13 +24,16 @@ import org.jboss.logging.Logger;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -380,7 +383,8 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
                             : ElbV2TargetResolver.resolve(ec2Service, instancePorts, securityGroupFirewall,
                                     work.group(), work.targetId(), probePort, origin, groups);
                     return probeOnce(endpoint.host(), endpoint.port(),
-                            work.settings().path(), work.settings().timeout(), work.settings().protocol(), proxy);
+                            work.settings().path(), work.settings().timeout(), work.settings().protocol(), proxy,
+                            ElbV2ProxyProtocol.enabled(work.group()));
                 }, () -> {
                     synchronized (this) {
                         state.workerRunning = false;
@@ -471,12 +475,15 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
     }
 
     private int probeOnce(String host, int port, String path, int timeoutSeconds, String protocol,
-                          Proxy proxy) throws IOException {
-        if ("TCP".equals(protocol)) {
+                          Proxy proxy, boolean proxyProtocol) throws IOException {
+        if ("TCP".equals(protocol) || proxyProtocol) {
             try (Socket socket = new Socket(proxy)) {
                 socket.connect(new InetSocketAddress(ElbV2TargetResolver.resolveCheckedAddress(host), port),
                         timeoutSeconds * 1000);
-                return 200;
+                if (proxyProtocol) {
+                    socket.getOutputStream().write(ElbV2ProxyProtocol.healthCheck());
+                }
+                return "TCP".equals(protocol) ? 200 : statusOf(socket, host, port, path, timeoutSeconds, protocol);
             }
         }
         String scheme = "HTTPS".equals(protocol) ? "https" : "http";
@@ -496,6 +503,21 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
         } finally {
             conn.disconnect();
         }
+    }
+
+    /** The status of a GET on an open connection. The JDK's client opens its own and lets nothing stand before its request. */
+    private int statusOf(Socket socket, String host, int port, String path, int timeoutSeconds, String protocol)
+            throws IOException {
+        socket.setSoTimeout(timeoutSeconds * 1000);
+        Socket exchange = "HTTPS".equals(protocol) ? backendTls.createSocket(socket, host, port, true) : socket;
+        exchange.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + host + ":" + port
+                + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        String status = new BufferedReader(new InputStreamReader(exchange.getInputStream(), StandardCharsets.US_ASCII))
+                .readLine();
+        if (status == null || !status.matches("HTTP/1\\.[01] \\d{3}( .*)?")) {
+            throw new IOException("The target answered without an HTTP status: " + status);
+        }
+        return Integer.parseInt(status.substring(9, 12));
     }
 
     private static SSLSocketFactory backendTls() {
