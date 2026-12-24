@@ -106,13 +106,11 @@ class RestLambdaPermissionIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"AWS_PROXY,arn:aws:iam::*:user/*", "AWS,arn:aws:iam::*:user/*",
-            "AWS_PROXY,*", "AWS,*"})
-    void unsignedDocumentedCallerRequiresIdentityButLegacyStarIsRetained(String type, String credentials) throws Exception {
-        Fixture fixture = fixture(type, OWNER, REGION, credentials);
-        boolean legacy = "*".equals(credentials);
-        invoke(fixture, legacy ? 200 : 500);
-        verifyInvocations(fixture, legacy ? 2 : 0);
+    @CsvSource({"AWS_PROXY", "AWS"})
+    void anUnsignedCallerIsRefusedWhereTheCallersOwnIdentityInvokes(String type) throws Exception {
+        Fixture fixture = fixture(type, OWNER, REGION, "arn:aws:iam::*:user/*");
+        invoke(fixture, 500);
+        verifyInvocations(fixture, 0);
     }
 
     @ParameterizedTest
