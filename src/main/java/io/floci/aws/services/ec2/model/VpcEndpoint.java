@@ -30,9 +30,10 @@ public class VpcEndpoint {
      * The addresses the caller pinned per subnet through {@code SubnetConfiguration}. AWS assigns
      * each one to the endpoint's network interface in that subnet, so this is read back from the
      * interfaces rather than from the endpoint. A subnet with no entry keeps the address floci
-     * synthesizes for it.
+     * chose for it, see {@link #getInterfaceAddresses}.
      */
     private List<VpcEndpointSubnetConfiguration> subnetConfigurations = new ArrayList<>();
+    private Map<String, String> interfaceAddresses = new HashMap<>();
     /**
      * What the caller named at create or modify, kept to be read back: Floci reaches no service
      * through them and builds no private hosted zones from the DNS options.
@@ -94,6 +95,15 @@ public class VpcEndpoint {
     public List<VpcEndpointSubnetConfiguration> getSubnetConfigurations() { return subnetConfigurations; }
     public void setSubnetConfigurations(List<VpcEndpointSubnetConfiguration> subnetConfigurations) {
         this.subnetConfigurations = subnetConfigurations;
+    }
+
+    /**
+     * The IPv4 address of the endpoint's interface in each subnet, by the subnet's ID, chosen when the interface is
+     * made and kept as long as it lives. An endpoint an earlier version stored has none until it is modified.
+     */
+    public Map<String, String> getInterfaceAddresses() { return interfaceAddresses; }
+    public void setInterfaceAddresses(Map<String, String> interfaceAddresses) {
+        this.interfaceAddresses = interfaceAddresses != null ? interfaceAddresses : new HashMap<>();
     }
 
     public VpcEndpointDnsOptions getDnsOptions() { return dnsOptions; }
