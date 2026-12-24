@@ -2497,7 +2497,9 @@ public final class RequestResources {
             return;
         }
         for (Map.Entry<String, List<String>> variable : resource.oneOf().entrySet()) {
-            fillings = fillings.stream().flatMap(filling -> variable.getValue().stream()
+            List<String> values = !variable.getValue().isEmpty() ? variable.getValue()
+                    : stored == null ? List.of() : stored.listed(resource.types().getFirst(), region);
+            fillings = fillings.stream().flatMap(filling -> values.stream()
                     .map(value -> filling.with(variable.getKey(), value, null))).toList();
         }
         for (Filling filling : fillings) {

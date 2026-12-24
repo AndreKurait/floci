@@ -4,7 +4,8 @@ import java.util.List;
 
 /**
  * The values an operation takes one or more of ({@link RequestResources#oneOf}), and those of them the caller's
- * policies allow, never none: the Airflow roles of an Amazon MWAA environment, for a login to it.
+ * policies allow, never none: the Airflow roles of an Amazon MWAA environment, for a login to it, or the solution
+ * stacks Elastic Beanstalk lists.
  */
 public record AuthorizedValues(List<String> allowed, List<String> all) {
 }

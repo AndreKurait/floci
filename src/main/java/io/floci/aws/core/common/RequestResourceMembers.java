@@ -144,6 +144,8 @@ final class RequestResourceMembers {
     private static final Set<String> ELSE_ANY_KEYS = Set.of("type", "fill", "elseAny");
     /** The keys of a resource checked on the ARN of each value of a variable: it is read no other way. */
     private static final Set<String> ONE_OF_KEYS = Set.of("type", "fill", "oneOf");
+    /** What {@code oneOf} gives in place of values for a variable that takes each its service lists. */
+    private static final String LISTED = "listed";
     /** The keys of a resource's {@code catalog}. */
     private static final Set<String> CATALOG_KEYS = Set.of("member", "variable");
     /** The keys of a resource a catalog member does not read with: each reads it otherwise. */
@@ -436,9 +438,11 @@ final class RequestResourceMembers {
      * acting on the type's own resource whichever of them the request names (UpdateFunctionCode of
      * {@code my-function:1} changes {@code my-function}). A variable no member of a request names may take {@code oneOf}
      * the values its service's guide gives, which names one resource for each: a caller may make the request when their
-     * policies allow one of them, and has each they allow (an Amazon MWAA environment's Airflow roles). A structure of
-     * a list that none of the resources marked {@code elseAny} reads a name from is about every one of them, so the
-     * request is checked on {@code *} too (a query of SES's BatchGetMetricData by no identity or configuration set).
+     * policies allow one of them, and has each they allow (an Amazon MWAA environment's Airflow roles). No values stand
+     * for each its service lists ({@link StoredResourceArns#listed}), its answer being those the caller is allowed
+     * (Elastic Beanstalk's solution stacks). A structure of a list that none of the resources marked {@code elseAny}
+     * reads a name from is about every one of them, so the request is checked on {@code *} too (a query of SES's
+     * BatchGetMetricData by no identity or configuration set).
      */
     record Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                     Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
@@ -2170,7 +2174,10 @@ final class RequestResourceMembers {
                 .withOneOf(oneOf(operation, type, resource, fill.keySet(), variables)).withElseAny(elseAny);
     }
 
-    /** The values a resource's one variable no member fills takes, as its {@code oneOf} gives them; none without it. */
+    /**
+     * The values a resource's one variable no member fills takes, as its {@code oneOf} gives them, or no values for
+     * those its service lists; empty without it.
+     */
     private static Map<String, List<String>> oneOf(String operation, String type, JsonNode resource,
                                                    Set<String> filled, Set<String> variables) {
         if (!resource.has("oneOf")) {
@@ -2179,10 +2186,12 @@ final class RequestResourceMembers {
         Map<String, List<String>> values = new LinkedHashMap<>();
         resource.path("oneOf").properties().forEach(variable -> values.put(variable.getKey(),
                 variable.getValue().valueStream().map(value -> JsonNodes.asText(value, "")).toList()));
+        boolean listed = resource.path("oneOf").properties().stream()
+                .allMatch(variable -> LISTED.equals(JsonNodes.asText(variable.getValue(), null)));
         if (values.size() != 1 || resource.properties().stream().map(Map.Entry::getKey)
                         .anyMatch(key -> !ONE_OF_KEYS.contains(key))
                 || values.entrySet().stream().anyMatch(variable -> !variables.contains(variable.getKey())
-                        || filled.contains(variable.getKey()) || variable.getValue().isEmpty()
+                        || filled.contains(variable.getKey()) || variable.getValue().isEmpty() && !listed
                         || variable.getValue().contains(""))) {
             throw new IllegalStateException(RESOURCE_NAME + " names a " + type + " for " + operation + " by one of "
                     + resource.path("oneOf") + ", no values of a variable no member fills, or beside members reading "

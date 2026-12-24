@@ -141,6 +141,14 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The names of every resource of the type the service lists in the Region, for an operation whose answer is those
+     * of them the caller's policies allow ({@code oneOf} in the table: Elastic Beanstalk's solution stacks).
+     */
+    default List<String> listed(String type, String region) {
+        return List.of();
+    }
+
+    /**
      * Resolves names filling an ARN's variables, including compound identities such as an AppConfig profile
      * under its application. Single-variable resources retain the existing name lookup.
      */

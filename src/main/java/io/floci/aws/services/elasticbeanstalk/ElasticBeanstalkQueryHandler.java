@@ -1,8 +1,10 @@
 package io.floci.aws.services.elasticbeanstalk;
 
+import io.floci.aws.core.common.AuthorizedValues;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryResponse;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplication;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplicationVersion;
@@ -33,10 +35,12 @@ public class ElasticBeanstalkQueryHandler {
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
     private final ElasticBeanstalkService service;
+    private final RequestContext requestContext;
 
     @Inject
-    ElasticBeanstalkQueryHandler(ElasticBeanstalkService service) {
+    ElasticBeanstalkQueryHandler(ElasticBeanstalkService service, RequestContext requestContext) {
         this.service = service;
+        this.requestContext = requestContext;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> p, String region) {
@@ -284,10 +288,12 @@ public class ElasticBeanstalkQueryHandler {
         return ok(AwsQueryResponse.envelope("CheckDNSAvailability", NS, result));
     }
 
+    /** The solution stacks there are, or with IAM enforcement on those the caller's policies allow. */
     private Response listAvailableSolutionStacks() {
+        AuthorizedValues authorized = requestContext.getAuthorizedValues();
         XmlBuilder xml = new XmlBuilder()
                 .start("SolutionStacks");
-        for (String stack : service.listAvailableSolutionStacks()) {
+        for (String stack : authorized == null ? service.listAvailableSolutionStacks() : authorized.allowed()) {
             xml.elem("member", stack);
         }
         xml.end("SolutionStacks").start("SolutionStackDetails").end("SolutionStackDetails");

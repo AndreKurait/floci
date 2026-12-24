@@ -52,6 +52,11 @@ A request giving an `EnvironmentName` acts on that environment: an `EnvironmentI
 is refused with `InvalidParameterValue`, and `DescribeConfigurationSettings` reads an environment's settings only
 under its own `ApplicationName`.
 
+`ListAvailableSolutionStacks` answers the solution stacks the caller's policies allow, each checked on
+`arn:aws:elasticbeanstalk:<region>::solutionstack/<name>`, as the
+[Developer Guide](https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/AWSHowTo.iam.policies.actions.html) scopes
+it, and is refused when they allow none, which no AWS source describes.
+
 `UpdateTagsForResource` needs `elasticbeanstalk:AddTags` for the tags it adds and `elasticbeanstalk:RemoveTags` for
 those it removes, as the
 [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticbeanstalk.html)

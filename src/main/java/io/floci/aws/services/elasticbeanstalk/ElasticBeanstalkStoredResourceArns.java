@@ -10,12 +10,14 @@ import java.util.Optional;
 
 /**
  * What IAM asks Elastic Beanstalk of the resources a request names: the environment a request names by its name
- * alone, its application left open in the ARN the table renders, whose stored ARN carries its application's name, and
- * the tags Elastic Beanstalk keeps on an application, an application version, a configuration template or an
- * environment, the types the Service Reference gives {@code aws:ResourceTag/<key>}.
+ * alone, its application left open in the ARN the table renders, whose stored ARN carries its application's name, the
+ * solution stacks there are, and the tags Elastic Beanstalk keeps on an application, an application version, a
+ * configuration template or an environment, the types the Service Reference gives {@code aws:ResourceTag/<key>}.
  */
 @ApplicationScoped
 public class ElasticBeanstalkStoredResourceArns implements StoredResourceArns {
+
+    private static final String SOLUTION_STACK = "solutionstack";
 
     private final ElasticBeanstalkService service;
 
@@ -42,6 +44,12 @@ public class ElasticBeanstalkStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> resolveStoredArn(String arn) {
         return service.storedEnvironmentArn(arn);
+    }
+
+    /** The solution stacks ListAvailableSolutionStacks answers, of which a caller has those their policies allow. */
+    @Override
+    public List<String> listed(String type, String region) {
+        return SOLUTION_STACK.equals(type) ? service.listAvailableSolutionStacks() : List.of();
     }
 
     @Override

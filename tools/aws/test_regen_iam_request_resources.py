@@ -10421,6 +10421,29 @@ def test_a_variable_no_member_names_takes_each_value_the_guide_gives_beside_a_po
                    r._resource_problems("svc:Login", {**row, "oneOf": wrong}, {"rbac-role"}, formats)), wrong
 
 
+def test_an_answer_of_what_the_callers_policies_allow_names_each_its_service_lists():
+    # Elastic Beanstalk's ListAvailableSolutionStacks returns the solution stacks a policy allows.
+    formats = {"solutionstack": "arn:${Partition}:elasticbeanstalk:${Region}::solutionstack/${SolutionStackName}",
+               "environment": "arn:${Partition}:elasticbeanstalk:${Region}:${Account}:environment/${A}/${E}"}
+    listing = "elasticbeanstalk:ListAvailableSolutionStacks"
+    row = {"type": "solutionstack", "fill": {}, "oneOf": {"SolutionStackName": "listed"}}
+    assert r.with_listed([], listing, ["solutionstack"], formats) == [row]
+    assert r.with_listed([], "elasticbeanstalk:ListPlatformBranches", [], formats) == []
+    for resources, types in (([row], ["solutionstack"]), ([], []), ([], ["environment"]),
+                             ([], ["environment", "solutionstack"])):
+        with pytest.raises(ValueError, match="not on the one type"):
+            r.with_listed(resources, listing, types, formats)
+    assert r._resource_problems(listing, row, {"solutionstack"}, formats) == []
+    assert any("takes one of" in problem for problem in r._resource_problems(
+        listing, {**row, "oneOf": {"SolutionStackName": "any"}}, {"solutionstack"}, formats))
+    # Each entry cites the page saying so, and the vendored file has it.
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    for operation, evidence in r.LISTED_FOR_CALLER.items():
+        assert evidence.startswith("https://docs.aws.amazon.com/")
+        assert "listed" in [value for resource in operations[operation]["resources"]
+                            for value in resource["oneOf"].values()]
+
+
 def translation_model(pattern: str) -> dict:
     """A model of Payment Cryptography's TranslateKeyMaterial, its keys named inside its structures by identifiers of
     the pattern given, beside an EncryptData naming its key at its top."""

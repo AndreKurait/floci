@@ -3956,6 +3956,30 @@ def with_one_of(operation: str, action: str, resources: list[dict], types: list[
     return resources + rows
 
 
+# The operations answering the names of their action's one resource type that the caller's policies allow, each with
+# AWS's documentation saying so.
+LISTED_FOR_CALLER = {
+    "elasticbeanstalk:ListAvailableSolutionStacks":
+        "https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/AWSHowTo.iam.policies.actions.html: 'The following "
+        "policy allows the ListAvailableSolutionStacks action to return only the solution stack 32bit Amazon Linux "
+        "running Tomcat 7', its statement allowing the action on that stack's ARN",
+}
+
+
+def with_listed(resources: list[dict], operation: str, types: list[str], formats: dict[str, str]) -> list[dict]:
+    """The resources, or, for an operation whose answer is the ones of its type the caller's policies allow
+    (`LISTED_FOR_CALLER`), each its service lists, allowed where one of them is, as `with_one_of`'s values are:
+    `{"type": "solutionstack", "fill": {}, "oneOf": {"SolutionStackName": "listed"}}`."""
+    if operation not in LISTED_FOR_CALLER:
+        return resources
+    variables = [variable for kind in types for variable in VARIABLE_RE.findall(formats[kind])
+                 if variable not in KNOWN_VARIABLES]
+    if resources or len(types) != 1 or len(variables) != 1:
+        raise ValueError(f"{operation}: names {resources} and acts on {types}, not on the one type of one variable "
+                         f"its answer lists")
+    return [{"type": types[0], "fill": {}, "oneOf": {variables[0]: "listed"}}]
+
+
 def principal_entries(models: dict[str, dict], operation: str) -> list[dict]:
     """The entries of the operation's namespace's `PRINCIPAL_SOURCES` whose member the request gives at its top level
     holding the shape botocore gives that member of the entry's data type."""
@@ -6341,6 +6365,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             resources = session_permissions(resources, operation, source, types, formats, models)
             resources = node_id_members(resources, operation, source, types, models, targets)
         resources = with_one_of(operation, upstream["action"], resources, types, formats, models)
+        resources = with_listed(resources, operation, types, formats)
     resources = with_logs_delivery_source(resources, operation, types, formats, members)
     resources = with_logs_group_members(resources, operation, members)
     resources = with_sso_provisioned_accounts(resources, operation, types, formats, models)
@@ -12474,7 +12499,8 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     one_of = resource.get("oneOf", {})
     if "oneOf" in resource and (set(resource) != {"type", "fill", "oneOf"} or not isinstance(one_of, dict)
                                 or len(one_of) != 1 or set(one_of) | set(fill) != variables or set(one_of) & set(fill)
-                                or not all(isinstance(values, list) and values and len(set(values)) == len(values)
+                                or not all(values == "listed" or isinstance(values, list) and values
+                                           and len(set(values)) == len(values)
                                            and all(isinstance(value, str) and value for value in values)
                                            for values in one_of.values())):
         return [f"{operation} takes one of {one_of!r}, which are no values of the variable of {kinds[0]}'s ARN no "
