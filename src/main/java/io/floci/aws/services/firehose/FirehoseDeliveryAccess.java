@@ -12,6 +12,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.s3.S3ResourceArns;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -90,6 +91,13 @@ public class FirehoseDeliveryAccess {
             throw new IllegalStateException("Firehose cannot write s3://" + bucket + "/" + key + ": the role "
                     + roleArn + " does not let " + ServicePrincipals.of(SERVICE) + " perform s3:PutObject on "
                     + objectArn);
+        }
+    }
+
+    /** Has S3 ask AWS KMS for the key of a write {@link #requirePut} let through as {@code roleArn} too. */
+    public void writeAs(String roleArn, PutObjectOptions options) {
+        if (enforcement.enforces()) {
+            options.withCallerRole(roleArn);
         }
     }
 

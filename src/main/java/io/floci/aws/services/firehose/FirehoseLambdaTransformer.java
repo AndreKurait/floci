@@ -12,6 +12,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -443,7 +444,9 @@ public class FirehoseLambdaTransformer {
                         "Failed to serialize a Firehose error-output record: " + e.getMessage(), 500);
             }
         }
-        s3Service.putObject(bucket, errorKey, body.toByteArray(), CONTENT_TYPE, Map.of());
+        PutObjectOptions options = new PutObjectOptions();
+        deliveryAccess.writeAs(s3 == null ? null : s3.getRoleArn(), options);
+        s3Service.putObject(bucket, errorKey, body.toByteArray(), CONTENT_TYPE, Map.of(), options);
         return errorKey;
     }
 }

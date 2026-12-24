@@ -1635,7 +1635,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             }
             ensureBucket(bucket, stream);
 
-            putFlushedObject(streamName, bucket, key, compression, records);
+            putFlushedObject(stream, bucket, key, compression, records);
             if (isRedshiftStream(stream)) {
                 deliverRedshiftBatch(streamName, stream, bucket, key, toFlush, checkpoint);
                 return;
@@ -1684,17 +1684,19 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             String key = S3ObjectKeyResolver.resolveKey(s3, stream.getDeliveryStreamName(),
                     stream.getVersionId(), clock.instant(), compression, partition.partitionKeys());
             requireDestinationPut(stream, bucket, key);
-            putFlushedObject(streamName, bucket, key, compression, partition.records());
+            putFlushedObject(stream, bucket, key, compression, partition.records());
         }
     }
 
-    private void putFlushedObject(String streamName, String bucket, String key, FirehoseCompression compression,
-                                  List<byte[]> records) throws IOException {
+    private void putFlushedObject(DeliveryStreamDescription stream, String bucket, String key,
+                                  FirehoseCompression compression, List<byte[]> records) throws IOException {
+        PutObjectOptions options = new PutObjectOptions().withContentEncoding(compression.contentEncoding());
+        S3Destination s3 = stream.s3Destination();
+        deliveryAccess.writeAs(s3 == null ? null : s3.getRoleArn(), options);
         s3Service.putObject(bucket, key, compression.compress(concatenateRecords(records)),
-                "application/octet-stream", Map.of(),
-                new PutObjectOptions().withContentEncoding(compression.contentEncoding()));
+                "application/octet-stream", Map.of(), options);
         LOG.infov("Flushed {0} records from stream {1} to s3://{2}/{3} ({4})",
-                records.size(), streamName, bucket, key, compression.wireValue());
+                records.size(), stream.getDeliveryStreamName(), bucket, key, compression.wireValue());
     }
 
     /**
@@ -1901,9 +1903,10 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                 stream.getVersionId(), clock.instant(), compression);
         deliveryAccess.requirePut(stream, backup.getRoleArn(), backup.bucketName(), backupKey);
         ensureBucket(backup.bucketName(), stream);
+        PutObjectOptions options = new PutObjectOptions().withContentEncoding(compression.contentEncoding());
+        deliveryAccess.writeAs(backup.getRoleArn(), options);
         s3Service.putObject(backup.bucketName(), backupKey, compression.compress(rawPayload),
-                "application/octet-stream", Map.of(),
-                new PutObjectOptions().withContentEncoding(compression.contentEncoding()));
+                "application/octet-stream", Map.of(), options);
     }
 
     /**

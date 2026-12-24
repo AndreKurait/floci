@@ -17,6 +17,7 @@ import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -235,8 +236,7 @@ public class FirehoseParquetConverter {
                 // Put rather than copy: a delivery notification is ObjectCreated:Put on
                 // AWS and on the unconverted path, and copyObject would announce this one
                 // as ObjectCreated:Copy to any subscriber filtering on the event name.
-                requirePut(stream, s3, bucket, dataKey);
-                s3Service.putObject(bucket, dataKey, parquet, CONTENT_TYPE, Map.of());
+                put(stream, s3, bucket, dataKey, parquet);
             }
             return new Outcome(rows.size(), failures.size(), dataKey, errorKey);
         } finally {
@@ -555,14 +555,16 @@ public class FirehoseParquetConverter {
                         "Failed to serialize a Firehose error-output record: " + e.getMessage(), 500);
             }
         }
-        requirePut(stream, s3, bucket, errorKey);
-        s3Service.putObject(bucket, errorKey, body.toByteArray(), CONTENT_TYPE, Map.of());
+        put(stream, s3, bucket, errorKey, body.toByteArray());
         return errorKey;
     }
 
-    /** Refuses a write the destination's role may not make ({@link FirehoseDeliveryAccess#requirePut}). */
-    private void requirePut(DeliveryStreamDescription stream, S3Destination s3, String bucket, String key) {
+    /** Writes an object as the destination's role, which has to be allowed it ({@link FirehoseDeliveryAccess}). */
+    private void put(DeliveryStreamDescription stream, S3Destination s3, String bucket, String key, byte[] body) {
         deliveryAccess.requirePut(stream, s3.getRoleArn(), bucket, key);
+        PutObjectOptions options = new PutObjectOptions();
+        deliveryAccess.writeAs(s3.getRoleArn(), options);
+        s3Service.putObject(bucket, key, body, CONTENT_TYPE, Map.of(), options);
     }
 
     private void ensureStagingBucket() {

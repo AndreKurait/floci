@@ -3,6 +3,7 @@ package io.floci.aws.services.firehose;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -38,6 +39,9 @@ class FirehoseDeliveryRoleIntegrationTest {
 
     @Inject
     IamService iam;
+
+    @Inject
+    KmsService kms;
 
     private String bucket;
     private String role;
@@ -105,8 +109,44 @@ class FirehoseDeliveryRoleIntegrationTest {
         assertEquals(1, s3.listObjects(bucket, "", null, 10).size());
     }
 
+    /** S3 asks AWS KMS for the bucket's key as who writes the object, which is the role of the location. */
+    @Test
+    void aBucketWithAKeyIsWrittenToOnlyByARoleThatMayUseTheKey() {
+        S3Destination destination = createBucketAndRole();
+        destination.setPrefix("data/");
+        S3Destination backup = new S3Destination();
+        backup.setBucketArn(destination.getBucketArn());
+        backup.setRoleArn(destination.getRoleArn());
+        backup.setPrefix("backup/");
+        destination.setS3BackupMode("Enabled");
+        destination.setS3Backup(backup);
+        firehose.createDeliveryStream(stream, destination);
+        String key = kms.createKey(bucket, "us-east-1").getArn();
+        s3.putBucketEncryption(bucket, """
+                <ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault>
+                <SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>%s</KMSMasterKeyID>
+                </ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>""".formatted(key));
+        firehose.putRecord(stream, new Record("{\"n\":1}".getBytes(StandardCharsets.UTF_8)));
+
+        allowPut("");
+        firehose.flush(stream);
+        assertTrue(s3.listObjects(bucket, "", null, 10).isEmpty());
+
+        allowPut("""
+                },{"Effect":"Allow","Action":"kms:GenerateDataKey","Resource":"%s\"""".formatted(key));
+        firehose.flush(stream);
+        assertEquals(List.of("backup/", "data/"), s3.listObjects(bucket, "", null, 10).stream()
+                .map(object -> object.getKey().substring(0, object.getKey().indexOf('/') + 1)).toList());
+    }
+
     /** A stream to a new bucket in us-east-1, delivering as a new role that is allowed nothing yet. */
     private void createStream() {
+        S3Destination destination = createBucketAndRole();
+        firehose.createDeliveryStream(stream, destination);
+    }
+
+    /** The destination of a new stream: a new bucket in us-east-1, and a new role that is allowed nothing yet. */
+    private S3Destination createBucketAndRole() {
         long suffix = System.nanoTime();
         bucket = "firehose-role-" + suffix;
         role = "firehose-delivery-" + suffix;
@@ -120,7 +160,7 @@ class FirehoseDeliveryRoleIntegrationTest {
         destination.setBucketArn("arn:aws:s3:::" + bucket);
         destination.setRoleArn("arn:aws:iam::" + ACCOUNT + ":role/" + role);
         destination.setCompressionFormat("UNCOMPRESSED");
-        firehose.createDeliveryStream(stream, destination);
+        return destination;
     }
 
     /** Lets the role put the bucket's objects, with {@code more} written after the statement's resource. */

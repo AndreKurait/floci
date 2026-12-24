@@ -84,9 +84,13 @@ buffered, since Floci's default `floci-firehose-results` is an ordinary bucket o
 and AWS requires a destination. With enforcement off, no role is checked and such a stream writes to
 `floci-firehose-results`.
 
-Not changed yet under enforcement, as follow-ups: an SSE-KMS destination's `kms:GenerateDataKey` is not checked as the
-destination's role; and the writes to non-S3 destinations (OpenSearch, an HTTP endpoint, Redshift's `COPY` itself)
-are not checked as a role.
+A bucket whose default encryption is SSE-KMS needs `kms:GenerateDataKey` on its key for that role too, by the role's
+policies and the key's policy, as [the same
+section](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html#using-iam-s3) of the guide has it for
+the role: a delivery whose role may not use the key is refused as one that may not write the object is.
+
+Not changed yet under enforcement, as a follow-up: the writes to non-S3 destinations (OpenSearch, an HTTP endpoint,
+Redshift's `COPY` itself) are not checked as a role.
 
 ### Running the transform and reading the schema as their roles
 

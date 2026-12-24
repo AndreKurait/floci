@@ -156,7 +156,7 @@ class FirehoseParquetComplexTypesTest {
         ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service, atLeastOnce()).putObject(eq(BUCKET), key.capture(),
-                body.capture(), eq("application/octet-stream"), anyMap());
+                body.capture(), eq("application/octet-stream"), anyMap(), any());
         for (int i = 0; i < key.getAllValues().size(); i++) {
             if (key.getAllValues().get(i).startsWith("errors/format-conversion-failed/")) {
                 String object = new String(body.getAllValues().get(i), StandardCharsets.UTF_8);

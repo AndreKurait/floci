@@ -150,7 +150,7 @@ class FirehoseParquetConverterTest {
         ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service, Mockito.atLeastOnce()).putObject(eq(BUCKET), key.capture(),
-                body.capture(), eq("application/octet-stream"), anyMap());
+                body.capture(), eq("application/octet-stream"), anyMap(), any());
 
         List<Integer> errorWrites = new ArrayList<>();
         for (int i = 0; i < key.getAllValues().size(); i++) {
@@ -206,10 +206,21 @@ class FirehoseParquetConverterTest {
         // matches the unconverted delivery path.
         ArgumentCaptor<byte[]> delivered = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service).putObject(eq(BUCKET), eq(outcome.dataKey()), delivered.capture(),
-                eq("application/octet-stream"), anyMap());
+                eq("application/octet-stream"), anyMap(), any());
         assertEquals("PAR1staged", new String(delivered.getValue(), StandardCharsets.UTF_8));
         verify(s3Service).deleteObject(eq(STAGING), endsWithSuffix(".ndjson"));
         verify(s3Service).deleteObject(eq(STAGING), endsWithSuffix(".parquet"));
+    }
+
+    /** S3 asks AWS KMS for the bucket's key as whom the objects are written as. */
+    @Test
+    void theDataAndTheErrorOutputAreWrittenAsTheDestinationsRole() throws Exception {
+        DeliveryStreamDescription stream = stream();
+        stream.s3Destination().setRoleArn("arn:aws:iam::000000000000:role/delivery");
+
+        converter.deliver(stream, BUCKET, List.of(record("{\"ticker\": \"AAA\"}"), record("not json")), DELIVERY_TIME);
+
+        verify(deliveryAccess, Mockito.times(2)).writeAs(eq("arn:aws:iam::000000000000:role/delivery"), any());
     }
 
     private static String endsWithSuffix(String suffix) {
@@ -557,14 +568,14 @@ class FirehoseParquetConverterTest {
     @Test
     void aFailedErrorOutputWriteLeavesNothingDelivered() {
         doThrow(new RuntimeException("s3 unavailable")).when(s3Service)
-                .putObject(eq(BUCKET), anyString(), any(), anyString(), anyMap());
+                .putObject(eq(BUCKET), anyString(), any(), anyString(), anyMap(), any());
 
         assertThrows(RuntimeException.class, () -> converter.deliver(stream(), BUCKET, List.of(
                 record("{\"ticker\": \"AAA\"}"),
                 record("not json")), DELIVERY_TIME));
 
         verify(s3Service, never()).putObject(eq(BUCKET), endsWithSuffix(".parquet"), any(),
-                anyString(), anyMap());
+                anyString(), anyMap(), any());
     }
 
     @Test
@@ -587,7 +598,7 @@ class FirehoseParquetConverterTest {
                 "DataFormatConversion.InternalError".equals(line.get("lastErrorCode").asString())),
                 "error lines were: " + lines);
         verify(s3Service, never()).putObject(eq(BUCKET), endsWithSuffix(".parquet"), any(),
-                anyString(), anyMap());
+                anyString(), anyMap(), any());
     }
 
     // The COPY may have produced the object even when the call reports failure, and

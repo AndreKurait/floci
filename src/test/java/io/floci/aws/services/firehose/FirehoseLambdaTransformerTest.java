@@ -167,7 +167,7 @@ class FirehoseLambdaTransformerTest {
         ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service).putObject(eq(BUCKET), key.capture(), body.capture(),
-                eq("application/octet-stream"), anyMap());
+                eq("application/octet-stream"), anyMap(), any());
         assertTrue(key.getValue().startsWith("errors/processing-failed/"),
                 "error output key was " + key.getValue());
         List<JsonNode> lines = new ArrayList<>();
@@ -330,7 +330,7 @@ class FirehoseLambdaTransformerTest {
         assertEquals(List.of("one", "two"), delivered(outcome));
         assertEquals(0, outcome.failedRecords());
         assertNull(outcome.errorKey());
-        verify(s3Service, never()).putObject(anyString(), anyString(), any(), anyString(), anyMap());
+        verify(s3Service, never()).putObject(anyString(), anyString(), any(), anyString(), anyMap(), any());
     }
 
     @Test
@@ -392,7 +392,7 @@ class FirehoseLambdaTransformerTest {
                 stream(lambdaProcessor()), "b", List.of(record("a")), DELIVERY_TIME,
                 key -> { throw new IllegalStateException("permission denied: " + key); }));
 
-        verify(s3Service, never()).putObject(anyString(), anyString(), any(), anyString(), anyMap());
+        verify(s3Service, never()).putObject(anyString(), anyString(), any(), anyString(), anyMap(), any());
     }
 
     @Test
@@ -619,6 +619,18 @@ class FirehoseLambdaTransformerTest {
         assertEquals(encode("b"), lines.get(1).get("rawData").asString());
     }
 
+    /** S3 asks AWS KMS for the bucket's key as whom the object is written as. */
+    @Test
+    void theErrorOutputIsWrittenAsTheDestinationsRole() {
+        replyWith(ids -> records(outcome(ids.get(0), "ProcessingFailed")));
+        DeliveryStreamDescription stream = stream(lambdaProcessor());
+        stream.s3Destination().setRoleArn("arn:aws:iam::000000000000:role/delivery");
+
+        transform(stream, record("a"));
+
+        verify(deliveryAccess).writeAs(eq("arn:aws:iam::000000000000:role/delivery"), any());
+    }
+
     @Test
     void theErrorOutputKeyResolvesTheErrorOutputTypeExpression() {
         replyWith(ids -> records(outcome(ids.get(0), "ProcessingFailed")));
@@ -636,6 +648,6 @@ class FirehoseLambdaTransformerTest {
         transform(stream(lambdaProcessor()), record("a"));
 
         verify(s3Service).putObject(eq(BUCKET), anyString(), any(), eq("application/octet-stream"),
-                eq(Map.of()));
+                eq(Map.of()), any());
     }
 }
