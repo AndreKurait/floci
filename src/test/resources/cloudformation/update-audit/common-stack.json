@@ -1,6 +1,8 @@
 {
   "Resources": {
     "Images": {"Type": "AWS::ECR::Repository"},
+    "Metrics": {"Type": "AWS::APS::Workspace"},
+    "Rules": {"Type": "AWS::APS::RuleGroupsNamespace", "Properties": {"Name": "rules", "Workspace": {"Ref": "Metrics"}, "Data": "groups:\n- name: g\n  rules:\n  - record: a\n    expr: sum(up)\n"}},
     "Detector": {"Type": "AWS::GuardDuty::Detector", "Properties": {"Enable": true}},
     "MskConfiguration": {"Type": "AWS::MSK::Configuration", "Properties": {"Name": "update-audit", "ServerProperties": "log.retention.hours=1"}},
     "MqConfiguration": {"Type": "AWS::AmazonMQ::Configuration", "Properties": {"Name": "update-audit", "EngineType": "RABBITMQ"}},

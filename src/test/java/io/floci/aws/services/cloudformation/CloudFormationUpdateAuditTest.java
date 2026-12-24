@@ -176,8 +176,11 @@ class CloudFormationUpdateAuditTest {
         try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
             // Its repository also starts the image registry, which lists what earlier tests left in it, before a case.
             // Its permission set stores the account's Identity Center instance, which Floci makes when it is first used.
-            Stack common = CfnStackWaits.createStack(client, "update-audit-common",
-                    Files.readString(RESOURCES.resolve("common-stack.json")), "CREATE_COMPLETE");
+            // Its rule groups start Cortex where Docker is there, whose image takes longer to pull than a case waits.
+            String template = Files.readString(RESOURCES.resolve("common-stack.json"));
+            client.createStack(request -> request.stackName("update-audit-common").templateBody(template));
+            CfnStackWaits.awaitStatusWithin("update-audit-common", "CREATE_COMPLETE", Duration.ofMinutes(1));
+            Stack common = CfnStackWaits.awaitStatus(client, "update-audit-common", "CREATE_COMPLETE");
             String cases = Files.readString(RESOURCES.resolve("cases.json"));
             for (Output output : common.outputs()) {
                 cases = cases.replace("@{" + output.outputKey() + "}", output.outputValue());
