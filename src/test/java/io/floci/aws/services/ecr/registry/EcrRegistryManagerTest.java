@@ -86,6 +86,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
@@ -656,6 +657,26 @@ class EcrRegistryManagerTest {
         verify(lifecycleManager).stopAndRemove("0123456789abcdef", null);
         verify(builder).withNamedVolume(anyString(), eq("/var/lib/registry"));
         assertTrue(manager.isStarted());
+    }
+
+    /** Where local images are accepted, a registry that remembers blobs would go on naming layers that only stood in. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aSurvivorThatRemembersBlobsIsRecreatedWhereLocalImagesAreAccepted(boolean accepted) {
+        when(ecr.acceptLocalImages()).thenReturn(accepted);
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        when(lifecycleManager.adopt(anyString(), any(), any()))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        verify(lifecycleManager, times(accepted ? 0 : 1)).adopt(eq("0123456789abcdef"), any(), any());
+        verify(lifecycleManager, times(accepted ? 1 : 0)).stopAndRemove("0123456789abcdef", null);
+        verify(builder, times(accepted ? 1 : 0)).withEnv(
+                argThat((List<String> env) -> env.contains("REGISTRY_STORAGE_CACHE_BLOBDESCRIPTOR=none")));
     }
 
     /** The htpasswd file of the tar copied into the registry, as text, after the directory it goes in. */

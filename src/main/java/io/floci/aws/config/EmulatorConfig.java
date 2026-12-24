@@ -4868,6 +4868,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         Optional<String> registryVolume();
 
+        /**
+         * Lets {@code PutImage} take the manifest of an image that the Docker daemon has, although the repository lacks
+         * its layers, so nobody has to send them. AWS answers {@code LayersNotFoundException} to that.
+         * Env: FLOCI_SERVICES_ECR_ACCEPT_LOCAL_IMAGES.
+         */
+        @WithDefault("false")
+        boolean acceptLocalImages();
+
         @WithDefault("5100")
         int registryBasePort();
 
