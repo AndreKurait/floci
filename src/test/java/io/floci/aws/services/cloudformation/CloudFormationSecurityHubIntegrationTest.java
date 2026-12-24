@@ -77,8 +77,26 @@ class CloudFormationSecurityHubIntegrationTest {
                 '"' + output(updated, "FirstId") + '"'));
         assertState(updated, "two");
 
+        post(ACCOUNT, "/configurationPolicyAssociation/disassociate", "{\"ConfigurationPolicyIdentifier\": \""
+                + output(updated, "SecondId") + "\", \"Target\": {\"RootId\": \"" + output(updated, "Root") + "\"}}");
+        CfnStackWaits.updateStack(stacks, NAME, template("one", ""), "UPDATE_ROLLBACK_COMPLETE");
+
         CfnStackWaits.deleteStack(stacks, NAME);
         given().header("Authorization", auth(ACCOUNT, "securityhub")).get("/accounts").then().statusCode(404);
+    }
+
+    @Test
+    void anAccountThatAdministersNoOrganizationKeepsNothingOfItsStack() {
+        String account = "940000000103";
+        try (CloudFormationClient other =
+                AwsTestClients.create(CloudFormationClient.builder(), account, Region.US_EAST_1)) {
+            CfnStackWaits.createStack(other, NAME, SecurityHubStacks.only("Hub", "{\"Type\": \"AWS::SecurityHub::Hub\"}"
+                    + ", \"Configuration\": " + SecurityHubStacks.configuration("LOCAL", true)
+                    .replace("\"Properties\"", "\"DependsOn\": \"Hub\", \"Properties\"")), "ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(NAME, auth(account, "cloudformation")),
+                    containsString("Only the delegated Security Hub administrator account"));
+            CfnStackWaits.deleteStack(other, NAME);
+        }
     }
 
     private void assertRefused(String name, String resource) {

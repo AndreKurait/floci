@@ -155,6 +155,8 @@ public class SecurityHubCfnProvisioner extends InPlaceCfnLifecycle {
             request.putObject("OrganizationConfiguration").put("ConfigurationType", text(values, "ConfigurationType"));
         }
         ctx.requireCall(r, "securityhub:UpdateOrganizationConfiguration", request);
+        // Refuses an account that does not administer the organization before there is something to undo.
+        settledOrganization(region);
         Runnable write = () -> securityHub.updateOrganizationConfiguration(region, request);
         if (creates) {
             r.setPhysicalId(regionResolver.getAccountId() + "/" + region + "/securityhub-organization-configuration");
@@ -201,12 +203,16 @@ public class SecurityHubCfnProvisioner extends InPlaceCfnLifecycle {
         String id = text(values, "TargetType") + "/" + text(values, "TargetId");
         String policy = text(values, "ConfigurationPolicyId");
         ctx.requireCall(r, "securityhub:StartConfigurationPolicyAssociation", targeting(id, policy));
+        boolean there = associated(id, region) != null;
         if (creates) {
-            if (associated(id, region) != null) {
+            if (there) {
                 throw CfnExceptions.alreadyExists(ASSOCIATION, id);
             }
             securityHub.associate(region, targeting(id, policy));
             r.setPhysicalId(id);
+        } else if (!there) {
+            throw new AwsException("NotFound", "Resource of type '" + ASSOCIATION + "' with identifier '" + id
+                    + "' was not found.", 404);
         } else {
             change(r, null, Map.of(), ctx, () -> associate(id, policy, region));
         }
