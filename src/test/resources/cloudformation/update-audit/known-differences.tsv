@@ -66,6 +66,8 @@ MskCluster	ba	msk-clusters.openMonitoring	open: no AWS page says what dropping i
 MskCluster	ba	msk-clusters.rebalancing	open: no AWS page says what dropping it does
 MskClusterPolicy	both	msk-cluster-policies.currentVersion	every put gives the policy another version
 MskConfiguration	both	msk-configurations.description	an update describes the new revision, not the configuration
+PaymentAlias	both	payment-cryptography-keys.keyCheckValue	the check value of key material made at random
+PaymentKey	both	payment-cryptography-keys.keyCheckValue	the check value of key material made at random
 Pipe	ba	pipes	open: no AWS page says what dropping it does
 PrefixList	both	ec2-managed-prefix-lists	an update makes new versions
 PrefixListSize	both	ec2-managed-prefix-lists.state	the state names the last change

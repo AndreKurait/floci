@@ -81,6 +81,7 @@ AWS::MemoryDB::SubnetGroup	SupportedNetworkTypes	DescribeSubnetGroups does not r
 AWS::NetworkFirewall::Firewall	TransitGatewayAttachmentId	Floci attaches no firewall to a transit gateway
 AWS::OpenSearchService::Domain	DomainEndpointV2	Floci serves a domain at one address, over IPv4
 AWS::OpenSearchService::Domain	ServiceSoftwareOptions	Floci has no service software releases
+AWS::PaymentCryptography::Key	ReplicationStatus	a map by Region, which Fn::GetAtt has no text for
 AWS::Pipes::Pipe	CreationTime	pipe lifecycle timestamps are not tracked
 AWS::Pipes::Pipe	CurrentState	pipe state transitions are not modelled
 AWS::Pipes::Pipe	LastModifiedTime	pipe lifecycle timestamps are not tracked
@@ -127,6 +128,7 @@ AWS::Redshift::Snapshot	NodeType	not published: Floci does not keep it with the 
 AWS::Redshift::Snapshot	NumberOfNodes	not published: Floci does not keep it with the snapshot
 AWS::Redshift::Snapshot	VpcId	not published: Floci does not keep it with the snapshot
 AWS::RedshiftServerless::Namespace	Namespace	the whole Namespace object has no scalar GetAtt form; its members are set under the dotted Namespace.* attributes instead, the form AWS's GetAtt exposes
+AWS::RedshiftServerless::Snapshot	Snapshot	the whole structure has no text; its members are answered
 AWS::SageMaker::Domain	HomeEfsFileSystemId	Floci creates no file system for a domain
 AWS::SageMaker::Domain	SecurityGroupIdForDomainBoundary	Floci creates no security groups for a domain
 AWS::SageMaker::Domain	SingleSignOnApplicationArn	Floci creates no IAM Identity Center application for a domain

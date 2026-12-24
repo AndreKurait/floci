@@ -194,6 +194,14 @@ aws route53 create-hosted-zone \
   --delegation-set-id "$set_id"
 ```
 
+A stack makes one with `AWS::Route53::DelegationSet`, which has no properties; `Ref` is its ARN, and the attribute `Id`
+what a request takes. Deleting one that a hosted zone uses fails.
+
+## Query logging of a stack
+
+A stack makes `AWS::Route53::QueryLoggingConfig`, whose `Ref` is its ARN. A hosted zone has one configuration, so a
+changed one is made after the earlier one is deleted, and a rollback puts the earlier one back.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -287,7 +295,7 @@ the record. DELETE still requires matching record values and routing properties.
 ## Not Supported (Phase 2)
 
 - Traffic policies and traffic policy instances
-- Query logging configs
+- Delivery of DNS query logs
 - DNSSEC (key signing keys, enabling/disabling)
 - Public authoritative record types other than A, AAAA, TXT, NS, and SOA; routing policies other than the weighted selection above; delegation referrals
 

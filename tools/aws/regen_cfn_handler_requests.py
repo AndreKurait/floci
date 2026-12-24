@@ -244,6 +244,11 @@ NAMESPACE_POLICY = {
     # policy for a specified resource", whose ARN is a namespace's.
     "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_PutResourcePolicy.html",
     "own": {"NamespaceResourcePolicy": ("redshift:PutResourcePolicy", "redshift:DeleteResourcePolicy")}}
+# "Creates a snapshot copy configuration that lets you copy snapshots to another Amazon Web Services Region.",
+# "Updates a snapshot copy configuration.", "Deletes a snapshot copy configuration."
+SERVERLESS_NAMESPACE = NAMESPACE_POLICY | {"writes": {"SnapshotCopyConfigurations": (
+    "redshift-serverless:CreateSnapshotCopyConfiguration", "redshift-serverless:UpdateSnapshotCopyConfiguration",
+    "redshift-serverless:DeleteSnapshotCopyConfiguration")}}
 # "You can add or remove rules from your security groups using AuthorizeSecurityGroupIngress,
 # AuthorizeSecurityGroupEgress, RevokeSecurityGroupIngress, and RevokeSecurityGroupEgress": CreateSecurityGroup takes
 # none. One that a create is given for outbound traffic may be the one every group has.
@@ -332,6 +337,12 @@ AIR_GAPPED_VAULT = {
     "page": REFERENCE.format("backup"),
     "own": {"AccessPolicy": ("backup:PutBackupVaultAccessPolicy", "backup:DeleteBackupVaultAccessPolicy"),
             "Notifications": ("backup:PutBackupVaultNotifications", "backup:DeleteBackupVaultNotifications")}}
+
+# "Attaches a resource-based policy to an Amazon Web Services Payment Cryptography key", "Removes the resource-based
+# policy attached to an Amazon Web Services Payment Cryptography key": CreateKey takes none.
+PAYMENT_KEY = {
+    "page": "https://docs.aws.amazon.com/payment-cryptography/latest/APIReference/API_PutResourcePolicy.html",
+    "own": {"Policy": ("payment-cryptography:PutResourcePolicy", "payment-cryptography:DeleteResourcePolicy")}}
 
 
 def reference(service: str, writes: dict[str, tuple[str, ...]] | None = None, **own: tuple[str, ...]) -> dict:
@@ -571,7 +582,7 @@ PAGES = {
         "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_ModifyScheduledAction.html",
         "needs": "redshift:ModifyScheduledAction"},
     ("AWS::RedshiftServerless::Namespace", CREATE): NAMESPACE_POLICY,
-    ("AWS::RedshiftServerless::Namespace", UPDATE): NAMESPACE_POLICY,
+    ("AWS::RedshiftServerless::Namespace", UPDATE): SERVERLESS_NAMESPACE,
     # "ecr:UpdateRepositoryCreationTemplate - Grants permission to update a repository creation template", and of
     # ecr:SetRepositoryPolicy "only required if the repository creation template includes a repository policy".
     ("AWS::ECR::RepositoryCreationTemplate", UPDATE): {
@@ -620,6 +631,12 @@ PAGES = {
     # schema lists the actions of that name CloudWatch Logs has too.
     ("AWS::RUM::AppMonitor", CREATE): MONITOR_POLICY,
     ("AWS::RUM::AppMonitor", UPDATE): MONITOR_POLICY,
+    ("AWS::PaymentCryptography::Key", CREATE): PAYMENT_KEY,
+    ("AWS::PaymentCryptography::Key", UPDATE): PAYMENT_KEY,
+    # "This operation creates only a local index. To promote the local index [...] use the UpdateIndexType operation."
+    ("AWS::ResourceExplorer2::Index", CREATE): {
+        "page": "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_CreateIndex.html",
+        "own": {"Type": ("resource-explorer-2:UpdateIndexType",)}, "unless": {"Type": "LOCAL"}},
     # "The ID of the EBS snapshot", of a type that its ARN identifies.
     ("AWS::EC2::Snapshot", DELETE): {
         "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteSnapshot.html",

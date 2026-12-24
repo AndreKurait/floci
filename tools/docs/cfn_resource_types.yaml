@@ -32,6 +32,7 @@ order:
   - AWS::IdentityStore
   - AWS::SSM
   - AWS::KMS
+  - AWS::PaymentCryptography
   - AWS::SecretsManager
   - AWS::SecurityHub
   - AWS::ECR
@@ -67,6 +68,7 @@ order:
   - AWS::StepFunctions
   - AWS::CodePipeline
   - AWS::CodeBuild
+  - AWS::CodeGuruReviewer
   - AWS::CodeArtifact
   - AWS::CodeDeploy
   - AWS::Batch
@@ -104,6 +106,7 @@ order:
   - AWS::WAFv2
   - AWS::Config
   - AWS::Budgets
+  - AWS::ResourceExplorer2
   - AWS::Rekognition
   - AWS::CUR
   - AWS::BCMDataExports
@@ -256,6 +259,9 @@ service_labels:
   AWS::CUR: Cost and Usage Report
   AWS::Rekognition: Rekognition
   AWS::RUM: CloudWatch RUM
+  AWS::CodeGuruReviewer: CodeGuru Reviewer
+  AWS::PaymentCryptography: Payment Cryptography
+  AWS::ResourceExplorer2: Resource Explorer
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -466,6 +472,17 @@ notes:
   AWS::EMRContainers::JobTemplate: '`Ref` returns the ARN; every change makes another template'
   AWS::RUM::AppMonitor: 'a dropped setting stays; `ResourcePolicy` and the `MetricDestinations` of `AppMonitorConfiguration` are ignored'
   AWS::Rekognition::Collection: 'only its tags update in place'
+  AWS::Batch::SchedulingPolicy: '`Ref` returns the ARN; a dropped policy stays'
+  AWS::CodeGuruReviewer::RepositoryAssociation: '`Ref` returns the ARN; every change makes another association'
+  AWS::EC2::Host: '`Ref` returns the ID; a dropped setting stays; one that carries instances isn''t released'
+  AWS::PaymentCryptography::Alias: 'without a `KeyArn` an update detaches it from its key'
+  AWS::PaymentCryptography::Key: '`Ref` returns the ARN; `Enabled`, `Policy`, `ReplicationRegions` and `Tags` update in place, and a change of what is fixed at creation fails; a deleted key is `DELETE_PENDING` for seven days'
+  AWS::RedshiftServerless::Snapshot: 'only `RetentionPeriod` updates in place; a dropped one stays'
+  AWS::ResourceExplorer2::DefaultViewAssociation: '`Ref` returns the account; takes over the default view the Region has'
+  AWS::ResourceExplorer2::Index: 'takes the place of the index Floci has in the default Region by itself; any other index there fails the create'
+  AWS::ResourceExplorer2::View: '`Ref` returns the ARN; dropped `Filters` or `IncludedProperties` are cleared'
+  AWS::Route53::DelegationSet: '`Ref` returns the ARN; one a hosted zone uses isn''t deleted'
+  AWS::Route53::QueryLoggingConfig: '`Ref` returns the ARN; a change deletes the zone''s configuration before it makes the new one'
   AWS::ECR::PullThroughCacheRule: 'every change replaces it, and one that keeps `EcrRepositoryPrefix` fails; `UpstreamRoleArn` is accepted and ignored'
   AWS::ECR::RegistryScanningConfiguration: 'the one scanning configuration of the registry in the stack''s Region, whatever it held before; deleting it leaves basic scanning without rules'
   AWS::ECR::ReplicationConfiguration: 'the one replication configuration of the registry in the stack''s Region, whatever it held before; deleting it removes every rule'

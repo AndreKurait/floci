@@ -866,6 +866,15 @@ public class CloudControlService {
             case "AWS::BCMDataExports::Export" -> "ExportArn";
             case "AWS::AppIntegrations::EventIntegration", "AWS::RUM::AppMonitor" -> "Name";
             case "AWS::CUR::ReportDefinition" -> "ReportName";
+            case "AWS::PaymentCryptography::Alias" -> "AliasName";
+            case "AWS::Batch::SchedulingPolicy", "AWS::ResourceExplorer2::Index", "AWS::Route53::DelegationSet",
+                    "AWS::Route53::QueryLoggingConfig" -> "Arn";
+            case "AWS::ResourceExplorer2::DefaultViewAssociation" -> "AssociatedAwsPrincipal";
+            case "AWS::CodeGuruReviewer::RepositoryAssociation" -> "AssociationArn";
+            case "AWS::EC2::Host" -> "HostId";
+            case "AWS::PaymentCryptography::Key" -> "KeyIdentifier";
+            case "AWS::RedshiftServerless::Snapshot" -> "SnapshotName";
+            case "AWS::ResourceExplorer2::View" -> "ViewArn";
             default -> "Id";
         };
     }

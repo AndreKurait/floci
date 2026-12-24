@@ -35,6 +35,11 @@ requires a `KMSKeyId`. Associating the same repository twice reports `ConflictEx
 
 Code reviews and recommendations are not implemented.
 
+## CloudFormation
+
+A stack makes `AWS::CodeGuruReviewer::RepositoryAssociation`, whose `Ref` is its ARN. Every change makes another
+association, so it needs another `Name` too: a repository is associated once.
+
 ## Configuration
 
 | Variable | Default | Description |

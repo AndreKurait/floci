@@ -74,6 +74,7 @@ AWS::Backup::ReportPlan	ReportPlanArn	ReportDeliveryChannel,ReportPlanDescriptio
 AWS::Batch::ComputeEnvironment	ComputeEnvironmentArn	ComputeEnvironmentName,ComputeResources,Context,EcsSettings,EksConfiguration,ReplaceComputeEnvironment,ServiceRole,State,Tags,Type,UnmanagedvCpus,UpdatePolicy
 AWS::Batch::JobDefinition	JobDefinitionArn	ConsumableResourceProperties,ContainerProperties,EcsProperties,EksProperties,JobDefinitionName,NodeProperties,Parameters,PlatformCapabilities,PropagateTags,ResourceRetentionPolicy,RetryStrategy,SchedulingPriority,Tags,Timeout,Type
 AWS::Batch::JobQueue	JobQueueArn	ComputeEnvironmentOrder,JobQueueName,JobQueueType,JobStateTimeLimitActions,Priority,SchedulingPolicyArn,ServiceEnvironmentOrder,State,Tags
+AWS::Batch::SchedulingPolicy	Arn	FairsharePolicy,Name,QuotaSharePolicy,Tags
 AWS::Bedrock::ApplicationInferenceProfile	CreatedAt,InferenceProfileArn,InferenceProfileId,InferenceProfileIdentifier,Models,Status,Type,UpdatedAt	Description,InferenceProfileName,ModelSource,Tags
 AWS::Bedrock::Guardrail	CreatedAt,FailureRecommendations,GuardrailArn,GuardrailId,Status,StatusReasons,UpdatedAt,Version	AutomatedReasoningPolicyConfig,BlockedInputMessaging,BlockedOutputsMessaging,ContentPolicyConfig,ContextualGroundingPolicyConfig,CrossRegionConfig,Description,KmsKeyArn,Name,SensitiveInformationPolicyConfig,Tags,TopicPolicyConfig,WordPolicyConfig
 AWS::Bedrock::GuardrailVersion	GuardrailArn,GuardrailId,Version	Description,GuardrailIdentifier
@@ -126,6 +127,7 @@ AWS::CodeBuild::SourceCredential	Arn	AuthType,ServerType,Token,Username
 AWS::CodeDeploy::Application		ApplicationName,ComputePlatform,Tags
 AWS::CodeDeploy::DeploymentConfig		ComputePlatform,DeploymentConfigName,MinimumHealthyHosts,TrafficRoutingConfig,ZonalConfig
 AWS::CodeDeploy::DeploymentGroup		AlarmConfiguration,ApplicationName,AutoRollbackConfiguration,AutoScalingGroups,BlueGreenDeploymentConfiguration,Deployment,DeploymentConfigName,DeploymentGroupName,DeploymentQueue,DeploymentStyle,ECSServices,Ec2DeploymentOptions,Ec2TagFilters,Ec2TagSet,LoadBalancerInfo,OnPremisesInstanceTagFilters,OnPremisesTagSet,OutdatedInstancesStrategy,ServiceRoleArn,Tags,TerminationHookEnabled,TriggerConfigurations	iam:PassRole
+AWS::CodeGuruReviewer::RepositoryAssociation	AssociationArn	BucketName,ConnectionArn,Name,Owner,Tags,Type
 AWS::CodePipeline::CustomActionType	Id	Category,ConfigurationProperties,InputArtifactDetails,OutputArtifactDetails,Provider,Settings,Tags,Version
 AWS::CodePipeline::Pipeline	Arn,Version	ArtifactStore,ArtifactStores,DisableInboundStageTransitions,ExecutionMode,Name,PipelineType,RestartExecutionOnUpdate,RoleArn,Stages,Tags,Triggers,Variables	iam:PassRole
 AWS::CodePipeline::Webhook	Id,Url	Authentication,AuthenticationConfiguration,Filters,Name,RegisterWithThirdParty,Tags,TargetAction,TargetPipeline,TargetPipelineVersion
@@ -186,6 +188,7 @@ AWS::EC2::EIP	AllocationId,PublicIp	Address,Domain,InstanceId,IpamPoolId,Network
 AWS::EC2::EIPAssociation	Id	AllocationId,EIP,InstanceId,NetworkInterfaceId,PrivateIpAddress
 AWS::EC2::EgressOnlyInternetGateway	Id	Tags,VpcId
 AWS::EC2::FlowLog	Id	DeliverCrossAccountRole,DeliverLogsPermissionArn,DestinationOptions,LogDestination,LogDestinationType,LogFormat,LogGroupName,MaxAggregationInterval,ResourceId,ResourceType,TagFieldSpecifications,Tags,TrafficType	iam:PassRole
+AWS::EC2::Host	HostId	AssetId,AutoPlacement,AvailabilityZone,HostMaintenance,HostRecovery,InstanceFamily,InstanceType,OutpostArn,Tags
 AWS::EC2::IPAM	Arn,DefaultResourceDiscoveryAssociationId,DefaultResourceDiscoveryId,IpamId,PrivateDefaultScopeId,PublicDefaultScopeId,ResourceDiscoveryAssociationCount,ScopeCount	DefaultResourceDiscoveryOrganizationalUnitExclusions,Description,EnablePrivateGua,MeteredAccount,OperatingRegions,Tags,Tier
 AWS::EC2::IPAMAllocation	IpamPoolAllocationId	Cidr,Description,IpamPoolId,NetmaskLength
 AWS::EC2::IPAMPool	Arn,IpamArn,IpamPoolId,IpamScopeArn,IpamScopeType,PoolDepth,State,StateMessage	AddressFamily,AllocationDefaultNetmaskLength,AllocationMaxNetmaskLength,AllocationMinNetmaskLength,AllocationResourceTags,AutoImport,AwsService,Description,IpamScopeId,Locale,ProvisionedCidrs,PublicIpSource,PubliclyAdvertisable,SourceIpamPoolId,SourceResource,Tags
@@ -421,6 +424,8 @@ AWS::Organizations::Organization	Arn,Id,ManagementAccountArn,ManagementAccountEm
 AWS::Organizations::OrganizationalUnit	Arn,Id,Path	Name,ParentId,Tags
 AWS::Organizations::Policy	Arn,AwsManaged,Id	Content,Description,Name,Tags,TargetIds,Type
 AWS::Organizations::ResourcePolicy	Arn,Id	Content,Tags
+AWS::PaymentCryptography::Alias		AliasName,KeyArn
+AWS::PaymentCryptography::Key	KeyIdentifier,KeyOrigin,KeyState,ReplicationStatus	DeriveKeyUsage,Enabled,Exportable,KeyAttributes,KeyCheckValueAlgorithm,Policy,ReplicationRegions,Tags
 AWS::Pipes::Pipe	Arn,CreationTime,CurrentState,LastModifiedTime,StateReason	Description,DesiredState,Enrichment,EnrichmentParameters,KmsKeyIdentifier,LogConfiguration,Name,RoleArn,Source,SourceParameters,Tags,Target,TargetParameters	iam:PassRole
 AWS::RAM::PrincipalAssociation	AssociationType,CreationTime,External,LastUpdatedTime,Status	Principal,ResourceShareArn
 AWS::RAM::ResourceAssociation	AssociationType,CreationTime,External,LastUpdatedTime,Status	ResourceArn,ResourceShareArn
@@ -451,10 +456,16 @@ AWS::Redshift::Snapshot	AvailabilityZone,ClusterCreateTime,ClusterVersion,DBName
 AWS::Redshift::SnapshotCopyGrant	Arn	KmsKeyId,SnapshotCopyGrantName,Tags
 AWS::Redshift::SnapshotSchedule	Arn,AssociatedClusterCount	ScheduleDefinitions,ScheduleDescription,ScheduleIdentifier,Tags
 AWS::RedshiftServerless::Namespace	Namespace	AdminPasswordSecretKmsKeyId,AdminUserPassword,AdminUsername,DbName,DefaultIamRoleArn,FinalSnapshotName,FinalSnapshotRetentionPeriod,IamRoles,KmsKeyId,LogExports,ManageAdminPassword,NamespaceName,NamespaceResourcePolicy,RedshiftIdcApplicationArn,SnapshotCopyConfigurations,SystemTableIntegration,Tags	iam:PassRole
+AWS::RedshiftServerless::Snapshot	OwnerAccount,Snapshot	NamespaceName,RetentionPeriod,SnapshotName,Tags
 AWS::RedshiftServerless::Workgroup		BaseCapacity,ConfigParameters,EnhancedVpcRouting,MaxCapacity,NamespaceName,Port,PricePerformanceTarget,PubliclyAccessible,RecoveryPointId,SecurityGroupIds,SnapshotArn,SnapshotName,SnapshotOwnerAccount,SubnetIds,Tags,TrackName,Workgroup,WorkgroupName
 AWS::Rekognition::Collection	Arn	CollectionId,Tags
+AWS::ResourceExplorer2::DefaultViewAssociation	AssociatedAwsPrincipal	ViewArn
+AWS::ResourceExplorer2::Index	Arn,IndexState	Tags,Type
+AWS::ResourceExplorer2::View	ViewArn	Filters,IncludedProperties,Scope,Tags,ViewName
+AWS::Route53::DelegationSet	Arn,CallerReference,Id,NameServers	
 AWS::Route53::HealthCheck	HealthCheckId	HealthCheckConfig,HealthCheckTags
 AWS::Route53::HostedZone	Id,NameServers	DelegationSetId,HostedZoneConfig,HostedZoneFeatures,HostedZoneTags,Name,QueryLoggingConfig,VPCs
+AWS::Route53::QueryLoggingConfig	Arn,Id	CloudWatchLogsLogGroupArn,HostedZoneId
 AWS::Route53::RecordSet		AZAffinity,AliasTarget,CidrRoutingConfig,Comment,Failover,GeoLocation,HealthCheckId,HostedZoneId,HostedZoneName,MultiValueAnswer,Name,Region,ResourceRecords,SetIdentifier,TTL,Type,Weight
 AWS::Route53::RecordSetGroup	Id	Comment,HostedZoneId,HostedZoneName,RecordSets
 AWS::Route53Resolver::ResolverDNSSECConfig	Id,OwnerId,ValidationStatus	ResourceId

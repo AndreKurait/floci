@@ -7,7 +7,8 @@ public enum Route53ResourceType implements ArnResourcePrefix {
     DELEGATION_SET("delegationset/"),
     HOSTED_ZONE("hostedzone/"),
     CHANGE("change/"),
-    HEALTH_CHECK("healthcheck/");
+    HEALTH_CHECK("healthcheck/"),
+    QUERY_LOGGING_CONFIG("queryloggingconfig/");
 
     private final String prefix;
 

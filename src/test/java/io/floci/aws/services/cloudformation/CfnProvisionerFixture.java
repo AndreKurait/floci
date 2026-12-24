@@ -69,6 +69,7 @@ import io.floci.aws.services.cloudformation.provisioners.BackupAirGappedVaultCfn
 import io.floci.aws.services.cloudformation.provisioners.BackupPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BackupVaultCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BatchCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.BatchSchedulingPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockGuardrailCfnProvisioner;
@@ -98,6 +99,7 @@ import io.floci.aws.services.cloudformation.provisioners.CodeArtifactCfnProvisio
 import io.floci.aws.services.cloudformation.provisioners.CodeBuildReportGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployDeploymentGroupCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CodeGuruReviewerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolPrincipalTagCfnProvisioner;
@@ -126,6 +128,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2ClientVpnCfnProvisio
 import io.floci.aws.services.cloudformation.provisioners.Ec2DhcpCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2EipAssociationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2FlowLogCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2HostCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2InstanceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2IpamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2KeyPairCfnProvisioner;
@@ -240,6 +243,7 @@ import io.floci.aws.services.cloudformation.provisioners.OamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OpenSearchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.PaymentCryptographyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PrometheusCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PrometheusScraperCfnProvisioner;
@@ -258,10 +262,13 @@ import io.floci.aws.services.cloudformation.provisioners.RdsSnapshotCfnProvision
 import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscriptionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessSnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftSnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RekognitionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ResourceExplorer2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Route53DelegationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53ResolverCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RumCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
@@ -332,6 +339,7 @@ import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsSer
 import io.floci.aws.services.codeartifact.CodeArtifactService;
 import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
+import io.floci.aws.services.codegurureviewer.CodeGuruReviewerService;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
 import io.floci.aws.services.configservice.AwsConfigService;
@@ -421,6 +429,8 @@ import io.floci.aws.services.oam.OamService;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.organizations.OrganizationsService;
+import io.floci.aws.services.paymentcryptography.PaymentCryptographyJsonHandler;
+import io.floci.aws.services.paymentcryptography.PaymentCryptographyService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.ram.RamService;
 import io.floci.aws.services.rds.RdsService;
@@ -432,6 +442,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSharedSnapshots;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService;
 import io.floci.aws.services.rekognition.RekognitionCollectionService;
+import io.floci.aws.services.resourceexplorer2.ResourceExplorer2Service;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53resolver.Route53ResolverService;
 import io.floci.aws.services.rum.RumService;
@@ -860,6 +871,10 @@ final class CfnProvisionerFixture {
                     mock(BcmDataExportsJsonHandler.class), mock(BcmDataExportsService.class)));
             discovered.add(new AppIntegrationsCfnProvisioner(mock(AppIntegrationsService.class)));
             discovered.add(new RekognitionCfnProvisioner(mock(RekognitionCollectionService.class)));
+            discovered.add(new PaymentCryptographyCfnProvisioner(mock(PaymentCryptographyJsonHandler.class),
+                    mock(PaymentCryptographyService.class)));
+            discovered.add(new ResourceExplorer2CfnProvisioner(mock(ResourceExplorer2Service.class)));
+            discovered.add(new CodeGuruReviewerCfnProvisioner(mock(CodeGuruReviewerService.class)));
             discovered.add(new GlueTableCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueDefinitionCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             if (logsService != null) {
@@ -1056,6 +1071,7 @@ final class CfnProvisionerFixture {
             }
             if (batchService != null) {
                 discovered.add(new BatchCfnProvisioner(batchService));
+                discovered.add(new BatchSchedulingPolicyCfnProvisioner(batchService));
             }
             if (rdsService != null) {
                 discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences, rdsOperationCaller));
@@ -1097,6 +1113,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2VpcCfnProvisioner(ec2Service));
                 discovered.add(new Ec2SnapshotCfnProvisioner(ec2Service, mock(Ec2BlockPublicAccessService.class)));
                 discovered.add(new Ec2CapacityReservationCfnProvisioner(ec2Service));
+                discovered.add(new Ec2HostCfnProvisioner(ec2Service));
                 discovered.add(new Ec2ClientVpnCfnProvisioner(mock(Ec2ClientVpnService.class), ec2Service));
                 discovered.add(new Ec2IpamCfnProvisioner(mock(Ec2IpamService.class), ec2Service,
                         mock(CfnResourceAccess.class)));
@@ -1121,6 +1138,7 @@ final class CfnProvisionerFixture {
             }
             if (route53Service != null) {
                 discovered.add(new Route53CfnProvisioner(route53Service, CfnResourceAccesses.unchecked()));
+                discovered.add(new Route53DelegationCfnProvisioner(route53Service, mock(RegionResolver.class)));
             }
             if (cloudTrailService != null) {
                 discovered.add(new CloudTrailCfnProvisioner(cloudTrailService));
@@ -1172,6 +1190,7 @@ final class CfnProvisionerFixture {
                         mock(RedshiftScheduledActionService.class)));
             }
             if (redshiftServerlessService != null) {
+                discovered.add(new RedshiftServerlessSnapshotCfnProvisioner(redshiftServerlessService));
                 discovered.add(new RedshiftServerlessCfnProvisioner(redshiftServerlessService,
                         mock(CfnOperationCaller.class), mock(RedshiftServerlessSnapshotCopyService.class),
                         mock(RedshiftResourcePolicies.class), mock(RedshiftServerlessSharedSnapshots.class)));

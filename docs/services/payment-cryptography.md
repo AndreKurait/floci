@@ -368,6 +368,22 @@
   subject carries a common name, so a request that names another digest or leaves the
   common name out is refused with `ValidationException` by the model's own check.
 
+## CloudFormation
+
+A stack makes `AWS::PaymentCryptography::Key`, whose `Ref` is its ARN, and `AWS::PaymentCryptography::Alias`, whose is
+its name.
+
+- `Enabled`, `Policy`, `ReplicationRegions` and the tags of a key change in place. A changed `KeyAttributes`,
+  `Exportable`, `DeriveKeyUsage` or `KeyCheckValueAlgorithm` fails the update, as each is "immutable after the key is
+  created"; another logical ID makes another key.
+- A `Policy` that the template no longer has is removed. `Enabled` and `ReplicationRegions` stay as they are then.
+- Deleting a key schedules its deletion with the API's default of seven days.
+- An alias without a `KeyArn` is detached from its key by an update; a create without one fails.
+
+With [IAM enforcement](cloudformation.md#permissions-for-a-stacks-resources) on, each step needs its own right on the
+key: a `Policy` needs `payment-cryptography:PutResourcePolicy`, starting or stopping a key `StartKeyUsage` or
+`StopKeyUsage`, and Regions `AddKeyReplicationRegions` or `RemoveKeyReplicationRegions`.
+
 ## Configuration
 
 | Variable | Default | Description |

@@ -31,6 +31,7 @@
     "AWS::Backup::Framework": "AWS::Backup::Framework",
     "AWS::Backup::LogicallyAirGappedBackupVault": "AWS::Backup::LogicallyAirGappedBackupVault",
     "AWS::Backup::ReportPlan": "AWS::Backup::ReportPlan",
+    "AWS::Batch::SchedulingPolicy": "AWS::Batch::SchedulingPolicy",
     "AWS::Budgets::Budget": "AWS::Budgets::Budget",
     "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
     "AWS::CE::AnomalyMonitor": "AWS::CE::AnomalyMonitor",
@@ -51,6 +52,7 @@
     "AWS::CodeBuild::ReportGroup": "AWS::CodeBuild::ReportGroup",
     "AWS::CodeBuild::SourceCredential": "AWS::CodeBuild::SourceCredential",
     "AWS::CodeDeploy::DeploymentConfig": "AWS::CodeDeploy::DeploymentConfig",
+    "AWS::CodeGuruReviewer::RepositoryAssociation": "AWS::CodeGuruReviewer::RepositoryAssociation",
     "AWS::Cognito::LogDeliveryConfiguration": "AWS::Cognito::LogDeliveryConfiguration",
     "AWS::Cognito::ManagedLoginBranding": "AWS::Cognito::ManagedLoginBranding",
     "AWS::Config::AggregationAuthorization": "AWS::Config::AggregationAuthorization",
@@ -89,6 +91,7 @@
     "AWS::EC2::ClientVpnEndpoint": "AWS::EC2::ClientVpnEndpoint",
     "AWS::EC2::ClientVpnRoute": "AWS::EC2::ClientVpnRoute",
     "AWS::EC2::ClientVpnTargetNetworkAssociation": "AWS::EC2::ClientVpnTargetNetworkAssociation",
+    "AWS::EC2::Host": "AWS::EC2::Host",
     "AWS::EC2::IPAM": "AWS::EC2::IPAM",
     "AWS::EC2::IPAMAllocation": "AWS::EC2::IPAMAllocation",
     "AWS::EC2::IPAMPool": "AWS::EC2::IPAMPool",
@@ -201,6 +204,8 @@
     "AWS::Oam::Sink": "AWS::Oam::Sink",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
     "AWS::OpenSearchService::Domain": "AWS::OpenSearchService::Domain",
+    "AWS::PaymentCryptography::Alias": "AWS::PaymentCryptography::Alias",
+    "AWS::PaymentCryptography::Key": "AWS::PaymentCryptography::Key",
     "AWS::RAM::PrincipalAssociation": "AWS::RAM::PrincipalAssociation",
     "AWS::RAM::ResourceAssociation": "AWS::RAM::ResourceAssociation",
     "AWS::RAM::ResourceShare": "AWS::RAM::ResourceShare",
@@ -211,7 +216,13 @@
     "AWS::Redshift::Snapshot": "AWS::Redshift::Snapshot",
     "AWS::Redshift::SnapshotCopyGrant": "AWS::Redshift::SnapshotCopyGrant",
     "AWS::Redshift::SnapshotSchedule": "AWS::Redshift::SnapshotSchedule",
+    "AWS::RedshiftServerless::Snapshot": "AWS::RedshiftServerless::Snapshot",
     "AWS::Rekognition::Collection": "AWS::Rekognition::Collection",
+    "AWS::ResourceExplorer2::DefaultViewAssociation": "AWS::ResourceExplorer2::DefaultViewAssociation",
+    "AWS::ResourceExplorer2::Index": "AWS::ResourceExplorer2::Index",
+    "AWS::ResourceExplorer2::View": "AWS::ResourceExplorer2::View",
+    "AWS::Route53::DelegationSet": "AWS::Route53::DelegationSet",
+    "AWS::Route53::QueryLoggingConfig": "AWS::Route53::QueryLoggingConfig",
     "AWS::Route53Resolver::ResolverDNSSECConfig": "AWS::Route53Resolver::ResolverDNSSECConfig",
     "AWS::Route53Resolver::ResolverEndpoint": "AWS::Route53Resolver::ResolverEndpoint",
     "AWS::Route53Resolver::ResolverRule": "AWS::Route53Resolver::ResolverRule",
@@ -2693,6 +2704,52 @@
       "minLength": 0,
       "maxLength": 256
     },
+    "AWS::Batch::SchedulingPolicy": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::Batch::SchedulingPolicy.Name",
+        "Arn": "AWS::Batch::SchedulingPolicy/ResourceArn",
+        "FairsharePolicy": "AWS::Batch::SchedulingPolicy/FairsharePolicy",
+        "QuotaSharePolicy": "AWS::Batch::SchedulingPolicy/QuotaSharePolicy",
+        "Tags": "AWS::Batch::SchedulingPolicy.Tags"
+      }
+    },
+    "AWS::Batch::SchedulingPolicy.Name": {
+      "type": "string",
+      "pattern": ""
+    },
+    "AWS::Batch::SchedulingPolicy.Tags": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Batch::SchedulingPolicy/FairsharePolicy": {
+      "type": "structure",
+      "members": {
+        "ShareDecaySeconds": "Double",
+        "ComputeReservation": "Double",
+        "ShareDistribution": "AWS::Batch::SchedulingPolicy/FairsharePolicy.ShareDistribution"
+      }
+    },
+    "AWS::Batch::SchedulingPolicy/FairsharePolicy.ShareDistribution": {
+      "type": "list",
+      "member": "AWS::Batch::SchedulingPolicy/ShareAttributes"
+    },
+    "AWS::Batch::SchedulingPolicy/QuotaSharePolicy": {
+      "type": "structure",
+      "members": {
+        "IdleResourceAssignmentStrategy": "String"
+      }
+    },
+    "AWS::Batch::SchedulingPolicy/ResourceArn": {
+      "type": "string"
+    },
+    "AWS::Batch::SchedulingPolicy/ShareAttributes": {
+      "type": "structure",
+      "members": {
+        "ShareIdentifier": "String",
+        "WeightFactor": "Double"
+      }
+    },
     "AWS::Budgets::Budget": {
       "type": "structure",
       "members": {
@@ -4189,6 +4246,79 @@
         "MonitorDurationInSeconds": "Integer",
         "MinimumHealthyHostsPerZone": "AWS::CodeDeploy::DeploymentConfig/MinimumHealthyHostsPerZone"
       }
+    },
+    "AWS::CodeGuruReviewer::RepositoryAssociation": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::CodeGuruReviewer::RepositoryAssociation.Name",
+        "Type": "String",
+        "Owner": "AWS::CodeGuruReviewer::RepositoryAssociation.Owner",
+        "BucketName": "AWS::CodeGuruReviewer::RepositoryAssociation.BucketName",
+        "ConnectionArn": "AWS::CodeGuruReviewer::RepositoryAssociation.ConnectionArn",
+        "AssociationArn": "AWS::CodeGuruReviewer::RepositoryAssociation.AssociationArn",
+        "Tags": "AWS::CodeGuruReviewer::RepositoryAssociation.Tags"
+      },
+      "required": [
+        "Name",
+        "Type"
+      ]
+    },
+    "AWS::CodeGuruReviewer::RepositoryAssociation.AssociationArn": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "arn:aws(-[\\w]+)*:.+:.+:[0-9]{12}:.+"
+    },
+    "AWS::CodeGuruReviewer::RepositoryAssociation.BucketName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 63,
+      "pattern": "^\\S(.*\\S)?$"
+    },
+    "AWS::CodeGuruReviewer::RepositoryAssociation.ConnectionArn": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "arn:aws(-[\\w]+)*:.+:.+:[0-9]{12}:.+"
+    },
+    "AWS::CodeGuruReviewer::RepositoryAssociation.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^\\S[\\w.-]*$"
+    },
+    "AWS::CodeGuruReviewer::RepositoryAssociation.Owner": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^\\S(.*\\S)?$"
+    },
+    "AWS::CodeGuruReviewer::RepositoryAssociation.Tags": {
+      "type": "list",
+      "member": "AWS::CodeGuruReviewer::RepositoryAssociation/Tag",
+      "maxItems": 50,
+      "uniqueItems": false
+    },
+    "AWS::CodeGuruReviewer::RepositoryAssociation/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::CodeGuruReviewer::RepositoryAssociation/Tag.Key",
+        "Value": "AWS::CodeGuruReviewer::RepositoryAssociation/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::CodeGuruReviewer::RepositoryAssociation/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::CodeGuruReviewer::RepositoryAssociation/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::Cognito::LogDeliveryConfiguration": {
       "type": "structure",
@@ -8636,6 +8766,40 @@
       },
       "required": [
         "ClientVpnEndpointId"
+      ]
+    },
+    "AWS::EC2::Host": {
+      "type": "structure",
+      "members": {
+        "HostId": "String",
+        "AutoPlacement": "String",
+        "AvailabilityZone": "String",
+        "HostRecovery": "String",
+        "InstanceType": "String",
+        "InstanceFamily": "String",
+        "OutpostArn": "String",
+        "HostMaintenance": "String",
+        "AssetId": "String",
+        "Tags": "AWS::EC2::Host.Tags"
+      },
+      "required": [
+        "AvailabilityZone"
+      ]
+    },
+    "AWS::EC2::Host.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::Host/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::Host/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
       ]
     },
     "AWS::EC2::IPAM": {
@@ -21740,6 +21904,177 @@
         "AvailabilityZoneCount": "Integer"
       }
     },
+    "AWS::PaymentCryptography::Alias": {
+      "type": "structure",
+      "members": {
+        "AliasName": "AWS::PaymentCryptography::Alias.AliasName",
+        "KeyArn": "AWS::PaymentCryptography::Alias.KeyArn"
+      },
+      "required": [
+        "AliasName"
+      ]
+    },
+    "AWS::PaymentCryptography::Alias.AliasName": {
+      "type": "string",
+      "minLength": 7,
+      "maxLength": 256,
+      "pattern": "^alias/[a-zA-Z0-9/_-]+$"
+    },
+    "AWS::PaymentCryptography::Alias.KeyArn": {
+      "type": "string",
+      "minLength": 70,
+      "maxLength": 150,
+      "pattern": "^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:key/[0-9a-zA-Z]{16,64}$"
+    },
+    "AWS::PaymentCryptography::Key": {
+      "type": "structure",
+      "members": {
+        "DeriveKeyUsage": "AWS::PaymentCryptography::Key/DeriveKeyUsage",
+        "Enabled": "Boolean",
+        "Exportable": "Boolean",
+        "KeyAttributes": "AWS::PaymentCryptography::Key/KeyAttributes",
+        "KeyCheckValueAlgorithm": "AWS::PaymentCryptography::Key/KeyCheckValueAlgorithm",
+        "KeyIdentifier": "AWS::PaymentCryptography::Key.KeyIdentifier",
+        "KeyOrigin": "AWS::PaymentCryptography::Key/KeyOrigin",
+        "KeyState": "AWS::PaymentCryptography::Key/KeyState",
+        "Policy": "AWS::PaymentCryptography::Key.Policy",
+        "ReplicationRegions": "AWS::PaymentCryptography::Key.ReplicationRegions",
+        "ReplicationStatus": "AWS::PaymentCryptography::Key/ReplicationStatus",
+        "Tags": "AWS::PaymentCryptography::Key.Tags"
+      },
+      "required": [
+        "Exportable",
+        "KeyAttributes"
+      ]
+    },
+    "AWS::PaymentCryptography::Key.KeyIdentifier": {
+      "type": "string",
+      "minLength": 7,
+      "maxLength": 322,
+      "pattern": "^arn:aws:payment-cryptography:[a-z]{2}-[a-z]{1,16}-[0-9]+:[0-9]{12}:(key/[0-9a-zA-Z]{16,64}|alias/[a-zA-Z0-9/_-]+)$|^alias/[a-zA-Z0-9/_-]+$"
+    },
+    "AWS::PaymentCryptography::Key.Policy": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20480,
+      "pattern": "^[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+$"
+    },
+    "AWS::PaymentCryptography::Key.ReplicationRegions": {
+      "type": "list",
+      "member": "AWS::PaymentCryptography::Key.ReplicationRegions[]"
+    },
+    "AWS::PaymentCryptography::Key.ReplicationRegions[]": {
+      "type": "string",
+      "pattern": "^[a-z]{2}-[a-z]{1,16}-[0-9]+$"
+    },
+    "AWS::PaymentCryptography::Key.Tags": {
+      "type": "list",
+      "member": "AWS::PaymentCryptography::Key/Tag",
+      "minItems": 0,
+      "maxItems": 200
+    },
+    "AWS::PaymentCryptography::Key/DeriveKeyUsage": {
+      "type": "string"
+    },
+    "AWS::PaymentCryptography::Key/KeyAlgorithm": {
+      "type": "string"
+    },
+    "AWS::PaymentCryptography::Key/KeyAttributes": {
+      "type": "structure",
+      "members": {
+        "KeyUsage": "AWS::PaymentCryptography::Key/KeyUsage",
+        "KeyClass": "AWS::PaymentCryptography::Key/KeyClass",
+        "KeyAlgorithm": "AWS::PaymentCryptography::Key/KeyAlgorithm",
+        "KeyModesOfUse": "AWS::PaymentCryptography::Key/KeyModesOfUse"
+      },
+      "required": [
+        "KeyAlgorithm",
+        "KeyClass",
+        "KeyModesOfUse",
+        "KeyUsage"
+      ]
+    },
+    "AWS::PaymentCryptography::Key/KeyCheckValueAlgorithm": {
+      "type": "string"
+    },
+    "AWS::PaymentCryptography::Key/KeyClass": {
+      "type": "string"
+    },
+    "AWS::PaymentCryptography::Key/KeyModesOfUse": {
+      "type": "structure",
+      "members": {
+        "Encrypt": "Boolean",
+        "Decrypt": "Boolean",
+        "Wrap": "Boolean",
+        "Unwrap": "Boolean",
+        "Generate": "Boolean",
+        "Sign": "Boolean",
+        "Verify": "Boolean",
+        "DeriveKey": "Boolean",
+        "NoRestrictions": "Boolean"
+      }
+    },
+    "AWS::PaymentCryptography::Key/KeyOrigin": {
+      "type": "string"
+    },
+    "AWS::PaymentCryptography::Key/KeyReplicationState": {
+      "type": "string"
+    },
+    "AWS::PaymentCryptography::Key/KeyState": {
+      "type": "string"
+    },
+    "AWS::PaymentCryptography::Key/KeyUsage": {
+      "type": "string"
+    },
+    "AWS::PaymentCryptography::Key/ReplicationStatus": {
+      "type": "map",
+      "value": "AWS::PaymentCryptography::Key/ReplicationStatusType"
+    },
+    "AWS::PaymentCryptography::Key/ReplicationStatusType": {
+      "type": "structure",
+      "members": {
+        "Status": "AWS::PaymentCryptography::Key/KeyReplicationState",
+        "StatusMessage": "String",
+        "KmsEncryptionKeyArn": "AWS::PaymentCryptography::Key/ReplicationStatusType.KmsEncryptionKeyArn",
+        "KmsEncryptionKeyId": "AWS::PaymentCryptography::Key/ReplicationStatusType.KmsEncryptionKeyId"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::PaymentCryptography::Key/ReplicationStatusType.KmsEncryptionKeyArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws(-[^:]+)?:kms:[a-z0-9-]{1,20}:[0-9]{12}:key/[a-zA-Z0-9-]+$"
+    },
+    "AWS::PaymentCryptography::Key/ReplicationStatusType.KmsEncryptionKeyId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^[a-zA-Z0-9:/_-]+$"
+    },
+    "AWS::PaymentCryptography::Key/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::PaymentCryptography::Key/Tag.Key",
+        "Value": "AWS::PaymentCryptography::Key/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::PaymentCryptography::Key/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::PaymentCryptography::Key/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
     "AWS::RAM::PrincipalAssociation": {
       "type": "structure",
       "members": {
@@ -22439,6 +22774,89 @@
       "minLength": 0,
       "maxLength": 255
     },
+    "AWS::RedshiftServerless::Snapshot": {
+      "type": "structure",
+      "members": {
+        "SnapshotName": "AWS::RedshiftServerless::Snapshot.SnapshotName",
+        "NamespaceName": "AWS::RedshiftServerless::Snapshot.NamespaceName",
+        "OwnerAccount": "String",
+        "RetentionPeriod": "Integer",
+        "Tags": "AWS::RedshiftServerless::Snapshot.Tags",
+        "Snapshot": "AWS::RedshiftServerless::Snapshot/Snapshot"
+      },
+      "required": [
+        "SnapshotName"
+      ]
+    },
+    "AWS::RedshiftServerless::Snapshot.NamespaceName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^(?=^[a-z0-9-]+$).{3,64}$"
+    },
+    "AWS::RedshiftServerless::Snapshot.SnapshotName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^(?=^[a-z0-9-]+$).{3,64}$"
+    },
+    "AWS::RedshiftServerless::Snapshot.Tags": {
+      "type": "list",
+      "member": "AWS::RedshiftServerless::Snapshot/Tag",
+      "minItems": 0,
+      "maxItems": 200
+    },
+    "AWS::RedshiftServerless::Snapshot/Snapshot": {
+      "type": "structure",
+      "members": {
+        "NamespaceArn": "String",
+        "NamespaceName": "AWS::RedshiftServerless::Snapshot/Snapshot.NamespaceName",
+        "SnapshotName": "AWS::RedshiftServerless::Snapshot/Snapshot.SnapshotName",
+        "SnapshotCreateTime": "String",
+        "Status": "AWS::RedshiftServerless::Snapshot/SnapshotStatus",
+        "AdminUsername": "String",
+        "KmsKeyId": "String",
+        "OwnerAccount": "String",
+        "RetentionPeriod": "Integer",
+        "SnapshotArn": "String"
+      }
+    },
+    "AWS::RedshiftServerless::Snapshot/Snapshot.NamespaceName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "AWS::RedshiftServerless::Snapshot/Snapshot.SnapshotName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "AWS::RedshiftServerless::Snapshot/SnapshotStatus": {
+      "type": "string"
+    },
+    "AWS::RedshiftServerless::Snapshot/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::RedshiftServerless::Snapshot/Tag.Key",
+        "Value": "AWS::RedshiftServerless::Snapshot/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::RedshiftServerless::Snapshot/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::RedshiftServerless::Snapshot/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
     "AWS::Rekognition::Collection": {
       "type": "structure",
       "members": {
@@ -22486,6 +22904,152 @@
       "type": "string",
       "maxLength": 256,
       "pattern": "\\A[a-zA-Z0-9+\\-=\\._\\:\\/@]+$"
+    },
+    "AWS::ResourceExplorer2::DefaultViewAssociation": {
+      "type": "structure",
+      "members": {
+        "ViewArn": "String",
+        "AssociatedAwsPrincipal": "AWS::ResourceExplorer2::DefaultViewAssociation.AssociatedAwsPrincipal"
+      },
+      "required": [
+        "ViewArn"
+      ]
+    },
+    "AWS::ResourceExplorer2::DefaultViewAssociation.AssociatedAwsPrincipal": {
+      "type": "string",
+      "pattern": "^[0-9]{12}$"
+    },
+    "AWS::ResourceExplorer2::Index": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "Tags": "AWS::ResourceExplorer2::Index/TagMap",
+        "Type": "AWS::ResourceExplorer2::Index/IndexType",
+        "IndexState": "AWS::ResourceExplorer2::Index/IndexState"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::ResourceExplorer2::Index/IndexState": {
+      "type": "string"
+    },
+    "AWS::ResourceExplorer2::Index/IndexType": {
+      "type": "string"
+    },
+    "AWS::ResourceExplorer2::Index/TagMap": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::ResourceExplorer2::View": {
+      "type": "structure",
+      "members": {
+        "Filters": "AWS::ResourceExplorer2::View/SearchFilter",
+        "IncludedProperties": "AWS::ResourceExplorer2::View.IncludedProperties",
+        "Scope": "String",
+        "Tags": "AWS::ResourceExplorer2::View/TagMap",
+        "ViewArn": "String",
+        "ViewName": "AWS::ResourceExplorer2::View.ViewName"
+      },
+      "required": [
+        "ViewName"
+      ]
+    },
+    "AWS::ResourceExplorer2::View.IncludedProperties": {
+      "type": "list",
+      "member": "AWS::ResourceExplorer2::View/IncludedProperty"
+    },
+    "AWS::ResourceExplorer2::View.ViewName": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9\\-]{1,64}$"
+    },
+    "AWS::ResourceExplorer2::View/IncludedProperty": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::ResourceExplorer2::View/IncludedProperty.Name"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::ResourceExplorer2::View/IncludedProperty.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1011
+    },
+    "AWS::ResourceExplorer2::View/SearchFilter": {
+      "type": "structure",
+      "members": {
+        "FilterString": "AWS::ResourceExplorer2::View/SearchFilter.FilterString"
+      },
+      "required": [
+        "FilterString"
+      ]
+    },
+    "AWS::ResourceExplorer2::View/SearchFilter.FilterString": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 2048
+    },
+    "AWS::ResourceExplorer2::View/TagMap": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Route53::DelegationSet": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::Route53::DelegationSet.Arn",
+        "Id": "AWS::Route53::DelegationSet.Id",
+        "CallerReference": "AWS::Route53::DelegationSet.CallerReference",
+        "NameServers": "AWS::Route53::DelegationSet.NameServers"
+      }
+    },
+    "AWS::Route53::DelegationSet.Arn": {
+      "type": "string",
+      "pattern": "^arn:aws[a-zA-Z0-9-]*:route53:::delegationset/[^/\\s]{1,32}$"
+    },
+    "AWS::Route53::DelegationSet.CallerReference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Route53::DelegationSet.Id": {
+      "type": "string",
+      "maxLength": 32
+    },
+    "AWS::Route53::DelegationSet.NameServers": {
+      "type": "list",
+      "member": "AWS::Route53::DelegationSet.NameServers[]"
+    },
+    "AWS::Route53::DelegationSet.NameServers[]": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "AWS::Route53::QueryLoggingConfig": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::Route53::QueryLoggingConfig.Arn",
+        "Id": "AWS::Route53::QueryLoggingConfig.Id",
+        "HostedZoneId": "AWS::Route53::QueryLoggingConfig.HostedZoneId",
+        "CloudWatchLogsLogGroupArn": "String"
+      },
+      "required": [
+        "HostedZoneId",
+        "CloudWatchLogsLogGroupArn"
+      ]
+    },
+    "AWS::Route53::QueryLoggingConfig.Arn": {
+      "type": "string",
+      "pattern": "^arn:aws[a-zA-Z0-9-]*:route53:::queryloggingconfig/[^/\\s]{1,36}$"
+    },
+    "AWS::Route53::QueryLoggingConfig.HostedZoneId": {
+      "type": "string",
+      "maxLength": 32
+    },
+    "AWS::Route53::QueryLoggingConfig.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 36
     },
     "AWS::Route53Resolver::ResolverDNSSECConfig": {
       "type": "structure",

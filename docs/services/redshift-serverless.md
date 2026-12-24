@@ -114,6 +114,11 @@ same permission on its secret. KMS sees the grants on the key as asked for throu
 a stack is checked the same way, for
 [the stack's execution role or whoever runs the operation](cloudformation.md#managed-passwords-under-iam-enforcement).
 
+### Snapshots of a stack
+
+`AWS::RedshiftServerless::Snapshot` makes what `CreateSnapshot` does, and `Ref` is its name. `RetentionPeriod` changes in
+place, and one that the template no longer has stays. Another namespace, name or tag makes another snapshot.
+
 ## AWS-compatible failures
 
 Every request is checked against the AWS model constraints before dispatch: required members, string lengths and patterns (including resource names and tag keys and values), list sizes (including subnets, security groups, and tag lists), number ranges, and enum values. Floci returns `ValidationException` for a malformed request or one breaking these model constraints, `ConflictException` when a namespace or workgroup name is already taken, when a namespace already has a workgroup, or when a namespace being deleted still has one, and `ResourceNotFoundException` for an unknown namespace or workgroup.

@@ -195,7 +195,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         String indexArn = regionResolver.buildArn("resource-explorer-2", region,
                 ResourceExplorer2ResourceType.INDEX.prefix() + UUID.randomUUID());
         Index index = new Index(indexArn, region, IndexType.AGGREGATOR,
-                IndexState.ACTIVE, new HashMap<>(), Instant.now());
+                IndexState.ACTIVE, new HashMap<>(), Instant.now()).asBaseline();
         indexStore.put(indexArn, index);
 
         String viewId = UUID.randomUUID().toString();
@@ -255,6 +255,33 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         return index;
     }
 
+    /**
+     * As {@link #createIndex}, for a stack, which gives the type at once and gets the index Floci made by itself in
+     * the default Region as if the Region had none: an account that never turned Resource Explorer on has none either.
+     */
+    public synchronized Index createIndexOfStack(String region, IndexType type, Map<String, String> tags) {
+        Index baseline = activeIndex(region).filter(index -> Boolean.TRUE.equals(index.baseline())).orElse(null);
+        if (type == IndexType.AGGREGATOR) {
+            requireNoOtherAggregator(baseline == null ? null : baseline.arn());
+        }
+        Index index = baseline == null ? createIndex(region, tags).withType(type)
+                : new Index(baseline.arn(), region, type, IndexState.ACTIVE, new HashMap<>(tags), Instant.now());
+        indexStore.put(index.arn(), index);
+        return index;
+    }
+
+    private void requireNoOtherAggregator(String indexArn) {
+        boolean aggregatorExistsElsewhere = indexStore.scan(_ -> true).stream()
+                .anyMatch(i -> !i.arn().equals(indexArn)
+                        && i.type() == IndexType.AGGREGATOR
+                        && i.state() != IndexState.DELETED);
+        if (aggregatorExistsElsewhere) {
+            throw new AwsException("ConflictException",
+                    "You already have an AGGREGATOR index in a different AWS Region. "
+                            + "Only one aggregator index is allowed per account.", 409);
+        }
+    }
+
     public Index getIndex(String region) {
         ensureDefaultRegionProvisioned();
         return activeIndex(region)
@@ -284,15 +311,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Index not found: " + indexArn, 404));
         if (type == IndexType.AGGREGATOR) {
-            boolean aggregatorExistsElsewhere = indexStore.scan(_ -> true).stream()
-                    .anyMatch(i -> !indexArn.equals(i.arn())
-                            && i.type() == IndexType.AGGREGATOR
-                            && i.state() != IndexState.DELETED);
-            if (aggregatorExistsElsewhere) {
-                throw new AwsException("ConflictException",
-                        "You already have an AGGREGATOR index in a different AWS Region. "
-                                + "Only one aggregator index is allowed per account.", 409);
-            }
+            requireNoOtherAggregator(indexArn);
         }
         Index updated = index.withType(type).withLastUpdatedAt(Instant.now());
         indexStore.put(indexArn, updated);

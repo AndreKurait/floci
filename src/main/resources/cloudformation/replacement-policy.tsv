@@ -74,6 +74,7 @@ AWS::Backup::ReportPlan	engine
 AWS::Batch::ComputeEnvironment	provisioner
 AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.
 AWS::Batch::JobQueue	provisioner
+AWS::Batch::SchedulingPolicy	engine
 AWS::Bedrock::ApplicationInferenceProfile	engine
 AWS::Bedrock::Guardrail	engine
 AWS::Bedrock::GuardrailVersion	engine
@@ -127,6 +128,7 @@ AWS::CodeBuild::SourceCredential	engine
 AWS::CodeDeploy::Application	engine
 AWS::CodeDeploy::DeploymentConfig	engine
 AWS::CodeDeploy::DeploymentGroup	engine
+AWS::CodeGuruReviewer::RepositoryAssociation	engine
 AWS::CodePipeline::CustomActionType	engine
 AWS::CodePipeline::Pipeline	engine
 AWS::CodePipeline::Webhook	provisioner
@@ -187,6 +189,7 @@ AWS::EC2::EIP	engine
 AWS::EC2::EIPAssociation	engine
 AWS::EC2::EgressOnlyInternetGateway	engine
 AWS::EC2::FlowLog	unchecked:not read yet
+AWS::EC2::Host	engine
 AWS::EC2::IPAM	engine
 AWS::EC2::IPAMAllocation	engine
 AWS::EC2::IPAMPool	engine
@@ -422,6 +425,8 @@ AWS::Organizations::Organization	unchecked:not read yet
 AWS::Organizations::OrganizationalUnit	unchecked:not read yet
 AWS::Organizations::Policy	unchecked:not read yet
 AWS::Organizations::ResourcePolicy	unchecked:not read yet
+AWS::PaymentCryptography::Alias	engine
+AWS::PaymentCryptography::Key	engine
 AWS::Pipes::Pipe	own:The pipe rename record tracks the prior pipe, region and cleanup attempts.
 AWS::RAM::PrincipalAssociation	engine
 AWS::RAM::ResourceAssociation	engine
@@ -452,10 +457,16 @@ AWS::Redshift::Snapshot	engine
 AWS::Redshift::SnapshotCopyGrant	engine
 AWS::Redshift::SnapshotSchedule	engine
 AWS::RedshiftServerless::Namespace	provisioner
+AWS::RedshiftServerless::Snapshot	engine
 AWS::RedshiftServerless::Workgroup	provisioner
 AWS::Rekognition::Collection	engine
+AWS::ResourceExplorer2::DefaultViewAssociation	engine
+AWS::ResourceExplorer2::Index	engine
+AWS::ResourceExplorer2::View	engine
+AWS::Route53::DelegationSet	engine
 AWS::Route53::HealthCheck	provisioner
 AWS::Route53::HostedZone	own:Recreating a missing zone changes its id without displacing a zone.
+AWS::Route53::QueryLoggingConfig	own:The earlier configuration is deleted before the new one is made, as a zone has room for one.
 AWS::Route53::RecordSet	own:Rollback restores the prior record in its hosted zone.
 AWS::Route53::RecordSetGroup	own:A zone move keeps the group Ref and records all prior records for cleanup.
 AWS::Route53Resolver::ResolverDNSSECConfig	engine

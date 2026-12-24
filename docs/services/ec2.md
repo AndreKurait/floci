@@ -2325,6 +2325,9 @@ CloudFormation creates [`AWS::EC2::CapacityReservation`](https://docs.aws.amazon
 | ModifyHosts | Updates `AutoPlacement`, `HostRecovery`, `HostMaintenance`, `InstanceType` or `InstanceFamily`. |
 | ReleaseHosts | Marks hosts `released`; they stay visible in `DescribeHosts`, as on AWS. |
 
+A stack makes one with `AWS::EC2::Host`, whose `Ref` is its ID. A setting that the template no longer has stays, and
+deleting a host that carries instances fails.
+
 `AvailabilityZone` and exactly one of `InstanceType` or `InstanceFamily` are required.
 `AutoPlacement` and `HostRecovery` default to `off` and `HostMaintenance` to `on`.
 `DescribeHosts` with an unknown id fails with `InvalidHostID.NotFound`. `ModifyHosts` and

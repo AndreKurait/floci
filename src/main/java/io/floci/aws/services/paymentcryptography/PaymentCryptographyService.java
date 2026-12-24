@@ -1768,6 +1768,11 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
             throw new AwsException("ValidationException",
                     "the request names no region to add to the replication of " + key.getArn(), 400);
         }
+        return replicateInto(key, region, added);
+    }
+
+    /** {@code key}, whose Region is {@code region}, with a replica in each of {@code added}. */
+    private PaymentCryptographyKey replicateInto(PaymentCryptographyKey key, String region, Set<String> added) {
         // A key with a replica is a primary, and says which region it is the primary of.
         key.setMultiRegionKeyType("PRIMARY");
         key.setPrimaryRegion(key.getPrimaryRegion() == null ? region : key.getPrimaryRegion());
@@ -1786,6 +1791,24 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         }
         refreshReplicas(key, added);
         return key;
+    }
+
+    /**
+     * Gives a key the replicas a stack's rollback found before its update. The key may be a disabled one, which no
+     * request may add a Region to.
+     */
+    public synchronized void restoreReplicationRegions(String region, String keyIdentifier, List<String> regions,
+                                                       boolean usingDefaults) {
+        PaymentCryptographyKey key = primaryOf(region, keyIdentifier);
+        List<String> extra = key.getReplicationRegions().stream().filter(held -> !regions.contains(held)).toList();
+        if (!extra.isEmpty()) {
+            key = removeKeyReplicationRegions(region, keyIdentifier, extra);
+        }
+        if (!key.getReplicationRegions().containsAll(regions)) {
+            key = replicateInto(key, region, new LinkedHashSet<>(regions));
+        }
+        key.setUsingDefaultReplicationRegions(usingDefaults);
+        storeKey(key);
     }
 
     /**

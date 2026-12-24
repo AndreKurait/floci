@@ -831,6 +831,12 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
                 .findFirst();
     }
 
+    /** Stores {@code config}, which a stack deleted to make another for its zone and puts back. */
+    public synchronized void restoreQueryLoggingConfig(QueryLoggingConfig config) {
+        findQueryLoggingConfig(config.getHostedZoneId()).ifPresent(other -> queryLoggingStore.delete(other.getId()));
+        queryLoggingStore.put(config.getId(), config);
+    }
+
     public synchronized void deleteQueryLoggingConfig(String id) {
         getQueryLoggingConfig(id);
         queryLoggingStore.delete(id);

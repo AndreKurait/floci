@@ -59,6 +59,16 @@ Region, optionally promoting one Region to aggregator — and returns a `TaskId`
 independently, so a Region that fails reports its AWS error code through that Region's
 `ErrorDetails` instead of abandoning the rest of the task.
 
+### In a stack
+
+- `AWS::ResourceExplorer2::Index`: `Ref` is its ARN; `Type` and `Tags` change in place. In the default Region it takes
+  the place of the index that Floci made at startup, and gets its ARN. Where a request or a stack made the Region's
+  index, the create fails.
+- `AWS::ResourceExplorer2::View`: `Ref` is its ARN; `Filters`, `IncludedProperties` and `Tags` change in place, and
+  what the template no longer has is cleared.
+- `AWS::ResourceExplorer2::DefaultViewAssociation`: `Ref` is the account. It replaces the default view the Region has,
+  and deleting it leaves the Region without one.
+
 ## Making a service discoverable
 
 A service exposes its resources by implementing `core/resource/ResourceProvider`:

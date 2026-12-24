@@ -321,6 +321,9 @@
     "JobQueueName",
     "JobQueueType"
   ],
+  "AWS::Batch::SchedulingPolicy": [
+    "Name"
+  ],
   "AWS::Bedrock::ApplicationInferenceProfile": [
     "Description",
     "InferenceProfileName",
@@ -484,6 +487,14 @@
   "AWS::CodeDeploy::DeploymentGroup": [
     "DeploymentGroupName",
     "ApplicationName"
+  ],
+  "AWS::CodeGuruReviewer::RepositoryAssociation": [
+    "BucketName",
+    "ConnectionArn",
+    "Name",
+    "Owner",
+    "Tags",
+    "Type"
   ],
   "AWS::CodePipeline::CustomActionType": [
     "Category",
@@ -765,6 +776,13 @@
     "MaxAggregationInterval",
     "DestinationOptions",
     "TagFieldSpecifications"
+  ],
+  "AWS::EC2::Host": [
+    "AssetId",
+    "AvailabilityZone",
+    "InstanceFamily",
+    "InstanceType",
+    "OutpostArn"
   ],
   "AWS::EC2::IPAM": [],
   "AWS::EC2::IPAMAllocation": [
@@ -1937,6 +1955,10 @@
     "Type"
   ],
   "AWS::Organizations::ResourcePolicy": [],
+  "AWS::PaymentCryptography::Alias": [
+    "AliasName"
+  ],
+  "AWS::PaymentCryptography::Key": [],
   "AWS::Pipes::Pipe": [
     "Name",
     "Source",
@@ -2107,6 +2129,11 @@
   "AWS::RedshiftServerless::Namespace": [
     "NamespaceName"
   ],
+  "AWS::RedshiftServerless::Snapshot": [
+    "NamespaceName",
+    "SnapshotName",
+    "Tags"
+  ],
   "AWS::RedshiftServerless::Workgroup": [
     "WorkgroupName",
     "NamespaceName"
@@ -2114,6 +2141,13 @@
   "AWS::Rekognition::Collection": [
     "CollectionId"
   ],
+  "AWS::ResourceExplorer2::DefaultViewAssociation": [],
+  "AWS::ResourceExplorer2::Index": [],
+  "AWS::ResourceExplorer2::View": [
+    "Scope",
+    "ViewName"
+  ],
+  "AWS::Route53::DelegationSet": [],
   "AWS::Route53::HealthCheck": [
     "HealthCheckConfig/Type",
     "HealthCheckConfig/MeasureLatency",
@@ -2123,6 +2157,10 @@
   "AWS::Route53::HostedZone": [
     "Name",
     "DelegationSetId"
+  ],
+  "AWS::Route53::QueryLoggingConfig": [
+    "CloudWatchLogsLogGroupArn",
+    "HostedZoneId"
   ],
   "AWS::Route53::RecordSet": [
     "HostedZoneName",

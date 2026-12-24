@@ -4191,6 +4191,59 @@
         ]
       }
     },
+    "AWS::Batch::SchedulingPolicy": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "batch:CreateSchedulingPolicy",
+            "call": "batch:CreateSchedulingPolicy",
+            "members": {
+              "name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "batch:UpdateSchedulingPolicy",
+            "call": "batch:UpdateSchedulingPolicy",
+            "members": {
+              "arn": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "batch:DeleteSchedulingPolicy",
+            "call": "batch:DeleteSchedulingPolicy",
+            "members": {
+              "arn": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "batch:TagResource",
+            "call": "batch:TagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "batch:UntagResource",
+            "call": "batch:UntagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Bedrock::ApplicationInferenceProfile": {
       "identifier": [
         "InferenceProfileIdentifier"
@@ -6707,6 +6760,38 @@
         "Deployment": [
           {
             "action": "codedeploy:CreateDeployment"
+          }
+        ]
+      }
+    },
+    "AWS::CodeGuruReviewer::RepositoryAssociation": {
+      "identifier": [
+        "AssociationArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "codeguru-reviewer:AssociateRepository",
+            "call": "codeguru-reviewer:AssociateRepository",
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "codeguru-reviewer:DisassociateRepository",
+            "call": "codeguru-reviewer:DisassociateRepository",
+            "members": {
+              "AssociationArn": "AssociationArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "codeguru-reviewer:TagResource",
+            "call": "codeguru-reviewer:TagResource",
+            "members": {
+              "resourceArn": "AssociationArn"
+            }
           }
         ]
       }
@@ -10164,6 +10249,59 @@
             "call": "ec2:DeleteTags",
             "members": {
               "Resources[]": "Id"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::Host": {
+      "identifier": [
+        "HostId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AllocateHosts",
+            "call": "ec2:AllocateHosts",
+            "members": {
+              "OutpostArn": "OutpostArn"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyHosts",
+            "call": "ec2:ModifyHosts",
+            "members": {
+              "HostIds[]": "HostId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:ReleaseHosts",
+            "call": "ec2:ReleaseHosts",
+            "members": {
+              "HostIds[]": "HostId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "HostId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "HostId"
             }
           }
         ]
@@ -24256,6 +24394,168 @@
         ]
       }
     },
+    "AWS::PaymentCryptography::Alias": {
+      "identifier": [
+        "AliasName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "payment-cryptography:CreateAlias",
+            "call": "payment-cryptography:CreateAlias",
+            "members": {
+              "KeyArn": "KeyArn",
+              "AliasName": "AliasName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "payment-cryptography:UpdateAlias",
+            "call": "payment-cryptography:UpdateAlias",
+            "members": {
+              "KeyArn": "KeyArn",
+              "AliasName": "AliasName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "payment-cryptography:DeleteAlias",
+            "call": "payment-cryptography:DeleteAlias",
+            "members": {
+              "AliasName": "AliasName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::PaymentCryptography::Key": {
+      "identifier": [
+        "KeyIdentifier"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "payment-cryptography:CreateKey",
+            "call": "payment-cryptography:CreateKey",
+            "conditions": {
+              "DeriveKeyUsage": "DeriveKeyUsage"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "payment-cryptography:StartKeyUsage",
+            "call": "payment-cryptography:StartKeyUsage",
+            "members": {
+              "KeyIdentifier": "KeyIdentifier"
+            }
+          },
+          {
+            "action": "payment-cryptography:StopKeyUsage",
+            "call": "payment-cryptography:StopKeyUsage",
+            "members": {
+              "KeyIdentifier": "KeyIdentifier"
+            }
+          },
+          {
+            "action": "payment-cryptography:AddKeyReplicationRegions",
+            "call": "payment-cryptography:AddKeyReplicationRegions",
+            "members": {
+              "KeyIdentifier": "KeyIdentifier"
+            }
+          },
+          {
+            "action": "payment-cryptography:RemoveKeyReplicationRegions",
+            "call": "payment-cryptography:RemoveKeyReplicationRegions",
+            "members": {
+              "KeyIdentifier": "KeyIdentifier"
+            }
+          },
+          {
+            "action": "payment-cryptography:PutResourcePolicy",
+            "call": "payment-cryptography:PutResourcePolicy",
+            "members": {
+              "ResourceArn": "KeyIdentifier"
+            }
+          },
+          {
+            "action": "payment-cryptography:DeleteResourcePolicy",
+            "call": "payment-cryptography:DeleteResourcePolicy",
+            "members": {
+              "ResourceArn": "KeyIdentifier"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "payment-cryptography:DeleteKey",
+            "call": "payment-cryptography:DeleteKey",
+            "members": {
+              "KeyIdentifier": "KeyIdentifier"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "payment-cryptography:TagResource",
+            "call": "payment-cryptography:TagResource",
+            "members": {
+              "ResourceArn": "KeyIdentifier"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "payment-cryptography:UntagResource",
+            "call": "payment-cryptography:UntagResource",
+            "members": {
+              "ResourceArn": "KeyIdentifier"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "payment-cryptography:AddKeyReplicationRegions": [
+          "ReplicationRegions"
+        ]
+      },
+      "drops": {
+        "payment-cryptography:RemoveKeyReplicationRegions": [
+          "ReplicationRegions"
+        ]
+      },
+      "granting": {
+        "Policy": {
+          "create": [
+            {
+              "action": "payment-cryptography:PutResourcePolicy",
+              "call": "payment-cryptography:PutResourcePolicy"
+            }
+          ],
+          "give": [
+            {
+              "action": "payment-cryptography:PutResourcePolicy",
+              "call": "payment-cryptography:PutResourcePolicy",
+              "members": {
+                "ResourceArn": "KeyIdentifier"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "payment-cryptography:DeleteResourcePolicy",
+              "call": "payment-cryptography:DeleteResourcePolicy",
+              "members": {
+                "ResourceArn": "KeyIdentifier"
+              }
+            }
+          ]
+        }
+      }
+    },
     "AWS::Pipes::Pipe": {
       "identifier": [
         "Name"
@@ -26730,6 +27030,60 @@
         ]
       }
     },
+    "AWS::RedshiftServerless::Snapshot": {
+      "identifier": [
+        "SnapshotName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "redshift-serverless:CreateSnapshot",
+            "call": "redshift-serverless:CreateSnapshot",
+            "members": {
+              "namespaceName": "NamespaceName",
+              "snapshotName": "SnapshotName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "redshift-serverless:UpdateSnapshot",
+            "call": "redshift-serverless:UpdateSnapshot",
+            "members": {
+              "snapshotName": "SnapshotName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "redshift-serverless:DeleteSnapshot",
+            "call": "redshift-serverless:DeleteSnapshot",
+            "members": {
+              "snapshotName": "SnapshotName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "redshift-serverless:TagResource",
+            "call": "redshift-serverless:TagResource",
+            "members": {
+              "resourceArn": "SnapshotName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "redshift-serverless:UntagResource",
+            "call": "redshift-serverless:UntagResource",
+            "members": {
+              "resourceArn": "SnapshotName"
+            }
+          }
+        ]
+      }
+    },
     "AWS::RedshiftServerless::Workgroup": {
       "identifier": [
         "WorkgroupName"
@@ -26849,6 +27203,167 @@
             "call": "rekognition:UntagResource",
             "members": {
               "ResourceArn": "CollectionId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ResourceExplorer2::DefaultViewAssociation": {
+      "identifier": [
+        "AssociatedAwsPrincipal"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "resource-explorer-2:AssociateDefaultView",
+            "call": "resource-explorer-2:AssociateDefaultView"
+          }
+        ],
+        "update": [
+          {
+            "action": "resource-explorer-2:AssociateDefaultView",
+            "call": "resource-explorer-2:AssociateDefaultView"
+          }
+        ],
+        "delete": [
+          {
+            "action": "resource-explorer-2:DisassociateDefaultView",
+            "call": "resource-explorer-2:DisassociateDefaultView"
+          }
+        ]
+      }
+    },
+    "AWS::ResourceExplorer2::Index": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "resource-explorer-2:CreateIndex",
+            "call": "resource-explorer-2:CreateIndex",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "resource-explorer-2:UpdateIndexType",
+            "call": "resource-explorer-2:UpdateIndexType",
+            "members": {
+              "Arn": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "resource-explorer-2:DeleteIndex",
+            "call": "resource-explorer-2:DeleteIndex",
+            "members": {
+              "Arn": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "resource-explorer-2:TagResource",
+            "call": "resource-explorer-2:TagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "resource-explorer-2:UntagResource",
+            "call": "resource-explorer-2:UntagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ]
+      },
+      "granting": {
+        "Type": {
+          "create": [
+            {
+              "action": "resource-explorer-2:UpdateIndexType",
+              "call": "resource-explorer-2:UpdateIndexType",
+              "members": {
+                "Arn": "Arn"
+              },
+              "unless": "LOCAL"
+            }
+          ]
+        }
+      }
+    },
+    "AWS::ResourceExplorer2::View": {
+      "identifier": [
+        "ViewArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "resource-explorer-2:CreateView",
+            "call": "resource-explorer-2:CreateView",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "resource-explorer-2:UpdateView",
+            "call": "resource-explorer-2:UpdateView",
+            "members": {
+              "ViewArn": "ViewArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "resource-explorer-2:DeleteView",
+            "call": "resource-explorer-2:DeleteView",
+            "members": {
+              "ViewArn": "ViewArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "resource-explorer-2:TagResource",
+            "call": "resource-explorer-2:TagResource",
+            "members": {
+              "resourceArn": "ViewArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "resource-explorer-2:UntagResource",
+            "call": "resource-explorer-2:UntagResource",
+            "members": {
+              "resourceArn": "ViewArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Route53::DelegationSet": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53:CreateReusableDelegationSet",
+            "call": "route53:CreateReusableDelegationSet"
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53:DeleteReusableDelegationSet",
+            "call": "route53:DeleteReusableDelegationSet",
+            "members": {
+              "Id": "Arn"
             }
           }
         ]
@@ -27029,6 +27544,28 @@
             "call": "route53:UpdateHostedZoneFeatures",
             "members": {
               "HostedZoneId": "Id"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Route53::QueryLoggingConfig": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53:CreateQueryLoggingConfig",
+            "call": "route53:CreateQueryLoggingConfig"
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53:DeleteQueryLoggingConfig",
+            "call": "route53:DeleteQueryLoggingConfig",
+            "members": {
+              "Id": "Arn"
             }
           }
         ]

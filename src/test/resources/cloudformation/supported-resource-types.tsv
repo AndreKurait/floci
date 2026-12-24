@@ -74,6 +74,7 @@ AWS::Backup::ReportPlan	BackupPlanCfnProvisioner
 AWS::Batch::ComputeEnvironment	BatchCfnProvisioner
 AWS::Batch::JobDefinition	BatchCfnProvisioner
 AWS::Batch::JobQueue	BatchCfnProvisioner
+AWS::Batch::SchedulingPolicy	BatchSchedulingPolicyCfnProvisioner
 AWS::Bedrock::ApplicationInferenceProfile	BedrockCfnProvisioner
 AWS::Bedrock::Guardrail	BedrockGuardrailCfnProvisioner
 AWS::Bedrock::GuardrailVersion	BedrockGuardrailCfnProvisioner
@@ -127,6 +128,7 @@ AWS::CodeBuild::SourceCredential	CodeBuildReportGroupCfnProvisioner
 AWS::CodeDeploy::Application	CodeDeployCfnProvisioner
 AWS::CodeDeploy::DeploymentConfig	CodeDeployCfnProvisioner
 AWS::CodeDeploy::DeploymentGroup	CodeDeployDeploymentGroupCfnProvisioner
+AWS::CodeGuruReviewer::RepositoryAssociation	CodeGuruReviewerCfnProvisioner
 AWS::CodePipeline::CustomActionType	CodePipelineCfnProvisioner
 AWS::CodePipeline::Pipeline	CodePipelineCfnProvisioner
 AWS::CodePipeline::Webhook	CodePipelineCfnProvisioner
@@ -187,6 +189,7 @@ AWS::EC2::EIP	Ec2NetworkCfnProvisioner
 AWS::EC2::EIPAssociation	Ec2EipAssociationCfnProvisioner
 AWS::EC2::EgressOnlyInternetGateway	Ec2NetworkCfnProvisioner
 AWS::EC2::FlowLog	Ec2FlowLogCfnProvisioner
+AWS::EC2::Host	Ec2HostCfnProvisioner
 AWS::EC2::IPAM	Ec2IpamCfnProvisioner
 AWS::EC2::IPAMAllocation	Ec2IpamCfnProvisioner
 AWS::EC2::IPAMPool	Ec2IpamCfnProvisioner
@@ -422,6 +425,8 @@ AWS::Organizations::Organization	OrganizationsCfnProvisioner
 AWS::Organizations::OrganizationalUnit	OrganizationsCfnProvisioner
 AWS::Organizations::Policy	OrganizationsCfnProvisioner
 AWS::Organizations::ResourcePolicy	OrganizationsCfnProvisioner
+AWS::PaymentCryptography::Alias	PaymentCryptographyCfnProvisioner
+AWS::PaymentCryptography::Key	PaymentCryptographyCfnProvisioner
 AWS::Pipes::Pipe	PipesCfnProvisioner
 AWS::RAM::PrincipalAssociation	RamCfnProvisioner
 AWS::RAM::ResourceAssociation	RamCfnProvisioner
@@ -452,10 +457,16 @@ AWS::Redshift::Snapshot	RedshiftSnapshotCfnProvisioner
 AWS::Redshift::SnapshotCopyGrant	RedshiftSnapshotCfnProvisioner
 AWS::Redshift::SnapshotSchedule	RedshiftSnapshotCfnProvisioner
 AWS::RedshiftServerless::Namespace	RedshiftServerlessCfnProvisioner
+AWS::RedshiftServerless::Snapshot	RedshiftServerlessSnapshotCfnProvisioner
 AWS::RedshiftServerless::Workgroup	RedshiftServerlessCfnProvisioner
 AWS::Rekognition::Collection	RekognitionCfnProvisioner
+AWS::ResourceExplorer2::DefaultViewAssociation	ResourceExplorer2CfnProvisioner
+AWS::ResourceExplorer2::Index	ResourceExplorer2CfnProvisioner
+AWS::ResourceExplorer2::View	ResourceExplorer2CfnProvisioner
+AWS::Route53::DelegationSet	Route53DelegationCfnProvisioner
 AWS::Route53::HealthCheck	Route53CfnProvisioner
 AWS::Route53::HostedZone	Route53CfnProvisioner
+AWS::Route53::QueryLoggingConfig	Route53DelegationCfnProvisioner
 AWS::Route53::RecordSet	Route53CfnProvisioner
 AWS::Route53::RecordSetGroup	Route53CfnProvisioner
 AWS::Route53Resolver::ResolverDNSSECConfig	Route53ResolverCfnProvisioner
