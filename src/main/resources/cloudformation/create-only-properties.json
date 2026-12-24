@@ -1786,6 +1786,23 @@
     "BuildConfig",
     "ServiceConfig"
   ],
+  "AWS::Lightsail::Disk": [
+    "AvailabilityZone",
+    "DiskName",
+    "SizeInGb"
+  ],
+  "AWS::Lightsail::Instance": [
+    "AvailabilityZone",
+    "BlueprintId",
+    "BundleId",
+    "InstanceName"
+  ],
+  "AWS::Lightsail::KeyPair": [
+    "KeyPairName"
+  ],
+  "AWS::Lightsail::StaticIp": [
+    "StaticIpName"
+  ],
   "AWS::Logs::AccountPolicy": [
     "PolicyName",
     "PolicyType"

@@ -875,6 +875,10 @@ public class CloudControlService {
             case "AWS::PaymentCryptography::Key" -> "KeyIdentifier";
             case "AWS::RedshiftServerless::Snapshot" -> "SnapshotName";
             case "AWS::ResourceExplorer2::View" -> "ViewArn";
+            case "AWS::Lightsail::Disk" -> "DiskName";
+            case "AWS::Lightsail::Instance" -> "InstanceName";
+            case "AWS::Lightsail::KeyPair" -> "KeyPairName";
+            case "AWS::Lightsail::StaticIp" -> "StaticIpName";
             default -> "Id";
         };
     }

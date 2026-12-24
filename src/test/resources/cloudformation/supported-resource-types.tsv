@@ -385,6 +385,10 @@ AWS::Lambda::Version	LambdaVersionAliasCfnProvisioner
 AWS::Lambda::WebFunction	LambdaWebCfnProvisioner
 AWS::Lambda::WebFunctionEndpoint	LambdaWebCfnProvisioner
 AWS::Lambda::WebFunctionRevision	LambdaWebCfnProvisioner
+AWS::Lightsail::Disk	LightsailCfnProvisioner
+AWS::Lightsail::Instance	LightsailCfnProvisioner
+AWS::Lightsail::KeyPair	LightsailCfnProvisioner
+AWS::Lightsail::StaticIp	LightsailCfnProvisioner
 AWS::Logs::AccountPolicy	LogsAccountPolicyCfnProvisioner
 AWS::Logs::Delivery	LogsDeliveryCfnProvisioner
 AWS::Logs::DeliveryDestination	LogsDeliveryCfnProvisioner

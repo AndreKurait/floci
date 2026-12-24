@@ -1879,6 +1879,32 @@
     "a": {"CloudWatchLogsLogGroupArn": "@{LogAArn}"},
     "b": {"CloudWatchLogsLogGroupArn": "@{LogBArn}"}
   },
+  "LightsailDisk": {
+    "type": "AWS::Lightsail::Disk",
+    "fixed": {"DiskName": "d-{S}", "SizeInGb": 16},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "LightsailInstance": {
+    "type": "AWS::Lightsail::Instance",
+    "extra": {"DiskA": {"Type": "AWS::Lightsail::Disk", "Properties": {"DiskName": "a-{S}", "SizeInGb": 8}}, "DiskB": {"Type": "AWS::Lightsail::Disk", "Properties": {"DiskName": "b-{S}", "SizeInGb": 8}}},
+    "fixed": {"InstanceName": "i-{S}", "BlueprintId": "ubuntu_24_04", "BundleId": "nano_3_0"},
+    "a": {"Networking": {"Ports": [{"FromPort": 80, "ToPort": 80, "Protocol": "tcp", "Cidrs": ["10.0.0.0/8"]}]}, "Hardware": {"Disks": [{"DiskName": {"Ref": "DiskA"}, "Path": "/dev/xvdf"}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Networking": {"Ports": [{"FromPort": 443, "ToPort": 443, "Protocol": "tcp", "Cidrs": ["10.1.0.0/16"]}, {"FromPort": 22, "ToPort": 22, "Protocol": "tcp", "Cidrs": ["10.2.0.0/16"]}]}, "Hardware": {"Disks": [{"DiskName": {"Ref": "DiskB"}, "Path": "/dev/xvdg"}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "LightsailKeyPair": {
+    "type": "AWS::Lightsail::KeyPair",
+    "fixed": {"KeyPairName": "k-{S}"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "LightsailStaticIp": {
+    "type": "AWS::Lightsail::StaticIp",
+    "extra": {"X": {"Type": "AWS::Lightsail::Instance", "Properties": {"InstanceName": "x-{S}", "BlueprintId": "ubuntu_24_04", "BundleId": "nano_3_0"}}, "Y": {"Type": "AWS::Lightsail::Instance", "Properties": {"InstanceName": "y-{S}", "BlueprintId": "ubuntu_24_04", "BundleId": "nano_3_0"}}},
+    "fixed": {"StaticIpName": "ip-{S}"},
+    "a": {"AttachedTo": {"Ref": "X"}},
+    "b": {"AttachedTo": {"Ref": "Y"}}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

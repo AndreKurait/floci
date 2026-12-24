@@ -23,6 +23,25 @@ name; a resource stored before keeps the ARN it was made with.
 
 Read-only list operations for cloud-side Lightsail resource families that are not locally implemented yet return empty AWS-shaped lists. Cloud-only provisioning workflows such as container services, distributions, managed databases, load balancers, buckets, and snapshots are recognized from the AWS Lightsail API model and return an explicit `UnsupportedOperation` error instead of a custom endpoint or non-AWS response shape.
 
+## CloudFormation
+
+Stacks create, update and delete `AWS::Lightsail::Instance`, `AWS::Lightsail::Disk`,
+`AWS::Lightsail::StaticIp` and `AWS::Lightsail::KeyPair`; `Ref` returns the name of each. The other
+`AWS::Lightsail::*` types belong to operations Floci does not have and are stubs.
+
+- An instance's `Networking.Ports` and `Hardware.Disks` update in place, as do the tags of every type
+  that has them. Without `Ports` an instance keeps the ports it has open; a disk the template no
+  longer names is detached. Each step needs its own right: `lightsail:PutInstancePublicPorts`,
+  `lightsail:AttachDisk`, `lightsail:DetachDisk`.
+- A static IP follows `AttachedTo`: a change detaches it from one instance and attaches it to the
+  other (`lightsail:DetachStaticIp`, `lightsail:AttachStaticIp`), and without `AttachedTo` it is
+  detached.
+- Every name is given in the template, so a change that needs another resource, such as another
+  `BundleId`, fails unless the name changes too.
+- An instance or disk without an `AvailabilityZone` gets the first one of the Region.
+- `AddOns` is accepted and ignored, as is a changed `KeyPairName` or `UserData` of an instance.
+- The private key of a key pair is given out by neither the stack nor its attributes.
+
 ## IAM
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization

@@ -80,7 +80,7 @@ class CloudFormationUpdateAuditTest {
     private static final Pattern OTHER_FILES = Pattern.compile("cloudformation|cloudtrail-event|resourceexplorer2|"
             + "cloudwatch-metric|config-|tagging|billing|health|route53-changes|cwlogs-streams|cwalarms|sqs-messages|"
             + "cloudmap-operations|eks-updates|codedeploy-deployment-configs|scheduler-groups|scheduler-schedule-runs|"
-            + "iam-sessions");
+            + "iam-sessions|lightsail-operations");
     /** Fields that differ between any two resources, or tell only when and how often one was changed. */
     private static final Pattern OTHER_FIELDS = Pattern.compile("(?i)associationid|iam-policies\\.attachmentcount|"
             + "ssm-parameters\\.version|revision|lastmodified|lastupdate|updated|modified|created|createdat|creationdate|"

@@ -58,6 +58,7 @@ order:
   - AWS::ElasticLoadBalancingV2
   - AWS::Athena
   - AWS::AutoScaling
+  - AWS::Lightsail
   - AWS::ApplicationAutoScaling
   - AWS::Route53
   - AWS::Route53Resolver
@@ -262,6 +263,7 @@ service_labels:
   AWS::CodeGuruReviewer: CodeGuru Reviewer
   AWS::PaymentCryptography: Payment Cryptography
   AWS::ResourceExplorer2: Resource Explorer
+  AWS::Lightsail: Lightsail
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -483,6 +485,10 @@ notes:
   AWS::ResourceExplorer2::View: '`Ref` returns the ARN; dropped `Filters` or `IncludedProperties` are cleared'
   AWS::Route53::DelegationSet: '`Ref` returns the ARN; one a hosted zone uses isn''t deleted'
   AWS::Route53::QueryLoggingConfig: '`Ref` returns the ARN; a change deletes the zone''s configuration before it makes the new one'
+  AWS::Lightsail::Disk: '`Ref` returns the name; only tags update in place; `AddOns` is ignored'
+  AWS::Lightsail::Instance: '`Ref` returns the name; ports, disks and tags update in place; `AddOns` and a changed `KeyPairName` or `UserData` are ignored'
+  AWS::Lightsail::KeyPair: '`Ref` returns the name; the stack does not give out the private key'
+  AWS::Lightsail::StaticIp: '`Ref` returns the name; without `AttachedTo` an update detaches it'
   AWS::ECR::PullThroughCacheRule: 'every change replaces it, and one that keeps `EcrRepositoryPrefix` fails; `UpstreamRoleArn` is accepted and ignored'
   AWS::ECR::RegistryScanningConfiguration: 'the one scanning configuration of the registry in the stack''s Region, whatever it held before; deleting it leaves basic scanning without rules'
   AWS::ECR::ReplicationConfiguration: 'the one replication configuration of the registry in the stack''s Region, whatever it held before; deleting it removes every rule'

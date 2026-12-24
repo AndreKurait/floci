@@ -226,6 +226,7 @@ import io.floci.aws.services.cloudformation.provisioners.LambdaMicrovmsCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.LambdaResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaVersionAliasCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaWebCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LightsailCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsAccountPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsDeliveryCfnProvisioner;
@@ -417,6 +418,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
+import io.floci.aws.services.lightsail.LightsailService;
 import io.floci.aws.services.memorydb.MemoryDbParameterGroupService;
 import io.floci.aws.services.memorydb.MemoryDbService;
 import io.floci.aws.services.msk.MskScramSecretsService;
@@ -871,6 +873,7 @@ final class CfnProvisionerFixture {
                     mock(BcmDataExportsJsonHandler.class), mock(BcmDataExportsService.class)));
             discovered.add(new AppIntegrationsCfnProvisioner(mock(AppIntegrationsService.class)));
             discovered.add(new RekognitionCfnProvisioner(mock(RekognitionCollectionService.class)));
+            discovered.add(new LightsailCfnProvisioner(mock(LightsailService.class)));
             discovered.add(new PaymentCryptographyCfnProvisioner(mock(PaymentCryptographyJsonHandler.class),
                     mock(PaymentCryptographyService.class)));
             discovered.add(new ResourceExplorer2CfnProvisioner(mock(ResourceExplorer2Service.class)));

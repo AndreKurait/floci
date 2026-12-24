@@ -21747,6 +21747,243 @@
         ]
       }
     },
+    "AWS::Lightsail::Disk": {
+      "identifier": [
+        "DiskName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lightsail:CreateDisk",
+            "call": "lightsail:CreateDisk",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "lightsail:EnableAddOn",
+            "call": "lightsail:EnableAddOn"
+          },
+          {
+            "action": "lightsail:DisableAddOn",
+            "call": "lightsail:DisableAddOn"
+          }
+        ],
+        "delete": [
+          {
+            "action": "lightsail:DeleteDisk",
+            "call": "lightsail:DeleteDisk",
+            "members": {
+              "diskName": "DiskName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "lightsail:TagResource",
+            "call": "lightsail:TagResource",
+            "members": {
+              "resourceArn": "DiskName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "lightsail:UntagResource",
+            "call": "lightsail:UntagResource",
+            "members": {
+              "resourceArn": "DiskName"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "lightsail:EnableAddOn": [
+          "AddOns"
+        ]
+      },
+      "drops": {
+        "lightsail:DisableAddOn": [
+          "AddOns"
+        ]
+      }
+    },
+    "AWS::Lightsail::Instance": {
+      "identifier": [
+        "InstanceName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lightsail:CreateInstances",
+            "call": "lightsail:CreateInstances",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "lightsail:DeleteInstance",
+            "call": "lightsail:DeleteInstance",
+            "members": {
+              "instanceName": "InstanceName"
+            }
+          },
+          {
+            "action": "lightsail:EnableAddOn",
+            "call": "lightsail:EnableAddOn"
+          },
+          {
+            "action": "lightsail:DisableAddOn",
+            "call": "lightsail:DisableAddOn"
+          },
+          {
+            "action": "lightsail:PutInstancePublicPorts",
+            "call": "lightsail:PutInstancePublicPorts",
+            "members": {
+              "instanceName": "InstanceName"
+            }
+          },
+          {
+            "action": "lightsail:AttachDisk",
+            "call": "lightsail:AttachDisk"
+          },
+          {
+            "action": "lightsail:DetachDisk",
+            "call": "lightsail:DetachDisk"
+          },
+          {
+            "action": "lightsail:StartInstance",
+            "call": "lightsail:StartInstance",
+            "members": {
+              "instanceName": "InstanceName"
+            }
+          },
+          {
+            "action": "lightsail:StopInstance",
+            "call": "lightsail:StopInstance",
+            "members": {
+              "instanceName": "InstanceName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lightsail:DeleteInstance",
+            "call": "lightsail:DeleteInstance",
+            "members": {
+              "instanceName": "InstanceName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "lightsail:TagResource",
+            "call": "lightsail:TagResource",
+            "members": {
+              "resourceArn": "InstanceName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "lightsail:UntagResource",
+            "call": "lightsail:UntagResource",
+            "members": {
+              "resourceArn": "InstanceName"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "lightsail:EnableAddOn": [
+          "AddOns"
+        ]
+      },
+      "drops": {
+        "lightsail:DisableAddOn": [
+          "AddOns"
+        ]
+      }
+    },
+    "AWS::Lightsail::KeyPair": {
+      "identifier": [
+        "KeyPairName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lightsail:CreateKeyPair",
+            "call": "lightsail:CreateKeyPair",
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "lightsail:DeleteKeyPair",
+            "call": "lightsail:DeleteKeyPair",
+            "members": {
+              "keyPairName": "KeyPairName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "lightsail:TagResource",
+            "call": "lightsail:TagResource",
+            "members": {
+              "resourceArn": "KeyPairName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "lightsail:UntagResource",
+            "call": "lightsail:UntagResource",
+            "members": {
+              "resourceArn": "KeyPairName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Lightsail::StaticIp": {
+      "identifier": [
+        "StaticIpName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lightsail:AllocateStaticIp",
+            "call": "lightsail:AllocateStaticIp"
+          }
+        ],
+        "update": [
+          {
+            "action": "lightsail:AttachStaticIp",
+            "call": "lightsail:AttachStaticIp",
+            "members": {
+              "staticIpName": "StaticIpName"
+            }
+          },
+          {
+            "action": "lightsail:DetachStaticIp",
+            "call": "lightsail:DetachStaticIp",
+            "members": {
+              "staticIpName": "StaticIpName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lightsail:ReleaseStaticIp",
+            "call": "lightsail:ReleaseStaticIp",
+            "members": {
+              "staticIpName": "StaticIpName"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Logs::AccountPolicy": {
       "identifier": [
         "AccountId",
@@ -32767,6 +33004,7 @@
     "AWS::LakeFormation::TagAssociation create": "its handler lists no action that changes something",
     "AWS::LakeFormation::TagAssociation delete": "its handler lists no action that changes something",
     "AWS::Lambda::WebFunction update": "its handler lists no action that changes something",
+    "AWS::Lightsail::KeyPair update": "its handler lists no action that changes something",
     "AWS::Organizations::Organization update": "its handler lists no action that changes something",
     "AWS::RDS::ClusterSnapshot update": "its handler lists no action that changes something",
     "AWS::RDS::DBSnapshot update": "its handler lists no action that changes something",

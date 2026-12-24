@@ -184,6 +184,11 @@ AWS::Lambda::MicrovmImage	Resources	accepted and ignored
 AWS::Lambda::MicrovmImage	Tags	accepted and ignored
 AWS::Lambda::NetworkConnector	Tags	accepted and ignored
 AWS::Lambda::Version	FunctionScalingConfig	accepted and ignored
+AWS::Lightsail::Disk	AddOns	accepted and ignored: Floci has no EnableAddOn of Lightsail
+AWS::Lightsail::Disk	Location	its members are read-only
+AWS::Lightsail::Instance	AddOns	accepted and ignored: Floci has no EnableAddOn of Lightsail
+AWS::Lightsail::Instance	Location	its members are read-only: AWS's page has it not specified in a request
+AWS::Lightsail::Instance	State	its members are read-only: AWS's page has it not specified in a request
 AWS::Logs::DeliveryDestination	DeliveryDestinationPolicy	accepted and ignored: Floci has no PutDeliveryDestinationPolicy, and a delivery reaches destinations of its own account only
 AWS::Logs::LogGroup	BearerTokenAuthenticationEnabled	accepted and ignored
 AWS::Logs::LogGroup	DataProtectionPolicy	accepted and ignored

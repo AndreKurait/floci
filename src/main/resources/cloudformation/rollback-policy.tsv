@@ -385,6 +385,10 @@ AWS::Lambda::Version	none:an update changes nothing
 AWS::Lambda::WebFunction	own
 AWS::Lambda::WebFunctionEndpoint	own
 AWS::Lambda::WebFunctionRevision	none:no property is updated in place
+AWS::Lightsail::Disk	own
+AWS::Lightsail::Instance	own
+AWS::Lightsail::KeyPair	own
+AWS::Lightsail::StaticIp	own
 AWS::Logs::AccountPolicy	own
 AWS::Logs::Delivery	own
 AWS::Logs::DeliveryDestination	own

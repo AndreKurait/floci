@@ -384,6 +384,10 @@ AWS::Lambda::Version	FunctionArn,Version	CodeSha256,Description,FunctionName,Fun
 AWS::Lambda::WebFunction	CreatedAt,FunctionArn,State,StateReason,UpdatedAt	FunctionName,Tags
 AWS::Lambda::WebFunctionEndpoint	CreatedAt,DomainName,EndpointArn,FunctionArn,RegionalEndpoints,State,StateReason,UpdateStatus,UpdateStatusReason,UpdatedAt	AuthType,Description,EndpointName,EndpointType,FunctionName,Regions,RevisionWeights,ScalingConfig,ThrottleConfig
 AWS::Lambda::WebFunctionRevision	CreatedAt,FunctionArn,RevisionArn,RevisionId,State,StateReason	BuildConfig,Description,FunctionName,KmsKeyArn,ServiceConfig	iam:PassRole
+AWS::Lightsail::Disk	AttachedTo,AttachmentState,DiskArn,Iops,IsAttached,Path,ResourceType,State,SupportCode	AddOns,AvailabilityZone,DiskName,Location,SizeInGb,Tags
+AWS::Lightsail::Instance	InstanceArn,Ipv6Addresses,IsStaticIp,PrivateIpAddress,PublicIpAddress,ResourceType,SshKeyName,SupportCode,UserName	AddOns,AvailabilityZone,BlueprintId,BundleId,Hardware,InstanceName,KeyPairName,Location,Networking,State,Tags,UserData
+AWS::Lightsail::KeyPair	CreatedAt,Fingerprint,KeyPairArn,Location,ResourceType,SupportCode	KeyPairName,Tags
+AWS::Lightsail::StaticIp	IpAddress,IsAttached,StaticIpArn	AttachedTo,StaticIpName
 AWS::Logs::AccountPolicy	AccountId	PolicyDocument,PolicyName,PolicyType,Scope,SelectionCriteria	iam:PassRole
 AWS::Logs::Delivery	Arn,DeliveryDestinationType,DeliveryId	DeliveryDestinationArn,DeliverySourceName,FieldDelimiter,RecordFields,S3EnableHiveCompatiblePath,S3SuffixPath,Tags
 AWS::Logs::DeliveryDestination	Arn	DeliveryDestinationPolicy,DeliveryDestinationType,DestinationResourceArn,Name,OutputFormat,Tags

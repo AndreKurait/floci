@@ -180,6 +180,10 @@
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
     "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
+    "AWS::Lightsail::Disk": "AWS::Lightsail::Disk",
+    "AWS::Lightsail::Instance": "AWS::Lightsail::Instance",
+    "AWS::Lightsail::KeyPair": "AWS::Lightsail::KeyPair",
+    "AWS::Lightsail::StaticIp": "AWS::Lightsail::StaticIp",
     "AWS::MSK::BatchScramSecret": "AWS::MSK::BatchScramSecret",
     "AWS::MSK::Cluster": "AWS::MSK::Cluster",
     "AWS::MSK::ClusterPolicy": "AWS::MSK::ClusterPolicy",
@@ -19012,6 +19016,376 @@
       "type": "string",
       "minLength": 12,
       "maxLength": 1024
+    },
+    "AWS::Lightsail::Disk": {
+      "type": "structure",
+      "members": {
+        "DiskName": "AWS::Lightsail::Disk.DiskName",
+        "DiskArn": "String",
+        "SupportCode": "String",
+        "AvailabilityZone": "AWS::Lightsail::Disk.AvailabilityZone",
+        "Location": "AWS::Lightsail::Disk/Location",
+        "ResourceType": "String",
+        "Tags": "AWS::Lightsail::Disk.Tags",
+        "AddOns": "AWS::Lightsail::Disk.AddOns",
+        "State": "String",
+        "AttachmentState": "String",
+        "SizeInGb": "Integer",
+        "Iops": "Integer",
+        "IsAttached": "Boolean",
+        "Path": "String",
+        "AttachedTo": "String"
+      },
+      "required": [
+        "DiskName",
+        "SizeInGb"
+      ]
+    },
+    "AWS::Lightsail::Disk.AddOns": {
+      "type": "list",
+      "member": "AWS::Lightsail::Disk/AddOn"
+    },
+    "AWS::Lightsail::Disk.AvailabilityZone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Lightsail::Disk.DiskName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 254,
+      "pattern": "^[a-zA-Z0-9][\\w\\-.]*[a-zA-Z0-9]$"
+    },
+    "AWS::Lightsail::Disk.Tags": {
+      "type": "list",
+      "member": "AWS::Lightsail::Disk/Tag",
+      "uniqueItems": true
+    },
+    "AWS::Lightsail::Disk/AddOn": {
+      "type": "structure",
+      "members": {
+        "AddOnType": "AWS::Lightsail::Disk/AddOn.AddOnType",
+        "Status": "String",
+        "AutoSnapshotAddOnRequest": "AWS::Lightsail::Disk/AutoSnapshotAddOn"
+      },
+      "required": [
+        "AddOnType"
+      ]
+    },
+    "AWS::Lightsail::Disk/AddOn.AddOnType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Lightsail::Disk/AutoSnapshotAddOn": {
+      "type": "structure",
+      "members": {
+        "SnapshotTimeOfDay": "AWS::Lightsail::Disk/AutoSnapshotAddOn.SnapshotTimeOfDay"
+      }
+    },
+    "AWS::Lightsail::Disk/AutoSnapshotAddOn.SnapshotTimeOfDay": {
+      "type": "string",
+      "pattern": "^[0-9]{2}:00$"
+    },
+    "AWS::Lightsail::Disk/Location": {
+      "type": "structure",
+      "members": {
+        "AvailabilityZone": "String",
+        "RegionName": "String"
+      }
+    },
+    "AWS::Lightsail::Disk/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Lightsail::Disk/Tag.Key",
+        "Value": "AWS::Lightsail::Disk/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::Lightsail::Disk/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Lightsail::Disk/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Lightsail::Instance": {
+      "type": "structure",
+      "members": {
+        "SupportCode": "String",
+        "ResourceType": "String",
+        "IsStaticIp": "Boolean",
+        "PrivateIpAddress": "String",
+        "PublicIpAddress": "String",
+        "Ipv6Addresses": "AWS::Lightsail::Instance.Ipv6Addresses",
+        "Location": "AWS::Lightsail::Instance/Location",
+        "Hardware": "AWS::Lightsail::Instance/Hardware",
+        "State": "AWS::Lightsail::Instance/State",
+        "Networking": "AWS::Lightsail::Instance/Networking",
+        "UserName": "String",
+        "SshKeyName": "String",
+        "InstanceName": "AWS::Lightsail::Instance.InstanceName",
+        "AvailabilityZone": "AWS::Lightsail::Instance.AvailabilityZone",
+        "BundleId": "AWS::Lightsail::Instance.BundleId",
+        "BlueprintId": "AWS::Lightsail::Instance.BlueprintId",
+        "AddOns": "AWS::Lightsail::Instance.AddOns",
+        "UserData": "String",
+        "KeyPairName": "String",
+        "Tags": "AWS::Lightsail::Instance.Tags",
+        "InstanceArn": "String"
+      },
+      "required": [
+        "InstanceName",
+        "BlueprintId",
+        "BundleId"
+      ]
+    },
+    "AWS::Lightsail::Instance.AddOns": {
+      "type": "list",
+      "member": "AWS::Lightsail::Instance/AddOn"
+    },
+    "AWS::Lightsail::Instance.AvailabilityZone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Lightsail::Instance.BlueprintId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Lightsail::Instance.BundleId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Lightsail::Instance.InstanceName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 254,
+      "pattern": "^[a-zA-Z0-9][\\w\\-.]*[a-zA-Z0-9]$"
+    },
+    "AWS::Lightsail::Instance.Ipv6Addresses": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Lightsail::Instance.Tags": {
+      "type": "list",
+      "member": "AWS::Lightsail::Instance/Tag",
+      "uniqueItems": true
+    },
+    "AWS::Lightsail::Instance/AddOn": {
+      "type": "structure",
+      "members": {
+        "AddOnType": "AWS::Lightsail::Instance/AddOn.AddOnType",
+        "Status": "String",
+        "AutoSnapshotAddOnRequest": "AWS::Lightsail::Instance/AutoSnapshotAddOn"
+      },
+      "required": [
+        "AddOnType"
+      ]
+    },
+    "AWS::Lightsail::Instance/AddOn.AddOnType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Lightsail::Instance/AutoSnapshotAddOn": {
+      "type": "structure",
+      "members": {
+        "SnapshotTimeOfDay": "AWS::Lightsail::Instance/AutoSnapshotAddOn.SnapshotTimeOfDay"
+      }
+    },
+    "AWS::Lightsail::Instance/AutoSnapshotAddOn.SnapshotTimeOfDay": {
+      "type": "string",
+      "pattern": "^[0-9]{2}:00$"
+    },
+    "AWS::Lightsail::Instance/Disk": {
+      "type": "structure",
+      "members": {
+        "DiskName": "AWS::Lightsail::Instance/Disk.DiskName",
+        "SizeInGb": "String",
+        "IsSystemDisk": "Boolean",
+        "IOPS": "Integer",
+        "Path": "String",
+        "AttachedTo": "String",
+        "AttachmentState": "String"
+      },
+      "required": [
+        "DiskName",
+        "Path"
+      ]
+    },
+    "AWS::Lightsail::Instance/Disk.DiskName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 254,
+      "pattern": "^[a-zA-Z0-9][\\w\\-.]*[a-zA-Z0-9]$"
+    },
+    "AWS::Lightsail::Instance/Hardware": {
+      "type": "structure",
+      "members": {
+        "CpuCount": "Integer",
+        "RamSizeInGb": "Integer",
+        "Disks": "AWS::Lightsail::Instance/Hardware.Disks"
+      }
+    },
+    "AWS::Lightsail::Instance/Hardware.Disks": {
+      "type": "list",
+      "member": "AWS::Lightsail::Instance/Disk",
+      "uniqueItems": true
+    },
+    "AWS::Lightsail::Instance/Location": {
+      "type": "structure",
+      "members": {
+        "AvailabilityZone": "String",
+        "RegionName": "String"
+      }
+    },
+    "AWS::Lightsail::Instance/MonthlyTransfer": {
+      "type": "structure",
+      "members": {
+        "GbPerMonthAllocated": "String"
+      }
+    },
+    "AWS::Lightsail::Instance/Networking": {
+      "type": "structure",
+      "members": {
+        "Ports": "AWS::Lightsail::Instance/Networking.Ports",
+        "MonthlyTransfer": "AWS::Lightsail::Instance/MonthlyTransfer"
+      },
+      "required": [
+        "Ports"
+      ]
+    },
+    "AWS::Lightsail::Instance/Networking.Ports": {
+      "type": "list",
+      "member": "AWS::Lightsail::Instance/Port",
+      "uniqueItems": true
+    },
+    "AWS::Lightsail::Instance/Port": {
+      "type": "structure",
+      "members": {
+        "FromPort": "Integer",
+        "ToPort": "Integer",
+        "Protocol": "String",
+        "AccessFrom": "String",
+        "AccessType": "String",
+        "CommonName": "String",
+        "AccessDirection": "String",
+        "Ipv6Cidrs": "AWS::Lightsail::Instance/ipv6Cidrs",
+        "CidrListAliases": "AWS::Lightsail::Instance/cidrListAliases",
+        "Cidrs": "AWS::Lightsail::Instance/cidrs"
+      }
+    },
+    "AWS::Lightsail::Instance/State": {
+      "type": "structure",
+      "members": {
+        "Code": "Integer",
+        "Name": "String"
+      }
+    },
+    "AWS::Lightsail::Instance/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Lightsail::Instance/Tag.Key",
+        "Value": "AWS::Lightsail::Instance/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::Lightsail::Instance/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Lightsail::Instance/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Lightsail::Instance/cidrListAliases": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Lightsail::Instance/cidrs": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Lightsail::Instance/ipv6Cidrs": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Lightsail::KeyPair": {
+      "type": "structure",
+      "members": {
+        "KeyPairName": "AWS::Lightsail::KeyPair.KeyPairName",
+        "KeyPairArn": "String",
+        "Fingerprint": "String",
+        "CreatedAt": "String",
+        "Tags": "AWS::Lightsail::KeyPair.Tags",
+        "SupportCode": "String",
+        "ResourceType": "String",
+        "Location": "AWS::Lightsail::KeyPair/ResourceLocation"
+      },
+      "required": [
+        "KeyPairName"
+      ]
+    },
+    "AWS::Lightsail::KeyPair.KeyPairName": {
+      "type": "string",
+      "pattern": "^\\w[\\w\\-]*\\w$"
+    },
+    "AWS::Lightsail::KeyPair.Tags": {
+      "type": "list",
+      "member": "AWS::Lightsail::KeyPair/Tag"
+    },
+    "AWS::Lightsail::KeyPair/ResourceLocation": {
+      "type": "structure",
+      "members": {
+        "AvailabilityZone": "String",
+        "RegionName": "String"
+      }
+    },
+    "AWS::Lightsail::KeyPair/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Lightsail::KeyPair/Tag.Key",
+        "Value": "AWS::Lightsail::KeyPair/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Lightsail::KeyPair/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Lightsail::KeyPair/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Lightsail::StaticIp": {
+      "type": "structure",
+      "members": {
+        "StaticIpName": "String",
+        "AttachedTo": "String",
+        "IsAttached": "Boolean",
+        "IpAddress": "String",
+        "StaticIpArn": "String"
+      },
+      "required": [
+        "StaticIpName"
+      ]
     },
     "AWS::MSK::BatchScramSecret": {
       "type": "structure",

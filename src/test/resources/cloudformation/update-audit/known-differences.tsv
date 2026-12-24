@@ -58,6 +58,12 @@ InstanceConnectEndpoint	both	ec2-instance-connect-endpoints.creationTags[]	what 
 IotThingGroup	both	iot-thing-groups.version	every update gives a group its next version
 LaunchTemplate	both	ec2-launch-templates.versions	an update makes a new version
 LaunchTemplate	both	ec2-launch-templates.versionDescriptions	an update makes a new version
+LightsailInstance	both	lightsail-resources.publicIpAddress	Floci derives the address from the name
+LightsailInstance	ba	lightsail-resources.path	a detached disk keeps the path it was attached at
+LightsailKeyPair	both	lightsail-resources.fingerprint	Floci derives the key from the name
+LightsailKeyPair	both	lightsail-resources.publicKeyBase64	Floci derives the key from the name
+LightsailStaticIp	both	lightsail-resources.ipAddress	Floci derives the address from the name
+LightsailStaticIp	both	lightsail-resources.publicIpAddress	Floci derives the address from the name
 LoadBalancer	ba	elbv2-load-balancers.<R>.attributes	open: no AWS page says what dropping it does
 LogsDestination	both	kinesis-streams	each write of a destination sends its stream a control message
 ManagedPolicy	both	iam-policies.versions	an update makes a new version
