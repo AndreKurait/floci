@@ -19,7 +19,7 @@ final class WafV2RequestShapes {
                 protected AwsException refuse(String path, String rule) {
                     int dot = path.indexOf('.');
                     String operation = path.substring(0, dot);
-                    return WafV2Service.invalidParameter(field(operation), path.substring(dot + 1), rule);
+                    return WafV2Service.invalidParameter(resourceType(operation).name(), path.substring(dot + 1), rule);
                 }
             });
 
@@ -38,13 +38,14 @@ final class WafV2RequestShapes {
         CHECK.checkMember(operation, "Name", StringNode.valueOf(name));
     }
 
-    private static String field(String operation) {
+    /** The kind of resource {@code operation} names, which is also the {@code Field} of a refusal. */
+    static WafV2ResourceType resourceType(String operation) {
         if (operation.endsWith("WebACL")) {
-            return "WEB_ACL";
+            return WafV2ResourceType.WEB_ACL;
         }
         if (operation.endsWith("IPSet")) {
-            return "IP_SET";
+            return WafV2ResourceType.IP_SET;
         }
-        return operation.endsWith("RegexPatternSet") ? "REGEX_PATTERN_SET" : "RULE_GROUP";
+        return operation.endsWith("RegexPatternSet") ? WafV2ResourceType.REGEX_PATTERN_SET : WafV2ResourceType.RULE_GROUP;
     }
 }

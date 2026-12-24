@@ -665,14 +665,8 @@ public class WafV2Service {
         if (path.length != 4 || !WafV2Scope.REGIONAL.stem().equals(path[0]) && !WafV2Scope.CLOUDFRONT.stem().equals(path[0])) {
             return Map.of();
         }
-        StorageBackend<String, ? extends WafV2Resource> store = switch (ArnResourcePrefix.forStem(WafV2ResourceType.values(), path[1])) {
-            case WEB_ACL -> webAclStore;
-            case IP_SET -> ipSetStore;
-            case REGEX_PATTERN_SET -> regexStore;
-            case RULE_GROUP -> ruleGroupStore;
-            case null, default -> null;
-        };
-        if (store == null) {
+        WafV2ResourceType type = ArnResourcePrefix.forStem(WafV2ResourceType.values(), path[1]);
+        if (type == null) {
             return Map.of();
         }
         String key;
@@ -681,7 +675,7 @@ public class WafV2Service {
         } catch (AwsException e) {
             return Map.of();
         }
-        return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(), key)
+        return AccountAwareStorageBackend.readInAccount(storeOf(type), parsed.accountId(), key)
                 .filter(resource -> arn.equals(resource.getArn()) && resource.getTags() != null)
                 .<Map<String, String>>map(resource -> new LinkedHashMap<>(resource.getTags()))
                 .orElse(Map.of());
@@ -756,6 +750,21 @@ public class WafV2Service {
         } catch (AwsException e) {
             return Optional.empty();
         }
+    }
+
+    private StorageBackend<String, ? extends WafV2Resource> storeOf(WafV2ResourceType type) {
+        return switch (type) {
+            case WEB_ACL -> webAclStore;
+            case IP_SET -> ipSetStore;
+            case REGEX_PATTERN_SET -> regexStore;
+            case RULE_GROUP -> ruleGroupStore;
+        };
+    }
+
+    /** Whether a resource of {@code type} is stored in the request's Region under this scope, ID and name. */
+    boolean holds(WafV2ResourceType type, String scope, String id, String name) {
+        return id != null && name != null && storeOf(type).get(key(scope, id, regionResolver.getRegion()))
+                .filter(resource -> name.equals(resource.getName())).isPresent();
     }
 
     private <V extends WafV2Resource> V require(StorageBackend<String, V> store, String scope, String id, String name) {

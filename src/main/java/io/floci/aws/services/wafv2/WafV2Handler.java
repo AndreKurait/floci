@@ -59,7 +59,7 @@ public class WafV2Handler {
             if ("CLOUDFRONT".equals(text(request, "Scope"))) {
                 service.requireCloudFrontScope(region);
             }
-            WafV2RequestShapes.check(action, request);
+            checkName(action, request);
             return switch (action) {
                 case "CreateWebACL" -> handleCreateWebAcl(request, region);
                 case "GetWebACL" -> handleGetWebAcl(request);
@@ -108,6 +108,21 @@ public class WafV2Handler {
             return Response.status(500)
                     .entity(new AwsErrorResponse("WAFInternalErrorException", e.getMessage()))
                     .build();
+        }
+    }
+
+    /**
+     * Refuses a name AWS WAF does not take, except where a request names a resource stored before names were checked:
+     * that one can still be read, changed and deleted.
+     */
+    private void checkName(String action, JsonNode request) {
+        try {
+            WafV2RequestShapes.check(action, request);
+        } catch (AwsException refused) {
+            if (action.startsWith("Create") || !service.holds(WafV2RequestShapes.resourceType(action),
+                    text(request, "Scope"), text(request, "Id"), text(request, "Name"))) {
+                throw refused;
+            }
         }
     }
 

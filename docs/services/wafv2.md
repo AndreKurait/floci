@@ -80,7 +80,7 @@ WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSy
 
 ## Resource names
 
-Creating, reading, updating or deleting a web ACL, IP set, regex pattern set or rule group requires a `Name` of 1-128 letters, digits, underscores or hyphens. Any other name is rejected with `WAFInvalidParameterException`, its `Field` naming the resource type (`WEB_ACL`, `IP_SET`, `REGEX_PATTERN_SET` or `RULE_GROUP`). The constraint is read from the AWS model, vendored by `tools/aws/regen_wafv2_shapes.py`.
+Creating, reading, updating or deleting a web ACL, IP set, regex pattern set or rule group requires a `Name` of 1-128 letters, digits, underscores or hyphens. Any other name is rejected with `WAFInvalidParameterException`, its `Field` naming the resource type (`WEB_ACL`, `IP_SET`, `REGEX_PATTERN_SET` or `RULE_GROUP`). The constraint is read from the AWS model, vendored by `tools/aws/regen_wafv2_shapes.py`. A resource that an earlier version of Floci stored under another name can still be read, updated and deleted.
 
 ## Tags
 
