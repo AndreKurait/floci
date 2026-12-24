@@ -1878,6 +1878,32 @@
     "InstanceArn",
     "Name"
   ],
+  "AWS::SageMaker::Endpoint": [
+    "EndpointName"
+  ],
+  "AWS::SageMaker::EndpointConfig": [
+    "AsyncInferenceConfig",
+    "CrossRegionTrafficConfig",
+    "DataCaptureConfig",
+    "EnableNetworkIsolation",
+    "EndpointConfigName",
+    "ExecutionRoleArn",
+    "ExplainerConfig",
+    "KmsKeyId",
+    "MetricsConfig",
+    "ProductionVariants",
+    "ShadowProductionVariants",
+    "VpcConfig"
+  ],
+  "AWS::SageMaker::Model": [
+    "Containers",
+    "EnableNetworkIsolation",
+    "ExecutionRoleArn",
+    "InferenceExecutionConfig",
+    "ModelName",
+    "PrimaryContainer",
+    "VpcConfig"
+  ],
   "AWS::Scheduler::Schedule": [
     "Name"
   ],

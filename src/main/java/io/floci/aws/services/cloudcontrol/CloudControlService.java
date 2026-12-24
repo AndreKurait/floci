@@ -771,6 +771,9 @@ public class CloudControlService {
             case "AWS::NetworkFirewall::Firewall", "AWS::NetworkFirewall::LoggingConfiguration" -> "FirewallArn";
             case "AWS::NetworkFirewall::FirewallPolicy" -> "FirewallPolicyArn";
             case "AWS::NetworkFirewall::RuleGroup" -> "RuleGroupArn";
+            case "AWS::SageMaker::Endpoint" -> "EndpointArn";
+            case "AWS::SageMaker::EndpointConfig" -> "EndpointConfigArn";
+            case "AWS::SageMaker::Model" -> "ModelArn";
             default -> "Id";
         };
     }

@@ -137,6 +137,9 @@
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
     "AWS::SSM::PatchBaseline": "AWS::SSM::PatchBaseline",
     "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync",
+    "AWS::SageMaker::Endpoint": "AWS::SageMaker::Endpoint",
+    "AWS::SageMaker::EndpointConfig": "AWS::SageMaker::EndpointConfig",
+    "AWS::SageMaker::Model": "AWS::SageMaker::Model",
     "AWS::SecurityHub::ConfigurationPolicy": "AWS::SecurityHub::ConfigurationPolicy",
     "AWS::SecurityHub::DelegatedAdmin": "AWS::SecurityHub::DelegatedAdmin",
     "AWS::SecurityHub::FindingAggregator": "AWS::SecurityHub::FindingAggregator",
@@ -15325,6 +15328,754 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 64
+    },
+    "AWS::SageMaker::Endpoint": {
+      "type": "structure",
+      "members": {
+        "DeploymentConfig": "AWS::SageMaker::Endpoint/DeploymentConfig",
+        "EndpointArn": "String",
+        "EndpointConfigName": "AWS::SageMaker::Endpoint.EndpointConfigName",
+        "EndpointName": "AWS::SageMaker::Endpoint.EndpointName",
+        "ExcludeRetainedVariantProperties": "AWS::SageMaker::Endpoint.ExcludeRetainedVariantProperties",
+        "RetainAllVariantProperties": "Boolean",
+        "RetainDeploymentConfig": "Boolean",
+        "Tags": "AWS::SageMaker::Endpoint.Tags"
+      },
+      "required": [
+        "EndpointConfigName"
+      ]
+    },
+    "AWS::SageMaker::Endpoint.EndpointConfigName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::SageMaker::Endpoint.EndpointName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::SageMaker::Endpoint.ExcludeRetainedVariantProperties": {
+      "type": "list",
+      "member": "AWS::SageMaker::Endpoint/VariantProperty",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Endpoint.Tags": {
+      "type": "list",
+      "member": "AWS::SageMaker::Endpoint/Tag",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Endpoint/Alarm": {
+      "type": "structure",
+      "members": {
+        "AlarmName": "AWS::SageMaker::Endpoint/Alarm.AlarmName"
+      },
+      "required": [
+        "AlarmName"
+      ]
+    },
+    "AWS::SageMaker::Endpoint/Alarm.AlarmName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::SageMaker::Endpoint/AutoRollbackConfig": {
+      "type": "structure",
+      "members": {
+        "Alarms": "AWS::SageMaker::Endpoint/AutoRollbackConfig.Alarms"
+      },
+      "required": [
+        "Alarms"
+      ]
+    },
+    "AWS::SageMaker::Endpoint/AutoRollbackConfig.Alarms": {
+      "type": "list",
+      "member": "AWS::SageMaker::Endpoint/Alarm",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Endpoint/BlueGreenUpdatePolicy": {
+      "type": "structure",
+      "members": {
+        "MaximumExecutionTimeoutInSeconds": "Integer",
+        "TerminationWaitInSeconds": "Integer",
+        "TrafficRoutingConfiguration": "AWS::SageMaker::Endpoint/TrafficRoutingConfig"
+      },
+      "required": [
+        "TrafficRoutingConfiguration"
+      ]
+    },
+    "AWS::SageMaker::Endpoint/CapacitySize": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Value": "Integer"
+      },
+      "required": [
+        "Type",
+        "Value"
+      ]
+    },
+    "AWS::SageMaker::Endpoint/DeploymentConfig": {
+      "type": "structure",
+      "members": {
+        "AutoRollbackConfiguration": "AWS::SageMaker::Endpoint/AutoRollbackConfig",
+        "BlueGreenUpdatePolicy": "AWS::SageMaker::Endpoint/BlueGreenUpdatePolicy",
+        "RollingUpdatePolicy": "AWS::SageMaker::Endpoint/RollingUpdatePolicy"
+      }
+    },
+    "AWS::SageMaker::Endpoint/RollingUpdatePolicy": {
+      "type": "structure",
+      "members": {
+        "MaximumBatchSize": "AWS::SageMaker::Endpoint/CapacitySize",
+        "MaximumExecutionTimeoutInSeconds": "Integer",
+        "RollbackMaximumBatchSize": "AWS::SageMaker::Endpoint/CapacitySize",
+        "WaitIntervalInSeconds": "Integer"
+      },
+      "required": [
+        "MaximumBatchSize",
+        "WaitIntervalInSeconds"
+      ]
+    },
+    "AWS::SageMaker::Endpoint/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::SageMaker::Endpoint/TrafficRoutingConfig": {
+      "type": "structure",
+      "members": {
+        "CanarySize": "AWS::SageMaker::Endpoint/CapacitySize",
+        "LinearStepSize": "AWS::SageMaker::Endpoint/CapacitySize",
+        "Type": "String",
+        "WaitIntervalInSeconds": "Integer"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::SageMaker::Endpoint/VariantProperty": {
+      "type": "structure",
+      "members": {
+        "VariantPropertyType": "String"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig": {
+      "type": "structure",
+      "members": {
+        "ProductionVariants": "AWS::SageMaker::EndpointConfig.ProductionVariants",
+        "KmsKeyId": "String",
+        "VpcConfig": "AWS::SageMaker::EndpointConfig/VpcConfig",
+        "EndpointConfigName": "AWS::SageMaker::EndpointConfig.EndpointConfigName",
+        "ExplainerConfig": "AWS::SageMaker::EndpointConfig/ExplainerConfig",
+        "EndpointConfigArn": "AWS::SageMaker::EndpointConfig.EndpointConfigArn",
+        "MetricsConfig": "AWS::SageMaker::EndpointConfig/MetricsConfig",
+        "ShadowProductionVariants": "AWS::SageMaker::EndpointConfig.ShadowProductionVariants",
+        "DataCaptureConfig": "AWS::SageMaker::EndpointConfig/DataCaptureConfig",
+        "ExecutionRoleArn": "String",
+        "EnableNetworkIsolation": "Boolean",
+        "AsyncInferenceConfig": "AWS::SageMaker::EndpointConfig/AsyncInferenceConfig",
+        "CrossRegionTrafficConfig": "AWS::SageMaker::EndpointConfig/CrossRegionTrafficConfig",
+        "Tags": "AWS::SageMaker::EndpointConfig.Tags"
+      },
+      "required": [
+        "ProductionVariants"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig.EndpointConfigArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[a-z]+)?:sagemaker:[a-z0-9-]+:[0-9]{12}:endpoint-config\\/.+$"
+    },
+    "AWS::SageMaker::EndpointConfig.EndpointConfigName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::SageMaker::EndpointConfig.ProductionVariants": {
+      "type": "list",
+      "member": "AWS::SageMaker::EndpointConfig/ProductionVariant",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig.ShadowProductionVariants": {
+      "type": "list",
+      "member": "AWS::SageMaker::EndpointConfig/ProductionVariant",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig.Tags": {
+      "type": "list",
+      "member": "AWS::SageMaker::EndpointConfig/Tag",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig/AsyncInferenceClientConfig": {
+      "type": "structure",
+      "members": {
+        "MaxConcurrentInvocationsPerInstance": "Integer"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/AsyncInferenceConfig": {
+      "type": "structure",
+      "members": {
+        "OutputConfig": "AWS::SageMaker::EndpointConfig/AsyncInferenceOutputConfig",
+        "ClientConfig": "AWS::SageMaker::EndpointConfig/AsyncInferenceClientConfig"
+      },
+      "required": [
+        "OutputConfig"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/AsyncInferenceNotificationConfig": {
+      "type": "structure",
+      "members": {
+        "IncludeInferenceResponseIn": "AWS::SageMaker::EndpointConfig/AsyncInferenceNotificationConfig.IncludeInferenceResponseIn",
+        "SuccessTopic": "String",
+        "ErrorTopic": "String"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/AsyncInferenceNotificationConfig.IncludeInferenceResponseIn": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig/AsyncInferenceOutputConfig": {
+      "type": "structure",
+      "members": {
+        "KmsKeyId": "String",
+        "NotificationConfig": "AWS::SageMaker::EndpointConfig/AsyncInferenceNotificationConfig",
+        "S3OutputPath": "String",
+        "S3FailurePath": "String"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/CapacityReservationConfig": {
+      "type": "structure",
+      "members": {
+        "MlReservationArn": "String",
+        "CapacityReservationPreference": "AWS::SageMaker::EndpointConfig/CapacityReservationConfig.CapacityReservationPreference"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/CapacityReservationConfig.CapacityReservationPreference": {
+      "type": "string",
+      "pattern": "capacity-reservations-only"
+    },
+    "AWS::SageMaker::EndpointConfig/CaptureContentTypeHeader": {
+      "type": "structure",
+      "members": {
+        "JsonContentTypes": "AWS::SageMaker::EndpointConfig/CaptureContentTypeHeader.JsonContentTypes",
+        "CsvContentTypes": "AWS::SageMaker::EndpointConfig/CaptureContentTypeHeader.CsvContentTypes"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/CaptureContentTypeHeader.CsvContentTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig/CaptureContentTypeHeader.JsonContentTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig/CaptureOption": {
+      "type": "structure",
+      "members": {
+        "CaptureMode": "String"
+      },
+      "required": [
+        "CaptureMode"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyExplainerConfig": {
+      "type": "structure",
+      "members": {
+        "InferenceConfig": "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig",
+        "EnableExplanations": "AWS::SageMaker::EndpointConfig/ClarifyExplainerConfig.EnableExplanations",
+        "ShapConfig": "AWS::SageMaker::EndpointConfig/ClarifyShapConfig"
+      },
+      "required": [
+        "ShapConfig"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyExplainerConfig.EnableExplanations": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig": {
+      "type": "structure",
+      "members": {
+        "ContentTemplate": "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.ContentTemplate",
+        "LabelHeaders": "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.LabelHeaders",
+        "MaxPayloadInMB": "Integer",
+        "ProbabilityIndex": "Integer",
+        "LabelAttribute": "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.LabelAttribute",
+        "FeatureTypes": "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.FeatureTypes",
+        "FeatureHeaders": "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.FeatureHeaders",
+        "LabelIndex": "Integer",
+        "ProbabilityAttribute": "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.ProbabilityAttribute",
+        "FeaturesAttribute": "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.FeaturesAttribute",
+        "MaxRecordCount": "Integer"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.ContentTemplate": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.FeatureHeaders": {
+      "type": "list",
+      "member": "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.FeatureHeaders[]",
+      "minItems": 1,
+      "maxItems": 256,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.FeatureHeaders[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.FeatureTypes": {
+      "type": "list",
+      "member": "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.FeatureTypes[]",
+      "minItems": 1,
+      "maxItems": 256,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.FeatureTypes[]": {
+      "type": "string",
+      "pattern": "numerical|categorical|text"
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.FeaturesAttribute": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.LabelAttribute": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.LabelHeaders": {
+      "type": "list",
+      "member": "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.LabelHeaders[]",
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.LabelHeaders[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyInferenceConfig.ProbabilityAttribute": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyShapBaselineConfig": {
+      "type": "structure",
+      "members": {
+        "ShapBaseline": "AWS::SageMaker::EndpointConfig/ClarifyShapBaselineConfig.ShapBaseline",
+        "ShapBaselineUri": "AWS::SageMaker::EndpointConfig/ClarifyShapBaselineConfig.ShapBaselineUri",
+        "MimeType": "AWS::SageMaker::EndpointConfig/ClarifyShapBaselineConfig.MimeType"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyShapBaselineConfig.MimeType": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^[a-zA-Z0-9](-*[a-zA-Z0-9])*\\/[a-zA-Z0-9](-*[a-zA-Z0-9+.])*"
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyShapBaselineConfig.ShapBaseline": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "[\\s\\S]+"
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyShapBaselineConfig.ShapBaselineUri": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^(https|s3)://([^/]+)/?(.*)$"
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyShapConfig": {
+      "type": "structure",
+      "members": {
+        "TextConfig": "AWS::SageMaker::EndpointConfig/ClarifyTextConfig",
+        "UseLogit": "Boolean",
+        "Seed": "Integer",
+        "ShapBaselineConfig": "AWS::SageMaker::EndpointConfig/ClarifyShapBaselineConfig",
+        "NumberOfSamples": "Integer"
+      },
+      "required": [
+        "ShapBaselineConfig"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyTextConfig": {
+      "type": "structure",
+      "members": {
+        "Language": "AWS::SageMaker::EndpointConfig/ClarifyTextConfig.Language",
+        "Granularity": "AWS::SageMaker::EndpointConfig/ClarifyTextConfig.Granularity"
+      },
+      "required": [
+        "Language",
+        "Granularity"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyTextConfig.Granularity": {
+      "type": "string",
+      "pattern": "token|sentence|paragraph"
+    },
+    "AWS::SageMaker::EndpointConfig/ClarifyTextConfig.Language": {
+      "type": "string",
+      "pattern": "af|sq|ar|hy|eu|bn|bg|ca|zh|hr|cs|da|nl|en|et|fi|fr|de|el|gu|he|hi|hu|is|id|ga|it|kn|ky|lv|lt|lb|mk|ml|mr|ne|nb|fa|pl|pt|ro|ru|sa|sr|tn|si|sk|sl|es|sv|tl|ta|tt|te|tr|uk|ur|yo|lij|xx"
+    },
+    "AWS::SageMaker::EndpointConfig/CoreDumpConfig": {
+      "type": "structure",
+      "members": {
+        "KmsKeyId": "String",
+        "DestinationS3Uri": "String"
+      },
+      "required": [
+        "DestinationS3Uri"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/CrossRegionTrafficConfig": {
+      "type": "structure",
+      "members": {
+        "MaxCrossRegionPercentPerEndpoint": "Integer",
+        "MaxInvocationsPerSecondPerInstance": "Integer"
+      },
+      "required": [
+        "MaxInvocationsPerSecondPerInstance",
+        "MaxCrossRegionPercentPerEndpoint"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/DataCaptureConfig": {
+      "type": "structure",
+      "members": {
+        "CaptureOptions": "AWS::SageMaker::EndpointConfig/DataCaptureConfig.CaptureOptions",
+        "KmsKeyId": "String",
+        "DestinationS3Uri": "String",
+        "InitialSamplingPercentage": "Integer",
+        "CaptureContentTypeHeader": "AWS::SageMaker::EndpointConfig/CaptureContentTypeHeader",
+        "EnableCapture": "Boolean"
+      },
+      "required": [
+        "CaptureOptions",
+        "DestinationS3Uri",
+        "InitialSamplingPercentage"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/DataCaptureConfig.CaptureOptions": {
+      "type": "list",
+      "member": "AWS::SageMaker::EndpointConfig/CaptureOption",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig/ExplainerConfig": {
+      "type": "structure",
+      "members": {
+        "ClarifyExplainerConfig": "AWS::SageMaker::EndpointConfig/ClarifyExplainerConfig"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/InstancePool": {
+      "type": "structure",
+      "members": {
+        "ModelNameOverride": "String",
+        "Priority": "Integer",
+        "InstanceType": "String"
+      },
+      "required": [
+        "InstanceType",
+        "Priority"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/ManagedInstanceScaling": {
+      "type": "structure",
+      "members": {
+        "Status": "AWS::SageMaker::EndpointConfig/ManagedInstanceScaling.Status",
+        "MaxInstanceCount": "Integer",
+        "ScaleInPolicy": "AWS::SageMaker::EndpointConfig/ScaleInPolicy",
+        "MinInstanceCount": "Integer"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/ManagedInstanceScaling.Status": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 10
+    },
+    "AWS::SageMaker::EndpointConfig/MetricsConfig": {
+      "type": "structure",
+      "members": {
+        "EnableEnhancedMetrics": "Boolean",
+        "EnableDetailedObservability": "Boolean",
+        "MetricPublishFrequencyInSeconds": "Integer"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/PrefixAwareRoutingConfig": {
+      "type": "structure",
+      "members": {
+        "ConcurrencyThreshold": "Integer",
+        "PrefixLength": "Integer"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/ProductionVariant": {
+      "type": "structure",
+      "members": {
+        "ManagedInstanceScaling": "AWS::SageMaker::EndpointConfig/ManagedInstanceScaling",
+        "InstancePools": "AWS::SageMaker::EndpointConfig/ProductionVariant.InstancePools",
+        "ModelName": "AWS::SageMaker::EndpointConfig/ProductionVariant.ModelName",
+        "VolumeSizeInGB": "Integer",
+        "EnableSSMAccess": "Boolean",
+        "VariantName": "AWS::SageMaker::EndpointConfig/ProductionVariant.VariantName",
+        "InitialInstanceCount": "Integer",
+        "VariantInstanceProvisionTimeoutInSeconds": "Integer",
+        "RoutingConfig": "AWS::SageMaker::EndpointConfig/RoutingConfig",
+        "CoreDumpConfig": "AWS::SageMaker::EndpointConfig/CoreDumpConfig",
+        "InitialVariantWeight": "Double",
+        "ModelDataDownloadTimeoutInSeconds": "Integer",
+        "CapacityReservationConfig": "AWS::SageMaker::EndpointConfig/CapacityReservationConfig",
+        "InferenceAmiVersion": "String",
+        "ContainerStartupHealthCheckTimeoutInSeconds": "Integer",
+        "ServerlessConfig": "AWS::SageMaker::EndpointConfig/ServerlessConfig",
+        "InstanceType": "String"
+      },
+      "required": [
+        "VariantName"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/ProductionVariant.InstancePools": {
+      "type": "list",
+      "member": "AWS::SageMaker::EndpointConfig/InstancePool",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig/ProductionVariant.ModelName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::SageMaker::EndpointConfig/ProductionVariant.VariantName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::SageMaker::EndpointConfig/RoutingConfig": {
+      "type": "structure",
+      "members": {
+        "RoutingStrategy": "AWS::SageMaker::EndpointConfig/RoutingConfig.RoutingStrategy",
+        "PrefixAwareRoutingConfig": "AWS::SageMaker::EndpointConfig/PrefixAwareRoutingConfig"
+      }
+    },
+    "AWS::SageMaker::EndpointConfig/RoutingConfig.RoutingStrategy": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::SageMaker::EndpointConfig/ScaleInPolicy": {
+      "type": "structure",
+      "members": {
+        "Strategy": "AWS::SageMaker::EndpointConfig/ScaleInPolicy.Strategy",
+        "CooldownInMinutes": "Integer",
+        "MaximumStepSize": "Integer"
+      },
+      "required": [
+        "Strategy"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/ScaleInPolicy.Strategy": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::SageMaker::EndpointConfig/ServerlessConfig": {
+      "type": "structure",
+      "members": {
+        "MaxConcurrency": "Integer",
+        "MemorySizeInMB": "Integer",
+        "ProvisionedConcurrency": "Integer"
+      },
+      "required": [
+        "MaxConcurrency",
+        "MemorySizeInMB"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/VpcConfig": {
+      "type": "structure",
+      "members": {
+        "Subnets": "AWS::SageMaker::EndpointConfig/VpcConfig.Subnets",
+        "SecurityGroupIds": "AWS::SageMaker::EndpointConfig/VpcConfig.SecurityGroupIds"
+      },
+      "required": [
+        "Subnets",
+        "SecurityGroupIds"
+      ]
+    },
+    "AWS::SageMaker::EndpointConfig/VpcConfig.SecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::EndpointConfig/VpcConfig.Subnets": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Model": {
+      "type": "structure",
+      "members": {
+        "Containers": "AWS::SageMaker::Model.Containers",
+        "EnableNetworkIsolation": "Boolean",
+        "ExecutionRoleArn": "String",
+        "InferenceExecutionConfig": "AWS::SageMaker::Model/InferenceExecutionConfig",
+        "ModelArn": "String",
+        "ModelName": "String",
+        "PrimaryContainer": "AWS::SageMaker::Model/ContainerDefinition",
+        "Tags": "AWS::SageMaker::Model.Tags",
+        "VpcConfig": "AWS::SageMaker::Model/VpcConfig"
+      }
+    },
+    "AWS::SageMaker::Model.Containers": {
+      "type": "list",
+      "member": "AWS::SageMaker::Model/ContainerDefinition",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Model.Tags": {
+      "type": "list",
+      "member": "AWS::SageMaker::Model/Tag",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Model/ContainerDefinition": {
+      "type": "structure",
+      "members": {
+        "ContainerHostname": "String",
+        "Environment": "Json",
+        "Image": "String",
+        "ImageConfig": "AWS::SageMaker::Model/ImageConfig",
+        "InferenceSpecificationName": "String",
+        "Mode": "String",
+        "ModelDataSource": "AWS::SageMaker::Model/ModelDataSource",
+        "ModelDataUrl": "String",
+        "ModelPackageName": "String",
+        "MultiModelConfig": "AWS::SageMaker::Model/MultiModelConfig"
+      }
+    },
+    "AWS::SageMaker::Model/HubAccessConfig": {
+      "type": "structure",
+      "members": {
+        "HubContentArn": "String"
+      },
+      "required": [
+        "HubContentArn"
+      ]
+    },
+    "AWS::SageMaker::Model/ImageConfig": {
+      "type": "structure",
+      "members": {
+        "RepositoryAccessMode": "String",
+        "RepositoryAuthConfig": "AWS::SageMaker::Model/RepositoryAuthConfig"
+      },
+      "required": [
+        "RepositoryAccessMode"
+      ]
+    },
+    "AWS::SageMaker::Model/InferenceExecutionConfig": {
+      "type": "structure",
+      "members": {
+        "Mode": "String"
+      },
+      "required": [
+        "Mode"
+      ]
+    },
+    "AWS::SageMaker::Model/ModelAccessConfig": {
+      "type": "structure",
+      "members": {
+        "AcceptEula": "Boolean"
+      },
+      "required": [
+        "AcceptEula"
+      ]
+    },
+    "AWS::SageMaker::Model/ModelDataSource": {
+      "type": "structure",
+      "members": {
+        "S3DataSource": "AWS::SageMaker::Model/S3DataSource"
+      },
+      "required": [
+        "S3DataSource"
+      ]
+    },
+    "AWS::SageMaker::Model/MultiModelConfig": {
+      "type": "structure",
+      "members": {
+        "ModelCacheSetting": "String"
+      }
+    },
+    "AWS::SageMaker::Model/RepositoryAuthConfig": {
+      "type": "structure",
+      "members": {
+        "RepositoryCredentialsProviderArn": "String"
+      },
+      "required": [
+        "RepositoryCredentialsProviderArn"
+      ]
+    },
+    "AWS::SageMaker::Model/S3DataSource": {
+      "type": "structure",
+      "members": {
+        "CompressionType": "String",
+        "HubAccessConfig": "AWS::SageMaker::Model/HubAccessConfig",
+        "ModelAccessConfig": "AWS::SageMaker::Model/ModelAccessConfig",
+        "S3DataType": "String",
+        "S3Uri": "String"
+      },
+      "required": [
+        "CompressionType",
+        "S3DataType",
+        "S3Uri"
+      ]
+    },
+    "AWS::SageMaker::Model/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::SageMaker::Model/VpcConfig": {
+      "type": "structure",
+      "members": {
+        "SecurityGroupIds": "AWS::SageMaker::Model/VpcConfig.SecurityGroupIds",
+        "Subnets": "AWS::SageMaker::Model/VpcConfig.Subnets"
+      },
+      "required": [
+        "Subnets",
+        "SecurityGroupIds"
+      ]
+    },
+    "AWS::SageMaker::Model/VpcConfig.SecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Model/VpcConfig.Subnets": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::SecurityHub::ConfigurationPolicy": {
       "type": "structure",

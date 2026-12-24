@@ -406,6 +406,9 @@ AWS::SSM::ResourceDataSync		BucketName,BucketPrefix,BucketRegion,KMSKeyArn,S3Des
 AWS::SSO::Assignment		InstanceArn,PermissionSetArn,PrincipalId,PrincipalType,TargetId,TargetType
 AWS::SSO::Instance	IdentityStoreId,InstanceArn,OwnerAccountId,Status	Name,Tags
 AWS::SSO::PermissionSet	PermissionSetArn	CustomerManagedPolicyReferences,Description,InlinePolicy,InstanceArn,ManagedPolicies,Name,PermissionsBoundary,RelayStateType,SessionDuration,Tags
+AWS::SageMaker::Endpoint	EndpointArn	DeploymentConfig,EndpointConfigName,EndpointName,ExcludeRetainedVariantProperties,RetainAllVariantProperties,RetainDeploymentConfig,Tags
+AWS::SageMaker::EndpointConfig	EndpointConfigArn	AsyncInferenceConfig,CrossRegionTrafficConfig,DataCaptureConfig,EnableNetworkIsolation,EndpointConfigName,ExecutionRoleArn,ExplainerConfig,KmsKeyId,MetricsConfig,ProductionVariants,ShadowProductionVariants,Tags,VpcConfig	iam:PassRole
+AWS::SageMaker::Model	ModelArn	Containers,EnableNetworkIsolation,ExecutionRoleArn,InferenceExecutionConfig,ModelName,PrimaryContainer,Tags,VpcConfig	iam:PassRole
 AWS::Scheduler::Schedule	Arn	Description,EndDate,FlexibleTimeWindow,GroupName,KmsKeyArn,Name,ScheduleExpression,ScheduleExpressionTimezone,StartDate,State,Target	iam:PassRole
 AWS::Scheduler::ScheduleGroup	Arn,CreationDate,LastModificationDate,State	Name,Tags
 AWS::SecretsManager::ResourcePolicy	Id	BlockPublicPolicy,ResourcePolicy,SecretId

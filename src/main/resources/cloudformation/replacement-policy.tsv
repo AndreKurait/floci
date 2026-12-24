@@ -407,6 +407,9 @@ AWS::SSM::ResourceDataSync	provisioner
 AWS::SSO::Assignment	engine
 AWS::SSO::Instance	engine
 AWS::SSO::PermissionSet	engine
+AWS::SageMaker::Endpoint	engine
+AWS::SageMaker::EndpointConfig	engine
+AWS::SageMaker::Model	engine
 AWS::Scheduler::Schedule	own:Cleanup addresses a schedule by group and name. Moving groups can keep the name.
 AWS::Scheduler::ScheduleGroup	provisioner
 AWS::SecretsManager::ResourcePolicy	engine

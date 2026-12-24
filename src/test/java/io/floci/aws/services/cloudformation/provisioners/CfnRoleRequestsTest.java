@@ -148,6 +148,8 @@ class CfnRoleRequestsTest {
             AWS::SNS::Topic | {"DeliveryStatusLogging":[{"Protocol":"http/s","SuccessFeedbackRoleArn":"@a"},{"Protocol":"sqs","FailureFeedbackRoleArn":"@b"}]} | a>sns b>sns
             AWS::SSM::Association | {"AssociationDispatchAssumeRole":"@a"} | a>ssm
             AWS::SSM::Document | {"DocumentType":"Automation","Content":{"schemaVersion":"0.3","assumeRole":"@a"}} | a>ssm
+            AWS::SageMaker::EndpointConfig | {"ExecutionRoleArn":"@a"} | a>sagemaker
+            AWS::SageMaker::Model | {"ExecutionRoleArn":"@a"} | a>sagemaker
             AWS::Scheduler::Schedule | {"Target":{"RoleArn":"@a"}} | a>scheduler
             AWS::StepFunctions::StateMachine | {"RoleArn":"@a"} | a>states
             AWS::Transfer::Server | {"LoggingRole":"@a","IdentityProviderDetails":{"InvocationRole":"@b"},"WorkflowDetails":{"OnUpload":[{"ExecutionRole":"@c"}]}} | a>transfer b>transfer c>transfer

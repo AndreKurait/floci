@@ -167,6 +167,8 @@ final class CfnRoleRequests {
             entry("AWS::SSM::Association", same("ssm:CreateAssociation", "AssociationDispatchAssumeRole")),
             entry("AWS::SSM::Document",
                     new Roles(List.of("Content", "DocumentType", "DocumentFormat"), CfnRoleRequests::document)),
+            entry("AWS::SageMaker::EndpointConfig", same("sagemaker:CreateEndpointConfig", "ExecutionRoleArn")),
+            entry("AWS::SageMaker::Model", same("sagemaker:CreateModel", "ExecutionRoleArn")),
             entry("AWS::Scheduler::Schedule", same("scheduler:CreateSchedule", "Target")),
             entry("AWS::StepFunctions::StateMachine", lower("states:CreateStateMachine", "RoleArn")),
             entry("AWS::Transfer::Server",

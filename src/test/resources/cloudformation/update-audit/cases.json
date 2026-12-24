@@ -1320,6 +1320,19 @@
     "a": {"RuleGroup": {"RulesSource": {"StatefulRules": [{"Action": "PASS", "Header": {"Protocol": "TCP", "Source": "ANY", "SourcePort": "ANY", "Direction": "FORWARD", "Destination": "ANY", "DestinationPort": "443"}, "RuleOptions": [{"Keyword": "sid", "Settings": ["1"]}]}]}}, "SummaryConfiguration": {"RuleOptions": ["SID"]}, "Description": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"RuleGroup": {"RuleVariables": {"IPSets": {"HOME": {"Definition": ["10.0.0.0/8"]}}}, "RulesSource": {"StatefulRules": [{"Action": "DROP", "Header": {"Protocol": "TCP", "Source": "ANY", "SourcePort": "ANY", "Direction": "FORWARD", "Destination": "ANY", "DestinationPort": "443"}, "RuleOptions": [{"Keyword": "sid", "Settings": ["2"]}]}]}}, "SummaryConfiguration": {"RuleOptions": ["MSG"]}, "Description": "two", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "SageMakerEndpointConfig": {
+    "type": "AWS::SageMaker::EndpointConfig",
+    "extra": {"M": {"Type": "AWS::SageMaker::Model", "Properties": {"ModelName": "{S}-m", "PrimaryContainer": {"Image": "example/model:1"}}}},
+    "fixed": {"EndpointConfigName": "{S}", "ProductionVariants": [{"VariantName": "All", "ModelName": {"Fn::GetAtt": ["M", "ModelName"]}, "InitialInstanceCount": 1, "InstanceType": "ml.t2.medium"}]},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "SageMakerModel": {
+    "type": "AWS::SageMaker::Model",
+    "fixed": {"ModelName": "{S}", "PrimaryContainer": {"Image": "example/model:1", "Environment": {"A": "1"}}, "ExecutionRoleArn": "@{RoleAArn}", "EnableNetworkIsolation": true},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

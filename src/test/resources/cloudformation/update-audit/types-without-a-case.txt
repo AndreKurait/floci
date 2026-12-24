@@ -194,6 +194,7 @@ AWS::SSM::PatchBaseline
 AWS::SSM::ResourceDataSync
 AWS::SSO::Assignment
 AWS::SSO::Instance
+AWS::SageMaker::Endpoint
 AWS::SecretsManager::RotationSchedule
 AWS::SecretsManager::SecretTargetAttachment
 AWS::SecurityHub::ConfigurationPolicy

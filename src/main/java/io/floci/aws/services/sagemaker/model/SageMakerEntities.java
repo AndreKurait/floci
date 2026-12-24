@@ -23,6 +23,8 @@ public final class SageMakerEntities {
         public String executionRoleArn;
         /** The {@code VpcConfig} the request gave; null for none. */
         public Map<String, Object> vpcConfig;
+        /** The other members the request gave, which change nothing for the endpoint's container. */
+        public Map<String, Object> settings = new LinkedHashMap<>();
         public long creationTime;
         public String region;
         public String accountId;
@@ -35,6 +37,8 @@ public final class SageMakerEntities {
         public String endpointConfigName;
         public String endpointConfigArn;
         public List<Map<String, Object>> productionVariants = new ArrayList<>();
+        /** The other members the request gave, which change nothing for the endpoint's container. */
+        public Map<String, Object> settings = new LinkedHashMap<>();
         public long creationTime;
         public String region;
         public String accountId;

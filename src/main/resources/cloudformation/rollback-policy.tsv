@@ -407,6 +407,9 @@ AWS::SSM::ResourceDataSync	own
 AWS::SSO::Assignment	none:no property is updated in place
 AWS::SSO::Instance	replay
 AWS::SSO::PermissionSet	own
+AWS::SageMaker::Endpoint	own
+AWS::SageMaker::EndpointConfig	own
+AWS::SageMaker::Model	own
 AWS::Scheduler::Schedule	own
 AWS::Scheduler::ScheduleGroup	own
 AWS::SecretsManager::ResourcePolicy	own

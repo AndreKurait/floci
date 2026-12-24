@@ -42,6 +42,7 @@ order:
   - AWS::RDS
   - AWS::DocDB
   - AWS::Neptune
+  - AWS::SageMaker
   - AWS::NetworkFirewall
   - AWS::DSQL
   - AWS::ElastiCache
@@ -226,6 +227,7 @@ service_labels:
   AWS::IdentityStore: Identity Store
   AWS::GlobalAccelerator: Global Accelerator
   AWS::NetworkFirewall: Network Firewall
+  AWS::SageMaker: SageMaker
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -347,6 +349,9 @@ notes:
   AWS::NetworkFirewall::FirewallPolicy: '`Ref` returns the ARN; a description that the template drops stays'
   AWS::NetworkFirewall::LoggingConfiguration: '`Ref` returns the ARN of the firewall; Floci writes no firewall logs'
   AWS::NetworkFirewall::RuleGroup: '`Ref` returns the ARN; a description or summary configuration that the template drops stays'
+  AWS::SageMaker::Endpoint: '`Ref` returns the ARN; starts a real container, and the stack waits until the endpoint is `InService`; another `EndpointConfigName` starts the container again'
+  AWS::SageMaker::EndpointConfig: '`Ref` returns the ARN; only its tags change in place; Floci keeps the settings, and only the first variant''s `ModelName` counts for the endpoint'
+  AWS::SageMaker::Model: '`Ref` returns the ARN; only its tags change in place'
   AWS::Neptune::DBCluster: 'starts a real container; an update leaves a setting that the template drops, but for `EnableCloudwatchLogsExports` and `AssociatedRoles`, which follow the template; `DBPort` counts for a create alone'
   AWS::Neptune::DBClusterParameterGroup: '`Parameters` and `Tags` update in place, and a parameter that the template drops is reset'
   AWS::Neptune::DBInstance: 'needs a `DBClusterIdentifier`; an update leaves a setting that the template drops'

@@ -50,6 +50,10 @@ public class SageMakerService {
     static final int DEFAULT_LIMIT = 100;
     static final int MAX_RESULTS_CEILING = 100;
     private static final ObjectMapper STATIC_MAPPER = JacksonConfig.jsonMapper();
+    private static final List<String> MODEL_SETTINGS = List.of("InferenceExecutionConfig", "EnableNetworkIsolation");
+    private static final List<String> CONFIG_SETTINGS = List.of("DataCaptureConfig", "KmsKeyId",
+            "AsyncInferenceConfig", "ExplainerConfig", "ShadowProductionVariants", "ExecutionRoleArn", "VpcConfig",
+            "EnableNetworkIsolation", "MetricsConfig");
 
     private final StorageBackend<String, ModelResource> modelStore;
     private final StorageBackend<String, EndpointConfigResource> endpointConfigStore;
@@ -119,6 +123,7 @@ public class SageMakerService {
         model.modelArn = arn(region, SageMakerResourceType.MODEL.resource(name));
         model.executionRoleArn = text(request, "ExecutionRoleArn");
         model.vpcConfig = vpcConfig(request);
+        model.settings = settings(request, MODEL_SETTINGS);
         model.creationTime = nowMillis();
         model.region = region;
         model.accountId = regionResolver.getAccountId();
@@ -129,6 +134,16 @@ public class SageMakerService {
         ObjectNode out = mapper.createObjectNode();
         out.put("ModelArn", model.modelArn);
         return out;
+    }
+
+    private Map<String, Object> settings(JsonNode request, List<String> names) {
+        ObjectNode settings = mapper.createObjectNode();
+        for (String name : names) {
+            if (request.hasNonNull(name)) {
+                settings.set(name, request.get(name));
+            }
+        }
+        return map(settings);
     }
 
     private Map<String, Object> vpcConfig(JsonNode request) {
@@ -151,6 +166,7 @@ public class SageMakerService {
         if (m.vpcConfig != null) {
             out.set("VpcConfig", mapper.valueToTree(m.vpcConfig));
         }
+        out.setAll(mapper.<ObjectNode>valueToTree(m.settings));
         out.put("CreationTime", EpochSeconds.fromMillis(m.creationTime));
         return out;
     }
@@ -215,6 +231,7 @@ public class SageMakerService {
         cfg.endpointConfigName = name;
         cfg.endpointConfigArn = arn(region, SageMakerResourceType.ENDPOINT_CONFIG.resource(name));
         cfg.productionVariants = variants;
+        cfg.settings = settings(request, CONFIG_SETTINGS);
         cfg.creationTime = nowMillis();
         cfg.region = region;
         cfg.accountId = regionResolver.getAccountId();
@@ -233,6 +250,7 @@ public class SageMakerService {
         out.put("EndpointConfigName", cfg.endpointConfigName);
         out.put("EndpointConfigArn", cfg.endpointConfigArn);
         out.set("ProductionVariants", mapper.valueToTree(cfg.productionVariants));
+        out.setAll(mapper.<ObjectNode>valueToTree(cfg.settings));
         out.put("CreationTime", EpochSeconds.fromMillis(cfg.creationTime));
         return out;
     }

@@ -136,6 +136,22 @@ containers get no AWS credentials from Floci (see [Workloads Floci launches, und
 
 Floci stops endpoint containers when it shuts down. With persistent storage, each endpoint that was `InService` or still `Creating` goes back to `Creating` when Floci starts again. Its container is started afresh from its endpoint config and model, `ModelDataUrl` included, and the endpoint reports `InService` once `/ping` answers. If the container can't be started, the endpoint reports `Failed` with the reason, for instance when its model was deleted. A container a crash left running is replaced, a `Failed` endpoint stays as it is, and one a crash left `Deleting` is deleted with its container. Endpoint containers are named after the endpoint's account, Region and name, so endpoints of the same name in two accounts or Regions don't share one.
 
+## CloudFormation
+
+A stack creates, updates and deletes
+[`AWS::SageMaker::Model`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-model.html),
+[`EndpointConfig`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-endpointconfig.html) and
+[`Endpoint`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-endpoint.html).
+
+- The stack waits until an endpoint is `InService`. One whose container does not start fails the stack with the
+  endpoint's `FailureReason`, and a failed update starts the former configuration again.
+- `ExecutionRoleArn` of a model or endpoint configuration needs `iam:PassRole` for `sagemaker.amazonaws.com`, as in the
+  direct calls.
+- `DescribeModel` and `DescribeEndpointConfig` return the other settings, like `EnableNetworkIsolation`,
+  `DataCaptureConfig` or `KmsKeyId`, but they change nothing for the container: it is not isolated, nothing is captured
+  and no volume is encrypted.
+- `DeploymentConfig` and the `Retain` settings of an endpoint are ignored: its container is replaced at once.
+
 ## Examples
 
 ```python
