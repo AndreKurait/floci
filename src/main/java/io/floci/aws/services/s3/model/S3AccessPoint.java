@@ -7,6 +7,8 @@ import io.floci.aws.services.s3.S3ResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -24,6 +26,7 @@ public class S3AccessPoint {
     private String publicAccessBlockConfiguration;
     private String policy;
     private Instant creationDate;
+    private Map<String, String> tags = new LinkedHashMap<>();
 
     public S3AccessPoint() {
     }
@@ -145,6 +148,14 @@ public class S3AccessPoint {
 
     public void setCreationDate(Instant creationDate) {
         this.creationDate = creationDate;
+    }
+
+    public Map<String, String> getTags() {
+        return tags;
+    }
+
+    public void setTags(Map<String, String> tags) {
+        this.tags = tags != null ? tags : new LinkedHashMap<>();
     }
 
     public String arn() {

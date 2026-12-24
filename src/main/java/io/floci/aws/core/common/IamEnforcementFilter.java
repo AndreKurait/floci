@@ -623,8 +623,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
 
         conditionContextResolver.deriveSecurityGroupTarget(ctx, resolvedOperation.operation(), region, accountId);
-        List<String> resources = resolveResourceArns(credentialScope, action,
-                targetResources(credentialScope, resolvedOperation.operation(), ctx, region, accountId));
+        // A request made through an access point is checked on each resource's through it too, which the access
+        // point's policy decides (AccessPointRequests#through).
+        List<String> resources = AccessPointRequests.through(resolvedOperation.operation(),
+                resolveResourceArns(credentialScope, action,
+                        targetResources(credentialScope, resolvedOperation.operation(), ctx, region, accountId)),
+                requestContext.getS3AccessPointArn());
 
         boolean restXml = servesRestXml(credentialScope);
         Optional<PresignedScope> presignedScope = iamService.presignedScope(akid);
@@ -2206,6 +2210,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 // authorized as (StartAsyncInvoke names its model in its body, InvokeModel in its path).
                 conditionContextResolver.putRoutedKeys(resolvedOperation(ctx), resource, ctx, region, accountId,
                         effectiveContext);
+                // The keys of the access point the request was made through, or of the one the resource names.
+                conditionContextResolver.putAccessPointKeys(resolvedOperation(ctx), resource, ctx, effectiveContext);
                 // The keys are those of the connection the request's own action is routed on, which a role it passes
                 // is checked with too; the endpoint's policy decides only the actions of the endpoint's service.
                 RequestConnection connection = routed(requestConnection(), operationAction,
@@ -3017,15 +3023,30 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         authorizePostObject(authorizationHeader, resource, region, null);
     }
 
-    /** The form's own signing facts, without trusting unrelated outer HTTP headers. */
+    /**
+     * {@link #authorizePostObject(String, String, String)} with {@code formConditions}, the keys the form gives, its
+     * own signing facts among them and none of the outer HTTP headers', and each checked resource's own
+     * ({@link IamConditionContextResolver#withResourceContext}), as {@link #filter} checks a resource a request names:
+     * an access point's tags for the object through it.
+     */
     public void authorizePostObject(String authorizationHeader, String resource, String region,
-                                    Map<String, List<String>> authenticationConditions) {
+                                    Map<String, List<String>> formConditions) {
         for (String action : IamAuthorizedActions.postObject()) {
-            authorizeAdditionalResource(authorizationHeader, action, resource, null, null,
-                    authenticationConditions, new DeniedEvent("PostObject", region), null);
+            for (String checked : throughAccessPoint(resource)) {
+                authorizeAdditionalResource(authorizationHeader, action, checked, null, null,
+                        new DeniedEvent("PostObject", region), postObjectContext(formConditions, action, checked),
+                        false, requestConnection());
+            }
         }
     }
 
+    /**
+     * {@link #authorizeAdditionalResource(String, String, String, ResourcePolicyDecision, String)} for an S3 object
+     * the request reads beside its own target, a copy's source, with the tags of the version {@code versionId} names,
+     * or the current one, as {@code s3:ExistingObjectTag/<key>} where the action takes the key, and for a version
+     * action with the version ({@link IamConditionContextResolver#objectVersionConditions}), as the object's own
+     * request carries them, so the version's ACL is the one its grants are read from.
+     */
     public void authorizeObjectResource(String authorizationHeader, String action, String resource, String versionId,
                                         ResourcePolicyDecision resourcePolicyDecision, String resourceOwnerAccountId) {
         authorizeObjectResource(authorizationHeader, action, resource, versionId, resourcePolicyDecision,
@@ -3035,9 +3056,31 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     public void authorizeObjectResource(String authorizationHeader, String action, String resource, String versionId,
                                         ResourcePolicyDecision resourcePolicyDecision, String resourceOwnerAccountId,
                                         Map<String, List<String>> authenticationConditions) {
+        authorizeObjectResource(authorizationHeader, action, resource, resource, versionId, resourcePolicyDecision,
+                resourceOwnerAccountId, authenticationConditions);
+    }
+
+    /**
+     * {@link #authorizeObjectResource(String, String, String, String, ResourcePolicyDecision, String)} on
+     * {@code resource}, the object {@code object} names or that object through an access point, with the keys of
+     * {@code object}'s version and those of the tags {@code resource} has
+     * ({@link IamConditionContextResolver#resourceTags}), an access point's for the object through it.
+     */
+    public void authorizeObjectResource(String authorizationHeader, String action, String resource, String object,
+                                        String versionId, ResourcePolicyDecision resourcePolicyDecision,
+                                        String resourceOwnerAccountId,
+                                        Map<String, List<String>> authenticationConditions) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        Map<String, List<String>> tags = conditionContextResolver.resourceTags(action, resource);
+        if (tags != null) {
+            conditions.putAll(tags);
+        }
+        Map<String, List<String>> version = conditionContextResolver.objectVersionConditions(action, object, versionId);
+        if (version != null) {
+            conditions.putAll(version);
+        }
         authorizeAdditionalResource(authorizationHeader, action, resource, resourcePolicyDecision,
-                resourceOwnerAccountId, authenticationConditions, null,
-                conditionContextResolver.objectVersionConditions(action, resource, versionId), null, false,
+                resourceOwnerAccountId, authenticationConditions, null, conditions, null, false,
                 requestConnection());
     }
 
@@ -3175,8 +3218,27 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public void authorizePostObjectTagging(String authorizationHeader, String action, String resource, String region,
                                            Map<String, List<String>> requestConditions) {
-        authorizeAdditionalResource(authorizationHeader, action, resource, null, null,
-                new DeniedEvent("PostObject", region), requestConditions, false, requestConnection());
+        for (String checked : throughAccessPoint(resource)) {
+            authorizeAdditionalResource(authorizationHeader, action, checked, null, null,
+                    new DeniedEvent("PostObject", region), postObjectContext(requestConditions, action, checked),
+                    false, requestConnection());
+        }
+    }
+
+    /** The keys a browser POST upload's check of {@code action} on {@code resource} carries: the form's and its own. */
+    private Map<String, List<String>> postObjectContext(Map<String, List<String>> requestConditions, String action,
+                                                        String resource) {
+        return conditionContextResolver.withResourceContext(requestConditions == null ? Map.of() : requestConditions,
+                action, resource);
+    }
+
+    /**
+     * The resources a check of {@code resource} for the request is made on: {@code resource} and, for a request made
+     * through an access point, first the resource through it ({@link AccessPointRequests#through}).
+     */
+    private List<String> throughAccessPoint(String resource) {
+        return AccessPointRequests.through(requestContext.getS3AccessPointOperation(), List.of(resource),
+                requestContext.getS3AccessPointArn());
     }
 
     /** A CloudTrail record to write when IAM refuses a request: its event name and its Region. */
@@ -3444,6 +3506,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 }
                 conditionContext.putAll(requestConditions);
             }
+            // The keys of the access point the resource is read through (a copy's source), or that it names.
+            conditionContextResolver.putAccessPointKeys(requestContext.getS3AccessPointOperation(), resource, null,
+                    conditionContext);
 
             Decided decided = decideAs(caller, accountId, region, action, operationAction, resource,
                     conditionContext, resourcePolicyDecision, resourceOwnerAccountId, providedPolicyDocuments,
@@ -4121,8 +4186,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     private void decideServiceCall(ContainerRequestContext ctx, ServicePrincipalKeys.Key key, String action,
                                    String credentialScope, String operation, String region, String accountId) {
-        List<String> resources = granted(key, action) ? resolveResourceArns(credentialScope,
-                targetResources(credentialScope, operation, ctx, region, accountId)) : List.of();
+        List<String> resources = granted(key, action) ? AccessPointRequests.through(operation,
+                resolveResourceArns(credentialScope,
+                        targetResources(credentialScope, operation, ctx, region, accountId)),
+                requestContext.getS3AccessPointArn()) : List.of();
         Map<String, List<String>> requestKeys = resources.isEmpty() ? null
                 : conditionContextResolver.resolve(credentialScope, action, ctx);
         Map<String, List<String>> keys = requestKeys == null ? Map.of() : requestKeys;
@@ -4147,6 +4214,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                    Map<String, List<String>> requestKeys) {
         Map<String, List<String>> withTransport = new HashMap<>(requestKeys);
         putRequestTransport(withTransport);
+        conditionContextResolver.putAccessPointKeys(requestContext.getS3AccessPointOperation(), resource, null,
+                withTransport);
         boolean allowed = granted(key, action) && resource != null
                 && new ServiceCallAuthorizer(config, evaluator, resourcePolicyProviders).authorize(key.service(),
                 action, resource, key.sourceArn(), key.sourceAccount(), withTransport) == Decision.ALLOW;

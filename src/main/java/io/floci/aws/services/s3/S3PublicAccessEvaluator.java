@@ -8,6 +8,7 @@ import io.floci.aws.services.iam.PublicAccessConditions;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
 import io.floci.aws.services.iam.RequestPrincipal;
+import io.floci.aws.services.s3.model.S3AccessPoint;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -18,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -30,15 +32,22 @@ final class S3PublicAccessEvaluator {
      * principal out of Block Public Access's definition of public, by each name in lower case.
      * A key holding an IP address pins only a narrow range.
      */
-    private static final Map<String, TrustedKey> NON_PUBLIC_CONDITION_KEYS = trustedConditionKeys();
+    private static final Map<String, TrustedKey> NON_PUBLIC_CONDITION_KEYS =
+            withOrganizationPaths(PublicAccessTrustedKeys.ofAnyCase("s3"));
+    /** The same keys as an access point policy reads them, a key naming a set of access points no longer pinning. */
+    private static final Map<String, TrustedKey> ACCESS_POINT_CONDITION_KEYS =
+            withOrganizationPaths(PublicAccessTrustedKeys.ofAccessPointPolicyAnyCase("s3"));
+    /** The network origins whose access point is never public, whatever its policy says. */
+    private static final Set<String> NON_PUBLIC_NETWORK_ORIGINS =
+            PublicAccessTrustedKeys.accessPointPoliciesOf("s3").nonPublicNetworkOrigins();
 
     private static final String DATA_ACCESS_POINT_ARN_CONDITION_KEY = "s3:dataaccesspointarn";
     private static final Pattern ARN_LOCATION = Pattern.compile("[a-z0-9-]+");
     private static final Pattern ACCOUNT_ID = Pattern.compile("[0-9]{12}");
     private static final Pattern ACCESS_POINT_NAME = Pattern.compile("[a-zA-Z0-9*?._-]+");
 
-    private static Map<String, TrustedKey> trustedConditionKeys() {
-        Map<String, TrustedKey> keys = new LinkedHashMap<>(PublicAccessTrustedKeys.ofAnyCase("s3"));
+    private static Map<String, TrustedKey> withOrganizationPaths(Map<String, TrustedKey> trusted) {
+        Map<String, TrustedKey> keys = new LinkedHashMap<>(trusted);
         keys.putIfAbsent("aws:principalorgpaths", new TrustedKey("aws:PrincipalOrgPaths", "String", false));
         return Map.copyOf(keys);
     }
@@ -102,12 +111,26 @@ final class S3PublicAccessEvaluator {
      * ARN whose 12-digit account is fixed.
      */
     static boolean policyIsPublic(ObjectMapper objectMapper, String policy) {
+        return isPublic(objectMapper, policy, NON_PUBLIC_CONDITION_KEYS);
+    }
+
+    /**
+     * Whether Block Public Access considers {@code accessPoint}'s policy public. The S3 user guide reads it as a bucket
+     * policy except where its block public access page lists otherwise: an access point of a network origin it names
+     * is never public, and a key whose value names a set of access points no longer keeps the policy private.
+     */
+    static boolean accessPointPolicyIsPublic(ObjectMapper objectMapper, S3AccessPoint accessPoint, String policy) {
+        return !NON_PUBLIC_NETWORK_ORIGINS.contains(accessPoint.getNetworkOrigin())
+                && isPublic(objectMapper, policy, ACCESS_POINT_CONDITION_KEYS);
+    }
+
+    private static boolean isPublic(ObjectMapper objectMapper, String policy, Map<String, TrustedKey> trusted) {
         if (policy == null || policy.isBlank()) {
             return false;
         }
         try {
             for (JsonNode statement : PolicyDocument.statementsOf(objectMapper.readTree(policy))) {
-                if (statementIsPublic(statement)) {
+                if (statementIsPublic(statement, trusted)) {
                     return true;
                 }
             }
@@ -118,7 +141,7 @@ final class S3PublicAccessEvaluator {
         }
     }
 
-    private static boolean statementIsPublic(JsonNode statement) {
+    private static boolean statementIsPublic(JsonNode statement, Map<String, TrustedKey> trusted) {
         if (statement == null || !statement.isObject()) {
             return false;
         }
@@ -128,10 +151,10 @@ final class S3PublicAccessEvaluator {
         if (!PolicyDocument.grantsToEveryone(statement)) {
             return false;
         }
-        return !conditionPinsToFixedValues(statement.path("Condition"));
+        return !conditionPinsToFixedValues(statement.path("Condition"), trusted);
     }
 
-    private static boolean conditionPinsToFixedValues(JsonNode conditions) {
+    private static boolean conditionPinsToFixedValues(JsonNode conditions, Map<String, TrustedKey> trusted) {
         if (conditions == null || !conditions.isObject()) {
             return false;
         }
@@ -153,11 +176,11 @@ final class S3PublicAccessEvaluator {
                         && principalArnEqualityPinsAccess(operatorName, entry.getValue())) {
                     return true;
                 }
-                if (DATA_ACCESS_POINT_ARN_CONDITION_KEY.equals(conditionKey)
+                TrustedKey key = trusted.get(conditionKey);
+                if (DATA_ACCESS_POINT_ARN_CONDITION_KEY.equals(conditionKey) && key != null && key.fixedAccount()
                         && allValuesFixed(entry.getValue(), S3PublicAccessEvaluator::isFixedAccountAccessPointArn)) {
                     return true;
                 }
-                TrustedKey key = NON_PUBLIC_CONDITION_KEYS.get(entry.getKey().toLowerCase(Locale.ROOT));
                 if (key == null || key.holdsIpAddress() != operatorName.equalsIgnoreCase("IpAddress")) {
                     continue;
                 }
