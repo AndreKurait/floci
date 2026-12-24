@@ -122,6 +122,7 @@ class VpcPublicInstanceRecoveryTest {
             return callback;
         });
         doNothing().when(manager).reconcile();
+        doNothing().when(manager).routeArrivals();
         manager.register(identity, "helper", List.of());
     }
 
@@ -133,7 +134,8 @@ class VpcPublicInstanceRecoveryTest {
         assertDoesNotThrow(() -> manager.attachPublicInstance(identity, "helper", PUBLIC_IP));
 
         verifyNoInteractions(connect);
-        verify(manager, times(2)).reconcile();
+        verify(manager).routeArrivals();
+        verify(manager).reconcile();
     }
 
     @Test
@@ -144,7 +146,8 @@ class VpcPublicInstanceRecoveryTest {
         verify(connect).withNetworkId(TRANSPORT);
         verify(connect).withContainerId("helper");
         verify(connect).exec();
-        verify(manager, times(3)).reconcile();
+        verify(manager).routeArrivals();
+        verify(manager, times(2)).reconcile();
     }
 
     @Test
