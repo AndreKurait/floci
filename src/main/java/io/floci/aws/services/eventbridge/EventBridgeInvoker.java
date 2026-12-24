@@ -372,7 +372,7 @@ public class EventBridgeInvoker {
                 publish.put("Message", payload);
                 targetAccess.requireRoleOrPolicy(ruleArn, ruleAccount(ruleArn), arn, target.getRoleArn(),
                         "sns:Publish", "sns:Publish", publish, topicRegion);
-                snsService.publish(arn, null, payload, "EventBridge", topicRegion);
+                snsService.publish(arn, null, payload, null, topicRegion);
                 LOG.debugv("EventBridge delivered to SNS: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "batch", BatchResourceType.JOB_QUEUE.stem())) {
                 if (batchService == null || target.getBatchParameters() == null) {

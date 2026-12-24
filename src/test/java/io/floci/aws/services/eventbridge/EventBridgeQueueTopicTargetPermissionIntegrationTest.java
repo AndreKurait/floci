@@ -112,7 +112,7 @@ class EventBridgeQueueTopicTargetPermissionIntegrationTest {
             verify(sqs, times(expected)).sendMessage(argThat(url -> url.endsWith("/" + name)), any(), isNull(),
                     any(), isNull(), eq(REGION));
         } else {
-            verify(sns, times(expected)).publish(eq(targetArn), isNull(), any(), eq("EventBridge"), eq(REGION));
+            verify(sns, times(expected)).publish(eq(targetArn), isNull(), any(), isNull(), eq(REGION));
         }
     }
 
