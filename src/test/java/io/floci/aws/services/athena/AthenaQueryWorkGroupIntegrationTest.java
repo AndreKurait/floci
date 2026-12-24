@@ -148,12 +148,35 @@ class AthenaQueryWorkGroupIntegrationTest {
         }
     }
 
-    /** The KMS key the execution of {@code SELECT 1} in {@code workGroup} reports for its results. */
-    private static String keyOf(String workGroup, String resultConfiguration) {
+    @Test
+    void aQuerysResultsHaveTheExpectedOwnerAndAclItAsksForOrElseItsWorkGroups() {
+        call("CreateWorkGroup", "{ \"Name\": \"query-wg-owner\", \"Configuration\": { "
+                + "\"EnforceWorkGroupConfiguration\": false, \"ResultConfiguration\": { \"OutputLocation\": "
+                + "\"s3://query-wg-owned/\", \"ExpectedBucketOwner\": \"000000000000\", \"AclConfiguration\": "
+                + "{ \"S3AclOption\": \"BUCKET_OWNER_FULL_CONTROL\" } } } }").statusCode(200);
+
+        executionOf("query-wg-owner", "{}").rootPath("QueryExecution")
+                .body("Status.State", equalTo("SUCCEEDED"))
+                .body("ResultConfiguration.ExpectedBucketOwner", equalTo("000000000000"))
+                .body("ResultConfiguration.AclConfiguration.S3AclOption", equalTo("BUCKET_OWNER_FULL_CONTROL"));
+        // The bucket is this account's.
+        executionOf("query-wg-owner", "{ \"ExpectedBucketOwner\": \"111122223333\" }").rootPath("QueryExecution")
+                .body("Status.State", equalTo("FAILED"))
+                .body("Status.StateChangeReason", equalTo("Access Denied"))
+                .body("ResultConfiguration.ExpectedBucketOwner", equalTo("111122223333"));
+    }
+
+    /** The execution of {@code SELECT 1} in {@code workGroup}, as GetQueryExecution answers it. */
+    private static ValidatableResponse executionOf(String workGroup, String resultConfiguration) {
         String id = call("StartQueryExecution", "{ \"QueryString\": \"SELECT 1\", \"WorkGroup\": \"" + workGroup
                 + "\", \"ResultConfiguration\": " + resultConfiguration + " }")
                 .statusCode(200).extract().path("QueryExecutionId");
-        return call("GetQueryExecution", "{ \"QueryExecutionId\": \"" + id + "\" }").statusCode(200)
+        return call("GetQueryExecution", "{ \"QueryExecutionId\": \"" + id + "\" }").statusCode(200);
+    }
+
+    /** The KMS key the execution of {@code SELECT 1} in {@code workGroup} reports for its results. */
+    private static String keyOf(String workGroup, String resultConfiguration) {
+        return executionOf(workGroup, resultConfiguration)
                 .body("QueryExecution.ResultConfiguration.EncryptionConfiguration.EncryptionOption", equalTo("SSE_KMS"))
                 .extract().path("QueryExecution.ResultConfiguration.EncryptionConfiguration.KmsKey");
     }

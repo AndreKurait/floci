@@ -176,6 +176,28 @@ class AthenaUpdateWorkGroupIntegrationTest {
                 .body("EncryptionConfiguration", nullValue());
     }
 
+    @Test
+    void updateWorkGroupChangesTheExpectedOwnerAndTheAclOfResultsEachOnItsOwn() {
+        String name = "analytics-owner-update";
+        call("CreateWorkGroup", """
+                {"Name": "%s", "Configuration": {"ResultConfiguration": {"OutputLocation": "s3://before/results/",
+                 "ExpectedBucketOwner": "111122223333",
+                 "AclConfiguration": {"S3AclOption": "BUCKET_OWNER_FULL_CONTROL"}}}}""".formatted(name));
+
+        updateResults(name, "{\"ExpectedBucketOwner\": \"444455556666\"}");
+        results(name).body("OutputLocation", equalTo("s3://before/results/"))
+                .body("ExpectedBucketOwner", equalTo("444455556666"))
+                .body("AclConfiguration", equalTo(Map.of("S3AclOption", "BUCKET_OWNER_FULL_CONTROL")));
+
+        updateResults(name, "{\"RemoveAclConfiguration\": true}");
+        results(name).body("ExpectedBucketOwner", equalTo("444455556666")).body("AclConfiguration", nullValue());
+
+        updateResults(name, "{\"RemoveExpectedBucketOwner\": true,"
+                + " \"AclConfiguration\": {\"S3AclOption\": \"BUCKET_OWNER_FULL_CONTROL\"}}");
+        results(name).body("ExpectedBucketOwner", nullValue())
+                .body("AclConfiguration.S3AclOption", equalTo("BUCKET_OWNER_FULL_CONTROL"));
+    }
+
     private static void updateResults(String name, String updates) {
         call("UpdateWorkGroup", "{\"WorkGroup\": \"" + name
                 + "\", \"ConfigurationUpdates\": {\"ResultConfigurationUpdates\": " + updates + "}}");

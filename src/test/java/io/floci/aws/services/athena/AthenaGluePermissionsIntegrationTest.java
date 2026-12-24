@@ -265,6 +265,38 @@ class AthenaGluePermissionsIntegrationTest {
         deleteResult(created);
     }
 
+    /**
+     * The canned ACL goes with the write, whose policies see it and which needs {@code s3:PutObjectAcl} beside
+     * {@code s3:PutObject}, and so does the account expected to own the bucket.
+     */
+    @Test
+    void ddlWritesItsResultWithTheAclAndToTheOwnerAskedFor() {
+        String database = "perm_db_" + suffix();
+        String bucket = bucket("athena-perm-acl");
+        String output = "s3://" + bucket + "/ddl/";
+        String acl = ",\"AclConfiguration\":{\"S3AclOption\":\"BUCKET_OWNER_FULL_CONTROL\"}";
+        String put = ATHENA + "," + allow(new String[]{"glue:*"}, "*") + ",{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:PutObject\",\"Resource\":\"arn:aws:s3:::" + bucket + "/ddl/*\",\"Condition\":{"
+                + "\"StringEquals\":{\"s3:x-amz-acl\":\"bucket-owner-full-control\"}}}";
+        String create = "CREATE DATABASE " + database;
+        User user = user("athena-perm-acl");
+        user.policy(put);
+
+        assertRefused(user.run(create, null, output), "s3:PutObject");
+        assertRefused(user.runWith(create, null, output, acl), "s3:PutObjectAcl");
+        user.policy(put + "," + allow(new String[]{"s3:PutObjectAcl"}, "arn:aws:s3:::" + bucket + "/ddl/*"));
+        JsonPath foreign = user.runWith(create, null, output, acl + ",\"ExpectedBucketOwner\":\"111122223333\"");
+        assertEquals("FAILED", foreign.getString("QueryExecution.Status.State"));
+        assertEquals("Access Denied", foreign.getString("QueryExecution.Status.StateChangeReason"));
+        glue("GetDatabase", "{\"Name\":\"" + database + "\"}").statusCode(400);
+
+        cleanup.register(() -> glue("DeleteDatabase", "{\"Name\":\"" + database + "\"}"));
+        JsonPath created = user.runWith(create, null, output, acl + ",\"ExpectedBucketOwner\":\"000000000000\"");
+        assertEquals("SUCCEEDED", created.getString("QueryExecution.Status.State"),
+                created.getString("QueryExecution.Status.StateChangeReason"));
+        deleteResult(created);
+    }
+
     /** Results are read as whoever asks for them, through Athena, and a refusal is never taken for no rows. */
     @Test
     void resultsUnderAKeyAreReadOnlyByACallerWhoMayDecryptThemThroughAthena() {
@@ -533,10 +565,15 @@ class AthenaGluePermissionsIntegrationTest {
 
         /** As {@link #run(String, String, String)}, with the result under the KMS key {@code kmsKey} when given. */
         JsonPath run(String query, String database, String output, String kmsKey) {
+            return runWith(query, database, output, kmsKey == null ? "" : ",\"EncryptionConfiguration\":{"
+                    + "\"EncryptionOption\":\"SSE_KMS\",\"KmsKey\":\"" + kmsKey + "\"}");
+        }
+
+        /** As {@link #run(String, String, String)}, with the further members {@code settings} of the configuration. */
+        JsonPath runWith(String query, String database, String output, String settings) {
             String context = database == null ? "" : ",\"QueryExecutionContext\":{\"Database\":\"" + database + "\"}";
             String result = output == null ? "" : ",\"ResultConfiguration\":{\"OutputLocation\":\"" + output + "\""
-                    + (kmsKey == null ? "" : ",\"EncryptionConfiguration\":{\"EncryptionOption\":\"SSE_KMS\","
-                            + "\"KmsKey\":\"" + kmsKey + "\"}") + "}";
+                    + settings + "}";
             String id = athena("StartQueryExecution", "{\"QueryString\":\"" + query.replace("\"", "\\\"") + "\""
                     + context + result + "}").statusCode(200).extract().path("QueryExecutionId");
             return athena("GetQueryExecution", "{\"QueryExecutionId\":\"" + id + "\"}").statusCode(200).extract()

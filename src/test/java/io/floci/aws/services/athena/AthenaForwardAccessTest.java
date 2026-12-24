@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -288,6 +289,49 @@ class AthenaForwardAccessTest {
         verify(glue, never()).createDatabase(any());
         verify(s3, never()).createBucket(anyString(), anyString());
         verify(s3, never()).putObject(anyString(), anyString(), any(), any(), any(), any());
+    }
+
+    /**
+     * "If the ExpectedBucketOwner AWS account ID does not match the actual owner of the Amazon S3 bucket, the call
+     * fails with a permissions error" (API reference, ResultConfiguration). The engine cannot send it.
+     */
+    @Test
+    void aResultBucketOfAnotherAccountThanTheExpectedOneFailsTheStatementBeforeAnythingIsDone() {
+        doThrow(new AwsException("AccessDenied", "Access Denied", 403)).when(s3)
+                .requireExpectedBucketOwner(eq("athena-results"), anyString(), eq("111122223333"));
+        when(s3.bucketExists("athena-results")).thenReturn(true);
+
+        for (boolean enforced : new boolean[] {true, false}) {
+            when(enforcement.enforces()).thenReturn(enforced);
+            for (String statement : List.of("SELECT * FROM events", "INSERT INTO events VALUES (1)",
+                    "CREATE TABLE t AS SELECT 1 AS a", "CREATE DATABASE sales")) {
+                String id = service.startQueryExecution(statement, "primary", null,
+                        new ResultConfiguration("s3://athena-results/", null, "111122223333", null));
+                awaitState(id, QueryExecutionState.FAILED);
+
+                assertEquals("Access Denied", reason(id), enforced + " " + statement);
+            }
+        }
+
+        verify(duck, never()).execute(anyString(), any(), any(), any(), any());
+        verify(duck, never()).execute(anyString(), any(), any(), any(), any(), any(), any());
+        verify(glue, never()).createDatabase(any());
+        verify(s3, never()).putObject(anyString(), anyString(), any(), any(), any(), any());
+    }
+
+    /** The owner is expected of the bucket when a result is read back too: its name may be another account's then. */
+    @Test
+    void aResultIsReadOnlyFromTheExpectedOwnersBucket() {
+        String id = service.startQueryExecution("SELECT * FROM events", "primary", null,
+                new ResultConfiguration("s3://athena-results/", null, "111122223333", null));
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+        doThrow(new AwsException("AccessDenied", "Access Denied", 403)).when(s3)
+                .requireExpectedBucketOwner(eq("athena-results"), anyString(), eq("111122223333"));
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.getQueryResults(REGION, id));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        verify(s3, never()).getObject(anyString(), anyString());
     }
 
     /** Glue's Iceberg catalog reads and writes the table's metadata files as the caller, whom the token names. */

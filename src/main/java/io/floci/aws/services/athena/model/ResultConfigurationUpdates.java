@@ -18,6 +18,18 @@ public class ResultConfigurationUpdates {
     @JsonProperty("RemoveEncryptionConfiguration")
     private Boolean removeEncryptionConfiguration;
 
+    @JsonProperty("ExpectedBucketOwner")
+    private String expectedBucketOwner;
+
+    @JsonProperty("RemoveExpectedBucketOwner")
+    private Boolean removeExpectedBucketOwner;
+
+    @JsonProperty("AclConfiguration")
+    private AclConfiguration aclConfiguration;
+
+    @JsonProperty("RemoveAclConfiguration")
+    private Boolean removeAclConfiguration;
+
     public ResultConfigurationUpdates() {}
 
     public String getOutputLocation() { return outputLocation; }
@@ -33,5 +45,17 @@ public class ResultConfigurationUpdates {
     public Boolean getRemoveEncryptionConfiguration() { return removeEncryptionConfiguration; }
     public void setRemoveEncryptionConfiguration(Boolean removeEncryptionConfiguration) {
         this.removeEncryptionConfiguration = removeEncryptionConfiguration;
+    }
+    public String getExpectedBucketOwner() { return expectedBucketOwner; }
+    public void setExpectedBucketOwner(String expectedBucketOwner) { this.expectedBucketOwner = expectedBucketOwner; }
+    public Boolean getRemoveExpectedBucketOwner() { return removeExpectedBucketOwner; }
+    public void setRemoveExpectedBucketOwner(Boolean removeExpectedBucketOwner) {
+        this.removeExpectedBucketOwner = removeExpectedBucketOwner;
+    }
+    public AclConfiguration getAclConfiguration() { return aclConfiguration; }
+    public void setAclConfiguration(AclConfiguration aclConfiguration) { this.aclConfiguration = aclConfiguration; }
+    public Boolean getRemoveAclConfiguration() { return removeAclConfiguration; }
+    public void setRemoveAclConfiguration(Boolean removeAclConfiguration) {
+        this.removeAclConfiguration = removeAclConfiguration;
     }
 }

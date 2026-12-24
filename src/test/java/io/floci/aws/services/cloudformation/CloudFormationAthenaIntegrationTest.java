@@ -40,7 +40,9 @@ class CloudFormationAthenaIntegrationTest {
             "Description": "old", "State": "DISABLED", "WorkGroupConfiguration": {
               "EnforceWorkGroupConfiguration": false, "RequesterPaysEnabled": true,
               "BytesScannedCutoffPerQuery": 10000000, "ResultConfiguration": {"OutputLocation": "s3://results/old/",
-                "EncryptionConfiguration": {"EncryptionOption": "SSE_KMS", "KmsKey": "old-key"}},
+                "EncryptionConfiguration": {"EncryptionOption": "SSE_KMS", "KmsKey": "old-key"},
+                "ExpectedBucketOwner": "111122223333",
+                "AclConfiguration": {"S3AclOption": "BUCKET_OWNER_FULL_CONTROL"}},
               "EngineVersion": {"SelectedEngineVersion": "Athena engine version 3"}},""";
 
     @RegisterExtension
@@ -138,6 +140,9 @@ class CloudFormationAthenaIntegrationTest {
         assertEquals(10_000_000L, configuration.bytesScannedCutoffPerQuery());
         assertEquals("s3://results/old/", configuration.resultConfiguration().outputLocation());
         assertEquals("old-key", configuration.resultConfiguration().encryptionConfiguration().kmsKey());
+        assertEquals("111122223333", configuration.resultConfiguration().expectedBucketOwner());
+        assertEquals("BUCKET_OWNER_FULL_CONTROL",
+                configuration.resultConfiguration().aclConfiguration().s3AclOptionAsString());
         assertEquals("Athena engine version 3", configuration.engineVersion().selectedEngineVersion());
         DataCatalog catalog = catalog();
         assertEquals("HIVE", catalog.typeAsString());

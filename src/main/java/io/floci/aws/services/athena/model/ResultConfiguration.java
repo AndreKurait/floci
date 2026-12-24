@@ -14,6 +14,12 @@ public class ResultConfiguration {
     @JsonProperty("EncryptionConfiguration")
     private EncryptionConfiguration encryptionConfiguration;
 
+    @JsonProperty("ExpectedBucketOwner")
+    private String expectedBucketOwner;
+
+    @JsonProperty("AclConfiguration")
+    private AclConfiguration aclConfiguration;
+
     public ResultConfiguration() {}
 
     public ResultConfiguration(String outputLocation) {
@@ -21,8 +27,15 @@ public class ResultConfiguration {
     }
 
     public ResultConfiguration(String outputLocation, EncryptionConfiguration encryptionConfiguration) {
+        this(outputLocation, encryptionConfiguration, null, null);
+    }
+
+    public ResultConfiguration(String outputLocation, EncryptionConfiguration encryptionConfiguration,
+                               String expectedBucketOwner, AclConfiguration aclConfiguration) {
         this.outputLocation = outputLocation;
         this.encryptionConfiguration = encryptionConfiguration;
+        this.expectedBucketOwner = expectedBucketOwner;
+        this.aclConfiguration = aclConfiguration;
     }
 
     public String getOutputLocation() { return outputLocation; }
@@ -31,4 +44,8 @@ public class ResultConfiguration {
     public void setEncryptionConfiguration(EncryptionConfiguration encryptionConfiguration) {
         this.encryptionConfiguration = encryptionConfiguration;
     }
+    public String getExpectedBucketOwner() { return expectedBucketOwner; }
+    public void setExpectedBucketOwner(String expectedBucketOwner) { this.expectedBucketOwner = expectedBucketOwner; }
+    public AclConfiguration getAclConfiguration() { return aclConfiguration; }
+    public void setAclConfiguration(AclConfiguration aclConfiguration) { this.aclConfiguration = aclConfiguration; }
 }

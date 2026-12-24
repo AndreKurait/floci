@@ -252,6 +252,16 @@ the client; with `SSE_S3` what the query engine writes has its bucket's default
 encryption; and the metadata files of an Iceberg table, which Floci's Glue catalog
 writes, have their bucket's too.
 
+`ResultConfiguration.ExpectedBucketOwner` and `AclConfiguration` are chosen the same way.
+A statement whose output location is in a bucket of another account than the
+[expected owner](https://docs.aws.amazon.com/athena/latest/APIReference/API_ResultConfiguration.html)
+fails with `Access Denied` before anything is run or written, and `GetQueryResults`
+doesn't read from such a bucket either. The canned ACL `BUCKET_OWNER_FULL_CONTROL` goes
+with the results Floci writes itself, those of DDL statements; under IAM enforcement the
+caller then needs `s3:PutObjectAcl` too, and policies see it as `s3:x-amz-acl`. Unlike on
+AWS it isn't sent with what the query engine writes, the rows of a query and the files of
+`CREATE TABLE AS` and `INSERT INTO`, so a policy that asks for it refuses those writes.
+
 ## How it works
 
 1. **Lazy sidecar start**: On the first `StartQueryExecution` call, Floci checks for a local `floci/floci-duck:1.2.0` image and starts the container. Subsequent queries reuse the running container.
