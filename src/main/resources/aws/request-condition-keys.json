@@ -17395,6 +17395,9 @@
       ]
     },
     "ses:SendEmail": {
+      "Content.Raw.Data": [
+        "rest-json/2019-09-27"
+      ],
       "Destination.BccAddresses.*": [
         "rest-json/2019-09-27"
       ],
@@ -19371,6 +19374,31 @@
       },
       "ses:Recipients": {
         "in": "RawMessage.Data",
+        "names": [
+          "To",
+          "Cc",
+          "Bcc"
+        ],
+        "instances": "every"
+      }
+    },
+    "ses:SendEmail": {
+      "ses:FromAddress": {
+        "in": "Content.Raw.Data",
+        "names": [
+          "From"
+        ],
+        "instances": "first"
+      },
+      "ses:FromDisplayName": {
+        "in": "Content.Raw.Data",
+        "names": [
+          "From"
+        ],
+        "instances": "first"
+      },
+      "ses:Recipients": {
+        "in": "Content.Raw.Data",
         "names": [
           "To",
           "Cc",
