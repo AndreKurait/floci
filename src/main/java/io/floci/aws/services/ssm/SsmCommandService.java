@@ -55,6 +55,8 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
     private static final int MIN_TIMEOUT_SECONDS = 30;
     private static final int MAX_TIMEOUT_SECONDS = 2_592_000;
     private static final int MAX_INSTANCE_IDS = 50;
+    private static final int MAX_TARGETS = 5;
+    private static final int MAX_TARGET_VALUES = 50;
     /** Both spellings that AWS documents. IAM enforcement checks the nodes of these two (iam-request-resources.json). */
     private static final Set<String> NODE_ID_TARGETS = Set.of("InstanceIds", "instanceids");
     private static final int DEFAULT_SHELL_EXECUTION_TIMEOUT_SECONDS = 3600;
@@ -327,6 +329,11 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
         if (targets.stream().anyMatch(target -> target.getKey() == null || target.getKey().isEmpty()
                 || target.getValues() == null || target.getValues().isEmpty())) {
             throw SmithyValidationErrors.validationException("Every target needs a Key and at least one of its Values.");
+        }
+        if (targets.size() > MAX_TARGETS || targets.stream().anyMatch(target -> target.getValues().size() > MAX_TARGET_VALUES)) {
+            throw SmithyValidationErrors.validationException("Value at 'targets' failed to satisfy constraint: "
+                    + "Member must have length less than or equal to " + MAX_TARGETS + ", and the values of each to "
+                    + MAX_TARGET_VALUES);
         }
         if (!instanceIds.isEmpty() || !targets.stream().allMatch(target -> NODE_ID_TARGETS.contains(target.getKey())
                 && target.getValues().stream().allMatch(SsmService::isNodeId))) {
