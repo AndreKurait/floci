@@ -342,7 +342,7 @@ public class IssuedSessionVerifier {
             String[] scope = lines[2].split("/", -1);
             require(scope.length == 4 && scope[0].equals(lines[1].substring(0, 8))
                     && scope[1].matches("[a-z][a-z0-9-]{0,62}")
-                    && scope[2].matches("[A-Za-z][A-Za-z0-9_-]{0,63}") && scope[3].equals("aws4_request"));
+                    && scope[2].matches("[A-Za-z][A-Za-z0-9._-]{0,63}") && scope[3].equals("aws4_request"));
             return scope;
         } catch (RuntimeException error) {
             throw refused();
@@ -361,7 +361,7 @@ public class IssuedSessionVerifier {
             require(!signed.isBefore(now.minusSeconds(maxAgeSeconds)) && !signed.isAfter(now.plusSeconds(futureSkewSeconds)));
             String[] scope = lines[2].split("/", -1);
             require(scope.length == 3 && scope[0].equals(lines[1].substring(0, 8))
-                    && scope[1].matches("[A-Za-z][A-Za-z0-9_-]{0,63}") && scope[2].equals("aws4_request"));
+                    && scope[1].matches("[A-Za-z][A-Za-z0-9._-]{0,63}") && scope[2].equals("aws4_request"));
             return scope;
         } catch (RuntimeException error) {
             throw refused();
