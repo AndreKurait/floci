@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -87,6 +88,17 @@ class NativeVpcAddressSpaceTest {
                         [{"ifname":"eth1","address":"02:00:00:00:00:02"},
                          {"ifname":"eth2","address":"02:00:00:00:00:02"}]
                         """), "02:00:00:00:00:02"));
+    }
+
+    @Test
+    void theInterfacesExchangeTheirNamesOnlyWhileTheyAreDown() {
+        List<String> links = NativeVpcAddressSpace.firstDeviceCommands("eth1").lines()
+                .filter(line -> line.startsWith("ip link")).toList();
+        assertEquals(List.of("ip link set dev eth0 down", "ip link set dev eth1 down",
+                "ip link set dev eth0 name floci-control", "ip link set dev eth1 name eth0",
+                "ip link set dev floci-control name eth1", "ip link set dev eth1 up", "ip link set dev eth0 up"),
+                links);
+        assertThrows(IllegalArgumentException.class, () -> NativeVpcAddressSpace.firstDeviceCommands("eth1; true"));
     }
 
     @Test
