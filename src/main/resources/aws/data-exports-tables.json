@@ -1,0 +1,34 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/cur/latest/userguide/dataexports-table-dictionary.html",
+    "fetcher": "tools/aws/fetch_data_exports_tables.py",
+    "retrieved": "2026-12-24",
+    "note": "The SQL name of each table the page lists, as the table's own page gives it."
+  },
+  "tables": [
+    {
+      "name": "CARBON_EMISSIONS",
+      "page": "https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-carbon-emissions.html"
+    },
+    {
+      "name": "COST_AND_USAGE_DASHBOARD",
+      "page": "https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur-dashboard.html"
+    },
+    {
+      "name": "COST_AND_USAGE_REPORT",
+      "page": "https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2.html"
+    },
+    {
+      "name": "COST_OPTIMIZATION_RECOMMENDATIONS",
+      "page": "https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cor.html"
+    },
+    {
+      "name": "FOCUS_1_0_AWS",
+      "page": "https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-0-aws.html"
+    },
+    {
+      "name": "FOCUS_1_2_AWS",
+      "page": "https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-2-aws.html"
+    }
+  ]
+}

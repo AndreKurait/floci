@@ -16,7 +16,7 @@ management surfaces over one underlying export pipeline.
 | `CreateExport` | Creates an export; rejects duplicate `Name` with `ValidationException` |
 | `GetExport` | Returns one export by ARN; missing ARN returns `ResourceNotFoundException` |
 | `ListExports` | Returns a page of exports owned by the calling account |
-| `UpdateExport` | Replaces mutable fields on an existing export |
+| `UpdateExport` | Replaces mutable fields on an existing export; the table its query selects from is not one |
 | `DeleteExport` | Idempotent; deletes orphan executions too |
 | `ListExecutions` | Returns a page of execution records for an export |
 | `GetExecution` | Returns one execution record |
@@ -36,6 +36,13 @@ belong to the requested export. Invalid pagination fields return
   table (`FROM <table>`), as the user guide's syntax has it. Floci reads
   the table's name and no more of the SQL; the export shape is determined
   by the bundled FOCUS schema
+- The table has to be one the user guide's
+  [table dictionary](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-table-dictionary.html)
+  names, in capitals as it does: `CARBON_EMISSIONS`,
+  `COST_AND_USAGE_DASHBOARD`, `COST_AND_USAGE_REPORT`,
+  `COST_OPTIMIZATION_RECOMMENDATIONS`, `FOCUS_1_0_AWS` or
+  `FOCUS_1_2_AWS`. An `UpdateExport` cannot change it. Both return
+  `ValidationException`, as on AWS
 - `Export.DestinationConfigurations.S3Destination`: required;
   `S3Bucket` + `S3Region` mandatory
 - `S3OutputConfigurations.Format`: `PARQUET` (CSV emission not yet implemented; `TEXT_OR_CSV` returns `ValidationException`)
@@ -88,10 +95,11 @@ A `CreateExport` is checked on the table its query selects from
 (`arn:aws:bcm-data-exports:<region>:<account>:table/<table>`), and an `UpdateExport` on that table and on the export, also
 when a stack makes them. The billing view a table configuration may name is not checked: Floci keeps no billing views.
 
-A `CreateExport` on `COST_AND_USAGE_REPORT` or `COST_AND_USAGE_DASHBOARD` also needs `cur:PutReportDefinition`, checked
-on `*`, as the user guide's
-[table of additional actions](https://docs.aws.amazon.com/cur/latest/userguide/bcm-data-exports-access.html) and its
-sample policies give it. An `UpdateExport` needs no additional action, as that table gives it none.
+A `CreateExport` or an `UpdateExport` on `COST_AND_USAGE_REPORT` or `COST_AND_USAGE_DASHBOARD` also needs
+`cur:PutReportDefinition`, checked on `*`, also when a stack makes it. The user guide's
+[page on access](https://docs.aws.amazon.com/cur/latest/userguide/bcm-data-exports-access.html) names the action for
+`CreateExport` alone in its table of additional actions, but says of a user without it "that IAM user will be blocked from
+creating or updating exports of these two tables". Its sample policies allow it on `*`.
 
 ### `FLOCI_SERVICES_BCM_DATA_EXPORTS_EMIT_MODE`
 

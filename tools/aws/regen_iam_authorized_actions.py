@@ -2762,14 +2762,20 @@ def load_data_exports_permissions(source: Path = DATA_EXPORTS_PERMISSIONS) -> di
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+# How the operation each verb of the user guide's sentence on who is blocked from what names begins.
+DATA_EXPORTS_VERBS = {"creating": "Create", "updating": "Update"}
+
+
 def data_exports_companions(documents: list[dict], source: dict | None) -> dict[str, dict[str, list[dict]]]:
-    """The actions making an export of some tables needs beside Data Exports' own, from the user guide's table of them
+    """The actions an export of some tables needs beside Data Exports' own, from the user guide's table of them
     (`source`, `load_data_exports_permissions`): a CreateExport of COST_AND_USAGE_REPORT needs cur:PutReportDefinition.
-    Each is needed where the operation is checked on one of the row's tables (`actingOn`), the resource part the
+    The table names CreateExport alone, but a user without the action is "blocked from creating or updating exports of
+    these two tables", so an UpdateExport needs it too, though the reference lists it for CreateExport only. Each is needed where the operation is checked on one of the row's tables (`actingOn`), the resource part the
     reference's ARN format of a table gives its name, and is checked on `*`, on which every sample policy grants it: the
     resource type the reference gives it is a report's definition, and an export names none. An action the reference
-    does not list among those the operation is authorized as, a grant on anything but `*`, or none, fails the generation:
-    the guide and the reference no longer say one thing."""
+    does not list among those the table's operation is authorized as, a grant on anything but `*`, or none, fails the
+    generation: the guide and the reference no longer say one thing. So does a sentence that blocks from something else
+    than an operation on what the table's own is on."""
     if not source:
         return {}
     documents_by_name = {document.get("Name"): document for document in documents}
@@ -2780,8 +2786,8 @@ def data_exports_companions(documents: list[dict], source: dict | None) -> dict[
         if document is None:
             continue
         page = source["_source"]["page"]
-        operation = {each.get("Name"): each for each in document.get("Operations") or []}.get(name) or {}
-        authorized = _authorized_actions(namespace, operation)
+        operations = {each.get("Name"): each for each in document.get("Operations") or []}
+        authorized = _authorized_actions(namespace, operations.get(name) or {})
         formats = {arn_format.split(":", 5)[5] for each in document.get("Resources") or []
                    if each.get("Name") == "table" for arn_format in each.get("ARNFormats") or []}
         if (namespace, name) not in authorized or len(formats) != 1 \
@@ -2789,6 +2795,13 @@ def data_exports_companions(documents: list[dict], source: dict | None) -> dict[
             raise ValueError(f"{page} gives what {row['action']} needs on a table, but the reference does not list it "
                              f"as an operation's own action, or gives a table no one ARN: {sorted(formats)}")
         prefix = next(iter(formats)).split("${", 1)[0]
+        begins = [DATA_EXPORTS_VERBS.get(verb, "?") for verb in source["blocked"]["from"]]
+        own = next((begin for begin in begins if name.startswith(begin)), name)
+        names = [begin + name.removeprefix(own) for begin in begins]
+        if name not in names or not all((namespace, each) in _authorized_actions(namespace, operations.get(each) or {})
+                                        for each in names):
+            raise ValueError(f"{page} blocks from {source['blocked']['from']}, which are not operations as "
+                             f"{row['action']} is one")
         for action in row["needs"]:
             if tuple(action.split(":", 1)) not in authorized:
                 raise ValueError(f"{page} says {row['action']} needs {action}, which the reference does not list among "
@@ -2796,9 +2809,10 @@ def data_exports_companions(documents: list[dict], source: dict | None) -> dict[
             grants = [grant["on"] for grant in source["granted"] if grant["action"] == action]
             if not grants or any(on != ["*"] for on in grants):
                 raise ValueError(f"{page} grants {action} on {grants}, not on * alone")
-            found.setdefault(namespace, {}).setdefault(name, []).append(
-                {"action": action, "actingOn": sorted(prefix + table for table in row["tables"]), "anyResource": True,
-                 "keys": {}, "callerPolicyWhenChained": False})
+            for each in names if action.split(":", 1)[0] == source["blocked"]["namespace"] else [name]:
+                found.setdefault(namespace, {}).setdefault(each, []).append(
+                    {"action": action, "actingOn": sorted(prefix + table for table in row["tables"]),
+                     "anyResource": True, "keys": {}, "callerPolicyWhenChained": False})
     return found
 
 

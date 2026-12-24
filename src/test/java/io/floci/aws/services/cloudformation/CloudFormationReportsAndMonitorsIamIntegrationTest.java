@@ -80,13 +80,25 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
                 first, put, "*");
         deleteStack(root);
         deploy("CreateStack", caller(STACKS_ONLY, makes, statement("Allow", put, "*")), first, "CREATE_COMPLETE");
+        // So does a change of it, and nothing is changed without that action.
+        String update = "bcm-data-exports:UpdateExport";
+        String export = arn("bcm-data-exports", "export/");
+        String second = template(type, properties, "b", "");
+        assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", update, export), statement("Allow", update, table)),
+                second, put);
+        assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", update, "*"), statement("Allow", put, "*"),
+                statement("Deny", put, "*")), second, put);
         deleteStack(root);
-        String focus = first.replace("COST_AND_USAGE_REPORT", "FOCUS_1_2_AWS");
+        String focus = "FOCUS_1_2_AWS";
         deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", create, exports + "*"),
-                statement("Allow", create, tables + "FOCUS_1_2_AWS")), focus, "CREATE_COMPLETE");
+                statement("Allow", create, tables + focus)), first.replace("COST_AND_USAGE_REPORT", focus),
+                "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", update, export),
+                statement("Allow", update, tables + focus)), second.replace("COST_AND_USAGE_REPORT", focus),
+                "UPDATE_COMPLETE");
         deleteStack(root);
-        onlyThisOne(type, arn("bcm-data-exports", "export/"), null, List.of(table), "bcm-data-exports:UpdateExport",
-                "bcm-data-exports:TagResource", "bcm-data-exports:DeleteExport", properties);
+        onlyThisOne(type, export, null, List.of(statement("Allow", update, table), statement("Allow", put, "*")),
+                update, "bcm-data-exports:TagResource", "bcm-data-exports:DeleteExport", properties);
     }
 
     @Test
@@ -147,8 +159,8 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
         onlyThisOne(type, arn, create, List.of(), update, tag, delete, properties);
     }
 
-    /** {@code used} are the ARNs beside its own that an update is checked on. */
-    private void onlyThisOne(String type, String arn, String create, List<String> used, String update, String tag,
+    /** {@code beside} are the statements an update needs beside the one allowing it on the resource's own ARN. */
+    private void onlyThisOne(String type, String arn, String create, List<String> beside, String update, String tag,
                              String delete, String properties) {
         String first = template(type, properties, "a", "");
         String tagged = template(type, properties, "b", TAGS);
@@ -158,10 +170,10 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
         }
         deploy("CreateStack", create == null ? root : caller(STACKS_ONLY, statement("Allow", create, arn)), first,
                 "CREATE_COMPLETE");
-        String others = used.stream().map(other -> "," + statement("Allow", update, other)).collect(Collectors.joining());
+        String others = beside.stream().map(other -> "," + other).collect(Collectors.joining());
         assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", update, arn + "-2") + others),
                 template(type, properties, "b", ""), update);
-        if (!used.isEmpty()) {
+        if (!beside.isEmpty()) {
             assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", update, arn)),
                     template(type, properties, "b", ""), update);
         }

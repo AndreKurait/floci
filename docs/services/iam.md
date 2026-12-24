@@ -3013,8 +3013,8 @@ Floci answers the costs of the caller's primary billing view alone, which it tak
 since AWS does not document that view's ARN, and refuses any other with `ResourceNotFoundException`, as AWS
 does a view it does not hold. Data Exports' `CreateExport` is checked on `export/*` and on the table its query
 selects from, [as its user guide lists them](https://docs.aws.amazon.com/cur/latest/userguide/bcm-data-exports-access.html),
-not on the ARN its `Export.ExportArn` gives, which is the new export's own, and an export of
-`COST_AND_USAGE_REPORT` or `COST_AND_USAGE_DASHBOARD` needs `cur:PutReportDefinition` on `*` too. CloudTrail's
+not on the ARN its `Export.ExportArn` gives, which is the new export's own, and creating or updating an export
+of `COST_AND_USAGE_REPORT` or `COST_AND_USAGE_DASHBOARD` needs `cur:PutReportDefinition` on `*` too. CloudTrail's
 `StartLogging`,
 `StopLogging` and `GetTrailStatus` are checked on the trail their bare `Name` names, by name or by
 ARN, its tag operations on the resource whose ARN their `ResourceId` gives, and its dashboard

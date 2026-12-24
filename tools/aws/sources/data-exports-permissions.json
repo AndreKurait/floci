@@ -3,7 +3,7 @@
     "page": "https://docs.aws.amazon.com/cur/latest/userguide/bcm-data-exports-access.html",
     "fetcher": "tools/aws/fetch_data_exports_permissions.py",
     "retrieved": "2026-12-24",
-    "note": "Each row of the page's table of the actions an export of a table needs beside Data Exports' own, and what each statement of its sample policies allowing one of those actions allows it on."
+    "note": "Each row of the page's table of the actions an export of a table needs beside Data Exports' own, what the page says a user without them is blocked from, and what each statement of its sample policies allowing one of those actions allows it on."
   },
   "required": [
     {
@@ -17,6 +17,14 @@
       ]
     }
   ],
+  "blocked": {
+    "namespace": "cur",
+    "from": [
+      "creating",
+      "updating"
+    ],
+    "sentence": "This means that if an IAM user is blocked from using cur actions for any reason, such as lacking an explicit allow on cur or a service control policy (SCP) providing an explicit deny on cur, that IAM user will be blocked from creating or updating exports of these two tables."
+  },
   "granted": [
     {
       "action": "cur:PutReportDefinition",

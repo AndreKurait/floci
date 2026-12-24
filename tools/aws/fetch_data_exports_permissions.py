@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Vendor what AWS's Data Exports user guide says making an export of a table needs beside Data Exports' own action
-into tools/aws/sources/data-exports-permissions.json, a source of the IAM authorized-actions table.
+"""Vendor what AWS's Data Exports user guide says an export of a table needs beside Data Exports' own action into tools/aws/sources/data-exports-permissions.json, a source of the IAM authorized-actions table.
 
-The guide's page on identity and access management gives it as a table, after the sentence that says what it is for:
+The guide's page on identity and access management gives it as a table, after the sentences that say what it is for:
 
     To create exports of the COST_AND_USAGE_REPORT or COST_AND_USAGE_DASHBOARD table resources in Data Exports, IAM
-    users must also have permissions for the respective cur action in IAM.
+    users must also have permissions for the respective cur action in IAM. This means that if an IAM user is blocked
+    from using cur actions for any reason, such as lacking an explicit allow on cur or a service control policy (SCP)
+    providing an explicit deny on cur, that IAM user will be blocked from creating or updating exports of these two
+    tables.
 
     Data Exports action            Table resources                                   Additional required actions in IAM
     bcm-data-exports:CreateExport  COST_AND_USAGE_REPORT, COST_AND_USAGE_DASHBOARD   cur:PutReportDefinition
@@ -14,7 +16,8 @@ The guide's page on identity and access management gives it as a table, after th
 
 The Service Reference lists the action among those CreateExport is authorized as, but not for which tables, and gives it
 a resource type, a report's definition, which an export has none of. The page's sample policies grant the action on
-`*`. This script copies each row of that table and what each statement of the sample policies granting one of its
+`*`. This script copies each row of that table, what the sentence says a user without the actions is blocked from,
+which is more than the table's CreateExport, and what each statement of the sample policies granting one of the
 additional actions by name grants it on. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
@@ -38,11 +41,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/data-exports-permissions.json"
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 # What the page says, the fields a refresh compares; the date it was read on is no change.
-FIELDS = ("required", "granted")
+FIELDS = ("required", "blocked", "granted")
 
 HEADINGS = ["Data Exports action", "Table resources", "Additional required actions in IAM"]
 ACTION_RE = re.compile(r"[a-z0-9-]+:[A-Z][A-Za-z]+")
 TABLE_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+BLOCKED_RE = re.compile(r"[^.]* is blocked from using (?P<namespace>[a-z0-9-]+) actions [^.]* that IAM user will be "
+                        r"blocked from (?P<doing>[a-z]+(?: or [a-z]+)*) exports of these two tables\.")
 
 
 def cells(row: str, tag: str) -> list[str]:
@@ -71,6 +76,18 @@ def required(page: str) -> list[dict]:
     return found
 
 
+def blocked(page: str) -> dict:
+    """What a user without the actions of a namespace can do with no export of the table's two tables, and the sentence
+    saying so."""
+    found = [sentence for paragraph in re.findall(r"<p\b[^>]*>(.*?)</p>", page, re.S)
+             for sentence in BLOCKED_RE.finditer(text(paragraph))]
+    if len(found) != 1:
+        raise ValueError(f"{PAGE} says {len(found)} times what a user without the actions is blocked from, not once: "
+                         f"its wording changed")
+    return {"namespace": found[0]["namespace"], "from": found[0]["doing"].split(" or "),
+            "sentence": found[0][0].strip()}
+
+
 def granted(page: str, actions: set[str]) -> list[dict]:
     """What each statement of the page's sample policies allowing one of `actions` by its name allows it on."""
     found = []
@@ -97,9 +114,10 @@ def build(fetch) -> dict:
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each row of the page's table of the actions an export of a table needs beside Data Exports' own, "
-                    "and what each statement of its sample policies allowing one of those actions allows it on.",
+                    "what the page says a user without them is blocked from, and what each statement of its sample policies allowing one of those actions allows it on.",
         },
         "required": rows,
+        "blocked": blocked(page),
         "granted": grants,
     }
 

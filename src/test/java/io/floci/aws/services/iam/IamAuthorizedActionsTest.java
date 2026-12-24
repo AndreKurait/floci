@@ -157,7 +157,10 @@ class IamAuthorizedActionsTest {
     /**
      * The Data Exports user guide says "To create exports of the COST_AND_USAGE_REPORT or COST_AND_USAGE_DASHBOARD
      * table resources in Data Exports, IAM users must also have permissions for the respective cur action in IAM", and
-     * its table gives CreateExport alone cur:PutReportDefinition.
+     * its table gives CreateExport alone cur:PutReportDefinition. An UpdateExport needs it by the sentence after that
+     * one: "This means that if an IAM user is blocked from using cur actions for any reason, such as lacking an
+     * explicit allow on cur or a service control policy (SCP) providing an explicit deny on cur, that IAM user will be
+     * blocked from creating or updating exports of these two tables."
      */
     @Test
     void anExportOfACostAndUsageTableNeedsPutReportDefinitionOnAnyResource() {
@@ -170,7 +173,7 @@ class IamAuthorizedActionsTest {
                 tables + "COST_AND_USAGE_REPORT")));
         assertFalse(put.actsOn(List.of(tables + "FOCUS_1_2_AWS")));
         assertFalse(put.actsOn(List.of("*")));
-        assertEquals(List.of(), IamAuthorizedActions.companions("bcm-data-exports:UpdateExport"));
+        assertEquals(needed, IamAuthorizedActions.companions("bcm-data-exports:UpdateExport"));
 
         String base = "{\"namespaces\": {}, \"companions\": {\"bcm-data-exports\": {\"CreateExport\": ["
                 + "{\"action\": \"cur:PutReportDefinition\", ";

@@ -176,15 +176,32 @@ public class BcmDataExportsService {
         return result;
     }
 
-    /** {@code UpdateExport} — replaces an export's mutable fields. */
+    /**
+     * {@code UpdateExport} — replaces an export's mutable fields. The table its query selects from is none of them:
+     * "The SQL statement can be altered after an export has been created, but the table selected can't be changed", as
+     * the Data Exports user guide says; the text is the one AWS's evaluation suite records.
+     */
     public Export updateExport(String exportArn, Export incoming) {
         requireNonEmpty(exportArn, "ExportArn");
         validateExport(incoming);
-        String key = exportKey(exportArn);
-        Export existing = exportStore.get(key).orElseThrow(() -> new AwsException(
-                "ResourceNotFoundException",
-                "Export " + exportArn + " not found.", 400));
+        Export existing = getExport(exportArn);
+        DataQuery query = existing.getDataQuery();
+        if (query == null || query.getQueryStatement() == null || !queriedTable(query.getQueryStatement())
+                .equals(queriedTable(incoming.getDataQuery().getQueryStatement()))) {
+            throw new AwsException("ValidationException", "'TableName' may not change after creation", 400);
+        }
+        return replace(exportArn, existing, incoming);
+    }
 
+    /**
+     * Puts back {@code held}, the export as it was before an update, for the rollback of a stack. It is stored as it
+     * was: one stored before Floci refused its table, or a change of it, would not get through {@link #updateExport}.
+     */
+    public void putBack(String exportArn, Export held) {
+        replace(exportArn, getExport(exportArn), held);
+    }
+
+    private Export replace(String exportArn, Export existing, Export incoming) {
         incoming.setExportArn(exportArn);
         incoming.setCreatedAt(existing.getCreatedAt());
         incoming.setLastUpdatedAt(System.currentTimeMillis());
@@ -194,7 +211,7 @@ public class BcmDataExportsService {
         if (incoming.getResourceTags() == null || incoming.getResourceTags().isEmpty()) {
             incoming.setResourceTags(existing.getResourceTags());
         }
-        exportStore.put(key, incoming);
+        exportStore.put(exportKey(exportArn), incoming);
         LOG.infov("Updated BCM export: {0}", exportArn);
         return incoming;
     }
@@ -355,9 +372,11 @@ public class BcmDataExportsService {
             throw new AwsException("ValidationException",
                     "Export.DataQuery.QueryStatement is required.", 400);
         }
-        if (queriedTable(dq.getQueryStatement()).isEmpty()) {
-            throw new AwsException("ValidationException",
-                    "Export.DataQuery.QueryStatement must select from one table.", 400);
+        String table = queriedTable(dq.getQueryStatement()).orElseThrow(() -> new AwsException("ValidationException",
+                "Export.DataQuery.QueryStatement must select from one table.", 400));
+        // The text AWS's evaluation suite records.
+        if (!DataExportsTables.has(table)) {
+            throw new AwsException("ValidationException", "Table name " + table + " is invalid", 400);
         }
         validateDestination(e.getDestinationConfigurations());
         validateRefreshCadence(e.getRefreshCadence());

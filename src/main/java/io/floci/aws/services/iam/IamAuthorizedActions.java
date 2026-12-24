@@ -1029,10 +1029,9 @@ public final class IamAuthorizedActions {
      * Secrets Manager asks AWS KMS for.
      *
      * <p>With {@code actingOn}, every request of the operation that acts on one of those resources needs the action
-     * ({@link #actsOn}), each given as the resource part of its ARN: a Data Exports CreateExport whose query selects
-     * from {@code table/COST_AND_USAGE_REPORT} needs {@code cur:PutReportDefinition}, as the user guide says ("To
-     * create exports of the COST_AND_USAGE_REPORT or COST_AND_USAGE_DASHBOARD table resources in Data Exports, IAM users
-     * must also have permissions for the respective cur action in IAM").
+     * ({@link #actsOn}), each given as the resource part of its ARN: a Data Exports CreateExport or UpdateExport
+     * whose query selects from {@code table/COST_AND_USAGE_REPORT} needs {@code cur:PutReportDefinition}, as the user
+     * guide says (a user without it "will be blocked from creating or updating exports of these two tables").
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,

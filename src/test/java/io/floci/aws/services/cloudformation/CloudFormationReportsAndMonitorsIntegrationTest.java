@@ -121,6 +121,46 @@ class CloudFormationReportsAndMonitorsIntegrationTest {
         assertThrows(AwsException.class, () -> callIn(() -> exports.getExport(arn)));
     }
 
+    /**
+     * The table of an export stays what it was made with: a template that changes it is rolled back. So is any update
+     * of an export stored with a table Floci refuses by now, and the rollback puts that export back as it was.
+     */
+    @Test
+    void theTableOfADataExportStaysAndAnExportOfARefusedOneIsPutBack() {
+        String export = """
+                "Export": {"Name": "%s", "Description": "%s", "DataQuery": {"QueryStatement": "SELECT a FROM %s"},
+                  "RefreshCadence": {"Frequency": "SYNCHRONOUS"}, "DestinationConfigurations": {"S3Destination": {
+                    "S3Bucket": "reports", "S3Prefix": "p", "S3Region": "us-east-1", "S3OutputConfigurations": {
+                      "Compression": "PARQUET", "Format": "PARQUET", "OutputType": "CUSTOM",
+                      "Overwrite": "OVERWRITE_REPORT"}}}}""";
+        String type = "AWS::BCMDataExports::Export";
+        String arn = "arn:aws:bcm-data-exports:us-east-1:" + ACCOUNT + ":export/" + stack;
+        try (CloudFormationClient cfn = cfn()) {
+            try {
+                CfnStackWaits.createStack(cfn, stack, stackOf(type, "ExportArn",
+                        export.formatted(stack, "one", "FOCUS_1_2_AWS"), ""), "CREATE_COMPLETE");
+                CfnStackWaits.updateStack(cfn, stack, stackOf(type, "ExportArn",
+                        export.formatted(stack, "two", "COST_AND_USAGE_REPORT"), ""), "UPDATE_ROLLBACK_COMPLETE");
+                assertHeld(arn, "one", "SELECT a FROM FOCUS_1_2_AWS");
+
+                Export stored = callIn(() -> exports.getExport(arn));
+                stored.getDataQuery().setQueryStatement("SELECT a FROM focus_1_2_aws");
+                RequestScopes.runAs(ACCOUNT, REGION, () -> exports.putBack(arn, stored));
+                CfnStackWaits.updateStack(cfn, stack, stackOf(type, "ExportArn",
+                        export.formatted(stack, "two", "FOCUS_1_2_AWS"), ""), "UPDATE_ROLLBACK_COMPLETE");
+                assertHeld(arn, "one", "SELECT a FROM focus_1_2_aws");
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    private void assertHeld(String arn, String description, String query) {
+        Export held = callIn(() -> exports.getExport(arn));
+        assertEquals(description, held.getDescription());
+        assertEquals(query, held.getDataQuery().getQueryStatement());
+    }
+
     @Test
     void anEventIntegrationFollowsTheTemplate() {
         String fixed = """

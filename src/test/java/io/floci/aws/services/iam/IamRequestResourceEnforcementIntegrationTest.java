@@ -67,6 +67,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -3499,7 +3500,7 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.UpdateExport", "1.1", update),
                 "bcm-data-exports:UpdateExport");
         user.policy(allowOn("bcm-data-exports:UpdateExport", arn) + ","
-                + allowOn("bcm-data-exports:UpdateExport", table));
+                + allowOn("bcm-data-exports:UpdateExport", table) + "," + allowOn("cur:PutReportDefinition", "*"));
         send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.UpdateExport", "1.1", update)
                 .statusCode(200);
         user.policy(allowOn("bcm-data-exports:*", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"bcm-data-exports:*\","
@@ -3511,13 +3512,15 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
-     * An export of a Cost and Usage table needs {@code cur:PutReportDefinition} beside Data Exports' own action, as the
-     * user guide's table of additional actions gives CreateExport for those two tables: without it, or with a Deny on
-     * it, nothing is made. An export of another table needs none, and nor does an UpdateExport.
+     * An export of a Cost and Usage table needs {@code cur:PutReportDefinition} beside Data Exports' own action, to
+     * make it and to change it: a user without it "will be blocked from creating or updating exports of these two
+     * tables", as the user guide says. Without it, or with a Deny on it, nothing is made or changed. An export of
+     * another table needs none.
      */
     @Test
     void anExportOfACostAndUsageTableNeedsPutReportDefinitionToo() {
         String create = "AWSBillingAndCostManagementDataExports.CreateExport";
+        String update = "AWSBillingAndCostManagementDataExports.UpdateExport";
         String name = "res-cur-export-" + suffix();
         String exports = allowOn("bcm-data-exports:*", "*");
         String put = allowOn("cur:PutReportDefinition", "*");
@@ -3534,12 +3537,28 @@ class IamRequestResourceEnforcementIntegrationTest {
                     .then().statusCode(200).body(not(containsString(name + table.substring(table.length() - 3))));
             user.policy(exports + "," + put);
             String made = madeExport(user, export);
-            user.policy(exports);
-            send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.UpdateExport", "1.1",
-                    "{\"ExportArn\":\"" + made + "\"," + export.substring(1)).statusCode(200);
+            String changed = "{\"ExportArn\":\"" + made + "\"," + export.substring(1)
+                    .replace("\"Name\":", "\"Description\":\"changed\",\"Name\":");
+            for (String without : List.of(exports, exports + "," + put + "," + put.replace("\"Allow\"", "\"Deny\""))) {
+                user.policy(without);
+                refusedJson(send(user, "bcm-data-exports", update, "1.1", changed), "cur:PutReportDefinition");
+            }
+            storedExport(made).body("Export.Description", nullValue());
+            user.policy(exports + "," + put);
+            send(user, "bcm-data-exports", update, "1.1", changed).statusCode(200);
+            storedExport(made).body("Export.Description", equalTo("changed"));
         }
-        madeExport(user, "{\"Export\":" + export(name + "-focus", null)
-                .replace("COST_AND_USAGE_REPORT", "FOCUS_1_2_AWS") + "}");
+        user.policy(exports);
+        String focus = "{\"Export\":" + export(name + "-focus", null).replace("COST_AND_USAGE_REPORT", "FOCUS_1_2_AWS")
+                + "}";
+        String made = madeExport(user, focus);
+        String same = "{\"ExportArn\":\"" + made + "\"," + focus.substring(1);
+        send(user, "bcm-data-exports", update, "1.1", same).statusCode(200);
+    }
+
+    private ValidatableResponse storedExport(String arn) {
+        return adminJson("bcm-data-exports", "AWSBillingAndCostManagementDataExports.GetExport")
+                .body("{\"ExportArn\":\"" + arn + "\"}").post("/").then().statusCode(200);
     }
 
     private String madeExport(User user, String export) {

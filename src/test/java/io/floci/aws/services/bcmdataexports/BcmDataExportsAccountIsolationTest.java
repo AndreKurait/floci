@@ -9,6 +9,7 @@ import io.floci.aws.services.bcmdataexports.model.DestinationConfiguration;
 import io.floci.aws.services.bcmdataexports.model.Export;
 import io.floci.aws.services.bcmdataexports.model.ExportExecution;
 import io.floci.aws.services.bcmdataexports.model.RefreshCadence;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -126,6 +127,78 @@ class BcmDataExportsAccountIsolationTest {
         assertThat(service.queriedTableArn(query, "us-east-1").isPresent(), equalTo(false));
         AwsException refused = assertThrows(AwsException.class, () -> service.createExport(export, null, "us-east-1"));
         assertThat(refused.getErrorCode(), equalTo("ValidationException"));
+    }
+
+    /** Every table the guide's dictionary names, and no other: "column names and table names are case-sensitive". */
+    @Test
+    void anExportIsOfATableTheGuideNames() {
+        BcmDataExportsService service = service();
+        for (String table : List.of("CARBON_EMISSIONS", "COST_AND_USAGE_DASHBOARD", "COST_AND_USAGE_REPORT",
+                "COST_OPTIMIZATION_RECOMMENDATIONS", "FOCUS_1_0_AWS", "FOCUS_1_2_AWS")) {
+            assertThat(service.createExport(exportOf(table, table), null, "us-east-1").getName(), equalTo(table));
+        }
+        for (String table : List.of("NOT_A_REAL_TABLE_XYZ", "cost_and_usage_report", "Cost_And_Usage_Dashboard")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.createExport(exportOf("other", table), null, "us-east-1"));
+            assertThat(refused.getErrorCode(), equalTo("ValidationException"));
+            assertThat(refused.getMessage(), equalTo("Table name " + table + " is invalid"));
+        }
+        assertThat(service.listExports(null, null).items().size(), equalTo(6));
+    }
+
+    /** The tables that need another service's action too are among those an export can be of. */
+    @Test
+    void theTablesThatNeedMoreAreTablesAnExportCanBeOf() {
+        List<String> tables = IamAuthorizedActions.companions("bcm-data-exports:CreateExport").getFirst().actingOn();
+        assertThat(tables.isEmpty(), equalTo(false));
+        for (String table : tables) {
+            assertThat(table, DataExportsTables.has(table.substring("table/".length())), equalTo(true));
+        }
+    }
+
+    /** "The SQL statement can be altered after an export has been created, but the table selected can't be changed". */
+    @Test
+    void anUpdateKeepsTheTableOfAnExport() {
+        BcmDataExportsService service = service();
+        for (List<String> change : List.of(List.of("FOCUS_1_2_AWS", "COST_AND_USAGE_REPORT"),
+                List.of("COST_AND_USAGE_REPORT", "FOCUS_1_2_AWS"))) {
+            String table = change.getFirst();
+            String arn = service.createExport(exportOf(table, table), null, "us-east-1").getExportArn();
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.updateExport(arn, exportOf(table, change.getLast())));
+            assertThat(refused.getErrorCode(), equalTo("ValidationException"));
+            assertThat(refused.getMessage(), equalTo("'TableName' may not change after creation"));
+            assertThat(service.getExport(arn).getDataQuery().getQueryStatement(), equalTo("SELECT a FROM " + table));
+
+            Export narrower = exportOf(table, table);
+            narrower.getDataQuery().setQueryStatement("SELECT b from " + table + " LIMIT 5");
+            service.updateExport(arn, narrower);
+            assertThat(service.getExport(arn).getDataQuery().getQueryStatement(),
+                    equalTo("SELECT b from " + table + " LIMIT 5"));
+        }
+    }
+
+    /** The rollback of a stack puts back what the export was before, also with a table no update could give it. */
+    @Test
+    void anExportIsPutBackAsItWas() {
+        BcmDataExportsService service = service();
+        String arn = service.createExport(exportOf("alpha", "COST_AND_USAGE_REPORT"), Map.of("team", "red"),
+                "us-east-1").getExportArn();
+        for (String table : List.of("FOCUS_1_2_AWS", "focus_1_2_aws")) {
+            service.putBack(arn, exportOf("alpha", table));
+            Export held = service.getExport(arn);
+            assertThat(held.getDataQuery().getQueryStatement(), equalTo("SELECT a FROM " + table));
+            assertThat(held.getExportArn(), equalTo(arn));
+            assertThat(held.getOwnerAccountId(), equalTo("111111111111"));
+            assertThat(held.getResourceTags(), equalTo(Map.of("team", "red")));
+        }
+        assertThrows(AwsException.class, () -> service.putBack(arn + "-2", exportOf("alpha", "FOCUS_1_2_AWS")));
+    }
+
+    private static Export exportOf(String name, String table) {
+        Export export = validExport(name);
+        export.getDataQuery().setQueryStatement("SELECT a FROM " + table);
+        return export;
     }
 
     private static BcmDataExportsService service() {

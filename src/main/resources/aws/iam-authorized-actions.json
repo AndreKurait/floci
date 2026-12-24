@@ -2712,6 +2712,18 @@
           "keys": {},
           "callerPolicyWhenChained": false
         }
+      ],
+      "UpdateExport": [
+        {
+          "action": "cur:PutReportDefinition",
+          "actingOn": [
+            "table/COST_AND_USAGE_DASHBOARD",
+            "table/COST_AND_USAGE_REPORT"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
       ]
     },
     "bedrock": {

@@ -368,12 +368,13 @@ class RequestChecksTest {
 
     /**
      * One the table gives for some of the resources an operation acts on is checked where it is checked on one of them:
-     * a Data Exports CreateExport of a Cost and Usage table needs {@code cur:PutReportDefinition}, one of another
-     * table does not, and nor does an UpdateExport.
+     * a Data Exports CreateExport or UpdateExport of a Cost and Usage table needs {@code cur:PutReportDefinition}, one
+     * of another table does not.
      */
     @ParameterizedTest
     @CsvSource({"CreateExport, COST_AND_USAGE_REPORT, true", "CreateExport, COST_AND_USAGE_DASHBOARD, true",
-            "CreateExport, FOCUS_1_2_AWS, false", "UpdateExport, COST_AND_USAGE_REPORT, false"})
+            "CreateExport, FOCUS_1_2_AWS, false", "UpdateExport, COST_AND_USAGE_REPORT, true",
+            "UpdateExport, COST_AND_USAGE_DASHBOARD, true", "UpdateExport, FOCUS_1_2_AWS, false"})
     void anActionNeededForSomeResourcesIsCheckedWhereTheOperationActsOnOne(String operation, String table,
                                                                            boolean needed) {
         String query = "SELECT * FROM " + table;

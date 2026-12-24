@@ -1534,25 +1534,36 @@ def test_a_malformed_always_companion_is_rejected(companion):
 
 # Data Exports' CreateExport and its table, as the reference gives them, and what the user guide says an export of two
 # of the tables needs beside it.
-DATA_EXPORTS = {"Name": "bcm-data-exports", "Actions": [{"Name": "CreateExport", "Resources": [{"Name": "table"}]}],
+DATA_EXPORTS_UPDATE = {"Name": "UpdateExport", "AuthorizedActions": [
+    {"Service": "bcm-data-exports", "Name": "UpdateExport"}]}
+DATA_EXPORTS = {"Name": "bcm-data-exports", "Actions": [{"Name": "CreateExport", "Resources": [{"Name": "table"}]},
+                                                        {"Name": "UpdateExport", "Resources": [{"Name": "table"}]}],
                 "Operations": [{"Name": "CreateExport", "AuthorizedActions": [
                     {"Service": "bcm-data-exports", "Name": "CreateExport"},
-                    {"Service": "cur", "Name": "PutReportDefinition"}]}],
+                    {"Service": "cur", "Name": "PutReportDefinition"}]}, DATA_EXPORTS_UPDATE],
                 "Resources": [{"Name": "table", "ARNFormats": [
                     "arn:${Partition}:bcm-data-exports:${Region}:${Account}:table/${Identifier}"]}]}
 DATA_EXPORTS_GUIDE = {
     "_source": {"page": "https://docs.aws.amazon.com/cur/latest/userguide/bcm-data-exports-access.html"},
     "required": [{"action": "bcm-data-exports:CreateExport", "needs": ["cur:PutReportDefinition"],
                   "tables": ["COST_AND_USAGE_REPORT", "COST_AND_USAGE_DASHBOARD"]}],
+    "blocked": {"namespace": "cur", "from": ["creating", "updating"]},
     "granted": [{"action": "cur:PutReportDefinition", "on": ["*"]}]}
 
 
 def test_an_export_of_some_tables_needs_the_action_the_guide_gives_them_on_any_resource():
     found = r.companions([DATA_EXPORTS], None, exports=DATA_EXPORTS_GUIDE)
-    assert found == {"bcm-data-exports": {"CreateExport": [
-        {"action": "cur:PutReportDefinition",
-         "actingOn": ["table/COST_AND_USAGE_DASHBOARD", "table/COST_AND_USAGE_REPORT"], "anyResource": True,
-         "keys": {}, "callerPolicyWhenChained": False}]}}
+    needed = [{"action": "cur:PutReportDefinition",
+               "actingOn": ["table/COST_AND_USAGE_DASHBOARD", "table/COST_AND_USAGE_REPORT"], "anyResource": True,
+               "keys": {}, "callerPolicyWhenChained": False}]
+    # The guide's table names CreateExport alone; its sentence blocks a user without the action from updating too.
+    assert found == {"bcm-data-exports": {"CreateExport": needed, "UpdateExport": needed}}
+    assert r.companions([DATA_EXPORTS], None, exports={
+        **DATA_EXPORTS_GUIDE, "blocked": {"namespace": "cur", "from": ["creating"]}}) == {
+            "bcm-data-exports": {"CreateExport": needed}}
+    assert r.companions([DATA_EXPORTS], None, exports={
+        **DATA_EXPORTS_GUIDE, "blocked": {"namespace": "s3", "from": ["creating", "updating"]}}) == {
+            "bcm-data-exports": {"CreateExport": needed}}
     document = anchored()
     document["companions"] = found
     assert r.validate(document, []) == []
@@ -1565,7 +1576,13 @@ def test_an_export_of_some_tables_needs_the_action_the_guide_gives_them_on_any_r
     ({**DATA_EXPORTS, "Operations": []}, DATA_EXPORTS_GUIDE, "does not list it as an operation's own action"),
     ({**DATA_EXPORTS, "Resources": []}, DATA_EXPORTS_GUIDE, "gives a table no one ARN"),
     ({**DATA_EXPORTS, "Operations": [{"Name": "CreateExport", "AuthorizedActions": [
-        {"Service": "bcm-data-exports", "Name": "CreateExport"}]}]}, DATA_EXPORTS_GUIDE, "does not list among"),
+        {"Service": "bcm-data-exports", "Name": "CreateExport"}]}, DATA_EXPORTS_UPDATE]}, DATA_EXPORTS_GUIDE,
+     "does not list among"),
+    ({**DATA_EXPORTS, "Operations": DATA_EXPORTS["Operations"][:1]}, DATA_EXPORTS_GUIDE, "which are not operations"),
+    (DATA_EXPORTS, {**DATA_EXPORTS_GUIDE, "blocked": {"namespace": "cur", "from": ["creating", "reading"]}},
+     "which are not operations"),
+    (DATA_EXPORTS, {**DATA_EXPORTS_GUIDE, "blocked": {"namespace": "cur", "from": ["updating"]}},
+     "which are not operations"),
     (DATA_EXPORTS, {**DATA_EXPORTS_GUIDE, "granted": []}, "not on \\* alone"),
     (DATA_EXPORTS, {**DATA_EXPORTS_GUIDE, "granted": [
         {"action": "cur:PutReportDefinition", "on": ["arn:aws:cur:*:*:definition/*"]}]}, "not on \\* alone"),
