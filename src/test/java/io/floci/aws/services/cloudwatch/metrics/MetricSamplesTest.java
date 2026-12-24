@@ -51,6 +51,19 @@ class MetricSamplesTest {
                 450, "p90");
     }
 
+    /** A thousand and one values close to each other are held as one, so the two after them are still told apart. */
+    @Test
+    void theValuesHeldHaveAnEnd() {
+        MetricSamples samples = samples(IntStream.rangeClosed(1, 1001).mapToDouble(i -> 1000 + i / 1000.0).toArray());
+        samples.add(1010);
+        samples.add(1020);
+
+        MetricDatum datum = datum(samples);
+
+        assertArrayEquals(new double[] {1000.501, 1010, 1020}, datum.getSampleValues(), 1e-6);
+        assertArrayEquals(new double[] {1001, 1, 1}, datum.getSampleWeights());
+    }
+
     private static MetricSamples samples(double... values) {
         MetricSamples samples = new MetricSamples();
         for (double value : values) {

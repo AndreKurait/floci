@@ -18,10 +18,16 @@ public final class MetricSamples {
 
     private static final MathContext TWO_DIGITS = new MathContext(2);
 
-    private final Map<Double, Long> counts = new TreeMap<>();
+    /** How many different values are held as they came. With publishing off nobody takes them, so they need an end. */
+    private static final int MAX_HELD = 1_000;
+
+    private Map<Double, Long> counts = new TreeMap<>();
 
     public void add(double value) {
         counts.merge(value, 1L, Long::sum);
+        if (counts.size() > MAX_HELD) {
+            counts = grouped().counts;
+        }
     }
 
     public long count() {
