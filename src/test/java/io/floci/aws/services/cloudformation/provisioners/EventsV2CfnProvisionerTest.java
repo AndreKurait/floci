@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -501,6 +502,24 @@ class EventsV2CfnProvisionerTest {
         AwsException refused = assertThrows(AwsException.class, () -> checks.getValue().update(KEY, "", BUS));
         assertEquals("AccessDeniedException", refused.getErrorCode());
         verify(forwarded).decide(eq(Caller.role(ROLE)), any(), eq(KEY), eq(BUS));
+    }
+
+    @Test
+    void aStackThatCreatesABusUnderAKeyWithoutTheEventsGrantIsRefused() throws Exception {
+        when(forwarded.decide(any(), any(), anyString(), anyString())).thenReturn(new Decision.Allowed());
+        when(forwarded.decide(argThat((Caller caller) -> caller instanceof Caller.Service), any(), anyString(),
+                anyString())).thenReturn(new Decision.Refused("The key's policy does not grant events."));
+        when(operationCaller.caller(REGION)).thenReturn(Caller.role(ROLE));
+        when(service.createEventBus(any(), eq(REGION), any())).thenReturn(bus("orders"));
+
+        provisioner.provision(resource(EventsV2CfnProvisioner.EVENT_BUS), json(keyed(KEY)), ctx(null));
+
+        ArgumentCaptor<EventBusV2KeyAuthorizer.Checks> checks =
+                ArgumentCaptor.forClass(EventBusV2KeyAuthorizer.Checks.class);
+        verify(service).createEventBus(any(), eq(REGION), checks.capture());
+        AwsException refused = assertThrows(AwsException.class, () -> checks.getValue().create(KEY, BUS));
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        verify(forwarded).decide(argThat((Caller caller) -> caller instanceof Caller.Service), any(), eq(KEY), eq(BUS));
     }
 
     private static String keyed(String key) {

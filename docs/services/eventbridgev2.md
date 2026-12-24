@@ -65,7 +65,9 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
   `kms:GenerateDataKeyWithoutPlaintext`, `kms:ReEncryptFrom`, `kms:ReEncryptTo` and `kms:Decrypt`. An `UpdateEventBus`
   that sets a key checks `kms:DescribeKey` on it, and one that changes it to another key also checks `kms:Decrypt` on
   the current key, and `kms:Encrypt` and `kms:Decrypt` on the new one. Removing the key checks `kms:Decrypt` on the
-  current key. A refusal fails with `AccessDeniedException` and changes nothing. A stack checks these as its execution
+  current key. A refusal fails with `AccessDeniedException` and changes nothing. The key's policy must also let
+  `events.amazonaws.com` use the key (`kms:GenerateDataKey`), or `CreateEventBus` and `UpdateEventBus` refuse it with
+  `AccessDeniedException`. A stack checks these as its execution
   role, or as the caller of the operation when it has none. It checks a bus it creates, including one it creates again
   because the bus is gone, and a bus whose properties change or whose key was changed outside the stack, which it puts
   back. A stack that drops the key checks `kms:Decrypt` on the current key, and a bus whose properties and key are

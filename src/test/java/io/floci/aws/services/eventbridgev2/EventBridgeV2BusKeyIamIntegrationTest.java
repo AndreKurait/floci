@@ -23,6 +23,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
@@ -240,6 +241,56 @@ class EventBridgeV2BusKeyIamIntegrationTest {
 
     /** A customer managed key of the account, whose default policy leaves who may use it to IAM policies. */
     private String key() {
-        return RequestScopes.callAs(ACCOUNT, REGION, () -> kms.createKey("bus", REGION).getArn());
+        return RequestScopes.callAs(ACCOUNT, REGION,
+                () -> kms.createKey("bus", policy(true), Map.of(), REGION).getArn());
+    }
+
+    /** A customer managed key whose policy does not let events.amazonaws.com use it. */
+    private String ungrantedKey() {
+        return RequestScopes.callAs(ACCOUNT, REGION,
+                () -> kms.createKey("bus", policy(false), Map.of(), REGION).getArn());
+    }
+
+    private static String policy(boolean grantEvents) {
+        String admin = "{\"Sid\":\"AccountAdmin\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::"
+                + ACCOUNT + ":root\"},\"Action\":\"kms:*\",\"Resource\":\"*\"}";
+        String events = "{\"Sid\":\"AllowEventBridge\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":"
+                + "\"events.amazonaws.com\"},\"Action\":[\"kms:Decrypt\",\"kms:GenerateDataKey\",\"kms:DescribeKey\"],"
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"" + ACCOUNT + "\"}}}";
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + admin + (grantEvents ? "," + events : "") + "]}";
+    }
+
+    /** A key policy that does not let events.amazonaws.com use the key refuses the request with AccessDeniedException. */
+    private static void assertGrantRefusal(EventBridgeV2Exception refused, String key) {
+        assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
+        assertTrue(refused.awsErrorDetails().errorMessage().contains(
+                "events.amazonaws.com is not authorized to perform: kms:GenerateDataKey on resource: " + key),
+                refused.awsErrorDetails().errorMessage());
+    }
+
+    @Test
+    void createRefusedWhenTheKeyPolicyDoesNotGrantEvents() {
+        String key = ungrantedKey();
+        String name = uniqueName("bus-");
+
+        allow(statement("Allow", "kms:*", "*"));
+        EventBridgeV2Exception refused = assertThrows(EventBridgeV2Exception.class, () -> create(name, key));
+        assertGrantRefusal(refused, key);
+        assertTrue(root.listEventBuses(request -> request.namePrefix(name)).eventBuses().isEmpty());
+    }
+
+    @Test
+    void updateToAKeyWhosePolicyDoesNotGrantEventsIsRefusedAndTheBusKeepsItsKey() {
+        String key = key();
+        String arn = root.createEventBus(request -> request.name(uniqueName("bus-"))
+                .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key))).eventBusArn();
+        buses.add(arn);
+        String ungranted = ungrantedKey();
+
+        allow(statement("Allow", "kms:*", "*"));
+        EventBridgeV2Exception refused = assertThrows(EventBridgeV2Exception.class, () -> move(arn, ungranted));
+        assertGrantRefusal(refused, ungranted);
+        assertEquals(key, root.describeEventBus(request -> request.eventBusArn(arn))
+                .encryptionConfiguration().kmsKeyIdentifier());
     }
 }

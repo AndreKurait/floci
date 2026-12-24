@@ -1,5 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
@@ -36,6 +37,9 @@ public class EventBusV2KeyAuthorizer {
             key("kms:GenerateDataKeyWithoutPlaintext"), key("kms:ReEncryptFrom"), key("kms:ReEncryptTo"),
             key("kms:Decrypt"));
     private static final List<Forwarded> DECRYPT = List.of(key("kms:Decrypt"));
+    /** What EventBridge asks of a key for its own use of the bus: the key policy must grant it to events. */
+    private static final List<Forwarded> SERVICE_GRANT = List.of(key("kms:GenerateDataKey"));
+    private static final String EVENTS_SERVICE = "events";
     private static final List<Forwarded> ENCRYPT_AND_DECRYPT = List.of(key("kms:Encrypt"), key("kms:Decrypt"));
 
     private final ForwardedRequestAuthorizer forwarded;
@@ -77,6 +81,7 @@ public class EventBusV2KeyAuthorizer {
                     return;
                 }
                 require(caller, CREATE, keyIdentifier, busArn);
+                requireServiceGrant(keyIdentifier, busArn);
             }
 
             @Override
@@ -116,6 +121,7 @@ public class EventBusV2KeyAuthorizer {
             return;
         }
         require(caller, List.of(DESCRIBE_KEY), newKey, busArn);
+        requireServiceGrant(newKey, busArn);
         if (current.equals(newKey)) {
             return;
         }
@@ -123,6 +129,15 @@ public class EventBusV2KeyAuthorizer {
             require(caller, DECRYPT, current, busArn);
         }
         require(caller, ENCRYPT_AND_DECRYPT, newKey, busArn);
+    }
+
+    /**
+     * The key's policy must let events.amazonaws.com use the key for the bus, as AWS refuses a key that does not:
+     * CreateEventBus and UpdateEventBus answer AccessDeniedException, with the bus unchanged.
+     */
+    private void requireServiceGrant(String keyIdentifier, String busArn) {
+        Caller events = Caller.service(EVENTS_SERVICE, busArn, AwsArnUtils.parse(busArn).accountId());
+        require(events, SERVICE_GRANT, keyIdentifier, busArn);
     }
 
     private void require(Caller caller, List<Forwarded> uses, String keyIdentifier, String busArn) {
