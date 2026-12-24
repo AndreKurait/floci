@@ -663,6 +663,13 @@ public class CfnResourceDispatcher {
                 .filter(owner -> owner.undoTakeover(resource, region)).isPresent();
     }
 
+    /** Whether another of {@code stackResources} still declares what {@code resource} made, so its delete keeps it. */
+    public boolean isDeclaredElsewhere(StackResource resource, String region, Collection<StackResource> stackResources) {
+        return registry.forType(resource.getResourceType())
+                .map(owner -> owner.isDeclaredElsewhere(resource, region, stackResources))
+                .orElse(false);
+    }
+
     /**
      * Deletes a single resource by type and physical id. Failures propagate to the caller so the
      * stack transitions to DELETE_FAILED, matching AWS: deleting a non-empty S3 bucket raises

@@ -25,6 +25,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -326,6 +327,18 @@ public class CloudFormationTemplateEngine {
     /** The id of the stack this engine resolves for, as {@code AWS::StackId} returns it. */
     public String stackId() {
         return stackId;
+    }
+
+    /**
+     * The attributes of the template's resource of this type with this physical id, empty when it has
+     * none. The type matters: a custom resource can return the id of anything as its own.
+     */
+    public Optional<Map<String, String>> attributesOf(String resourceType, String physicalId) {
+        return physicalIds.entrySet().stream()
+                .filter(resource -> physicalId.equals(resource.getValue())
+                        && resourceType.equals(JsonNodes.asText(templateResources.path(resource.getKey()).path("Type"))))
+                .findFirst()
+                .map(resource -> resourceAttributes.getOrDefault(resource.getKey(), Map.of()));
     }
 
     /**

@@ -232,6 +232,15 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * Whether another of {@code stackResources}, the stack's resources as they are now, still
+     * declares what this one made. The stack then drops the resource without deleting anything.
+     */
+    default boolean isDeclaredElsewhere(StackResource resource, String region,
+                                        Collection<StackResource> stackResources) {
+        return false;
+    }
+
+    /**
      * Restores the resource after a failed stack update, and returns whether it did.
      * The default rolls back a recorded replacement. {@code CloudFormationService} reports
      * "Rollback is not implemented" on false unless the type has a {@code replay} row in {@link CfnRollbackPolicy}.

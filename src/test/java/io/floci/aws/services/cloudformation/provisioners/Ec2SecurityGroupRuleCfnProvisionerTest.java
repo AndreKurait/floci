@@ -38,6 +38,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -224,8 +225,10 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
                 .put("GroupId", "sg-123").put("IpProtocol", "-1").put("CidrIp", "0.0.0.0/0")
                 .put("Description", "Allow all outbound traffic by default");
         ProvisionContext ctx = ctx();
-        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx), "a group outside the stack");
         when(ctx.engine().attributesOfOtherResources("AllTraffic")).thenReturn(List.of(Map.of("GroupId", "sg-123")));
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx),
+                "a group outside the stack, whose id a custom resource returns");
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
 
         provisioner.provision(r, props, ctx);
 
@@ -288,7 +291,7 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
                 .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
         when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(standingHttps()));
         ProvisionContext ctx = ctx();
-        when(ctx.engine().attributesOfOtherResources("FromVpc")).thenReturn(List.of(Map.of("GroupId", "sg-123")));
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
         StackResource first = resource(INGRESS, "FromVpc");
         first.setPhysicalId("sgr-first");
 
@@ -346,6 +349,123 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         standing.setToPort(443);
         standing.setCidrIpv4("10.0.0.0/16");
         return standing;
+    }
+
+    @Test
+    void anEgressRuleEqualToTheGroupsDefaultTakesItOver() {
+        ProvisionContext ctx = ctxWithDefaultEgress(null);
+        when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+        StackResource r = resource(EGRESS, "AllTraffic");
+
+        provisioner.provision(r, allTraffic(), ctx);
+
+        assertEquals("sgr-default", r.getPhysicalId());
+        assertEquals("sgr-default", r.getAttributes().get("Id"));
+        verify(ec2).modifySecurityGroupRules("us-east-1", "sg-123",
+                List.of(Map.of("SecurityGroupRuleId", "sgr-default", "Description", "all out")));
+    }
+
+    @Test
+    void theDefaultEgressOfAGroupOutsideTheStackIsADuplicate() {
+        assertDuplicate(ctxWithDefaultEgress(null));
+    }
+
+    /** A rule that something else of the stack declares, or somebody described, is shared as it stands. */
+    @Test
+    void anAllTrafficRuleThatIsNotTheDefaultAnyMoreKeepsItsDescription() {
+        ProvisionContext described = ctxWithDefaultEgress("added by hand");
+        when(described.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+        assertSharesTheRuleAsItStands(described);
+
+        ProvisionContext named = ctxWithDefaultEgress(null);
+        when(named.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+        when(named.engine().attributesOfOtherResources("AllTraffic")).thenReturn(List.of(Map.of("Id", "sgr-default")));
+        assertSharesTheRuleAsItStands(named);
+
+        ProvisionContext inline = ctxWithDefaultEgress(null);
+        when(inline.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(
+                Map.of(Ec2SecurityGroupCfnProvisioner.EGRESS_RULES_ATTR, "-1|0.0.0.0/0|||")));
+        assertSharesTheRuleAsItStands(inline);
+    }
+
+    private void assertSharesTheRuleAsItStands(ProvisionContext ctx) {
+        StackResource r = resource(EGRESS, "AllTraffic");
+
+        provisioner.provision(r, allTraffic(), ctx);
+
+        assertEquals("sgr-default", r.getPhysicalId());
+        verify(ec2, never()).modifySecurityGroupRules(anyString(), anyString(), anyList());
+    }
+
+    /** The update can still fail, so the rule it leaves goes when it commits, unless another resource has it by then. */
+    @Test
+    void aRuleLeftForTheDefaultIsRevokedWithTheCommitUnlessAnotherResourceNamesIt() {
+        StackResource peer = resource(EGRESS, "Another");
+        CfnWrittenPolicy.claim(peer.getAttributes(), List.of("sgr-old"), null);
+        for (List<StackResource> peers : List.of(List.of(peer), List.<StackResource>of())) {
+            ProvisionContext ctx = ctxWithDefaultEgress(null, "sgr-old");
+            when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+            StackResource r = resource(EGRESS, "AllTraffic");
+            r.setPhysicalId("sgr-old");
+
+            provisioner.provision(r, allTraffic(), ctx);
+
+            assertEquals("sgr-default", r.getPhysicalId());
+            verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+            assertTrue(provisioner.completeUpdate(r, peers).complete());
+            verify(ec2, times(peers.isEmpty() ? 1 : 0)).deleteSecurityGroupRule("us-east-1", "sgr-old");
+        }
+        verify(ec2, never()).deleteSecurityGroupRule("us-east-1", "sgr-default");
+    }
+
+    /** Rolled back, the resource has its rule again: the group's default goes, one that the stack shares stays. */
+    @Test
+    void rollingBackAMoveToAStandingRuleRevokesOnlyTheGroupsDefault() {
+        for (boolean shared : List.of(true, false)) {
+            ProvisionContext ctx = ctxWithDefaultEgress(null, "sgr-old");
+            when(ctx.engine().attributesOf("AWS::EC2::SecurityGroup", "sg-123")).thenReturn(Optional.of(Map.of()));
+            when(ctx.engine().attributesOfOtherResources("AllTraffic")).thenReturn(
+                    shared ? List.of(Map.of("Id", "sgr-default")) : List.of());
+            StackResource r = resource(EGRESS, "AllTraffic");
+            r.setPhysicalId("sgr-old");
+            provisioner.provision(r, allTraffic(), ctx);
+
+            assertTrue(provisioner.rollbackUpdate(r));
+
+            assertEquals("sgr-old", r.getPhysicalId());
+            verify(ec2, times(shared ? 0 : 1)).deleteSecurityGroupRule("us-east-1", "sgr-default");
+        }
+        verify(ec2, never()).deleteSecurityGroupRule("us-east-1", "sgr-old");
+    }
+
+    /** A context for a group whose one rule allows all outbound traffic, and an authorize that repeats it. */
+    private ProvisionContext ctxWithDefaultEgress(String description) {
+        return ctxWithDefaultEgress(description, null);
+    }
+
+    private ProvisionContext ctxWithDefaultEgress(String description, String priorPhysicalId) {
+        SecurityGroupRule rule = rule("sgr-default");
+        rule.setGroupId("sg-123");
+        rule.setEgress(true);
+        rule.setIpProtocol("-1");
+        rule.setCidrIpv4("0.0.0.0/0");
+        rule.setDescription(description);
+        when(ec2.authorizeSecurityGroupEgress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(rule));
+        return priorPhysicalId == null ? ctx() : ctx(priorPhysicalId);
+    }
+
+    private ObjectNode allTraffic() {
+        return mapper.createObjectNode().put("GroupId", "sg-123").put("IpProtocol", "-1")
+                .put("CidrIp", "0.0.0.0/0").put("Description", "all out");
+    }
+
+    private void assertDuplicate(ProvisionContext ctx) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(EGRESS, "AllTraffic"), allTraffic(), ctx));
+        assertEquals("InvalidPermission.Duplicate", refused.getErrorCode());
+        verify(ec2, never()).modifySecurityGroupRules(anyString(), anyString(), anyList());
     }
 
     @Test

@@ -12,8 +12,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -1103,5 +1105,24 @@ class CloudFormationTemplateEngineTest {
         });
 
         assertEquals("value4", engine.resolve(reference));
+    }
+
+    /** A custom resource can return a security group's id, and an attribute of any name, as its own. */
+    @Test
+    void attributesOfReadsOnlyAResourceOfTheAskedType() {
+        JsonNode resources = json("""
+                {"Lookup": {"Type": "Custom::Lookup"}, "Group": {"Type": "AWS::EC2::SecurityGroup"}}""");
+        Map<String, String> ids = new LinkedHashMap<>();
+        ids.put("Lookup", "sg-1");
+        Map<String, Map<String, String>> attributes = Map.of(
+                "Lookup", Map.of("GroupId", "sg-1"), "Group", Map.of("GroupId", "sg-1", "VpcId", "vpc-1"));
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", Map.of(), ids, attributes, Map.of(), Map.of(), mapper, name -> null, null, null, Map.of(),
+                (logicalId, attribute, value) -> StringNode.valueOf(value)).withTemplateResources(resources);
+
+        assertEquals(Optional.empty(), e.attributesOf("AWS::EC2::SecurityGroup", "sg-1"));
+
+        ids.put("Group", "sg-1");
+        assertEquals(Optional.of(attributes.get("Group")), e.attributesOf("AWS::EC2::SecurityGroup", "sg-1"));
     }
 }
