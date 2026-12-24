@@ -106,9 +106,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "LogGroupName"),
                 deliverLogsPermissionArn,
                 ctx.resolveOptional(props, "LogFormat"),
-                props != null && props.hasNonNull("MaxAggregationInterval")
-                        ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
-                        : DEFAULT_MAX_AGGREGATION_INTERVAL,
+                maxAggregationInterval(props, ctx),
                 ctx.resolveOptional(options, "FileFormat"),
                 ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
                 ctx.resolveOptionalBoolean(options, "PerHourPartition"),
@@ -234,13 +232,15 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                             ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
                             ctx.resolveOptionalBoolean(options, "PerHourPartition")));
         }
-        int requestedInterval = props != null && props.hasNonNull("MaxAggregationInterval")
-                ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
-                : DEFAULT_MAX_AGGREGATION_INTERVAL;
-        if (requestedInterval != existing.getMaxAggregationInterval()) {
+        if (maxAggregationInterval(props, ctx) != existing.getMaxAggregationInterval()) {
             throw new AwsException("ValidationError",
                     "Updating MaxAggregationInterval requires resource replacement, which is not supported.", 400);
         }
+    }
+
+    private static int maxAggregationInterval(JsonNode props, ProvisionContext ctx) {
+        Integer requested = ctx.resolveOptionalInt(props, "MaxAggregationInterval");
+        return requested == null ? DEFAULT_MAX_AGGREGATION_INTERVAL : requested;
     }
 
     /** The DestinationOptions block, resolved whole first because an intrinsic such as Fn::If can supply it. */
