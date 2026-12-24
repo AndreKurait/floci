@@ -3003,6 +3003,28 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         deleteUserRecordAndGroups(userPoolId, user);
     }
 
+    /** The {@code sub} of a user, which a token, code, session or code a user is sent names. */
+    static String subjectOf(CognitoUser user) {
+        return user.getAttributes().getOrDefault("sub", user.getUsername());
+    }
+
+    /**
+     * Whether what was issued to the user named {@code username}, with {@code subject} and at {@code issuedAt}, belongs
+     * to another user now: a deleted user's session, code or cookie, once a user of the name exists again. A user that
+     * does not exist has nothing issued to another user here. A record with no subject, stored before subjects were,
+     * is matched by time instead: the user was created at or after the second it was issued.
+     */
+    boolean issuedToAnotherUser(String userPoolId, String username, String subject, Instant issuedAt) {
+        Optional<CognitoUser> user = userStore.get(userKey(userPoolId, username));
+        if (user.isEmpty()) {
+            return false;
+        }
+        if (subject != null) {
+            return !subject.equals(subjectOf(user.get()));
+        }
+        return issuedAt != null && user.get().getCreationDate() >= issuedAt.getEpochSecond();
+    }
+
     private void deleteUserRecordAndGroups(String userPoolId, CognitoUser user) {
         String cutoffJti = deletedCutoffJti(user.getUsername());
         revokedTokenStore.put(revokedTokenKey(userPoolId, cutoffJti), new RevokedTokenInfo(cutoffJti, "deleted",
@@ -3263,8 +3285,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         ensureVerificationWiring();
         VerificationCodeService.IssuedCode issued;
         try {
-            issued = verificationCodeService.issueTracked(userPoolId, user.getUsername(),
-                    VerificationCode.Purpose.PASSWORD_RESET, Duration.ofHours(1));
+            issued = verificationCodeService.issueTrackedFor(userPoolId, user.getUsername(),
+                    VerificationCode.Purpose.PASSWORD_RESET, Duration.ofHours(1), subjectOf(user));
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
         }
@@ -5335,8 +5357,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         ensureVerificationWiring();
         String code;
         try {
-            code = verificationCodeService.issue(pool.getId(), user.getUsername(),
-                    VerificationCode.Purpose.PASSWORD_RESET, Duration.ofHours(1));
+            code = verificationCodeService.issueFor(pool.getId(), user.getUsername(),
+                    VerificationCode.Purpose.PASSWORD_RESET, Duration.ofHours(1), subjectOf(user));
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
         }
@@ -5379,6 +5401,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw e;
         }
         ensureVerificationWiring();
+        // A code issued to a deleted user of the same name is withdrawn, and answered as a wrong code.
+        Optional<VerificationCode> held = verificationCodeService.peek(client.getUserPoolId(), user.getUsername(),
+                VerificationCode.Purpose.PASSWORD_RESET);
+        if (held.isPresent() && issuedToAnotherUser(client.getUserPoolId(), user.getUsername(),
+                held.get().getSubject(), held.get().getIssuedAt())) {
+            verificationCodeService.invalidatePrevious(client.getUserPoolId(), user.getUsername(),
+                    VerificationCode.Purpose.PASSWORD_RESET);
+            throw mapVerificationCodeException(new VerificationCodeException(
+                    VerificationCodeException.Kind.MISMATCH, "unknown user"));
+        }
         try {
             verificationCodeService.consume(client.getUserPoolId(), user.getUsername(),
                     VerificationCode.Purpose.PASSWORD_RESET, confirmationCode);

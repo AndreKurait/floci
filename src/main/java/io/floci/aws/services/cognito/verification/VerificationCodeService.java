@@ -80,25 +80,46 @@ public final class VerificationCodeService {
     /** Issue a code with an identity that can safely withdraw only this issuance. */
     public IssuedCode issueTracked(String userPoolId, String username,
                                   VerificationCode.Purpose purpose, Duration ttl) {
-        return issueTracked(userPoolId, username, purpose, ttl, null);
+        return issueTracked(userPoolId, username, purpose, ttl, null, null);
+    }
+
+    /** As {@link #issueTracked}, for a code of the user with {@code subject}: a deleted user's code does not match. */
+    public IssuedCode issueTrackedFor(String userPoolId, String username, VerificationCode.Purpose purpose,
+                                      Duration ttl, String subject) {
+        return issueTracked(userPoolId, username, purpose, ttl, null, subject);
+    }
+
+    /** As {@link #issue}, for a code of the user with {@code subject}. */
+    public String issueFor(String userPoolId, String username, VerificationCode.Purpose purpose, Duration ttl,
+                           String subject) {
+        return issueTrackedFor(userPoolId, username, purpose, ttl, subject).code();
     }
 
     /** Bind the recipient before the code becomes visible to a concurrent confirmation or resend. */
     public String issueTo(String userPoolId, String username, VerificationCode.Purpose purpose, Duration ttl,
                           String destination) {
-        return issueTracked(userPoolId, username, purpose, ttl, destination).code();
+        return issueTracked(userPoolId, username, purpose, ttl, destination, null).code();
+    }
+
+    /** The code held for {@code purpose}, which a caller reads for who it was issued to and when, or empty. */
+    public Optional<VerificationCode> peek(String userPoolId, String username, VerificationCode.Purpose purpose) {
+        String key = VerificationCode.storageKey(userPoolId, username, purpose);
+        synchronized (lockFor(key)) {
+            return store.get(key);
+        }
     }
 
     private IssuedCode issueTracked(String userPoolId, String username, VerificationCode.Purpose purpose,
-                                    Duration ttl, String destination) {
+                                    Duration ttl, String destination, String subject) {
         String key = VerificationCode.storageKey(userPoolId, username, purpose);
         synchronized (lockFor(key)) {
-            return issueUnderLock(key, userPoolId, username, purpose, ttl, destination);
+            return issueUnderLock(key, userPoolId, username, purpose, ttl, destination, subject);
         }
     }
 
     private IssuedCode issueUnderLock(String key, String userPoolId, String username,
-                                      VerificationCode.Purpose purpose, Duration ttl, String destination) {
+                                      VerificationCode.Purpose purpose, Duration ttl, String destination,
+                                      String subject) {
         Optional<VerificationCode> existing = store.get(key);
         if (existing.isPresent() && !existing.get().isConsumed()) {
             Duration since = Duration.between(existing.get().getIssuedAt(), clock.instant());
@@ -119,7 +140,7 @@ public final class VerificationCodeService {
         Instant now = clock.instant();
 
         VerificationCode vc = new VerificationCode(
-            userPoolId, username, purpose, hash, salt, now, now.plus(ttl), MAX_ATTEMPTS
+            userPoolId, username, purpose, hash, salt, now, now.plus(ttl), MAX_ATTEMPTS, false, subject
         );
         vc.setDestination(destination);
         store.put(key, vc);

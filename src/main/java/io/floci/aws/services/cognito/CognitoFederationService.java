@@ -105,7 +105,7 @@ public class CognitoFederationService {
         CognitoAuthorizationCode authorizationCode = new CognitoAuthorizationCode(
                 transaction.userPoolId(), transaction.clientId(), user.getUsername(), transaction.redirectUri(),
                 transaction.scopes(), transaction.nonce(), transaction.codeChallenge(),
-                signedInAt, signedInAt.plus(AUTHORIZATION_CODE_LIFETIME));
+                signedInAt, signedInAt.plus(AUTHORIZATION_CODE_LIFETIME), CognitoService.subjectOf(user));
         return stateStore.putAuthorizationCode(authorizationCode);
     }
 
@@ -159,7 +159,7 @@ public class CognitoFederationService {
         CognitoAuthorizationCode authorizationCode = new CognitoAuthorizationCode(
                 transaction.userPoolId(), transaction.clientId(), user.getUsername(), transaction.redirectUri(),
                 transaction.scopes(), transaction.nonce(), transaction.codeChallenge(),
-                signedInAt, signedInAt.plus(AUTHORIZATION_CODE_LIFETIME));
+                signedInAt, signedInAt.plus(AUTHORIZATION_CODE_LIFETIME), CognitoService.subjectOf(user));
         return stateStore.putAuthorizationCode(authorizationCode);
     }
 

@@ -480,6 +480,24 @@ class CognitoOAuthControllerTest {
     }
 
     @Test
+    void tokenRefusesAnAuthorizationCodeOfAUserCreatedAfterItWasIssued() {
+        String code = stateStore.putAuthorizationCode(new CognitoAuthorizationCode(
+                POOL_ID, CLIENT_ID, "federated-user", CALLBACK_URI, List.of("openid"), null, null,
+                CLOCK.instant(), CLOCK.instant().plusSeconds(60)));
+        when(cognitoService.describeUserPool(POOL_ID)).thenReturn(pool());
+        when(cognitoService.adminGetUser(POOL_ID, "federated-user")).thenReturn(user());
+        when(cognitoService.issuedToAnotherUser(eq(POOL_ID), eq("federated-user"), any(), any())).thenReturn(true);
+
+        Response response = controller.token(null, requestContext(null),
+                form("grant_type", "authorization_code", "client_id", CLIENT_ID, "code", code,
+                        "redirect_uri", CALLBACK_URI));
+
+        assertOAuthError(response, "invalid_grant", "Authorization code was issued to another user.");
+        verify(cognitoService, never()).generateAuthResultForHostedAuth(any(CognitoUser.class), any(UserPool.class),
+                any(), any(), any(), any());
+    }
+
+    @Test
     void tokenMintsTheTokensWithTheTimeTheCodesUserSignedIn() {
         Instant signedIn = CLOCK.instant().minusSeconds(600);
         String code = stateStore.putAuthorizationCode(new CognitoAuthorizationCode(

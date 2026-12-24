@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognito.verification;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -395,5 +397,24 @@ class VerificationCodeServiceTest {
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }
         @Override public Clock withZone(ZoneId zone) { return this; }
         @Override public Instant instant() { return now; }
+    }
+
+    /** A code stored before subjects were has none: it is read as recorded, and a new one names its user. */
+    @Test
+    void aCodeStoredBeforeSubjectsWereRecordedReadsWithNoSubject() throws Exception {
+        String stored = """
+                {"userPoolId":"pool-1","username":"alice","purpose":"PASSWORD_RESET","codeHash":"h","salt":"s",
+                 "issuedAt":"2026-12-24T05:00:00Z","expiresAt":"2026-12-24T06:00:00Z",
+                 "attemptsRemaining":5,"consumed":false}
+                """;
+        VerificationCode code = JacksonConfig.jsonMapper()
+                .readValue(stored, VerificationCode.class);
+
+        assertNull(code.getSubject());
+        assertEquals("alice", code.getUsername());
+        VerificationCode withSubject = new VerificationCode("pool-1", "alice", VerificationCode.Purpose.PASSWORD_RESET,
+                "h", "s", Instant.parse("2026-12-24T05:00:00Z"), Instant.parse("2026-12-24T06:00:00Z"), 5, false,
+                "sub-1");
+        assertEquals("sub-1", withSubject.getSubject());
     }
 }

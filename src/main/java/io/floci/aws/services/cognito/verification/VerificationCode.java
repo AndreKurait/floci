@@ -41,6 +41,7 @@ public final class VerificationCode {
     private int attemptsRemaining;
     private boolean consumed;
     private String destination;
+    private final String subject;
 
     @JsonCreator
     public VerificationCode(
@@ -52,7 +53,9 @@ public final class VerificationCode {
             @JsonProperty("issuedAt") Instant issuedAt,
             @JsonProperty("expiresAt") Instant expiresAt,
             @JsonProperty("attemptsRemaining") int attemptsRemaining,
-            @JsonProperty("consumed") boolean consumed) {
+            @JsonProperty("consumed") boolean consumed,
+            @JsonProperty("subject") String subject) {
+        this.subject = subject;
         this.userPoolId = userPoolId;
         this.username = username;
         this.purpose = purpose;
@@ -64,10 +67,17 @@ public final class VerificationCode {
         this.consumed = consumed;
     }
 
+    /** A code recorded before subjects were: its user is matched by name and by when it was issued. */
+    public VerificationCode(String userPoolId, String username, Purpose purpose,
+                            String codeHash, String salt, Instant issuedAt,
+                            Instant expiresAt, int attemptsRemaining, boolean consumed) {
+        this(userPoolId, username, purpose, codeHash, salt, issuedAt, expiresAt, attemptsRemaining, consumed, null);
+    }
+
     public VerificationCode(String userPoolId, String username, Purpose purpose,
                             String codeHash, String salt, Instant issuedAt,
                             Instant expiresAt, int attemptsRemaining) {
-        this(userPoolId, username, purpose, codeHash, salt, issuedAt, expiresAt, attemptsRemaining, false);
+        this(userPoolId, username, purpose, codeHash, salt, issuedAt, expiresAt, attemptsRemaining, false, null);
     }
 
     public String getUserPoolId() { return userPoolId; }
@@ -77,6 +87,8 @@ public final class VerificationCode {
     public String getSalt() { return salt; }
     public Instant getIssuedAt() { return issuedAt; }
     public Instant getExpiresAt() { return expiresAt; }
+    /** The {@code sub} of the user the code was issued to, or null for a code recorded before subjects were. */
+    public String getSubject() { return subject; }
     public int getAttemptsRemaining() { return attemptsRemaining; }
     public boolean isConsumed() { return consumed; }
 

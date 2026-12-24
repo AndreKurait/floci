@@ -85,7 +85,8 @@ public class CognitoManagedLoginService {
     String openSession(UserPoolClient client, CognitoUser user) {
         Instant signedInAt = clock.instant();
         return stateStore.putSession(new CognitoManagedLoginSession(
-                client.getUserPoolId(), user.getUsername(), signedInAt, signedInAt.plus(SESSION_LIFETIME)));
+                client.getUserPoolId(), user.getUsername(), signedInAt, signedInAt.plus(SESSION_LIFETIME),
+                CognitoService.subjectOf(user)));
     }
 
     /**
@@ -110,7 +111,7 @@ public class CognitoManagedLoginService {
         }
         CognitoAuthorizationCode code = new CognitoAuthorizationCode(client.getUserPoolId(), client.getClientId(),
                 session.get().username(), redirectUri, grantedScopes, nonce, codeChallenge,
-                session.get().authTime(), clock.instant().plus(AUTHORIZATION_CODE_LIFETIME));
+                session.get().authTime(), clock.instant().plus(AUTHORIZATION_CODE_LIFETIME), session.get().subject());
         return Optional.of(stateStore.putAuthorizationCode(code));
     }
 
@@ -130,7 +131,9 @@ public class CognitoManagedLoginService {
     /** A session outlives neither its user nor AdminDisableUser, after which the user cannot sign in. */
     private boolean canStillSignIn(CognitoManagedLoginSession session) {
         try {
-            return cognitoService.adminGetUser(session.userPoolId(), session.username()).isEnabled();
+            return cognitoService.adminGetUser(session.userPoolId(), session.username()).isEnabled()
+                    && !cognitoService.issuedToAnotherUser(session.userPoolId(), session.username(),
+                            session.subject(), session.authTime());
         } catch (AwsException e) {
             LOG.debugv("Ending the managed login session of {0} in pool {1}: {2}",
                     session.username(), session.userPoolId(), e.getMessage());

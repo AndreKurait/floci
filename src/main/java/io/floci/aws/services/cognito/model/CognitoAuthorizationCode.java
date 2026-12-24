@@ -21,7 +21,15 @@ public record CognitoAuthorizationCode(
         String nonce,
         String codeChallenge,
         Instant authTime,
-        Instant expiresAt) {
+        Instant expiresAt,
+        String subject) {
+
+    /** A code issued before subjects were recorded: its user is matched by name and by when it was signed in. */
+    public CognitoAuthorizationCode(String userPoolId, String clientId, String userId, String redirectUri,
+                                    List<String> scopes, String nonce, String codeChallenge, Instant authTime,
+                                    Instant expiresAt) {
+        this(userPoolId, clientId, userId, redirectUri, scopes, nonce, codeChallenge, authTime, expiresAt, null);
+    }
 
     public CognitoAuthorizationCode {
         scopes = List.copyOf(scopes);

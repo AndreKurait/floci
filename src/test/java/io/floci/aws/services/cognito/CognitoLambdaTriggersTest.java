@@ -2677,6 +2677,7 @@ class CognitoLambdaTriggersTest {
         VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
         if (purpose != null) {
             when(verificationCodeService.issue(any(), any(), eq(purpose), any())).thenReturn(code);
+            when(verificationCodeService.issueFor(any(), any(), eq(purpose), any(), any())).thenReturn(code);
             when(verificationCodeService.issueTo(any(), any(), eq(purpose), any(), any())).thenReturn(code);
             when(verificationCodeService.issueTracked(any(), any(), eq(purpose), any()))
                     .thenReturn(new VerificationCodeService.IssuedCode(code, "test-hash"));
@@ -3154,7 +3155,7 @@ class CognitoLambdaTriggersTest {
         VerificationCodeService codes = inlineMock(VerificationCodeService.class);
         when(codes.issueTo(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), any(), any()))
                 .thenReturn("111222");
-        when(codes.issue(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any()))
+        when(codes.issueFor(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any(), any()))
                 .thenReturn("333444");
         CognitoService svc = createServiceWithMessaging(mock(SesService.class), mock(SnsService.class), codes);
         UserPoolClient client = customMessageClient(svc,

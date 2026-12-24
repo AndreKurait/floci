@@ -112,7 +112,7 @@ final class CognitoAuthFlowHandler {
 
     /** {@code authEventId}, here and in the other challenge sessions, is the sign-in event to finish, or null. */
     private record PasswordChangeSession(String userPoolId, String username, String clientId, Instant expiresAt,
-                                         String authEventId) {}
+                                         String authEventId, Instant issuedAt, String subject) {}
 
     private enum TotpPhase { SETUP, ASSOCIATED, VERIFIED, CODE_REQUIRED }
 
@@ -581,7 +581,9 @@ final class CognitoAuthFlowHandler {
             PasswordChangeSession pending = session == null ? null : passwordChangeSessions.get(session);
             if (pending == null || sessionExpired(pending.expiresAt())
                     || !pool.getId().equals(pending.userPoolId()) || !client.getClientId().equals(pending.clientId())
-                    || !isSessionUser(pool, username, pending.username())) {
+                    || !isSessionUser(pool, username, pending.username())
+                    || service.issuedToAnotherUser(pool.getId(), pending.username(), pending.subject(),
+                            pending.issuedAt())) {
                 throw new AwsException("NotAuthorizedException", "Invalid session for the user.", 400);
             }
             validateSecretHash(client, responses, username);
@@ -901,7 +903,8 @@ final class CognitoAuthFlowHandler {
         String session = buildSessionToken(pool.getId(), user.getUsername(), client.getClientId());
         purgeExpired(passwordChangeSessions, PasswordChangeSession::expiresAt);
         passwordChangeSessions.put(session, new PasswordChangeSession(pool.getId(), user.getUsername(),
-                client.getClientId(), sessionExpiry(client, clock.instant()), authEventId));
+                client.getClientId(), sessionExpiry(client, clock.instant()), authEventId, clock.instant(),
+                CognitoService.subjectOf(user)));
         Map<String, Object> result = new HashMap<>();
         result.put("ChallengeName", "NEW_PASSWORD_REQUIRED");
         result.put("Session", session);
@@ -2950,6 +2953,8 @@ final class CognitoAuthFlowHandler {
     private Map<String, Object> authenticationResult(UserPool pool, UserPoolClient client, CognitoUser user,
                                                       String triggerSource, Map<String, String> clientMetadata,
                                                       String authEventId, boolean mfaVerified) {
+        // Every challenge ends here: a user disabled while a challenge was open gets no tokens.
+        requireEnabled(user);
         if (MANAGED_LOGIN.equals(triggerSource)) {
             firePostAuthentication(pool, client, user, clientMetadata, false);
             return Map.of("User", user);

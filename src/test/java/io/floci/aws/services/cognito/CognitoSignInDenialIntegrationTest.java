@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
@@ -19,6 +20,7 @@ import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoActio
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -139,6 +141,39 @@ class CognitoSignInDenialIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("Username", equalTo(pool.username()));
+    }
+
+    /** A user disabled while its NEW_PASSWORD_REQUIRED challenge is open gets no tokens once it is answered. */
+    @Test
+    void aUserDisabledDuringTheNewPasswordChallengeGetsNoTokens() throws Exception {
+        String poolId = cognitoJson("CreateUserPool", """
+                {"PoolName":"ChallengeDisablePool"}
+                """).path("UserPool").path("Id").asString();
+        String clientId = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"app","ExplicitAuthFlows":["ALLOW_ADMIN_USER_PASSWORD_AUTH"]}
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
+        String username = "challenge-" + System.nanoTime();
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"%s","TemporaryPassword":"%s","MessageAction":"SUPPRESS"}
+                """.formatted(poolId, username, PASSWORD)).then().statusCode(200);
+        JsonNode challenge = cognitoJson("AdminInitiateAuth", """
+                {"UserPoolId":"%s","ClientId":"%s","AuthFlow":"ADMIN_USER_PASSWORD_AUTH",
+                 "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
+                """.formatted(poolId, clientId, username, PASSWORD));
+        assertEquals("NEW_PASSWORD_REQUIRED", challenge.path("ChallengeName").asString());
+        String session = challenge.path("Session").asString();
+        cognitoAction("AdminDisableUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(poolId, username)).then().statusCode(200);
+
+        cognitoAction("RespondToAuthChallenge", """
+                {"ClientId":"%s","ChallengeName":"NEW_PASSWORD_REQUIRED","Session":"%s",
+                 "ChallengeResponses":{"USERNAME":"%s","NEW_PASSWORD":"Other-Passw0rd!"}}
+                """.formatted(clientId, session, username))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("User is disabled."));
     }
 
     private static Response refresh(Pool pool, String way, String refreshToken) {

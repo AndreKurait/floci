@@ -1045,7 +1045,7 @@ class CognitoServiceTest {
     private CognitoService serviceThatSendsCodes() {
         resetCodes = inlineMock(VerificationCodeService.class);
         resetMessages = inlineMock(CognitoMessageDispatcher.class);
-        when(resetCodes.issueTracked(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any()))
+        when(resetCodes.issueTrackedFor(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any(), any()))
                 .thenReturn(new VerificationCodeService.IssuedCode("123456", "hash"));
         return serviceWithVerification(resetCodes, resetMessages);
     }
@@ -1074,7 +1074,7 @@ class CognitoServiceTest {
         service.adminCreateUser(pool.getId(), "alice",
                 Map.of("email", "alice@example.com", "email_verified", "true"), "TempPass1!");
         service.adminSetUserPassword(pool.getId(), "alice", "PermPass1!", true);
-        when(resetCodes.issueTracked(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any()))
+        when(resetCodes.issueTrackedFor(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any(), any()))
                 .thenThrow(new VerificationCodeException(VerificationCodeException.Kind.RATE_LIMIT, "too soon"));
 
         AwsException refused = assertThrows(AwsException.class,
@@ -8295,5 +8295,34 @@ class CognitoServiceTest {
         CognitoGroup stored = service.getGroup(pool.getId(), "update-keeps");
         assertEquals("kept", stored.getDescription());
         assertEquals(Integer.valueOf(3), stored.getPrecedence());
+    }
+
+    /** A record stored before subjects were is matched by time: a user created in the second it was issued is
+     *  refused. */
+    @Test
+    void aRecordWithoutASubjectIsRefusedWhenTheUserWasCreatedInTheSecondItWasIssued() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "NameReuse"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");
+        long created = 1_800_000_000L;
+        service.adminGetUser(pool.getId(), "alice").setCreationDate(created);
+
+        // Issued in the second the user was created, or before it: the code is another user's.
+        assertTrue(service.issuedToAnotherUser(pool.getId(), "alice", null, Instant.ofEpochSecond(created)));
+        assertTrue(service.issuedToAnotherUser(pool.getId(), "alice", null, Instant.ofEpochSecond(created - 1)));
+        // Issued after the user was created: the user's own.
+        assertFalse(service.issuedToAnotherUser(pool.getId(), "alice", null, Instant.ofEpochSecond(created + 1)));
+        assertFalse(service.issuedToAnotherUser(pool.getId(), "nobody", null, Instant.ofEpochSecond(created)));
+    }
+
+    /** A record with a subject is refused once the user of its name has another one, whatever the time. */
+    @Test
+    void aRecordWithASubjectIsRefusedWhenTheUserHasAnotherSubject() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "NameReuseSubject"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");
+        Instant now = Instant.ofEpochSecond(1_800_000_000L);
+
+        assertFalse(service.issuedToAnotherUser(pool.getId(), "alice",
+                CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice")), now));
+        assertTrue(service.issuedToAnotherUser(pool.getId(), "alice", "another-subject", now));
     }
 }
