@@ -24,6 +24,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.type.TypeReference;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -358,7 +359,8 @@ class EcsServiceRestartLeftoversTest {
         when(config.services().ecs().reconcileContainersOnStartup()).thenReturn(reconcileContainersOnStartup);
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         EcsService service = new EcsService(new RegionResolver(REGION, "000000000000"), containerManager,
-                config, lbRegistrar, storage, null, new EcsExecSessionRegistry(), discoveryRegistrar);
+                config, lbRegistrar, storage, null, new EcsExecSessionRegistry(), discoveryRegistrar, null,
+                Clock.systemUTC(), EcsTestExecutors.inlineExecutor(), EcsService.newTaskStopper());
         service.initializeStorage();
         return service;
     }
