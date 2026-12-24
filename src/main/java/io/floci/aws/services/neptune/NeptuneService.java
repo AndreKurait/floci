@@ -1545,6 +1545,23 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         };
     }
 
+    /** The DB instance {@code instanceArn} names, for IAM; empty for none. Read in place, as {@link #storedTags}. */
+    public Optional<NeptuneInstance> storedInstance(String instanceArn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(instanceArn);
+        String id = parsed.resourceAfterType();
+        return readInPlace(instances, parsed.accountId(), instanceKey(parsed.region(), id), id,
+                instance -> instanceArn.equals(instance.getDbInstanceArn()));
+    }
+
+    /** Whether the stored cluster of {@code instance} is encrypted, as its instances are; false for one gone. */
+    public boolean storageEncrypted(NeptuneInstance instance) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
+        String clusterId = instance.getDbClusterIdentifier();
+        return readInPlace(clusters, arn.accountId(), clusterKey(arn.region(), clusterId), clusterId,
+                cluster -> belongsTo(cluster.getDbClusterArn(), arn.accountId(), arn.region()))
+                .map(NeptuneCluster::isStorageEncrypted).orElse(false);
+    }
+
     /**
      * The ARN of the cluster or instance {@link #listDbClusters} or {@link #listDbInstances} finds by the name
      * {@code arn} ends in, in whatever letter case; empty when there is none. Read in place, as {@link #storedTags}.

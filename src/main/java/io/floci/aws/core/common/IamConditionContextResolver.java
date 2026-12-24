@@ -716,7 +716,14 @@ public class IamConditionContextResolver {
         }
         String namespace = AwsArnUtils.parse(resource).service();
         Map<String, IamConditionKeys.Resource> keys = IamConditionKeys.resources(action);
-        Map<String, String> recordKeys = recordKeys(namespace, resource);
+        Map<String, String> recordKeys = new LinkedHashMap<>();
+        Map<String, String> unset = new HashMap<>();
+        recordKeys(namespace, resource).forEach((key, spec) -> {
+            recordKeys.put(key, spec.member());
+            if (spec.unset() != null) {
+                unset.put(key, spec.unset());
+            }
+        });
         List<ElapsedConditionKeys.Elapsed> elapsed = ElapsedConditionKeys.of(action).stream()
                 .filter(key -> key.key().startsWith(namespace + ":")).toList();
         recordKeys.keySet().removeAll(EksAccessEntryUpdateConditions.requestOnlyKeys(action));
@@ -739,7 +746,7 @@ public class IamConditionContextResolver {
         List<StoredResourceArns> stored = keys.isEmpty() && recordKeys.isEmpty() && elapsed.isEmpty()
                 ? List.of() : storedResourceArns(namespace);
         Map<String, List<String>> recorded = stored.isEmpty() ? null
-                : inArnScope(resource, () -> recordConditions(resource, keys, recordKeys, elapsed, stored));
+                : inArnScope(resource, () -> recordConditions(resource, keys, recordKeys, unset, elapsed, stored));
         if (recorded != null) {
             own.putAll(recorded);
         }
@@ -751,7 +758,7 @@ public class IamConditionContextResolver {
     }
 
     private Map<String, List<String>> recordConditions(String resource, Map<String, IamConditionKeys.Resource> keys,
-                                                       Map<String, String> recordKeys,
+                                                       Map<String, String> recordKeys, Map<String, String> unset,
                                                        List<ElapsedConditionKeys.Elapsed> elapsed,
                                                        List<StoredResourceArns> stored) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
@@ -781,6 +788,8 @@ public class IamConditionContextResolver {
             List<String> values = recorded.getOrDefault(member, List.of());
             if (!values.isEmpty()) {
                 conditions.put(key, values);
+            } else if (unset.containsKey(key) && !recorded.isEmpty()) {
+                conditions.put(key, List.of(unset.get(key)));
             }
         });
         for (ElapsedConditionKeys.Elapsed key : elapsed) {
@@ -870,16 +879,16 @@ public class IamConditionContextResolver {
 
     /**
      * The keys the request-resource table reads from the record of a resource of the type whose format the ARN
-     * {@code resource} fits, by the member each takes its value from as it stands (an EKS access entry's
+     * {@code resource} fits, each with the member it takes its value from as it stands (an EKS access entry's
      * {@code eks:username}, its {@code username}); not one the ARN of another type gives, which EC2's own reading
      * builds.
      */
-    private static Map<String, String> recordKeys(String namespace, String resource) {
+    private static Map<String, RequestResourceMembers.ResourceKey> recordKeys(String namespace, String resource) {
         String partition = AwsArnUtils.parse(resource).partition();
-        Map<String, String> keys = new LinkedHashMap<>();
+        Map<String, RequestResourceMembers.ResourceKey> keys = new LinkedHashMap<>();
         typeKeys(namespace, resource).forEach((key, spec) -> {
             if (spec.arn() == null && spec.fill().isEmpty() && spec.readIn(partition)) {
-                keys.put(key, spec.member());
+                keys.put(key, spec);
             }
         });
         return keys;
@@ -925,12 +934,31 @@ public class IamConditionContextResolver {
      * {@code action}, as each resource a request names is checked: its stored tags
      * ({@link #resourceTags(String, String)}), then its record ({@link #resourceKeys}), and without the keys AWS does
      * not offer in its partition. A key holding what the resource is associated with keeps the value the request gives
-     * it, the record's being the one of a context of its own ({@link #perAssociated}).
+     * it, the record's being the one of a context of its own ({@link #perAssociated}), and so does one the table reads
+     * from the request first ({@link RequestResourceMembers.ResourceKey#requestFirst}).
      */
     public Map<String, List<String>> withResourceContext(Map<String, List<String>> context, String action,
                                                          String resource) {
-        return withResourceTags(withResourceTags(withoutKeysOfOtherPartitions(context, resource),
-                resourceTags(action, resource)), notRequested(context, action, resourceKeys(action, resource)));
+        Map<String, List<String>> tagged = withResourceTags(withoutKeysOfOtherPartitions(context, resource),
+                resourceTags(action, resource));
+        return withResourceTags(tagged, withoutKeysTheRequestGives(
+                notRequested(context, action, resourceKeys(action, resource)), tagged, resource));
+    }
+
+    /** A resource record's keys, without those the table reads from the request first that {@code given} holds. */
+    private static Map<String, List<String>> withoutKeysTheRequestGives(Map<String, List<String>> recorded,
+                                                                        Map<String, List<String>> given,
+                                                                        String resource) {
+        // A request checked on "*" names no resource, whose record gives no key.
+        if (recorded == null || recorded.isEmpty() || given == null) {
+            return recorded;
+        }
+        Map<String, RequestResourceMembers.ResourceKey> specs =
+                typeKeys(AwsArnUtils.parse(resource).service(), resource);
+        Map<String, List<String>> kept = new LinkedHashMap<>(recorded);
+        kept.keySet().removeIf(key -> specs.containsKey(key) && specs.get(key).requestFirst()
+                && given.keySet().stream().anyMatch(key::equalsIgnoreCase));
+        return kept;
     }
 
     /** {@code keys} without each key of {@code action} on what its resource is associated with that a request gives. */
@@ -2136,7 +2164,10 @@ public class IamConditionContextResolver {
         String entry = RequestConditionKeys.entry(action, operation);
         List<String> keys = RequestConditionKeys.requestKeys(entry);
         if (keys.isEmpty()) {
-            return null;
+            // A key can hold one value on an operation whose request carries none of its keys: rds:Vpc, on a delete.
+            Map<String, List<String>> fixed = new HashMap<>();
+            RequestConditionKeys.defaults(entry).forEach((key, value) -> fixed.put(key, List.of(value)));
+            return fixed.isEmpty() ? null : fixed;
         }
         String namespace = action.substring(0, action.indexOf(':'));
         RequestConditionSpelling spelling = requestConditionSpelling(namespace);

@@ -274,6 +274,36 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(restores ? replica : restore, type, template));
     }
 
+    /** What a template says of a database is what the policy of the caller compares, as in a direct request. */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', textBlock = """
+            RDS::DBInstance; "Engine": "mysql", "DBInstanceClass": "db.t3.micro"; true
+            RDS::DBInstance; "Engine": "mysql", "DBInstanceClass": "db.r5.large"; false
+            RDS::DBInstance; "Engine": "postgres", "DBInstanceClass": "db.t3.micro"; false
+            RDS::DBInstance; "Engine": "mysql", "DBInstanceClass": "db.t3.micro", "MultiAZ": true; false
+            RDS::DBInstance; "Engine": "mysql", "DBInstanceClass": "db.t3.micro", "AllocatedStorage": "200"; false
+            RDS::DBInstance; "Engine": "mysql", "DBInstanceClass": "db.t3.micro", "Iops": 4000; false
+            DocDB::DBInstance; "DBInstanceClass": "db.t3.micro"; true
+            DocDB::DBInstance; "DBInstanceClass": "db.r5.large"; false
+            Neptune::DBInstance; "DBInstanceClass": "db.t3.micro"; true
+            Neptune::DBInstance; "DBInstanceClass": "db.r5.large"; false
+            """)
+    void theDatabaseATemplateAsksForIsWhatAPolicyCompares(String type, String properties, boolean allowed) {
+        String statements = """
+                {"Effect": "Allow", "Action": "rds:CreateDBInstance", "Resource": "*",
+                 "Condition": {"StringEquals": {"rds:DatabaseClass": "db.t3.micro"},
+                               "StringEqualsIfExists": {"rds:DatabaseEngine": "mysql"},
+                               "BoolIfExists": {"rds:MultiAz": "false"},
+                               "NumericLessThanEqualsIfExists": {"rds:StorageSize": "100", "rds:Piops": "3000"}}}""";
+        Executable create = () -> create(statements, "AWS::" + type, "{" + properties + "}");
+
+        if (allowed) {
+            assertDoesNotThrow(create);
+        } else {
+            assertRefused(create);
+        }
+    }
+
     /** Of two sources the stack uses one, and the right to the other one is none to that. */
     @ParameterizedTest
     @CsvSource(delimiter = ';', textBlock = """

@@ -10066,6 +10066,9 @@
               "DBClusterIdentifier": "DBClusterIdentifier",
               "DBInstanceIdentifier": "DBInstanceIdentifier"
             },
+            "conditions": {
+              "DBInstanceClass": "DBInstanceClass"
+            },
             "requestTags": true
           }
         ],
@@ -25290,6 +25293,7 @@
               "DBSubnetGroupName": "DBSubnetGroupName"
             },
             "conditions": {
+              "DBInstanceClass": "DBInstanceClass",
               "PubliclyAccessible": "PubliclyAccessible"
             },
             "requestTags": true
@@ -26767,7 +26771,11 @@
               "DBSubnetGroupName": "DBSubnetGroupName"
             },
             "conditions": {
+              "AllocatedStorage": "AllocatedStorage",
+              "DBClusterInstanceClass": "DBClusterInstanceClass",
               "DatabaseName": "DatabaseName",
+              "Engine": "Engine",
+              "Iops": "Iops",
               "ManageMasterUserPassword": "ManageMasterUserPassword",
               "StorageEncrypted": "StorageEncrypted"
             },
@@ -26781,6 +26789,10 @@
               "DBClusterParameterGroupName": "DBClusterParameterGroupName",
               "DBSubnetGroupName": "DBSubnetGroupName",
               "SnapshotIdentifier": "SnapshotIdentifier"
+            },
+            "conditions": {
+              "DBClusterInstanceClass": "DBClusterInstanceClass",
+              "Iops": "Iops"
             },
             "with": [
               "SnapshotIdentifier"
@@ -26798,6 +26810,10 @@
               "DBClusterIdentifier": "DBClusterIdentifier",
               "DBSubnetGroupName": "DBSubnetGroupName",
               "DBClusterParameterGroupName": "DBClusterParameterGroupName"
+            },
+            "conditions": {
+              "DBClusterInstanceClass": "DBClusterInstanceClass",
+              "Iops": "Iops"
             },
             "with": [
               "SourceDBClusterIdentifier",
@@ -27135,9 +27151,16 @@
               "DomainAuthSecretArn": "DomainAuthSecretArn"
             },
             "conditions": {
+              "AllocatedStorage": "AllocatedStorage",
               "BackupTarget": "BackupTarget",
+              "DBInstanceClass": "DBInstanceClass",
+              "DBName": "DBName",
+              "Engine": "Engine",
+              "Iops": "Iops",
               "ManageMasterUserPassword": "ManageMasterUserPassword",
-              "PubliclyAccessible": "PubliclyAccessible"
+              "MultiAZ": "MultiAZ",
+              "PubliclyAccessible": "PubliclyAccessible",
+              "StorageEncrypted": "StorageEncrypted"
             },
             "requestTags": true
           },
@@ -27153,6 +27176,10 @@
               "DBSubnetGroupName": "DBSubnetGroupName"
             },
             "conditions": {
+              "AllocatedStorage": "AllocatedStorage",
+              "DBInstanceClass": "DBInstanceClass",
+              "Iops": "Iops",
+              "MultiAZ": "MultiAZ",
               "PubliclyAccessible": "PubliclyAccessible"
             },
             "with": [
@@ -27179,8 +27206,14 @@
               "DBSubnetGroupName": "DBSubnetGroupName"
             },
             "conditions": {
+              "AllocatedStorage": "AllocatedStorage",
               "BackupTarget": "BackupTarget",
+              "DBInstanceClass": "DBInstanceClass",
+              "DBName": "DBName",
+              "Engine": "Engine",
+              "Iops": "Iops",
               "ManageMasterUserPassword": "ManageMasterUserPassword",
+              "MultiAZ": "MultiAZ",
               "PubliclyAccessible": "PubliclyAccessible"
             },
             "with": [
@@ -27208,8 +27241,14 @@
               "DBSubnetGroupName": "DBSubnetGroupName"
             },
             "conditions": {
+              "AllocatedStorage": "AllocatedStorage",
               "BackupTarget": "BackupTarget",
+              "DBInstanceClass": "DBInstanceClass",
+              "DBName": "DBName",
+              "Engine": "Engine",
+              "Iops": "Iops",
               "ManageMasterUserPassword": "ManageMasterUserPassword",
+              "MultiAZ": "MultiAZ",
               "PubliclyAccessible": "PubliclyAccessible"
             },
             "with": [

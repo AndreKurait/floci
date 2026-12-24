@@ -19,6 +19,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.CreateDbInstanceRequest;
 import software.amazon.awssdk.services.rds.model.RdsException;
 import software.amazon.awssdk.services.rds.model.Tag;
 
@@ -161,6 +162,122 @@ class RdsResourceIamIntegrationTest {
                     delete(root, type, name);
                 }
                 delete(root, groupType, group);
+            }
+        }
+    }
+
+    /** The user guide's policy to create an instance, conditioned on what the request asks for, on every resource. */
+    @Test
+    void aCreateIsCheckedWithTheInstanceItAsksFor() {
+        String name = "iam-asked-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-asked-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        policy(user, """
+                [{"Effect":"Allow","Action":"rds:CreateDBInstance","Resource":[
+                   "arn:aws:rds:*:%1$s:og:default*","arn:aws:rds:*:%1$s:pg:default*",
+                   "arn:aws:rds:*:%1$s:subgrp:default"],
+                  "Condition":{"StringEquals":{"rds:DatabaseEngine":"postgres","rds:DatabaseClass":"db.t3.micro"},
+                   "Bool":{"rds:MultiAz":false}}},
+                 {"Effect":"Allow","Action":"rds:CreateDBInstance","Resource":"arn:aws:rds:*:%1$s:db:%2$s",
+                  "Condition":{"StringEquals":{"rds:DatabaseEngine":"postgres","rds:DatabaseClass":"db.t3.micro",
+                    "rds:DatabaseName":"orders"},
+                   "Bool":{"rds:MultiAz":false,"rds:StorageEncrypted":true,"rds:Vpc":true},
+                   "NumericLessThanEquals":{"rds:StorageSize":"100"}}},
+                 {"Effect":"Deny","Action":"rds:CreateDBInstance","Resource":"*",
+                  "Condition":{"NumericNotEquals":{"rds:Piops":"0"}}}]
+                """.formatted(ACCOUNT, name));
+        CreateDbInstanceRequest allowed = CreateDbInstanceRequest.builder().dbInstanceIdentifier(name)
+                .engine("postgres").dbInstanceClass("db.t3.micro").dbName("orders").storageEncrypted(true)
+                .allocatedStorage(20).masterUsername("admin").masterUserPassword("Password12345").build();
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+             RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                     credentials.secretAccessKey(), Region.US_EAST_1)) {
+            List<Consumer<CreateDbInstanceRequest.Builder>> refused = List.of(r -> r.engine("mysql"),
+                    r -> r.dbInstanceClass("db.r5.large"), r -> r.dbName("billing"), r -> r.multiAZ(true),
+                    r -> r.storageEncrypted(false), r -> r.storageEncrypted(null), r -> r.allocatedStorage(200),
+                    r -> r.storageType("io1").iops(1000));
+            for (Consumer<CreateDbInstanceRequest.Builder> change : refused) {
+                denied(() -> limited.createDBInstance(allowed.toBuilder().applyMutation(change).build()));
+            }
+            limited.createDBInstance(allowed);
+            delete(root, "db", name);
+        }
+    }
+
+    /** An operation naming an instance is checked with the one stored, and with what a change asks for it to be. */
+    @Test
+    void aStoredInstanceGivesTheKeysARequestDoesNot() {
+        String name = "iam-stored-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-stored-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        String statements = """
+                [{"Effect":"Allow","Action":["rds:AddTagsToResource","rds:ModifyDBInstance"],"Resource":"*",
+                  "Condition":{"StringEquals":{"rds:DatabaseEngine":"%s","rds:DatabaseClass":"%s"},
+                   "NumericEquals":{"rds:Piops":"0"},"Bool":{"rds:MultiAz":false,"rds:Vpc":true}}}]
+                """;
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+             RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                     credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String arn = root.createDBInstance(r -> r.dbInstanceIdentifier(name).engine("postgres")
+                    .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("admin")
+                    .masterUserPassword("Password12345")).dbInstance().dbInstanceArn();
+            try {
+                policy(user, statements.formatted("neptune", "db.t3.micro"));
+                denied(() -> limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "a"))));
+                policy(user, statements.formatted("postgres", "db.t3.micro"));
+                limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "a")));
+                limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).backupRetentionPeriod(2));
+                denied(() -> limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name)
+                        .dbInstanceClass("db.r5.large")));
+                // The engine a modify gives is one to convert to, so naming another does not change the one stored.
+                policy(user, statements.formatted("mysql", "db.t3.micro"));
+                denied(() -> limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).engine("mysql")
+                        .backupRetentionPeriod(3)));
+                policy(user, statements.formatted("postgres", "db.t3.small"));
+                denied(() -> limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).backupRetentionPeriod(3)));
+                limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).dbInstanceClass("db.t3.small")
+                        .applyImmediately(true));
+            } finally {
+                delete(root, "db", name);
+            }
+        }
+    }
+
+    /** An instance DocumentDB or Neptune holds is checked with its class, its engine and its cluster's encryption. */
+    @ParameterizedTest
+    @ValueSource(strings = {"docdb", "neptune"})
+    void aStoredInstanceOfAnotherServiceGivesItsKeys(String engine) {
+        String name = "iam-held-" + UUID.randomUUID().toString().substring(0, 12);
+        String cluster = name + "-cluster";
+        String user = "rds-held-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        String statements = """
+                [{"Effect":"Allow","Action":["rds:AddTagsToResource","rds:ModifyDBInstance"],"Resource":"*"},
+                 {"Effect":"Deny","Action":["rds:AddTagsToResource","rds:ModifyDBInstance"],"Resource":"*",
+                  "Condition":{"StringEquals":{"rds:DatabaseEngine":"%s","rds:DatabaseClass":"%s"},
+                   "Bool":{"rds:StorageEncrypted":%s}}}]
+                """;
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+             RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                     credentials.secretAccessKey(), Region.US_EAST_1)) {
+            root.createDBCluster(r -> r.dbClusterIdentifier(cluster).engine(engine).storageEncrypted(true)
+                    .masterUsername("neptune".equals(engine) ? null : "admin")
+                    .masterUserPassword("neptune".equals(engine) ? null : "Password12345"));
+            deleteAfterwards(client -> delete(client, "cluster", cluster));
+            String arn = root.createDBInstance(r -> r.dbInstanceIdentifier(name).engine(engine)
+                    .dbInstanceClass("db.r5.large").dbClusterIdentifier(cluster)).dbInstance().dbInstanceArn();
+            deleteAfterwards(client -> delete(client, "db", name));
+            policy(user, statements.formatted(engine, "db.r5.large", true));
+            denied(() -> limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "a"))));
+            denied(() -> limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).promotionTier(2)));
+            for (String other : List.of(statements.formatted("postgres", "db.r5.large", true),
+                    statements.formatted(engine, "db.t3.medium", true),
+                    statements.formatted(engine, "db.r5.large", false))) {
+                policy(user, other);
+                limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "a")));
             }
         }
     }

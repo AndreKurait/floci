@@ -5,12 +5,15 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.docdb.DocDbService;
+import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.neptune.NeptuneService;
+import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -19,6 +22,8 @@ import java.util.Optional;
 /** The RDS ARN namespace is shared by RDS, DocumentDB and Neptune. */
 @ApplicationScoped
 public class RdsStoredResourceArns implements StoredResourceArns {
+    private static final String DOCUMENT_ENGINE = "docdb";
+    private static final String GRAPH_ENGINE = "neptune";
     private static final String CLUSTER_MEMBERS = "DBClusterMembers.DBInstanceIdentifier";
 
     private static final Map<String, String> NAMED_ALIKE = Map.of(
@@ -97,7 +102,54 @@ public class RdsStoredResourceArns implements StoredResourceArns {
     public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
         // The DB instances a cluster holds, as DeleteDBCluster's response describes it.
         List<String> held = members.contains(CLUSTER_MEMBERS) ? rds.storedClusterMembers(arn) : List.of();
-        return held.isEmpty() ? Map.of() : Map.of(CLUSTER_MEMBERS, held);
+        if (!held.isEmpty()) {
+            return Map.of(CLUSTER_MEMBERS, held);
+        }
+        Map<String, List<String>> recorded = new LinkedHashMap<>();
+        instanceMembers(arn).forEach((member, value) -> {
+            if (members.contains(member) && value != null && !value.isBlank()) {
+                recorded.put(member, List.of(value));
+            }
+        });
+        return recorded;
+    }
+
+    /** What DescribeDBInstances reports of the stored DB instance {@code arn} names, by member; empty for none. */
+    private Map<String, String> instanceMembers(String arn) {
+        Map<String, String> members = new LinkedHashMap<>();
+        if (!AwsArnUtils.isArnFor(arn, "rds", "db")) {
+            return members;
+        }
+        Optional<NeptuneInstance> graph = neptune.storedInstance(arn);
+        if (graph.isPresent()) {
+            return clusterInstanceMembers(graph.get().getDbInstanceClass(), GRAPH_ENGINE,
+                    neptune.storageEncrypted(graph.get()));
+        }
+        Optional<DocDbInstance> document = documentDb.storedInstance(arn);
+        if (document.isPresent()) {
+            return clusterInstanceMembers(document.get().getDbInstanceClass(), DOCUMENT_ENGINE,
+                    documentDb.storageEncrypted(document.get()));
+        }
+        rds.storedInstance(arn).ifPresent(instance -> {
+            members.put("DBInstanceClass", instance.getDbInstanceClass());
+            members.put("Engine", RdsQueryHandler.instanceEngine(instance));
+            members.put("DBName", instance.getDbName());
+            members.put("MultiAZ", String.valueOf(instance.isMultiAz()));
+            members.put("Iops", RdsQueryHandler.iops(instance));
+            members.put("StorageEncrypted", String.valueOf(instance.isStorageEncrypted()));
+            members.put("AllocatedStorage", String.valueOf(instance.getAllocatedStorage()));
+        });
+        return members;
+    }
+
+    /** What Neptune or DocumentDB reports of an instance, whose storage is its cluster's and in no other zone. */
+    private static Map<String, String> clusterInstanceMembers(String instanceClass, String engine, boolean encrypted) {
+        Map<String, String> members = new LinkedHashMap<>();
+        members.put("DBInstanceClass", instanceClass);
+        members.put("Engine", engine);
+        members.put("MultiAZ", "false");
+        members.put("StorageEncrypted", String.valueOf(encrypted));
+        return members;
     }
 
     /** Whether RDS, DocumentDB or Neptune holds the resource; unknown for an ARN none finds anything under. */

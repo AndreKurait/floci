@@ -1368,6 +1368,24 @@ def test_the_vendored_table_reads_the_iot_jobs_data_planes_job_id_from_its_path(
         assert document["members"][action] == {"iot:JobId": ["/jobId"]}
 
 
+def test_the_vendored_table_reads_the_db_instance_an_rds_request_asks_for():
+    document = json.loads(OUTPUT.read_text())
+    members, defaults = document["members"], document["memberDefaults"]
+    assert members["rds:CreateDBInstance"]["rds:Piops"] == ["Iops"]
+    assert members["rds:ModifyDBCluster"]["rds:DatabaseClass"] == ["DBClusterInstanceClass"]
+    assert members["rds:CreateBlueGreenDeployment"]["rds:StorageSize"] == ["TargetAllocatedStorage"]
+    # What a request leaves out has the value AWS's pages give a CreateDBInstance, and no other request.
+    assert defaults["rds:CreateDBInstance"] == {"rds:MultiAz": "false", "rds:Piops": "0",
+                                                "rds:StorageEncrypted": "false", "rds:Vpc": "true"}
+    assert defaults["rds:ModifyDBInstance"] == defaults["rds:RestoreDBInstanceFromDBSnapshot"] == {"rds:Vpc": "true"}
+    # The engine a modify gives is one to convert to, not the instance's.
+    assert "rds:DatabaseEngine" not in members["rds:ModifyDBInstance"]
+    # The guide's policies need four keys on every resource of a create; the others are the DB instance's alone.
+    assert document["keyResourceTypes"]["rds:CreateDBInstance"] == {
+        key: ["db"] for key in ("rds:DatabaseName", "rds:StorageEncrypted", "rds:StorageSize", "rds:Vpc")}
+    assert document["keyResourceTypes"]["rds:AddTagsToResource"] == {"rds:Vpc": ["db"]}
+
+
 def test_the_vendored_table_reads_each_marketplace_changes_type():
     document = json.loads(OUTPUT.read_text())
     assert "catalog:ChangeType" in document["actions"]["aws-marketplace:StartChangeSet"]

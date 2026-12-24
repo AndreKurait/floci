@@ -1336,6 +1336,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py \
 	tools/aws/sources/kms-attestation.json tools/aws/fetch_kms_attestation.py \
 	tools/aws/test_fetch_kms_attestation.py \
+	tools/aws/sources/rds-condition-keys.json tools/aws/fetch_rds_conditions.py \
+	tools/aws/test_fetch_rds_conditions.py \
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ram-condition-keys.json tools/aws/fetch_ram_conditions.py tools/aws/test_fetch_ram_conditions.py \
@@ -1397,6 +1399,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_ec2_conditions.py \
 	tools/aws/sources/ssm-session-permissions.json tools/aws/fetch_ssm_session_permissions.py \
 	tools/aws/test_fetch_ssm_session_permissions.py \
+	tools/aws/sources/rds-condition-keys.json tools/aws/fetch_rds_conditions.py \
+	tools/aws/test_fetch_rds_conditions.py \
 	tools/aws/sources/ssm-condition-keys.json tools/aws/fetch_ssm_conditions.py \
 	tools/aws/test_fetch_ssm_conditions.py \
 	tools/aws/sources/sqs-redrive-permissions.json tools/aws/fetch_sqs_redrive_permissions.py \
