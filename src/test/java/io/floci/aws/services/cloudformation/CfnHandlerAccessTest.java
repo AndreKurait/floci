@@ -611,6 +611,9 @@ class CfnHandlerAccessTest {
             "AWS::ElasticLoadBalancingV2::LoadBalancer, SecurityGroups, elasticloadbalancing:SetSecurityGroups,"
                     + " elasticloadbalancing:SetIpAddressType",
             "AWS::RDS::DBInstance, VPCSecurityGroups, rds:ModifyDBInstance, rds:RebootDBInstance",
+            "AWS::Redshift::Cluster, ResourceAction, redshift:PauseCluster, redshift:ModifyCluster",
+            "AWS::Redshift::Cluster, ResourceAction, redshift:ResumeCluster, redshift:RebootCluster",
+            "AWS::Redshift::Cluster, ResourceAction, redshift:FailoverPrimaryCompute, redshift:ModifyCluster",
             "AWS::KinesisFirehose::DeliveryStream, S3DestinationConfiguration, firehose:UpdateDestination,"
                     + " firehose:StopDeliveryStreamEncryption"})
     void aChangedPropertyNeedsAnActionThatWritesIt(String type, String property, String needed, String other) {

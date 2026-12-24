@@ -27222,8 +27222,17 @@
           "DeferMaintenanceEndTime",
           "DeferMaintenanceStartTime"
         ],
+        "redshift:PauseCluster": [
+          "ResourceAction"
+        ],
+        "redshift:ResumeCluster": [
+          "ResourceAction"
+        ],
         "redshift:RotateEncryptionKey": [
           "RotateEncryptionKey"
+        ],
+        "redshift:FailoverPrimaryCompute": [
+          "ResourceAction"
         ]
       },
       "drops": {

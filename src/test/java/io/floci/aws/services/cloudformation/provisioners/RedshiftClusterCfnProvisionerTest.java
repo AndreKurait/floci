@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -1661,6 +1662,285 @@ class RedshiftClusterCfnProvisionerTest {
 
         // Catches: a template without the property moving the cluster to a version the page names no default for.
         verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    /** The cluster an update finds, reached by the one modification every update of it makes. */
+    private Cluster storedClusterOfAnUpdate(RedshiftService service) {
+        Cluster stored = availableCluster("warehouse");
+        stored.setMasterUsername("admin");
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(stored);
+        return stored;
+    }
+
+    private static String action(String operation) {
+        return "\"ResourceAction\":\"" + operation + "\"";
+    }
+
+    private static final String A_TAG = "\"Tags\":[{\"Key\":\"env\",\"Value\":\"prod\"}]";
+
+    /** An update of {@code warehouse} from the template that gave {@code before} to the one that gives {@code after}. */
+    private void update(RedshiftService service, String before, String after) {
+        provisioner(service).provision(cluster("Warehouse"), json(template(after)),
+                new ProvisionContext(engine(), "us-east-1", "000000000000", "test-stack", "warehouse", event -> { },
+                        json(template(before))));
+    }
+
+    private static void verifyUpdated(RedshiftService service) {
+        verify(service).modifyCluster(eq("warehouse"), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    private static void verifyNoPauseOrResume(RedshiftService service) {
+        verify(service, never()).pauseCluster(anyString());
+        verify(service, never()).resumeCluster(anyString());
+    }
+
+    @Test
+    void anUpdateThatChangesTheActionToPauseClusterPausesOnceTheRestIsInPlace() {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+        when(service.pauseCluster("warehouse")).thenReturn(availableCluster("warehouse"));
+
+        update(service, "", action("pause-cluster"));
+
+        // Catches: a ResourceAction that is read and dropped, or a pause that comes before the modification a
+        // paused cluster would refuse.
+        InOrder order = inOrder(service);
+        order.verify(service).modifyCluster(eq("warehouse"), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+        order.verify(service).pauseCluster("warehouse");
+        verify(service, never()).resumeCluster(anyString());
+    }
+
+    @Test
+    void anUpdateThatKeepsPauseClusterDoesNotPauseAgain() {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+
+        update(service, action("pause-cluster"), action("pause-cluster") + "," + A_TAG);
+
+        // Catches: a cluster resumed meanwhile paused again by an update that changes something else, as the
+        // template that said pause-cluster before says it still.
+        verifyUpdated(service);
+        verifyNoPauseOrResume(service);
+    }
+
+    @Test
+    void anUpdateThatChangesPauseClusterToResumeClusterResumesBeforeTheRest() {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+
+        update(service, action("pause-cluster"), action("resume-cluster"));
+
+        // Catches: a resume that comes after the modification, which a paused cluster refuses.
+        InOrder order = inOrder(service);
+        order.verify(service).resumeCluster("warehouse");
+        order.verify(service).modifyCluster(eq("warehouse"), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+        verify(service, never()).pauseCluster(anyString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "failover-primary-compute", "resume-cluster"})
+    void anUpdateResumesNothingUnlessThePreviousTemplateSaidPauseCluster(String previous) {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+
+        update(service, previous.isEmpty() ? "" : action(previous), action("resume-cluster") + "," + A_TAG);
+
+        // Catches: a resume-cluster left in the template, or given where no pause-cluster went before, resuming a
+        // cluster that runs and failing the update of it, or the one that rolls it back.
+        verifyUpdated(service);
+        verifyNoPauseOrResume(service);
+    }
+
+    @Test
+    void aCreateThatGivesAResourceActionCarriesNoneOut() {
+        RedshiftService service = serviceWithCluster();
+
+        provisioner(service).provision(cluster("Warehouse"), json(template(action("pause-cluster"))), ctx(null));
+
+        // Catches: a new cluster paused or resumed at once, which the create handler's calls do not include.
+        verifyNoPauseOrResume(service);
+    }
+
+    @Test
+    void anUpdateWithoutAResourceActionPausesAndResumesNothing() {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+
+        update(service, action("pause-cluster"), "");
+
+        // Catches: a template that drops the property read as a request for the step it last named.
+        verifyUpdated(service);
+        verifyNoPauseOrResume(service);
+    }
+
+    @Test
+    void anUpdateThatNamesAnOperationOutsideTheThreeCarriesNoneOut() {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+
+        update(service, "", action("reboot-cluster"));
+
+        // Catches: a value the update handler of AWS passes over refused here, or taken for one of the three.
+        verifyUpdated(service);
+        verifyNoPauseOrResume(service);
+    }
+
+    @Test
+    void aFailoverOfAClusterWhoseTemplateIsNotMultiAzIsSkippedAsAwsSkipsIt() {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+
+        assertDoesNotThrow(() -> update(service, "", action("failover-primary-compute")));
+
+        // Catches: a failover that fails an update or pauses the cluster where AWS's handler goes on.
+        verifyUpdated(service);
+        verifyNoPauseOrResume(service);
+    }
+
+    @Test
+    void aFailoverOfAMultiAzClusterChangesNothing() {
+        RedshiftService service = service();
+        Cluster stored = storedClusterOfAnUpdate(service);
+        stored.setMultiAZ(true);
+
+        assertDoesNotThrow(() -> update(service, "\"MultiAZ\":true",
+                action("failover-primary-compute") + ",\"MultiAZ\":true"));
+
+        // Catches: a failover that pauses or resumes the cluster, or fails where Floci has no second compute.
+        verifyUpdated(service);
+        verifyNoPauseOrResume(service);
+    }
+
+    @Test
+    void aPauseTheServiceRefusesFailsTheUpdateAndKeepsTheCluster() {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+        when(service.pauseCluster("warehouse")).thenThrow(new AwsException("InvalidClusterState",
+                "Cluster warehouse must be available for this operation", 400));
+
+        AwsException failure = assertThrows(AwsException.class, () -> update(service, "", action("pause-cluster")));
+
+        // Catches: a refusal of the pause swallowed so the stack reports a cluster that was not paused, or one that
+        // takes the cluster an update keeps down with it.
+        assertEquals("InvalidClusterState", failure.getErrorCode());
+        verify(service, never()).deleteCluster(anyString());
+    }
+
+    @Test
+    void aRollbackThatPutsTheOldPropertiesBackCarriesNoStepOut() {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+        ProvisionContext replay = new ProvisionContext(engine(), "us-east-1", "000000000000", "test-stack",
+                "warehouse", event -> { }, json(template(action("resume-cluster"))), null, null, null, null, null,
+                new CfnPassedRoles(CfnResourceAccesses.unchecked(), true), null);
+
+        provisioner(service).provision(cluster("Warehouse"), json(template(action("pause-cluster"))), replay);
+
+        // Catches: the undo of an update that resumed a cluster pausing it again, a step whose ask a replay skips.
+        verifyNoPauseOrResume(service);
+    }
+
+    /** An update of {@code warehouse} by a caller whose policy allows {@code actions} on {@code resource} alone. */
+    private StackResource updateAs(RedshiftService service, String before, String after, String resource,
+                                   String... actions) {
+        String policy = """
+                {"Statement": {"Effect": "Allow", "Resource": "%s", "Action": [%s]}}""".formatted(resource,
+                Stream.concat(Stream.of("redshift:ModifyCluster", "redshift:CreateTags", "redshift:DeleteTags"),
+                        Stream.of(actions)).map(action -> "\"" + action + "\"").collect(Collectors.joining(",")));
+        CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
+                new CloudFormationResourceRegistry(List.of(provisioner(service))), mock(CfnDynamicReferences.class),
+                null, CfnResourceAccesses.enforcing(policy));
+        return dispatcher.provision("W", "AWS::Redshift::Cluster", json(template(after)),
+                CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "test-stack", MAPPER,
+                        value -> value),
+                "us-east-1", "000000000000", "test-stack", "warehouse", Map.of(), event -> { },
+                json(template(before)), null, null, null, null, null, null);
+    }
+
+    private static final String WAREHOUSE_ARN = ARN_PREFIX + "cluster:warehouse";
+
+    private static final List<String> THE_THREE = List.of("redshift:PauseCluster", "redshift:ResumeCluster",
+            "redshift:FailoverPrimaryCompute");
+
+    /**
+     * The update to {@code after} needs {@code needed} of the cluster, whichever of the other two the caller has.
+     * The dispatcher names the outcome of an update CREATE_*, as the stack alone renames it.
+     */
+    private void assertTheStepNeeds(String needed, String before, String after, Consumer<RedshiftService> carried) {
+        RedshiftService service = service();
+        Cluster stored = storedClusterOfAnUpdate(service);
+        stored.setMultiAZ(before.contains("MultiAZ"));
+        when(service.pauseCluster("warehouse")).thenReturn(stored);
+        String[] others = THE_THREE.stream().filter(action -> !action.equals(needed)).toArray(String[]::new);
+
+        StackResource refused = updateAs(service, before, after, WAREHOUSE_ARN, others);
+
+        // Catches: a role that may only do the other two steps taking this one: the table's row for the property
+        // takes any of the three, so only the step's own ask tells them apart.
+        assertEquals("CREATE_FAILED", refused.getStatus(), refused.getStatusReason());
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(refused.getStatusReason().contains(needed), refused.getStatusReason());
+        verify(service, never()).modifyCluster(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+        verifyNoPauseOrResume(service);
+
+        StackResource onAnotherCluster = updateAs(service, before, after, ARN_PREFIX + "cluster:other",
+                THE_THREE.toArray(String[]::new));
+        assertEquals("CREATE_FAILED", onAnotherCluster.getStatus(), onAnotherCluster.getStatusReason());
+        verifyNoPauseOrResume(service);
+
+        StackResource allowed = updateAs(service, before, after, WAREHOUSE_ARN, needed);
+        assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
+        carried.accept(service);
+    }
+
+    @Test
+    void aPauseNeedsThePauseOfTheClusterAndNoOtherStepsRight() {
+        assertTheStepNeeds("redshift:PauseCluster", "", action("pause-cluster"),
+                service -> verify(service).pauseCluster("warehouse"));
+    }
+
+    @Test
+    void aResumeNeedsTheResumeOfTheClusterAndNoOtherStepsRight() {
+        assertTheStepNeeds("redshift:ResumeCluster", action("pause-cluster"), action("resume-cluster"),
+                service -> verify(service).resumeCluster("warehouse"));
+    }
+
+    @Test
+    void aFailoverNeedsTheFailoverOfTheClusterAndNoOtherStepsRight() {
+        assertTheStepNeeds("redshift:FailoverPrimaryCompute", "\"MultiAZ\":true",
+                action("failover-primary-compute") + ",\"MultiAZ\":true",
+                RedshiftClusterCfnProvisionerTest::verifyNoPauseOrResume);
+    }
+
+    @Test
+    void aCallerWithNoRightToTheStepOfAnUnchangedValueIsNotAskedForIt() {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+
+        StackResource updated = updateAs(service, action("pause-cluster"), action("pause-cluster") + "," + A_TAG,
+                WAREHOUSE_ARN, "redshift:ResumeCluster");
+
+        // Catches: an unchanged pause-cluster asked for, and refusing the caller who changes a tag alone.
+        assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
+        verifyNoPauseOrResume(service);
+    }
+
+    @Test
+    void aSkippedFailoverAsksForNothing() {
+        RedshiftService service = service();
+        storedClusterOfAnUpdate(service);
+
+        StackResource updated = updateAs(service, "", action("failover-primary-compute"), WAREHOUSE_ARN,
+                "redshift:PauseCluster");
+
+        // Catches: a step AWS's handler skips being asked for, and refused, though nothing is done.
+        assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
+        verifyNoPauseOrResume(service);
     }
 
     @Test

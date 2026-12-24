@@ -514,10 +514,14 @@ SCALABLE_TARGET = reference("application-autoscaling", by(
     "application-autoscaling:RegisterScalableTarget", "MaxCapacity", "MinCapacity", "RoleARN", "SuspendedState"))
 # "enable logging information, such as queries and connection attempts, for a cluster", "disable [it]", "rotate an
 # encryption key for a cluster", "enable the automatic copy of snapshots for a cluster", "disable [it]", "Modifies the
-# number of days to retain snapshots in the destination Amazon Web Services Region after they are copied".
+# number of days to retain snapshots in the destination Amazon Web Services Region after they are copied". The page of
+# ResourceAction: "Supported operations are pause-cluster, resume-cluster, and failover-primary-compute". A row names
+# the actions that write a property and cannot say which value needs which, so a change of it asks for any one of the
+# three; the provisioner asks the one a value names before it takes that step.
 COPIES = ("redshift:EnableSnapshotCopy", "redshift:DisableSnapshotCopy")
 WAREHOUSE = {"LoggingProperties": ("redshift:EnableLogging", "redshift:DisableLogging"),
              "RotateEncryptionKey": ("redshift:RotateEncryptionKey",),
+             "ResourceAction": ("redshift:PauseCluster", "redshift:ResumeCluster", "redshift:FailoverPrimaryCompute"),
              "DestinationRegion": COPIES, "SnapshotCopyGrantName": COPIES,
              "SnapshotCopyRetentionPeriod": ("redshift:ModifySnapshotCopyRetentionPeriod",)}
 # "create stack instances for the specified accounts, within the specified regions", "delete stack instances",

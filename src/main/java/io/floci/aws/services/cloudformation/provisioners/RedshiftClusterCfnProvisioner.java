@@ -59,6 +59,10 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     private static final String SECURITY_GROUP = "AWS::Redshift::ClusterSecurityGroup";
     /** AutomatedSnapshotRetentionPeriod of a template that leaves it out: "Default value is 1". */
     private static final int DEFAULT_AUTOMATED_RETENTION_DAYS = 1;
+    /** What ResourceAction names: "Resource Action supports pause-cluster, resume-cluster, failover-primary-compute APIs". */
+    private static final String PAUSE_CLUSTER = "pause-cluster";
+    private static final String RESUME_CLUSTER = "resume-cluster";
+    private static final String FAILOVER_PRIMARY_COMPUTE = "failover-primary-compute";
     private static final int IDENTIFIER_MAX_LENGTH = 63;
     private static final int METADATA_NAME_MAX_LENGTH = 255;
 
@@ -249,11 +253,17 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         // provision() is the update path too. A same-id cluster already on file is reconciled;
         // a derived id that differs from the prior physical id is a replacement handled via ReplacementCleanup.
         Cluster cluster;
+        String resourceAction = null;
         if (!ctx.reusesPriorEntity(id)) {
             ctx.requireCreate(r, props);
             requireDisplacedCluster(r, ctx, id, prior, attributesBefore);
         }
         if (ctx.reusesPriorEntity(id)) {
+            resourceAction = requireResourceAction(r, props, ctx, id);
+            if (RESUME_CLUSTER.equals(resourceAction)) {
+                // A paused cluster refuses every other change, so it is brought back first.
+                redshiftService.resumeCluster(id);
+            }
             String passwordToApply = null;
             if (!manageMasterPassword && masterUserPassword != null) {
                 String passwordHash = Digests.sha256Hex(masterUserPassword);
@@ -296,6 +306,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         try {
             cluster = reconcileCluster(id, props, ctx, cluster, settings);
             reconcileTags(redshiftService.clusterArn(id), cluster.getTags(), tags);
+            cluster = carryOutResourceAction(id, resourceAction, cluster);
         } catch (RuntimeException failure) {
             if (!ctx.reusesPriorEntity(id)) {
                 cleanupFreshCluster(id, failure);
@@ -350,6 +361,57 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
 
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
+    }
+
+    /**
+     * The step {@code ResourceAction} asks of an update that keeps the cluster, required of the caller before anything
+     * changes, or null when it asks none. As the update handler of AWS does, a value is acted on only when the previous
+     * template did not give it too: resume-cluster follows a previous pause-cluster, and failover-primary-compute needs
+     * a template with MultiAZ. Anything else, a value the property does not name included, carries nothing out.
+     */
+    private String requireResourceAction(StackResource r, JsonNode props, ProvisionContext ctx, String id) {
+        String action = blankToNull(ctx.resolveOptional(props, "ResourceAction"));
+        String previous = previousResourceAction(ctx);
+        if (action == null || action.equals(previous) || ctx.restoresPrevious()) {
+            return null;
+        }
+        String operation = switch (action) {
+            case PAUSE_CLUSTER -> "redshift:PauseCluster";
+            case RESUME_CLUSTER -> PAUSE_CLUSTER.equals(previous) ? "redshift:ResumeCluster" : null;
+            case FAILOVER_PRIMARY_COMPUTE -> Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "MultiAZ"))
+                    ? "redshift:FailoverPrimaryCompute" : null;
+            default -> {
+                LOG.warnv("Cluster {0}: ResourceAction {1} is not one of {2}, {3} or {4}", id, action, PAUSE_CLUSTER,
+                        RESUME_CLUSTER, FAILOVER_PRIMARY_COMPUTE);
+                yield null;
+            }
+        };
+        if (operation == null) {
+            LOG.debugv("Cluster {0}: ResourceAction {1} carries nothing out of this update", id, action);
+            return null;
+        }
+        ctx.requireUpdateCall(r, operation, MAPPER.createObjectNode().put("ClusterIdentifier", id));
+        return action;
+    }
+
+    /** What the previous template gave as ResourceAction, null for none. */
+    private static String previousResourceAction(ProvisionContext ctx) {
+        return ctx.previouslyDeclared("ResourceAction")
+                ? blankToNull(ctx.priorEngine().resolve(ctx.priorProperties().get("ResourceAction"))) : null;
+    }
+
+    /**
+     * Runs the step {@link #requireResourceAction} chose once the rest of the update is in place; a resume was done
+     * before it. Floci keeps no second compute, so a failover of a Multi-AZ cluster changes nothing.
+     */
+    private Cluster carryOutResourceAction(String id, String action, Cluster cluster) {
+        if (PAUSE_CLUSTER.equals(action)) {
+            return redshiftService.pauseCluster(id);
+        }
+        if (FAILOVER_PRIMARY_COMPUTE.equals(action)) {
+            LOG.warnv("Cluster {0}: failover-primary-compute changes nothing, Floci keeps no second compute", id);
+        }
+        return cluster;
     }
 
     /** What the template says of the settings Floci stores and reports; refused here, before a cluster is created. */
@@ -554,6 +616,9 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         if (!ctx.isUpdate() && ctx.resolveOptional(props, "SnapshotIdentifier") == null
                 && ctx.resolveOptional(props, "ClusterParameterGroupName") != null) {
             LOG.warnv("Cluster {0}: ClusterParameterGroupName is only applied on update", id);
+        }
+        if (!ctx.reusesPriorEntity(id) && ctx.resolveOptional(props, "ResourceAction") != null) {
+            LOG.warnv("Cluster {0}: ResourceAction is only carried out on an update of a cluster that stays", id);
         }
     }
 
