@@ -25,7 +25,7 @@ class MskLegacyOwnerTest extends LegacyOwnerContract {
 
     @Override
     protected Set<String> createdWithAnAccount() {
-        return Set.of("msk-configurations.json");
+        return Set.of("msk-configurations.json", "msk-cluster-policies.json");
     }
 
     @Override
