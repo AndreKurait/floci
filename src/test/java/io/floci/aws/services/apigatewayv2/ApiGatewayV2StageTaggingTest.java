@@ -17,7 +17,7 @@ import static org.hamcrest.Matchers.nullValue;
 /**
  * Tagging a stage rather than an API. A stage ARN carries two more segments than an API ARN
  * ({@code /apis/{apiId}/stages/{stageName}}); reading only the trailing segment takes the stage
- * name for the API id, which surfaces as "Invalid API id specified" on TagResource.
+ * name for the API id, which surfaces as "Resource was not found" on TagResource.
  */
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)

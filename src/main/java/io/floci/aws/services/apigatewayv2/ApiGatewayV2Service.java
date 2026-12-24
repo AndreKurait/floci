@@ -231,8 +231,8 @@ public class ApiGatewayV2Service {
     }
 
     public Api getApi(String region, String apiId) {
-        return apiStore.get(apiKey(region, apiId))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Invalid API id specified", 404));
+        return apiStore.get(apiKey(region, apiId)).orElseThrow(() -> notFound(
+                "Invalid API identifier specified " + regionResolver.getAccountId() + ":" + apiId));
     }
 
     public boolean hasApi(String region, String apiId) {
@@ -523,7 +523,7 @@ public class ApiGatewayV2Service {
 
     public Authorizer getAuthorizer(String region, String apiId, String authorizerId) {
         return authorizerStore.get(authorizerKey(region, apiId, authorizerId))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Authorizer not found", 404));
+                .orElseThrow(() -> notFound("Invalid Authorizer identifier specified"));
     }
 
     public List<Authorizer> getAuthorizers(String region, String apiId) {
@@ -779,7 +779,7 @@ public class ApiGatewayV2Service {
 
     public Route getRoute(String region, String apiId, String routeId) {
         return routeStore.get(routeKey(region, apiId, routeId))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Route not found", 404));
+                .orElseThrow(() -> notFound("Invalid route identifier specified"));
     }
 
     public List<Route> getRoutes(String region, String apiId) {
@@ -1089,7 +1089,7 @@ public class ApiGatewayV2Service {
 
     public Integration getIntegration(String region, String apiId, String integrationId) {
         return integrationStore.get(integrationKey(region, apiId, integrationId))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Integration not found", 404));
+                .orElseThrow(() -> notFound("Invalid Integration identifier specified"));
     }
 
     public List<Integration> getIntegrations(String region, String apiId) {
@@ -1513,7 +1513,7 @@ public class ApiGatewayV2Service {
 
     public Stage getStage(String region, String apiId, String stageName) {
         return stageStore.get(stageKey(region, apiId, stageName))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Stage not found", 404));
+                .orElseThrow(() -> notFound("Invalid stage identifier specified"));
     }
 
     public boolean stageExists(String region, String apiId, String stageName) {
@@ -1699,7 +1699,7 @@ public class ApiGatewayV2Service {
 
     public RouteResponse getRouteResponse(String region, String apiId, String routeId, String routeResponseId) {
         return routeResponseStore.get(routeResponseKey(region, apiId, routeId, routeResponseId))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Route response not found", 404));
+                .orElseThrow(() -> notFound("Invalid route response specified"));
     }
 
     public List<RouteResponse> getRouteResponses(String region, String apiId, String routeId) {
@@ -1791,7 +1791,8 @@ public class ApiGatewayV2Service {
 
     public IntegrationResponse getIntegrationResponse(String region, String apiId, String integrationId, String integrationResponseId) {
         return integrationResponseStore.get(integrationResponseKey(region, apiId, integrationId, integrationResponseId))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Integration response not found", 404));
+                .orElseThrow(() -> notFound("IntegrationResponse with ID " + integrationResponseId
+                        + " is not present in integration with ID " + integrationId));
     }
 
     public List<IntegrationResponse> getIntegrationResponses(String region, String apiId, String integrationId) {
@@ -1865,14 +1866,12 @@ public class ApiGatewayV2Service {
 
     public Model getModel(String region, String apiId, String modelId) {
         return modelStore.get(modelKey(region, apiId, modelId))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Model not found", 404));
+                .orElseThrow(() -> notFound("Invalid model identifier specified: " + modelId));
     }
 
     public String getModelTemplate(String region, String apiId, String modelId) {
         getApi(region, apiId);
-        Model model = modelStore.get(modelKey(region, apiId, modelId))
-                .orElseThrow(() -> new AwsException("NotFoundException",
-                        "Invalid model identifier specified: " + modelId, 404));
+        Model model = getModel(region, apiId, modelId);
         return ModelTemplateGenerator.generate(model.getSchema(), model.getContentType());
     }
 
@@ -1986,7 +1985,7 @@ public class ApiGatewayV2Service {
      * {@code arn:aws:apigateway:{region}::/apis/{apiId}/stages/{stageName}} and
      * {@code arn:aws:apigateway:{region}::/vpclinks/{vpcLinkId}}. Matching on the
      * trailing segment alone would read a stage ARN's stage name as the API id, which surfaces as
-     * a misleading "Invalid API id specified" on TagResource.
+     * a misleading "Resource was not found" on TagResource.
      */
     private TaggedResource parseArn(String resourceArn) {
         if (resourceArn == null || resourceArn.isBlank()) {
@@ -2037,7 +2036,7 @@ public class ApiGatewayV2Service {
             stageStore.put(stageKey(target.region(), target.apiId(), target.stageName()), stage);
             return;
         }
-        Api api = getApi(target.region(), target.apiId());
+        Api api = taggedApi(target);
         ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags, target.apiId());
         api.setTags(withTags(api.getTags(), tags == null ? null : ReservedTags.stripApiGatewayReservedTags(tags)));
         apiStore.put(apiKey(target.region(), target.apiId()), api);
@@ -2057,9 +2056,15 @@ public class ApiGatewayV2Service {
             stageStore.put(stageKey(target.region(), target.apiId(), target.stageName()), stage);
             return;
         }
-        Api api = getApi(target.region(), target.apiId());
+        Api api = taggedApi(target);
         api.setTags(withoutTags(api.getTags(), tagKeys));
         apiStore.put(apiKey(target.region(), target.apiId()), api);
+    }
+
+    /** The API a tag operation names, which answers for a missing one in words of its own. */
+    private Api taggedApi(TaggedResource target) {
+        return apiStore.get(apiKey(target.region(), target.apiId()))
+                .orElseThrow(() -> notFound("Resource was not found"));
     }
 
     /** A new map of the tags held with those given added; the held map itself when none are given. */
@@ -2128,9 +2133,13 @@ public class ApiGatewayV2Service {
         } else if (target.isStage()) {
             tags = getStage(target.region(), target.apiId(), target.stageName()).getTags();
         } else {
-            tags = getApi(target.region(), target.apiId()).getTags();
+            tags = taggedApi(target).getTags();
         }
         return (tags != null) ? new HashMap<>(tags) : Collections.emptyMap();
+    }
+
+    private static AwsException notFound(String message) {
+        return new AwsException("NotFoundException", message, 404);
     }
 
     // ──────────────────────────── Key helpers ────────────────────────────

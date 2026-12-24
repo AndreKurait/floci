@@ -217,7 +217,7 @@ class ApiGatewayModelTemplateSdkIntegrationTest {
 
             AwsServiceException modelError = assertThrows(AwsServiceException.class,
                     () -> fixture.socket.getModel(request -> request.apiId(fixture.apiId).modelId(model)));
-            assertEquals("Model not found", modelError.awsErrorDetails().errorMessage());
+            assertEquals(message, modelError.awsErrorDetails().errorMessage());
         }
     }
 

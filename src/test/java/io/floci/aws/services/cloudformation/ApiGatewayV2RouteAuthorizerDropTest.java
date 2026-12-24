@@ -254,7 +254,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
                 mapper.readTree("{" + ROUTE_BASE.formatted(apiId) + ",\"Target\":\"integrations/int-1\"}"));
 
         assertTrue(result.getStatus().endsWith("_FAILED"), result.getStatus());
-        assertEquals("Invalid API id specified", result.getStatusReason());
+        assertEquals("Invalid API identifier specified " + ACCOUNT + ":null", result.getStatusReason());
         assertEquals(created.getPhysicalId(), result.getPhysicalId());
         assertEquals("integrations/int-1", route(created).getTarget());
     }
@@ -438,7 +438,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
                 "{\"Name\":\"auth\",\"AuthorizerType\":\"REQUEST\"}");
 
         assertTrue(result.getStatus().endsWith("_FAILED"), result.getStatus());
-        assertEquals("Invalid API id specified", result.getStatusReason());
+        assertEquals("Invalid API identifier specified " + ACCOUNT + ":null", result.getStatusReason());
         assertEquals(created.getPhysicalId(), result.getPhysicalId());
         assertEquals(300, authorizer(created).getAuthorizerResultTtlInSeconds());
     }
