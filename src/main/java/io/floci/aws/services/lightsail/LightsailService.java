@@ -128,8 +128,8 @@ public class LightsailService implements ResourceProvider {
     public synchronized ObjectNode deleteInstance(String region, String name) {
         requireResource(region, RESOURCE_INSTANCE, name);
         resourceStore.delete(resourceKey(region, RESOURCE_INSTANCE, name));
-        detachStaticIpsFrom(name);
-        detachDisksFrom(name);
+        detachStaticIpsFrom(region, name);
+        detachDisksFrom(region, name);
         return operations(region, RESOURCE_INSTANCE, name, "DeleteInstance");
     }
 
@@ -681,9 +681,9 @@ public class LightsailService implements ResourceProvider {
         }
     }
 
-    private void detachStaticIpsFrom(String instanceName) {
+    private void detachStaticIpsFrom(String region, String instanceName) {
         for (String key : new ArrayList<>(resourceStore.keys())) {
-            if (key.contains(":" + RESOURCE_STATIC_IP + ":")) {
+            if (key.startsWith(resourceKeyPrefix(region, RESOURCE_STATIC_IP))) {
                 resourceStore.get(key).ifPresent(ip -> {
                     if (instanceName.equals(JsonNodes.asText(ip.path("attachedTo"), null))) {
                         ip.remove("attachedTo");
@@ -695,9 +695,9 @@ public class LightsailService implements ResourceProvider {
         }
     }
 
-    private void detachDisksFrom(String instanceName) {
+    private void detachDisksFrom(String region, String instanceName) {
         for (String key : new ArrayList<>(resourceStore.keys())) {
-            if (key.contains(":" + RESOURCE_DISK + ":")) {
+            if (key.startsWith(resourceKeyPrefix(region, RESOURCE_DISK))) {
                 resourceStore.get(key).ifPresent(disk -> {
                     if (instanceName.equals(JsonNodes.asText(disk.path("attachedTo"), null))) {
                         disk.remove("attachedTo");

@@ -12,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -94,6 +95,26 @@ class LightsailStoredResourcesTest {
     }
 
     /** CreateInstances' request: one instance of the name, tagged with the team. */
+    @Test
+    void deletingAnInstanceLeavesWhatAnotherRegionsInstanceOfThatNameHas() {
+        for (String region : List.of(REGION, "eu-west-1")) {
+            service.createInstances(region, instance("web", "data"));
+            service.allocateStaticIp(region, "ip1");
+            service.attachStaticIp(region, mapper.createObjectNode().put("staticIpName", "ip1")
+                    .put("instanceName", "web"));
+            service.createDisk(region, mapper.createObjectNode().put("diskName", "disk1")
+                    .put("availabilityZone", region + "a").put("sizeInGb", 8));
+            service.attachDisk(region, mapper.createObjectNode().put("diskName", "disk1")
+                    .put("instanceName", "web").put("diskPath", "/dev/xvdf"));
+        }
+        service.deleteInstance(REGION, "web");
+
+        assertTrue(service.getStaticIp(REGION, "ip1").at("/staticIp/attachedTo").isMissingNode());
+        assertTrue(service.getDisk(REGION, "disk1").at("/disk/attachedTo").isMissingNode());
+        assertEquals("web", service.getStaticIp("eu-west-1", "ip1").at("/staticIp/attachedTo").stringValue());
+        assertEquals("web", service.getDisk("eu-west-1", "disk1").at("/disk/attachedTo").stringValue());
+    }
+
     private ObjectNode instance(String name, String team) {
         ObjectNode request = mapper.createObjectNode()
                 .put("availabilityZone", REGION + "a")
