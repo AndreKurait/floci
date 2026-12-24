@@ -11,6 +11,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -279,6 +280,54 @@ class KmsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(alias));
 
         assertEquals("alias/old", alias.getPhysicalId());
+    }
+
+    @Test
+    void aRollbackOfARenameDropsTheRecordThatListedTheOldAliasAsDisplaced() {
+        // Catches: a rolled-back rename leaving the alias the stack still holds listed as owed a delete, which the
+        // next cleanup would then report as a replacement it never made.
+        StackResource alias = aliasResource("alias/old");
+        ProvisionContext update = aliasUpdate("alias/old");
+        provisioner.provision(alias, aliasProps("alias/new", "key-b"), update);
+        ReplacementCleanup.record(alias, update, Map.of());
+        assertTrue(ReplacementCleanup.hasReplacement(alias));
+
+        assertTrue(provisioner.rollbackUpdate(alias));
+
+        assertFalse(ReplacementCleanup.hasReplacement(alias));
+        assertNull(alias.getAttributes().get(CfnRollback.REPLACEMENT_CLEANUP_ATTR));
+        assertEquals("alias/old", alias.getPhysicalId());
+    }
+
+    @Test
+    void aCommittedRenameDeletesTheOldAliasAndOnlyThatOne() {
+        // Catches: a renamed alias leaving its old name on the key after the update committed, or the cleanup
+        // removing the alias the stack holds now.
+        StackResource alias = aliasResource("alias/old");
+        ProvisionContext update = aliasUpdate("alias/old");
+        provisioner.provision(alias, aliasProps("alias/new", "key-b"), update);
+        ReplacementCleanup.record(alias, update, Map.of());
+
+        UpdateCleanupResult cleanup = provisioner.completeUpdate(alias);
+
+        assertTrue(cleanup.complete());
+        verify(kms).deleteAlias("alias/old", REGION);
+        verify(kms, never()).deleteAlias("alias/new", REGION);
+    }
+
+    @Test
+    void aCommittedRenameWhoseOldAliasIsAlreadyGoneStillCompletes() {
+        // Catches: a cleanup that gives up, three tries later, on an alias another step already removed.
+        StackResource alias = aliasResource("alias/old");
+        ProvisionContext update = aliasUpdate("alias/old");
+        provisioner.provision(alias, aliasProps("alias/new", "key-b"), update);
+        ReplacementCleanup.record(alias, update, Map.of());
+        doThrow(new AwsException("NotFoundException", "gone", 400)).when(kms).deleteAlias("alias/old", REGION);
+
+        UpdateCleanupResult cleanup = provisioner.completeUpdate(alias);
+
+        assertTrue(cleanup.complete());
+        assertFalse(ReplacementCleanup.hasReplacement(alias));
     }
 
     @Test

@@ -68,6 +68,41 @@ class CloudFormationKmsAliasRollbackIntegrationTest {
         assertEquals(first, physicalId(cfn, "Alias"));
     }
 
+    @Test
+    void aRenamedAliasLeavesOnlyItsNewNameOnceTheUpdateCommits() {
+        String first = "alias/" + stack.name() + "-first";
+        String renamed = "alias/" + stack.name() + "-renamed";
+        stack.create(TEMPLATE.formatted(first, "KeyA", ""));
+        CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
+        KmsClient kms = stack.client(KmsClient.builder());
+
+        stack.update(TEMPLATE.formatted(renamed, "KeyA", ""), "UPDATE_COMPLETE");
+
+        // Catches: the old name staying on the key after the update committed, where it keeps resolving for every
+        // caller and every key policy that names it although the stack no longer holds it.
+        assertEquals(List.of(renamed), aliasesOf(kms, physicalId(cfn, "KeyA")));
+        assertEquals(renamed, physicalId(cfn, "Alias"));
+    }
+
+    @Test
+    void aRenamedAliasUnderRetainKeepsItsOldName() {
+        String first = "alias/" + stack.name() + "-first";
+        String renamed = "alias/" + stack.name() + "-renamed";
+        String retaining = TEMPLATE.replace("\"Type\": \"AWS::KMS::Alias\",",
+                "\"Type\": \"AWS::KMS::Alias\", \"UpdateReplacePolicy\": \"Retain\",");
+        stack.create(retaining.formatted(first, "KeyA", ""));
+        CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
+        KmsClient kms = stack.client(KmsClient.builder());
+
+        stack.update(retaining.formatted(renamed, "KeyA", ""), "UPDATE_COMPLETE");
+
+        // Catches: a cleanup that deletes the old alias although UpdateReplacePolicy asks to retain what a
+        // replacement displaces.
+        List<String> names = aliasesOf(kms, physicalId(cfn, "KeyA")).stream().sorted().toList();
+        assertEquals(List.of(first, renamed).stream().sorted().toList(), names);
+        kms.deleteAlias(request -> request.aliasName(first));
+    }
+
     private String physicalId(CloudFormationClient cfn, String logicalId) {
         return cfn.describeStackResource(request -> request.stackName(stack.name()).logicalResourceId(logicalId))
                 .stackResourceDetail().physicalResourceId();

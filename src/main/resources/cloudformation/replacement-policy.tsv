@@ -278,7 +278,7 @@ AWS::IoT::DomainConfiguration	inline:Provision disables and deletes the previous
 AWS::IoT::Policy	provisioner
 AWS::IoT::Thing	own:Rollback preserves a thing that already existed when CreateThing returned it.
 AWS::IoT::TopicRule	provisioner
-AWS::KMS::Alias	unchecked:not read yet
+AWS::KMS::Alias	engine
 AWS::KMS::Key	unchecked:not read yet
 AWS::KMS::ReplicaKey	engine
 AWS::Kinesis::ResourcePolicy	engine

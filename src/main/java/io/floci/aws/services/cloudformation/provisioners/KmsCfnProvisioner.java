@@ -424,9 +424,17 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     private void deleteDisplaced(String resourceType, String physicalId, String region) {
         if (KEY.equals(resourceType)) {
             scheduleDeletion(physicalId, MIN_DELETION_WINDOW_DAYS, region);
+        } else if (ALIAS.equals(resourceType)) {
+            deleteAlias(physicalId, region);
         } else {
             delete(resourceType, physicalId, region);
         }
+    }
+
+    /** An alias another step already removed is as good as deleted. */
+    private void deleteAlias(String aliasName, String region) {
+        CfnDeletes.safeDelete("KMS alias", aliasName, () -> kmsService.deleteAlias(aliasName, region),
+                "NotFoundException");
     }
 
     /**
@@ -454,6 +462,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                 kmsService.createAlias(aliasName, targetKeyId, ctx.region());
                 if (ctx.isUpdate()) {
                     // The alias the stack held under its old name is still there: only this one is the update's.
+                    // The engine lists the old one as displaced, and deletes it once the update commits.
                     snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("createdAlias", aliasName)
                             .put("priorAliasName", ctx.priorPhysicalId());
                 }
@@ -480,12 +489,14 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String region = CfnRollback.snapshotText(snapshot, "region");
         String created = CfnRollback.snapshotText(snapshot, "createdAlias");
         if (created != null) {
-            CfnDeletes.safeDelete("KMS alias", created, () -> kmsService.deleteAlias(created, region),
-                    "NotFoundException");
+            deleteAlias(created, region);
             String prior = CfnRollback.snapshotText(snapshot, "priorAliasName");
             if (prior != null) {
                 resource.setPhysicalId(prior);
             }
+            // The resource names the old alias again, so this only drops the record that old alias was
+            // displaced: a record left behind would list the alias the stack holds as owed a delete.
+            ReplacementCleanup.rollback(resource, this::delete);
         } else {
             kmsService.updateAlias(CfnRollback.snapshotText(snapshot, "aliasName"),
                     CfnRollback.snapshotText(snapshot, "previousTargetKeyId"), region);
