@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.StackSetService;
 import io.floci.aws.services.cloudformation.model.StackInstance;
@@ -48,11 +49,14 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
 
     private final Instance<StackSetService> stackSetService;
     private final Instance<CloudFormationService> cfnService;
+    private final CfnResourceAccess access;
 
     @Inject
-    public StackSetCfnProvisioner(Instance<StackSetService> stackSetService, Instance<CloudFormationService> cfnService) {
+    public StackSetCfnProvisioner(Instance<StackSetService> stackSetService, Instance<CloudFormationService> cfnService,
+                                  CfnResourceAccess access) {
         this.stackSetService = stackSetService;
         this.cfnService = cfnService;
+        this.access = access;
     }
 
     @Override
@@ -93,6 +97,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String inputs = createOnlyInputs(explicitName, permissionModel);
         Runnable create = () -> {
+            ctx.requireCreate(r, props);
             String name = explicitName;
             StackSet stackSet = stackSets.createStackSet(name, templateBody, parameters, capabilities, tags, description,
                     permissionModel,
@@ -104,7 +109,12 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
             CREATE_ONLY_INPUTS.record(r, ctx, attributesBefore, inputs);
             ReplacementCleanup.record(r, ctx, attributesBefore);
             CfnRollback.guarded(r, ctx, true, () -> delete(STACK_SET, stackSet.getStackSetId(), ctx.region()), () -> { },
-                    () -> createInstances(stackSets, name, groups, preferences));
+                    () -> {
+                        if (!groups.isEmpty()) {
+                            requireInstances(r, "CreateStackInstances", stackSet, ctx);
+                        }
+                        createInstances(stackSets, name, groups, preferences);
+                    });
         };
         boolean updating = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
         if (updating) {
@@ -131,6 +141,14 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                 }
                 boolean serviceManaged = SERVICE_MANAGED.equals(stackSet.getPermissionModel());
                 Map<String, Set<String>> deployed = deployedTargets(stackSets, name, serviceManaged);
+                Map<String, Set<String>> wanted = wantedTargets(groups, serviceManaged);
+                Map<String, Set<String>> dropped = without(deployed, wanted);
+                if (!without(wanted, deployed).isEmpty()) {
+                    requireInstances(r, "CreateStackInstances", stackSet, ctx);
+                }
+                if (!dropped.isEmpty()) {
+                    requireInstances(r, "DeleteStackInstances", stackSet, ctx);
+                }
                 ObjectNode snapshot = MAPPER.createObjectNode().put("account", ctx.accountId()).put("region", ctx.region());
                 snapshot.set("stackSet", MAPPER.valueToTree(stackSet));
                 snapshot.set("targets", MAPPER.valueToTree(deployed));
@@ -141,7 +159,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                         optionalBoolean(props.path("ManagedExecution"), "Active", ctx),
                         administrationRoleArn, executionRoleName, preferences));
                 createInstances(stackSets, name, groups, preferences);
-                removeDroppedTargets(stackSets, name, serviceManaged, deployed, groups, preferences);
+                removeTargets(stackSets, name, serviceManaged, dropped, preferences);
                 setIdentity(r, stackSet);
                 CREATE_ONLY_INPUTS.record(r, ctx, attributesBefore, inputs);
                 ReplacementCleanup.record(r, ctx, attributesBefore);
@@ -233,8 +251,9 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                     StackSetService stackSets = stackSetService.get();
                     return stackSets.mutateStackSetResource(prior.getStackSetId(), current -> {
                         String name = prior.getStackSetName();
-                        removeDroppedTargets(stackSets, name, serviceManaged,
-                                deployedTargets(stackSets, name, serviceManaged), groups, null);
+                        removeTargets(stackSets, name, serviceManaged,
+                                without(deployedTargets(stackSets, name, serviceManaged),
+                                        wantedTargets(groups, serviceManaged)), null);
                         requireSuccess(stackSets.updateStackSetResource(name, prior.getTemplateBody(),
                                 prior.getParameters(), prior.getCapabilities(), prior.getTags(), prior.getDescription(),
                                 serviceManaged ? prior.isAutoDeploymentEnabled() : null,
@@ -251,8 +270,12 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         StackSetService stackSets = stackSetService.get();
-        stackSets.mutateStackSetResource(physicalId,
-                stackSet -> stackSets.deleteStackSetWithInstances(stackSet.getStackSetName()));
+        stackSets.mutateStackSetResource(physicalId, stackSet -> {
+            if (!stackSets.listStackInstances(stackSet.getStackSetName(), null, null).isEmpty()) {
+                access.require("cloudformation:DeleteStackInstances", ofStackSet(stackSet), region);
+            }
+            stackSets.deleteStackSetWithInstances(stackSet.getStackSetName());
+        });
     }
 
     /** One {@code StackInstancesGroup} entry: the accounts or the root and OUs it targets, and its Regions. */
@@ -293,31 +316,47 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         return deployed;
     }
 
-    /**
-     * Deletes the instances of every target and Region the template no longer names: a target it dropped, or a
-     * Region it dropped from a target it kept.
-     */
-    private static void removeDroppedTargets(StackSetService stackSets, String name, boolean serviceManaged,
-                                             Map<String, Set<String>> deployed, List<InstanceGroup> groups,
-                                             StackSetOperationPreferences preferences) {
+    /** The targets the template names and their Regions. */
+    private static Map<String, Set<String>> wantedTargets(List<InstanceGroup> groups, boolean serviceManaged) {
         Map<String, Set<String>> wanted = new LinkedHashMap<>();
         for (InstanceGroup group : groups) {
             for (String target : serviceManaged ? group.organizationalUnits() : group.accounts()) {
                 wanted.computeIfAbsent(target, ignored -> new LinkedHashSet<>()).addAll(group.regions());
             }
         }
-        deployed.forEach((target, regions) -> {
-            Set<String> dropped = new LinkedHashSet<>(regions);
-            dropped.removeAll(wanted.getOrDefault(target, Set.of()));
-            if (dropped.isEmpty()) {
-                return;
+        return wanted;
+    }
+
+    /** The targets and Regions of {@code targets} that {@code others} has not: a target, or a Region of one it has. */
+    private static Map<String, Set<String>> without(Map<String, Set<String>> targets, Map<String, Set<String>> others) {
+        Map<String, Set<String>> left = new LinkedHashMap<>();
+        targets.forEach((target, regions) -> {
+            Set<String> only = new LinkedHashSet<>(regions);
+            only.removeAll(others.getOrDefault(target, Set.of()));
+            if (!only.isEmpty()) {
+                left.put(target, only);
             }
-            requireSuccess(serviceManaged
-                    ? stackSets.deleteStackInstances(name, List.of(), List.copyOf(dropped), List.of(target), false,
-                            preferences)
-                    : stackSets.deleteStackInstances(name, List.of(target), List.copyOf(dropped), List.of(), false,
-                            preferences));
         });
+        return left;
+    }
+
+    /** Requires what a request for instances of the stack set needs, which what creates or updates the set does not. */
+    private static void requireInstances(StackResource r, String operation, StackSet stackSet, ProvisionContext ctx) {
+        ctx.requireCall(r, "cloudformation:" + operation, ofStackSet(stackSet));
+    }
+
+    private static ObjectNode ofStackSet(StackSet stackSet) {
+        return MAPPER.createObjectNode().put("StackSetName", stackSet.getStackSetId());
+    }
+
+    /** Deletes the instances of {@code dropped}, the targets and Regions the template no longer names. */
+    private static void removeTargets(StackSetService stackSets, String name, boolean serviceManaged,
+                                      Map<String, Set<String>> dropped, StackSetOperationPreferences preferences) {
+        dropped.forEach((target, regions) -> requireSuccess(serviceManaged
+                ? stackSets.deleteStackInstances(name, List.of(), List.copyOf(regions), List.of(target), false,
+                        preferences)
+                : stackSets.deleteStackInstances(name, List.of(target), List.copyOf(regions), List.of(), false,
+                        preferences)));
     }
 
     private static void requireSuccess(StackSetOperation operation) {

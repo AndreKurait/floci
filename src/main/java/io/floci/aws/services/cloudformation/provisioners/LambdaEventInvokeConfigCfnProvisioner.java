@@ -80,6 +80,7 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
             // recorded as a replacement whose cleanup would delete the one configuration.
             r.setPhysicalId(ctx.priorPhysicalId());
         } else {
+            ctx.requireCreate(r, props);
             put(ctx.region(), functionName, qualifier, settings);
             r.setPhysicalId(functionName + "|" + qualifier);
         }

@@ -200,6 +200,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         String codeSha256 = ctx.resolveOptional(props, "CodeSha256");
         boolean hasSettings = provisionedCount != null || runtimePolicy != null;
         Set<String> versionsBefore = hasSettings ? publishedVersions(ctx.region(), functionName) : Set.of();
+        ctx.requireCreate(r, props);
         LambdaFunction version = functions.call("PublishVersion", ctx.region(), functionName, Map.of(),
                 () -> lambdaService.publishVersion(ctx.region(), functionName, description, codeSha256));
 
@@ -366,6 +367,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             return;
         }
 
+        ctx.requireCreate(r, props);
         if (provisionedCount == null && ctx.previouslyDeclared("ProvisionedConcurrencyConfig")) {
             dropProvisionedBeforeMove(functionName, aliasName, provisionedCount, ctx);
         }

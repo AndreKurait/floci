@@ -91,6 +91,7 @@ public class EksPodIdentityAssociationCfnProvisioner extends EksMemberProvisione
             CreatePodIdentityAssociationRequest request = new CreatePodIdentityAssociationRequest(clusterName,
                     text(properties, "Namespace"), text(properties, "ServiceAccount"), role, null, tags, targetRole,
                     disableSessionTags, policy, workloadIdentity);
+            ctx.requireCreate(r, props);
             create(r, ctx, start, () -> clusterName + "|" + associations.create(cluster, request).associationId(),
                     NOTHING);
         }

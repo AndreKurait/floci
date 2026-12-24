@@ -2,8 +2,13 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationService;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.StackSetService;
+import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
@@ -13,7 +18,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,6 +33,8 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -38,7 +48,8 @@ class StackSetCfnProvisionerTest {
 
     private final StackSetService stackSets = mock(StackSetService.class);
     private final CloudFormationService cfn = mock(CloudFormationService.class);
-    private final StackSetCfnProvisioner provisioner = new StackSetCfnProvisioner(instance(stackSets), instance(cfn));
+    private final StackSetCfnProvisioner provisioner = new StackSetCfnProvisioner(instance(stackSets), instance(cfn),
+            CfnResourceAccesses.unchecked());
 
     @SuppressWarnings("unchecked")
     private static <T> Instance<T> instance(T value) {
@@ -103,6 +114,71 @@ class StackSetCfnProvisionerTest {
                 eq(false), eq(false), eq(false), eq(ADMINISTRATOR), eq("Executor"));
         assertEquals(SET_ID, r.getPhysicalId());
         assertEquals(SET_ID, r.getAttributes().get("StackSetId"));
+    }
+
+    /** The action that makes or changes a stack set is not the one that makes its instances or deletes them. */
+    @Test
+    void theInstancesOfAStackSetAreAskedForBesideIt() {
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
+        when(stackSets.createStackSet(anyString(), anyString(), any(), any(), any(), any(), anyString(), anyBoolean(),
+                anyBoolean(), anyBoolean(), any(), any())).thenReturn(stackSet());
+        StackInstance instance = new StackInstance();
+        instance.setAccount("111111111111");
+        instance.setRegion("us-east-1");
+        when(stackSets.listStackInstances("set", null, null)).thenReturn(List.of(instance));
+        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any()))
+                .thenReturn(new StackSetOperation("op", "set", "CREATE"));
+        when(stackSets.deleteStackInstances(anyString(), any(), any(), any(), anyBoolean(), any()))
+                .thenReturn(new StackSetOperation("op", "set", "DELETE"));
+
+        assertEquals(List.of(), asked(resource(), properties(), null));
+        assertEquals(List.of("cloudformation:CreateStackInstances"), asked(resource(), inRegions("us-east-1"), null));
+        assertEquals(List.of(), asked(provisioned(), inRegions("us-east-1"), SET_ID));
+        assertEquals(List.of("cloudformation:CreateStackInstances"),
+                asked(provisioned(), inRegions("us-east-1", "eu-west-1"), SET_ID));
+        assertEquals(List.of("cloudformation:CreateStackInstances", "cloudformation:DeleteStackInstances"),
+                asked(provisioned(), inRegions("eu-west-1"), SET_ID));
+        assertEquals(List.of("cloudformation:DeleteStackInstances"), asked(provisioned(), properties(), SET_ID));
+    }
+
+    /** What provisioning {@code r} asks for beside what its handler always needs. */
+    private List<String> asked(StackResource r, ObjectNode properties, String priorPhysicalId) {
+        List<String> asked = new ArrayList<>();
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        when(access.enforces()).thenReturn(true);
+        doAnswer(invocation -> asked.add(invocation.getArgument(0))).when(access).require(anyString(), any(), any());
+        CfnHandlerAccess handlers = new CfnHandlerAccess(CfnResourceAccesses.unchecked());
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone("000000000000", "us-east-1",
+                "my-stack", JacksonConfig.jsonMapper(), null);
+        provisioner.provision(r, properties, new ProvisionContext(engine, "us-east-1",
+                "000000000000", "my-stack", priorPhysicalId, event -> { }, null, null, null, null, null, null,
+                new CfnPassedRoles(null, false), new CfnHandlerWork(access, handlers, false)));
+        return asked;
+    }
+
+    private static ObjectNode inRegions(String... regions) {
+        ObjectNode properties = properties();
+        ObjectNode group = properties.putArray("StackInstancesGroup").addObject();
+        group.putObject("DeploymentTargets").putArray("Accounts").add("111111111111");
+        Arrays.stream(regions).forEach(group.putArray("Regions")::add);
+        return properties;
+    }
+
+    /** Deleting the stack set deletes the stacks of its instances. */
+    @Test
+    void aStackSetWithInstancesIsDeletedOnlyByWhoMayDeleteThem() {
+        provisioned();
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        doThrow(new AwsException("AccessDenied", "no", 403)).when(access)
+                .require(eq("cloudformation:DeleteStackInstances"), any(), eq("us-east-1"));
+        StackSetCfnProvisioner checked = new StackSetCfnProvisioner(instance(stackSets), instance(cfn), access);
+
+        checked.delete("AWS::CloudFormation::StackSet", SET_ID, "us-east-1");
+        verify(stackSets).deleteStackSetWithInstances("set");
+
+        when(stackSets.listStackInstances("set", null, null)).thenReturn(List.of(new StackInstance()));
+        assertThrows(AwsException.class, () -> checked.delete("AWS::CloudFormation::StackSet", SET_ID, "us-east-1"));
+        verify(stackSets).deleteStackSetWithInstances("set");
     }
 
     @Test

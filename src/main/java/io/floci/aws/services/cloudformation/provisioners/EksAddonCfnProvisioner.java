@@ -90,6 +90,7 @@ public class EksAddonCfnProvisioner extends EksMemberProvisioner {
             CreateAddonRequest request = new CreateAddonRequest(addonName, text(properties, "AddonVersion"), role,
                     text(properties, "ResolveConflicts"), null, text(properties, "ConfigurationValues"), tags,
                     associations, namespace == null ? null : new AddonNamespaceConfig(namespace));
+            ctx.requireCreate(r, props);
             create(r, ctx, start, () -> {
                 installer.create(cluster, request);
                 return id;

@@ -16,6 +16,82 @@
     "note": "make cfn-handler-requests-check checks the file against its sources, and cfn-handler-requests-verify the calls and action levels against AWS."
   },
   "types": {
+    "AWS::ACMPCA::CertificateAuthority": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "acm-pca:CreateCertificateAuthority",
+            "call": "acm-pca:CreateCertificateAuthority",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "acm-pca:UpdateCertificateAuthority",
+            "call": "acm-pca:UpdateCertificateAuthority",
+            "members": {
+              "CertificateAuthorityArn": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "acm-pca:DeleteCertificateAuthority",
+            "call": "acm-pca:DeleteCertificateAuthority",
+            "members": {
+              "CertificateAuthorityArn": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "acm-pca:TagCertificateAuthority",
+            "call": "acm-pca:TagCertificateAuthority",
+            "members": {
+              "CertificateAuthorityArn": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "acm-pca:UntagCertificateAuthority",
+            "call": "acm-pca:UntagCertificateAuthority",
+            "members": {
+              "CertificateAuthorityArn": "Arn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ACMPCA::Permission": {
+      "identifier": [
+        "CertificateAuthorityArn",
+        "Principal"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "acm-pca:CreatePermission",
+            "call": "acm-pca:CreatePermission",
+            "members": {
+              "CertificateAuthorityArn": "CertificateAuthorityArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "acm-pca:DeletePermission",
+            "call": "acm-pca:DeletePermission",
+            "members": {
+              "CertificateAuthorityArn": "CertificateAuthorityArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::ApiGateway::Account": {
       "identifier": [
         "Id"
@@ -1995,6 +2071,72 @@
             "members": {
               "ResourceArn": "ReportPlanArn"
             }
+          }
+        ]
+      }
+    },
+    "AWS::CloudFormation::StackSet": {
+      "identifier": [
+        "StackSetId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cloudformation:CreateStackSet",
+            "call": "cloudformation:CreateStackSet",
+            "conditions": {
+              "TemplateURL": "TemplateURL"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "cloudformation:UpdateStackSet",
+            "call": "cloudformation:UpdateStackSet",
+            "members": {
+              "StackSetName": "StackSetId"
+            }
+          },
+          {
+            "action": "cloudformation:CreateStackInstances",
+            "call": "cloudformation:CreateStackInstances",
+            "members": {
+              "StackSetName": "StackSetId"
+            }
+          },
+          {
+            "action": "cloudformation:DeleteStackInstances",
+            "call": "cloudformation:DeleteStackInstances",
+            "members": {
+              "StackSetName": "StackSetId"
+            }
+          },
+          {
+            "action": "cloudformation:UpdateStackInstances",
+            "call": "cloudformation:UpdateStackInstances",
+            "members": {
+              "StackSetName": "StackSetId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cloudformation:DeleteStackSet",
+            "call": "cloudformation:DeleteStackSet",
+            "members": {
+              "StackSetName": "StackSetId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "cloudformation:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "cloudformation:UntagResource"
           }
         ]
       }
@@ -6330,6 +6472,418 @@
         ]
       }
     },
+    "AWS::EKS::AccessEntry": {
+      "identifier": [
+        "PrincipalArn",
+        "ClusterName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "eks:CreateAccessEntry",
+            "call": "eks:CreateAccessEntry",
+            "members": {
+              "clusterName": "ClusterName"
+            },
+            "conditions": {
+              "kubernetesGroups": "KubernetesGroups",
+              "principalArn": "PrincipalArn",
+              "type": "Type",
+              "username": "Username"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "eks:UpdateAccessEntry",
+            "call": "eks:UpdateAccessEntry",
+            "members": {
+              "clusterName": "ClusterName",
+              "principalArn": "PrincipalArn"
+            }
+          },
+          {
+            "action": "eks:AssociateAccessPolicy",
+            "call": "eks:AssociateAccessPolicy",
+            "members": {
+              "clusterName": "ClusterName",
+              "principalArn": "PrincipalArn"
+            }
+          },
+          {
+            "action": "eks:DisassociateAccessPolicy",
+            "call": "eks:DisassociateAccessPolicy",
+            "members": {
+              "clusterName": "ClusterName",
+              "principalArn": "PrincipalArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "eks:DeleteAccessEntry",
+            "call": "eks:DeleteAccessEntry",
+            "members": {
+              "clusterName": "ClusterName",
+              "principalArn": "PrincipalArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "eks:TagResource",
+            "call": "eks:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "eks:UntagResource",
+            "call": "eks:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::EKS::Addon": {
+      "identifier": [
+        "ClusterName",
+        "AddonName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "eks:CreateAddon",
+            "call": "eks:CreateAddon",
+            "members": {
+              "clusterName": "ClusterName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "eks:UpdateAddon",
+            "call": "eks:UpdateAddon",
+            "members": {
+              "clusterName": "ClusterName",
+              "addonName": "AddonName"
+            }
+          },
+          {
+            "action": "eks:CreatePodIdentityAssociation",
+            "call": "eks:CreatePodIdentityAssociation",
+            "members": {
+              "clusterName": "ClusterName"
+            }
+          },
+          {
+            "action": "eks:DeletePodIdentityAssociation",
+            "call": "eks:DeletePodIdentityAssociation",
+            "members": {
+              "clusterName": "ClusterName"
+            }
+          },
+          {
+            "action": "eks:UpdatePodIdentityAssociation",
+            "call": "eks:UpdatePodIdentityAssociation",
+            "members": {
+              "clusterName": "ClusterName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "eks:DeleteAddon",
+            "call": "eks:DeleteAddon",
+            "members": {
+              "clusterName": "ClusterName",
+              "addonName": "AddonName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "eks:TagResource",
+            "call": "eks:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "eks:UntagResource",
+            "call": "eks:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::EKS::Cluster": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "eks:CreateCluster",
+            "call": "eks:CreateCluster",
+            "members": {
+              "name": "Name"
+            },
+            "conditions": {
+              "bootstrapSelfManagedAddons": "BootstrapSelfManagedAddons",
+              "deletionProtection": "DeletionProtection"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "eks:UpdateClusterConfig",
+            "call": "eks:UpdateClusterConfig",
+            "members": {
+              "name": "Name"
+            }
+          },
+          {
+            "action": "eks:UpdateClusterVersion",
+            "call": "eks:UpdateClusterVersion",
+            "members": {
+              "name": "Name"
+            }
+          },
+          {
+            "action": "eks:ActivateCertificateAuthority",
+            "call": "eks:ActivateCertificateAuthority",
+            "members": {
+              "clusterName": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "eks:DeleteCluster",
+            "call": "eks:DeleteCluster",
+            "members": {
+              "name": "Name"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "eks:TagResource",
+            "call": "eks:TagResource",
+            "members": {
+              "resourceArn": "Name"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "eks:UntagResource",
+            "call": "eks:UntagResource",
+            "members": {
+              "resourceArn": "Name"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EKS::FargateProfile": {
+      "identifier": [
+        "ClusterName",
+        "FargateProfileName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "eks:CreateFargateProfile",
+            "call": "eks:CreateFargateProfile",
+            "members": {
+              "clusterName": "ClusterName"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "eks:DeleteFargateProfile",
+            "call": "eks:DeleteFargateProfile",
+            "members": {
+              "clusterName": "ClusterName",
+              "fargateProfileName": "FargateProfileName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "eks:TagResource",
+            "call": "eks:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "eks:UntagResource",
+            "call": "eks:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::EKS::IdentityProviderConfig": {
+      "identifier": [
+        "IdentityProviderConfigName",
+        "ClusterName",
+        "Type"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "eks:AssociateIdentityProviderConfig",
+            "call": "eks:AssociateIdentityProviderConfig",
+            "members": {
+              "clusterName": "ClusterName"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "eks:DisassociateIdentityProviderConfig",
+            "call": "eks:DisassociateIdentityProviderConfig",
+            "members": {
+              "clusterName": "ClusterName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "eks:TagResource",
+            "call": "eks:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "eks:UntagResource",
+            "call": "eks:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::EKS::Nodegroup": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "eks:CreateNodegroup",
+            "call": "eks:CreateNodegroup",
+            "members": {
+              "clusterName": "ClusterName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "eks:UpdateNodegroupConfig",
+            "call": "eks:UpdateNodegroupConfig",
+            "members": {
+              "clusterName": "ClusterName",
+              "nodegroupName": "NodegroupName"
+            }
+          },
+          {
+            "action": "eks:UpdateNodegroupVersion",
+            "call": "eks:UpdateNodegroupVersion",
+            "members": {
+              "clusterName": "ClusterName",
+              "nodegroupName": "NodegroupName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "eks:DeleteNodegroup",
+            "call": "eks:DeleteNodegroup",
+            "members": {
+              "clusterName": "ClusterName",
+              "nodegroupName": "NodegroupName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "eks:TagResource",
+            "call": "eks:TagResource",
+            "members": {
+              "resourceArn": "Id"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "eks:UntagResource",
+            "call": "eks:UntagResource",
+            "members": {
+              "resourceArn": "Id"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EKS::PodIdentityAssociation": {
+      "identifier": [
+        "AssociationArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "eks:CreatePodIdentityAssociation",
+            "call": "eks:CreatePodIdentityAssociation",
+            "members": {
+              "targetRoleArn": "TargetRoleArn",
+              "clusterName": "ClusterName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "eks:UpdatePodIdentityAssociation",
+            "call": "eks:UpdatePodIdentityAssociation",
+            "members": {
+              "targetRoleArn": "TargetRoleArn",
+              "clusterName": "ClusterName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "eks:DeletePodIdentityAssociation",
+            "call": "eks:DeletePodIdentityAssociation",
+            "members": {
+              "clusterName": "ClusterName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "eks:TagResource",
+            "call": "eks:TagResource",
+            "members": {
+              "resourceArn": "AssociationArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "eks:UntagResource",
+            "call": "eks:UntagResource",
+            "members": {
+              "resourceArn": "AssociationArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::ElastiCache::CacheCluster": {
       "identifier": [
         "ClusterName"
@@ -7881,6 +8435,701 @@
         ]
       }
     },
+    "AWS::Lambda::Alias": {
+      "identifier": [
+        "AliasArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:CreateAlias",
+            "call": "lambda:CreateAlias",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "lambda:UpdateAlias",
+            "call": "lambda:UpdateAlias",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          },
+          {
+            "action": "lambda:PutProvisionedConcurrencyConfig",
+            "call": "lambda:PutProvisionedConcurrencyConfig",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          },
+          {
+            "action": "lambda:DeleteProvisionedConcurrencyConfig",
+            "call": "lambda:DeleteProvisionedConcurrencyConfig",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteAlias",
+            "call": "lambda:DeleteAlias",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::CodeSigningConfig": {
+      "identifier": [
+        "CodeSigningConfigArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:CreateCodeSigningConfig",
+            "call": "lambda:CreateCodeSigningConfig",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "lambda:UpdateCodeSigningConfig",
+            "call": "lambda:UpdateCodeSigningConfig",
+            "members": {
+              "CodeSigningConfigArn": "CodeSigningConfigArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteCodeSigningConfig",
+            "call": "lambda:DeleteCodeSigningConfig",
+            "members": {
+              "CodeSigningConfigArn": "CodeSigningConfigArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "lambda:TagResource",
+            "call": "lambda:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "lambda:UntagResource",
+            "call": "lambda:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::EventInvokeConfig": {
+      "identifier": [
+        "FunctionName",
+        "Qualifier"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:PutFunctionEventInvokeConfig",
+            "call": "lambda:PutFunctionEventInvokeConfig",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "lambda:UpdateFunctionEventInvokeConfig",
+            "call": "lambda:UpdateFunctionEventInvokeConfig",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteFunctionEventInvokeConfig",
+            "call": "lambda:DeleteFunctionEventInvokeConfig",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::EventSourceMapping": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:CreateEventSourceMapping",
+            "call": "lambda:CreateEventSourceMapping",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "lambda:UpdateEventSourceMapping",
+            "call": "lambda:UpdateEventSourceMapping",
+            "members": {
+              "KMSKeyArn": "KmsKeyArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteEventSourceMapping",
+            "call": "lambda:DeleteEventSourceMapping",
+            "members": {
+              "UUID": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "lambda:TagResource",
+            "call": "lambda:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "lambda:UntagResource",
+            "call": "lambda:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::Function": {
+      "identifier": [
+        "FunctionName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:CreateFunction",
+            "call": "lambda:CreateFunction",
+            "members": {
+              "CodeSigningConfigArn": "CodeSigningConfigArn",
+              "DurableConfig.KMSKeyArn": "KmsKeyArn",
+              "KMSKeyArn": "KmsKeyArn",
+              "FunctionName": "FunctionName",
+              "Layers[]": "Layers"
+            },
+            "conditions": {
+              "Layers": "Layers"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "lambda:DeleteFunctionConcurrency",
+            "call": "lambda:DeleteFunctionConcurrency",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          },
+          {
+            "action": "lambda:PutFunctionConcurrency",
+            "call": "lambda:PutFunctionConcurrency",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          },
+          {
+            "action": "lambda:UpdateFunctionConfiguration",
+            "call": "lambda:UpdateFunctionConfiguration",
+            "members": {
+              "DurableConfig.KMSKeyArn": "KmsKeyArn",
+              "KMSKeyArn": "KmsKeyArn",
+              "FunctionName": "FunctionName",
+              "Layers[]": "Layers"
+            }
+          },
+          {
+            "action": "lambda:UpdateFunctionCode",
+            "call": "lambda:UpdateFunctionCode",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          },
+          {
+            "action": "lambda:PutRuntimeManagementConfig",
+            "call": "lambda:PutRuntimeManagementConfig",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          },
+          {
+            "action": "lambda:PutFunctionCodeSigningConfig",
+            "call": "lambda:PutFunctionCodeSigningConfig",
+            "members": {
+              "CodeSigningConfigArn": "CodeSigningConfigArn",
+              "FunctionName": "FunctionName"
+            }
+          },
+          {
+            "action": "lambda:DeleteFunctionCodeSigningConfig",
+            "call": "lambda:DeleteFunctionCodeSigningConfig",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          },
+          {
+            "action": "lambda:PutFunctionRecursionConfig",
+            "call": "lambda:PutFunctionRecursionConfig",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          },
+          {
+            "action": "lambda:PutFunctionScalingConfig",
+            "call": "lambda:PutFunctionScalingConfig",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          },
+          {
+            "action": "lambda:PublishVersion",
+            "call": "lambda:PublishVersion",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          },
+          {
+            "action": "lambda:PassCapacityProvider"
+          },
+          {
+            "action": "lambda:AssociateRuntimeAlias"
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteFunction",
+            "call": "lambda:DeleteFunction",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "lambda:TagResource",
+            "call": "lambda:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "lambda:UntagResource",
+            "call": "lambda:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::LayerVersion": {
+      "identifier": [
+        "LayerVersionArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:PublishLayerVersion",
+            "call": "lambda:PublishLayerVersion",
+            "members": {
+              "LayerName": "LayerName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteLayerVersion",
+            "call": "lambda:DeleteLayerVersion",
+            "members": {
+              "LayerName": "LayerName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::LayerVersionPermission": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:AddLayerVersionPermission",
+            "call": "lambda:AddLayerVersionPermission"
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:RemoveLayerVersionPermission",
+            "call": "lambda:RemoveLayerVersionPermission"
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::MicrovmImage": {
+      "identifier": [
+        "ImageArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:CreateMicrovmImage",
+            "call": "lambda:CreateMicrovmImage",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "lambda:UpdateMicrovmImage",
+            "call": "lambda:UpdateMicrovmImage",
+            "members": {
+              "baseImageArn": "BaseImageArn"
+            }
+          },
+          {
+            "action": "lambda:PassNetworkConnector"
+          },
+          {
+            "action": "lambda:DeleteMicrovmImageVersion",
+            "call": "lambda:DeleteMicrovmImageVersion",
+            "members": {
+              "imageIdentifier": "ImageArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteMicrovmImage",
+            "call": "lambda:DeleteMicrovmImage",
+            "members": {
+              "imageIdentifier": "ImageArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "lambda:TagResource",
+            "call": "lambda:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "lambda:UntagResource",
+            "call": "lambda:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::NetworkConnector": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:CreateNetworkConnector",
+            "call": "lambda:CreateNetworkConnector",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "lambda:UpdateNetworkConnector",
+            "call": "lambda:UpdateNetworkConnector",
+            "members": {
+              "Identifier": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteNetworkConnector",
+            "call": "lambda:DeleteNetworkConnector",
+            "members": {
+              "Identifier": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "lambda:TagResource",
+            "call": "lambda:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "lambda:UntagResource",
+            "call": "lambda:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::Permission": {
+      "identifier": [
+        "FunctionName",
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:AddPermission",
+            "call": "lambda:AddPermission",
+            "members": {
+              "SourceArn": "SourceArn",
+              "FunctionName": "FunctionName"
+            },
+            "conditions": {
+              "FunctionUrlAuthType": "FunctionUrlAuthType",
+              "Principal": "Principal"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:RemovePermission",
+            "call": "lambda:RemovePermission",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::ResourcePolicy": {
+      "identifier": [
+        "ResourceArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:PutResourcePolicy",
+            "call": "lambda:PutResourcePolicy",
+            "members": {
+              "ResourceArn": "ResourceArn",
+              "resourceArn": "ResourceArn"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "lambda:PutResourcePolicy",
+            "call": "lambda:PutResourcePolicy",
+            "members": {
+              "ResourceArn": "ResourceArn",
+              "resourceArn": "ResourceArn"
+            }
+          },
+          {
+            "action": "lambda:AddPermission",
+            "call": "lambda:AddPermission"
+          },
+          {
+            "action": "lambda:RemovePermission",
+            "call": "lambda:RemovePermission"
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteResourcePolicy",
+            "call": "lambda:DeleteResourcePolicy",
+            "members": {
+              "ResourceArn": "ResourceArn",
+              "resourceArn": "ResourceArn"
+            }
+          },
+          {
+            "action": "lambda:RemovePermission",
+            "call": "lambda:RemovePermission"
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::Url": {
+      "identifier": [
+        "FunctionArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:CreateFunctionUrlConfig",
+            "call": "lambda:CreateFunctionUrlConfig",
+            "members": {
+              "Qualifier": "Qualifier",
+              "FunctionName": "TargetFunctionArn"
+            },
+            "conditions": {
+              "AuthType": "AuthType"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "lambda:UpdateFunctionUrlConfig",
+            "call": "lambda:UpdateFunctionUrlConfig",
+            "members": {
+              "Qualifier": "Qualifier",
+              "FunctionName": "TargetFunctionArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteFunctionUrlConfig",
+            "call": "lambda:DeleteFunctionUrlConfig",
+            "members": {
+              "Qualifier": "Qualifier"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::Version": {
+      "identifier": [
+        "FunctionArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:PublishVersion",
+            "call": "lambda:PublishVersion",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "lambda:PutFunctionScalingConfig",
+            "call": "lambda:PutFunctionScalingConfig",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteFunction",
+            "call": "lambda:DeleteFunction",
+            "members": {
+              "FunctionName": "FunctionName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::WebFunction": {
+      "identifier": [
+        "FunctionArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:CreateWebFunction",
+            "call": "lambda:CreateWebFunction",
+            "members": {
+              "functionName": "FunctionName"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteWebFunction",
+            "call": "lambda:DeleteWebFunction",
+            "members": {
+              "functionName": "FunctionName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "lambda:TagResource",
+            "call": "lambda:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "lambda:UntagResource",
+            "call": "lambda:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::WebFunctionEndpoint": {
+      "identifier": [
+        "EndpointArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:CreateWebFunctionEndpoint",
+            "call": "lambda:CreateWebFunctionEndpoint",
+            "members": {
+              "functionName": "FunctionName"
+            },
+            "conditions": {
+              "authType": "AuthType"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "lambda:UpdateWebFunctionEndpoint",
+            "call": "lambda:UpdateWebFunctionEndpoint",
+            "members": {
+              "endpointName": "EndpointName",
+              "functionName": "FunctionName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteWebFunctionEndpoint",
+            "call": "lambda:DeleteWebFunctionEndpoint",
+            "members": {
+              "endpointName": "EndpointName",
+              "functionName": "FunctionName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Lambda::WebFunctionRevision": {
+      "identifier": [
+        "RevisionArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "lambda:CreateWebFunctionRevision",
+            "call": "lambda:CreateWebFunctionRevision",
+            "members": {
+              "functionName": "FunctionName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "lambda:DeleteWebFunctionRevision",
+            "call": "lambda:DeleteWebFunctionRevision",
+            "members": {
+              "functionName": "FunctionName"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Logs::AccountPolicy": {
       "identifier": [
         "AccountId",
@@ -8978,6 +10227,260 @@
             }
           ]
         }
+      }
+    },
+    "AWS::Organizations::Account": {
+      "identifier": [
+        "AccountId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "organizations:CreateAccount",
+            "call": "organizations:CreateAccount",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "organizations:MoveAccount",
+            "call": "organizations:MoveAccount",
+            "members": {
+              "AccountId": "AccountId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "organizations:CloseAccount",
+            "call": "organizations:CloseAccount",
+            "members": {
+              "AccountId": "AccountId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "organizations:TagResource",
+            "call": "organizations:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "organizations:UntagResource",
+            "call": "organizations:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::Organizations::Organization": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "organizations:CreateOrganization",
+            "call": "organizations:CreateOrganization"
+          }
+        ],
+        "delete": [
+          {
+            "action": "organizations:DeleteOrganization",
+            "call": "organizations:DeleteOrganization"
+          }
+        ]
+      }
+    },
+    "AWS::Organizations::OrganizationalUnit": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "organizations:CreateOrganizationalUnit",
+            "call": "organizations:CreateOrganizationalUnit",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "organizations:UpdateOrganizationalUnit",
+            "call": "organizations:UpdateOrganizationalUnit",
+            "members": {
+              "OrganizationalUnitId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "organizations:DeleteOrganizationalUnit",
+            "call": "organizations:DeleteOrganizationalUnit",
+            "members": {
+              "OrganizationalUnitId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "organizations:TagResource",
+            "call": "organizations:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "organizations:UntagResource",
+            "call": "organizations:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::Organizations::Policy": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "organizations:CreatePolicy",
+            "call": "organizations:CreatePolicy",
+            "members": {
+              "Type": "Type"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "organizations:AttachPolicy",
+            "call": "organizations:AttachPolicy",
+            "members": {
+              "PolicyId": "Id"
+            }
+          },
+          {
+            "action": "organizations:DetachPolicy",
+            "call": "organizations:DetachPolicy",
+            "members": {
+              "PolicyId": "Id"
+            }
+          },
+          {
+            "action": "organizations:UpdatePolicy",
+            "call": "organizations:UpdatePolicy",
+            "members": {
+              "PolicyId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "organizations:DeletePolicy",
+            "call": "organizations:DeletePolicy",
+            "members": {
+              "PolicyId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "organizations:TagResource",
+            "call": "organizations:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "organizations:UntagResource",
+            "call": "organizations:UntagResource"
+          }
+        ]
+      },
+      "granting": {
+        "TargetIds": {
+          "create": [
+            {
+              "action": "organizations:AttachPolicy",
+              "call": "organizations:AttachPolicy"
+            }
+          ],
+          "give": [
+            {
+              "action": "organizations:AttachPolicy",
+              "call": "organizations:AttachPolicy",
+              "members": {
+                "PolicyId": "Id"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "organizations:DetachPolicy",
+              "call": "organizations:DetachPolicy",
+              "members": {
+                "PolicyId": "Id"
+              }
+            }
+          ]
+        },
+        "Content": {
+          "give": [
+            {
+              "action": "organizations:UpdatePolicy",
+              "call": "organizations:UpdatePolicy",
+              "members": {
+                "PolicyId": "Id"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "organizations:UpdatePolicy",
+              "call": "organizations:UpdatePolicy",
+              "members": {
+                "PolicyId": "Id"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AWS::Organizations::ResourcePolicy": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "organizations:PutResourcePolicy",
+            "call": "organizations:PutResourcePolicy",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "organizations:PutResourcePolicy",
+            "call": "organizations:PutResourcePolicy"
+          }
+        ],
+        "delete": [
+          {
+            "action": "organizations:DeleteResourcePolicy",
+            "call": "organizations:DeleteResourcePolicy"
+          }
+        ],
+        "tag": [
+          {
+            "action": "organizations:TagResource",
+            "call": "organizations:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "organizations:UntagResource",
+            "call": "organizations:UntagResource"
+          }
+        ]
       }
     },
     "AWS::RDS::DBCluster": {
@@ -11720,6 +13223,221 @@
         ]
       }
     },
+    "AWS::SSO::Assignment": {
+      "identifier": [
+        "InstanceArn",
+        "TargetId",
+        "TargetType",
+        "PermissionSetArn",
+        "PrincipalType",
+        "PrincipalId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sso:CreateAccountAssignment",
+            "call": "sso:CreateAccountAssignment",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn",
+              "TargetId": "TargetId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sso:DeleteAccountAssignment",
+            "call": "sso:DeleteAccountAssignment",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn",
+              "TargetId": "TargetId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::SSO::Instance": {
+      "identifier": [
+        "InstanceArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sso:CreateInstance",
+            "call": "sso:CreateInstance",
+            "members": {
+              "Name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "sso:UpdateInstance",
+            "call": "sso:UpdateInstance",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sso:DeleteInstance",
+            "call": "sso:DeleteInstance",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "sso:TagResource",
+            "call": "sso:TagResource",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "sso:UntagResource",
+            "call": "sso:UntagResource",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::SSO::PermissionSet": {
+      "identifier": [
+        "InstanceArn",
+        "PermissionSetArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sso:CreatePermissionSet",
+            "call": "sso:CreatePermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "sso:UpdatePermissionSet",
+            "call": "sso:UpdatePermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn"
+            }
+          },
+          {
+            "action": "sso:AttachManagedPolicyToPermissionSet",
+            "call": "sso:AttachManagedPolicyToPermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn"
+            }
+          },
+          {
+            "action": "sso:AttachCustomerManagedPolicyReferenceToPermissionSet",
+            "call": "sso:AttachCustomerManagedPolicyReferenceToPermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn"
+            }
+          },
+          {
+            "action": "sso:DetachManagedPolicyFromPermissionSet",
+            "call": "sso:DetachManagedPolicyFromPermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn"
+            }
+          },
+          {
+            "action": "sso:DetachCustomerManagedPolicyReferenceFromPermissionSet",
+            "call": "sso:DetachCustomerManagedPolicyReferenceFromPermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn"
+            }
+          },
+          {
+            "action": "sso:PutInlinePolicyToPermissionSet",
+            "call": "sso:PutInlinePolicyToPermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn"
+            }
+          },
+          {
+            "action": "sso:DeletePermissionsBoundaryFromPermissionSet",
+            "call": "sso:DeletePermissionsBoundaryFromPermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn"
+            }
+          },
+          {
+            "action": "sso:PutPermissionsBoundaryToPermissionSet",
+            "call": "sso:PutPermissionsBoundaryToPermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn"
+            }
+          },
+          {
+            "action": "sso:DeleteInlinePolicyFromPermissionSet",
+            "call": "sso:DeleteInlinePolicyFromPermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn"
+            }
+          },
+          {
+            "action": "sso:ProvisionPermissionSet",
+            "call": "sso:ProvisionPermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sso:DeletePermissionSet",
+            "call": "sso:DeletePermissionSet",
+            "members": {
+              "InstanceArn": "InstanceArn",
+              "PermissionSetArn": "PermissionSetArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "sso:TagResource",
+            "call": "sso:TagResource",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "sso:UntagResource",
+            "call": "sso:UntagResource",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Scheduler::ScheduleGroup": {
       "identifier": [
         "Name"
@@ -12269,6 +13987,9 @@
   "unasked": {
     "AWS::ApiGateway::Account delete": "its handler lists no action that changes something",
     "AWS::AppSync::GraphQLSchema delete": "its handler lists no action that changes something",
+    "AWS::CloudFormation::CustomResource": "AWS publishes no permissions of its handlers",
+    "AWS::CloudFormation::WaitCondition": "AWS publishes no permissions of its handlers",
+    "AWS::CloudFormation::WaitConditionHandle": "AWS publishes no permissions of its handlers",
     "AWS::Config::AggregationAuthorization update": "its handler lists no action that changes something",
     "AWS::EC2::CustomerGateway update": "its handler lists no action that changes something",
     "AWS::EC2::DHCPOptions update": "its handler lists no action that changes something",
@@ -12282,6 +14003,10 @@
     "AWS::EC2::TransitGatewayRouteTable update": "its handler lists no action that changes something",
     "AWS::EC2::VPCPeeringConnection update": "its handler may make the change as a role the template names",
     "AWS::EFS::AccessPoint update": "its handler lists no action that changes something",
+    "AWS::EKS::FargateProfile update": "its handler lists no action that changes something",
+    "AWS::EKS::IdentityProviderConfig update": "its handler lists no action that changes something",
+    "AWS::Lambda::WebFunction update": "its handler lists no action that changes something",
+    "AWS::Organizations::Organization update": "its handler lists no action that changes something",
     "AWS::Redshift::ClusterSecurityGroup": "AWS publishes no permissions of its handlers"
   }
 }

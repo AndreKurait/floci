@@ -306,6 +306,9 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         // that already has one. Which call to make follows from whether the *intended* target
         // already has a config, not from isUpdate(): TargetFunctionArn and Qualifier are
         // create-only, so an update that changed either has to create against the new function.
+        if (!updating) {
+            ctx.requireCreate(r, props);
+        }
         LambdaUrlConfig urlConfig = updating
                 ? lambdaService.updateFunctionUrlConfig(ctx.region(), targetFunctionArn, qualifier, request)
                 : lambdaService.createFunctionUrlConfig(ctx.region(), targetFunctionArn, qualifier, request);

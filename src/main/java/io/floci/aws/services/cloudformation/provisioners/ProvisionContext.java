@@ -160,6 +160,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
+    /** Requires what changing the resource needs, for a create that then changes what it made. */
+    void requireUpdate(StackResource resource, JsonNode props) {
+        if (handlerWork != null) {
+            handlerWork.requireUpdate(resource, props, this);
+        }
+    }
+
     /** Requires what deleting the resource an update replaces needs, for a provisioner that does so itself. */
     void requireDelete(StackResource resource) {
         if (handlerWork != null && isUpdate()) {

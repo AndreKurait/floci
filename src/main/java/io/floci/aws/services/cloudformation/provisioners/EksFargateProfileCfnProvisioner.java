@@ -65,6 +65,7 @@ public class EksFargateProfileCfnProvisioner extends EksMemberProvisioner {
             request.setSubnets(texts(properties, "Subnets"));
             request.setSelectors(selectors(properties.path("Selectors")));
             request.setTags(tags);
+            ctx.requireCreate(r, props);
             create(r, ctx, start, () -> {
                 eks.createFargateProfile(clusterName, request);
                 return id;

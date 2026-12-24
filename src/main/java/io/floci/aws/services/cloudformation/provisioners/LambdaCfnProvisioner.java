@@ -154,6 +154,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                         "Cannot replace Lambda function " + r.getPhysicalId()
                                 + " without a new FunctionName", 400);
             }
+            ctx.requireCreate(r, props);
             func = createFunction(region, desired.createRequest());
             // A failed reservation or configuration still owes rollback the function we created. The one a
             // replacement displaces stays until the stack update commits.
@@ -1068,6 +1069,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             request.put("CompatibleArchitectures", architectures);
         }
 
+        ctx.requireCreate(r, props);
         LambdaLayerVersion layer = lambdaLayerService.publishLayerVersion(region, layerName, request,
                 operationCaller.caller(region));
         // CloudFormation Ref on a LayerVersion returns the version ARN; the Lambda's Layers list

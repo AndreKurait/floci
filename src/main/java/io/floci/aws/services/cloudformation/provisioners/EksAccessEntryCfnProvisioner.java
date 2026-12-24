@@ -77,6 +77,7 @@ public class EksAccessEntryCfnProvisioner extends EksMemberProvisioner {
         } else {
             CreateAccessEntryRequest request = new CreateAccessEntryRequest(principal, text(properties, "Type"),
                     username, groups, tags, null);
+            ctx.requireCreate(r, props);
             create(r, ctx, start, () -> entries.create(cluster, request, ctx.region()).accessEntryArn(),
                     () -> policies.forEach((policy, scope) ->
                             entries.associate(cluster, principal, policy, scope, ctx.region())));

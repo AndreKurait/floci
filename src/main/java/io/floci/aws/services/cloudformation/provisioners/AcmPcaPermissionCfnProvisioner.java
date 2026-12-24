@@ -70,6 +70,7 @@ public class AcmPcaPermissionCfnProvisioner implements CfnResourceProvisioner {
         boolean unchanged = ctx.isUpdate() && id.equals(ctx.priorPhysicalId())
                 && !ctx.changes(TYPE, props).requiresReplacement();
         if (!unchanged) {
+            ctx.requireCreate(resource, props);
             acmPca.createPermission(request, ctx.region());
         }
         resource.setPhysicalId(id);

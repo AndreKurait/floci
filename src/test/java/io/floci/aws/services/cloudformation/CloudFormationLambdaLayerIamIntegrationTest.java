@@ -44,8 +44,11 @@ class CloudFormationLambdaLayerIamIntegrationTest {
 
     private static final String ACCOUNT = "741681410047";
     private static final Region REGION = Region.US_EAST_1;
-    private static final String STACKS = statement("Allow", "cloudformation:*", "*") + ","
-            + statement("Allow", "iam:PassRole", "*");
+    private static final String FUNCTIONS = statement("Allow", "iam:PassRole", "*") + ","
+            + statement("Allow", "lambda:CreateFunction", "*") + ","
+            + statement("Allow", "lambda:UpdateFunctionConfiguration", "*") + ","
+            + statement("Allow", "lambda:DeleteFunction", "*");
+    private static final String STACKS = statement("Allow", "cloudformation:*", "*") + "," + FUNCTIONS;
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -113,8 +116,7 @@ class CloudFormationLambdaLayerIamIntegrationTest {
                 "cfn-layer-role-" + suffix(), """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
                   "Principal":{"Service":"cloudformation.amazonaws.com"}}]}""",
-                policyOf(statement("Allow", "iam:PassRole", "*") + ","
-                        + statement("Allow", "lambda:GetLayerVersion", allowed)));
+                policyOf(FUNCTIONS + "," + statement("Allow", "lambda:GetLayerVersion", allowed)));
         allow(STACKS + "," + statement("Allow", "lambda:GetLayerVersion", other));
 
         create(template(other, 128), stackRole, "ROLLBACK_COMPLETE");

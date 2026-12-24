@@ -601,10 +601,11 @@ A role the template gives to a resource of another service needs
 - `AWS::Cognito::UserPoolUser` needs none, though its schema lists the permission: neither the type nor
   `AdminCreateUser` names a role.
 
-The types of these services need what their handlers cannot do without: `ApiGateway`, `ApiGatewayV2`, `AppSync`,
-`Backup`, `Cognito`, `Config`, `DSQL`, `DocDB`, `DynamoDB`, `EC2`, `ECR`, `EFS`, `ElastiCache`, `Events`, `EventsV2`,
-`IoT`, `KMS`, `Kinesis`, `Logs`, `Neptune`, `OpenSearchService`, `RDS`, `Redshift`, `RedshiftServerless`, `S3`,
-`S3Tables`, `S3Vectors`, `SNS`, `SQS`, `SSM`, `SecretsManager` and `WAFv2`. The [resource policy
+The types of these services need what their handlers cannot do without: `ACMPCA`, `ApiGateway`, `ApiGatewayV2`,
+`AppSync`, `Backup`, `CloudFormation` (`StackSet`), `Cognito`, `Config`, `DSQL`, `DocDB`, `DynamoDB`, `EC2`, `ECR`,
+`EFS`, `EKS`, `ElastiCache`, `Events`, `EventsV2`, `IoT`, `KMS`, `Kinesis`, `Lambda`, `Logs`, `Neptune`,
+`OpenSearchService`, `Organizations`, `RDS`, `Redshift`, `RedshiftServerless`, `S3`, `S3Tables`, `S3Vectors`, `SNS`,
+`SQS`, `SSM`, `SSO`, `SecretsManager` and `WAFv2`. The [resource policy
 types](#resource-policy-types), `AWS::SNS::TopicPolicy` and `AWS::SNS::Subscription` need what each of their requests
 does instead. The permissions a [resource
 schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists for a handler
@@ -647,6 +648,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   `apigateway:PUT` to be changed. Its tags need the method of `TagResource` on `/tags`, and `Policy` and
   `MutualTlsAuthentication` an action of their own, `apigateway:UpdateRestApiPolicy` and
   `apigateway:AddCertificateToDomain`.
+- Attaching an `AWS::Organizations::Policy` to a target and detaching it from one need `organizations:AttachPolicy` and
+  `organizations:DetachPolicy`, and its `Content` needs `organizations:UpdatePolicy`. An `AWS::Organizations::Account`
+  that the template puts elsewhere than at the root needs `organizations:MoveAccount` besides.
+- The instances of an `AWS::CloudFormation::StackSet` need `cloudformation:CreateStackInstances` where a create or an
+  update adds a target or a Region, and `cloudformation:DeleteStackInstances` where an update or a delete takes one away.
 - They are asked for on the resource as far as the template and the stack name it, with the condition keys of the
   request that the template gives, and on a resource of EC2 with the tags and other keys it has there. What neither
   tells, such as the ID in the ARN of a web ACL to be created, refuses nothing: an `Allow` that depends on it holds and

@@ -49,6 +49,11 @@ public class LambdaLayerVersionPermissionCfnProvisioner implements CfnResourcePr
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         ReplacementCleanup.endRollbackRetry(r);
         boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());

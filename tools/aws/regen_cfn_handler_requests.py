@@ -126,10 +126,10 @@ CREATE, UPDATE, DELETE = "create", "update", "delete"
 OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 ASSUMES = "sts:AssumeRole"
 # The services whose types' needs are given so far; the others follow.
-SERVICES = ("ApiGateway", "ApiGatewayV2", "AppSync", "Backup", "Cognito", "Config", "DSQL", "DocDB", "DynamoDB", "EC2",
-            "ECR", "EFS", "ElastiCache", "Events", "EventsV2", "IoT", "KMS", "Kinesis", "Logs", "Neptune",
-            "OpenSearchService", "RDS", "Redshift", "RedshiftServerless", "S3", "S3Tables", "S3Vectors", "SNS", "SQS",
-            "SSM", "SecretsManager", "WAFv2")
+SERVICES = ("ACMPCA", "ApiGateway", "ApiGatewayV2", "AppSync", "Backup", "CloudFormation", "Cognito", "Config", "DSQL",
+            "DocDB", "DynamoDB", "EC2", "ECR", "EFS", "EKS", "ElastiCache", "Events", "EventsV2", "IoT", "KMS",
+            "Kinesis", "Lambda", "Logs", "Neptune", "OpenSearchService", "Organizations", "RDS", "Redshift",
+            "RedshiftServerless", "S3", "S3Tables", "S3Vectors", "SNS", "SQS", "SSM", "SSO", "SecretsManager", "WAFv2")
 
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
 VERBS = {
@@ -232,6 +232,8 @@ SUBNET_ATTRIBUTES = {
     # specified subnet should be assigned a public IPv4 address." CreateSubnet has no such member.
     "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifySubnetAttribute.html",
     "own": {"MapPublicIpOnLaunch": ("ec2:ModifySubnetAttribute",)}, "unless": {"MapPublicIpOnLaunch": "false"}}
+ORGANIZATION_POLICY = "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/" \
+                      "aws-resource-organizations-policy.html"
 TRANSIT_GATEWAY_ATTACHMENT = {
     # "Id": "The ID of the attachment", which "TransitGatewayAttachmentId" is in the requests on it.
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
@@ -297,6 +299,15 @@ PAGES = {
     ("AWS::IoT::Policy", UPDATE): {
         "page": "https://docs.aws.amazon.com/iot/latest/apireference/API_CreatePolicyVersion.html",
         "own": {"PolicyDocument": ("iot:CreatePolicyVersion",)}},
+    # "List of unique identifiers (IDs) of the root, OU, or account that you want to attach the policy to."
+    ("AWS::Organizations::Policy", CREATE): {
+        "page": ORGANIZATION_POLICY, "own": {"TargetIds": ("organizations:AttachPolicy",)}},
+    # "Updates an existing policy with a new name, description, or content."
+    # (https://docs.aws.amazon.com/organizations/latest/APIReference/API_UpdatePolicy.html)
+    ("AWS::Organizations::Policy", UPDATE): {
+        "page": ORGANIZATION_POLICY,
+        "own": {"Content": ("organizations:UpdatePolicy",),
+                "TargetIds": ("organizations:AttachPolicy", "organizations:DetachPolicy")}},
     ("AWS::Lambda::Url", CREATE): FUNCTION_URL,
     ("AWS::Lambda::Url", UPDATE): FUNCTION_URL,
     # "Permissions for AssociateWebACL": the Resource of wafv2:AssociateWebACL is the web ACL, whatever it protects.

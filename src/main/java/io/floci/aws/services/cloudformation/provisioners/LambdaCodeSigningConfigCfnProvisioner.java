@@ -65,7 +65,11 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
 
         // A dispatcher stub from before this provisioner existed is not an ARN and names no config.
         String prior = ctx.priorPhysicalId();
-        CodeSigningConfig config = ctx.isUpdate() && AwsArnUtils.isArn(prior)
+        boolean updating = ctx.isUpdate() && AwsArnUtils.isArn(prior);
+        if (!updating) {
+            ctx.requireCreate(r, props);
+        }
+        CodeSigningConfig config = updating
                 ? configs.withConfigLock(prior, () -> {
                     r.getAttributes().put(CfnRollback.CODE_SIGNING_CONFIG_UPDATE_SNAPSHOT_ATTR,
                             MAPPER.valueToTree(configs.get(ctx.region(), prior)).toString());

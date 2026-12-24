@@ -81,6 +81,11 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         resource.getAttributes().remove(SNAPSHOT);
         resource.getAttributes().remove(CREATE_UNDO);

@@ -155,6 +155,9 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         // createImage. A replacing update derives a different name and still creates.
         boolean reused = ctx.isUpdate() && name.equals(priorName);
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
+        if (!reused) {
+            ctx.requireCreate(r, props);
+        }
         LambdaMicrovmsService.MicrovmImage image = reused
                 ? microvmsService.updateImage(ctx.region(), name, baseImageArn, buildRoleArn,
                         codeArtifactUri, description)
@@ -193,6 +196,7 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
             connector = microvmsService.updateConnector(ctx.region(), ctx.priorPhysicalId(), subnetIds,
                     securityGroupIds, operatorRole, networkProtocol, computeResourceTypes);
         } else {
+            ctx.requireCreate(r, props);
             connector = microvmsService.createConnector(ctx.region(), ctx.accountId(), name, subnetIds,
                     securityGroupIds, operatorRole, UUID.randomUUID().toString(), computeResourceTypes,
                     networkProtocol);

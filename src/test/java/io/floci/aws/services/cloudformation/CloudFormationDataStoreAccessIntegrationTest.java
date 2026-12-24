@@ -4,6 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -15,14 +16,17 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.acmpca.AcmPcaClient;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.SubscriptionFilter;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
+import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.sns.SnsClient;
 
@@ -45,6 +49,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudFormationDataStoreAccessIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
+    /** The role the rows give their resources, which Lambda may assume. */
+    private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/store-access";
+    /** What a stack needs for what the rows are not about: its own requests and the roles it passes. */
+    private static final List<String> STACKS = Stream.concat(Stream.of("iam:PassRole"), Stream.of("CreateStack",
+            "UpdateStack", "DeleteStack", "DescribeStacks", "DescribeStackEvents").map("cloudformation:"::concat))
+            .toList();
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -139,6 +149,31 @@ class CloudFormationDataStoreAccessIntegrationTest {
         GRAPHQL_API("AWS::AppSync::GraphQLApi", "\"Name\": \"storeaccess\", \"AuthenticationType\": \"API_KEY\"",
                 "\"Name\": \"storeaccess\", \"AuthenticationType\": \"AWS_IAM\"", "appsync:CreateGraphqlApi",
                 "appsync:UpdateGraphqlApi", "appsync:DeleteGraphqlApi", null),
+        FUNCTION("AWS::Lambda::Function", function("a"), function("b"), "lambda:CreateFunction",
+                "lambda:UpdateFunctionConfiguration", "lambda:DeleteFunction", id -> {
+                    try (LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), "test",
+                            Region.US_EAST_1)) {
+                        lambda.deleteFunction(request -> request.functionName(id));
+                    }
+                }),
+        CLUSTER("AWS::EKS::Cluster", cluster(""), cluster("""
+                , "Logging": {"ClusterLogging": {"EnabledTypes": [{"Type": "api"}]}}"""), "eks:CreateCluster",
+                "eks:UpdateClusterConfig", "eks:DeleteCluster", id -> {
+                    try (EksClient eks = AwsTestClients.create(EksClient.builder(), "test", Region.US_EAST_1)) {
+                        eks.deleteCluster(request -> request.name(id));
+                    }
+                }),
+        AUTHORITY("AWS::ACMPCA::CertificateAuthority", authority(""), authority("""
+                , "RevocationConfiguration": {"CrlConfiguration": {"Enabled": false}}"""),
+                "acm-pca:CreateCertificateAuthority", "acm-pca:UpdateCertificateAuthority",
+                "acm-pca:DeleteCertificateAuthority", id -> {
+                    try (AcmPcaClient authorities = AwsTestClients.create(AcmPcaClient.builder(), "test",
+                            Region.US_EAST_1)) {
+                        authorities.deleteCertificateAuthority(request -> request.certificateAuthorityArn(id));
+                    }
+                }),
+        STACK_SET("AWS::CloudFormation::StackSet", stackSet("a"), stackSet("b"), "cloudformation:CreateStackSet",
+                "cloudformation:UpdateStackSet", "cloudformation:DeleteStackSet", null),
         USER_POOL("AWS::Cognito::UserPool", "\"DeletionProtection\": \"INACTIVE\"", """
                 "DeletionProtection": "INACTIVE", "UserPoolAddOns": {"AdvancedSecurityMode": "OFF"}""",
                 "cognito-idp:CreateUserPool", "cognito-idp:UpdateUserPool", "cognito-idp:DeleteUserPool", null);
@@ -160,6 +195,30 @@ class CloudFormationDataStoreAccessIntegrationTest {
             this.remove = remove;
         }
 
+        private static String function(String description) {
+            return """
+                    "Runtime": "python3.13", "Handler": "index.handler", "Description": "%s", "Role": "%s",
+                    "Code": {"ZipFile": "def handler(event, context): pass"}""".formatted(description, ROLE);
+        }
+
+        private static String cluster(String more) {
+            return """
+                    "Name": "store-access", "RoleArn": "%s\"%s""".formatted(ROLE, more);
+        }
+
+        private static String authority(String more) {
+            return """
+                    "Type": "ROOT", "KeyAlgorithm": "RSA_2048", "SigningAlgorithm": "SHA256WITHRSA",
+                    "Subject": {"CommonName": "store-access"}%s""".formatted(more);
+        }
+
+        private static String stackSet(String description) {
+            return """
+                    "StackSetName": "store-access", "PermissionModel": "SELF_MANAGED", "Description": "%s",
+                    "AdministrationRoleARN": "%s", "TemplateBody": "{\\"Resources\\": {\\"Queue\\":
+                     {\\"Type\\": \\"AWS::SQS::Queue\\"}}}\"""".formatted(description, ROLE).replace("\n", "");
+        }
+
         /** A rule of the default security group of the default VPC. */
         private static String rule(String description) {
             return """
@@ -170,6 +229,8 @@ class CloudFormationDataStoreAccessIntegrationTest {
 
     @BeforeEach
     void clients() {
+        EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", "store-access",
+                IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT);
         String key = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth(ACCOUNT, "iam"), user)
                 .accessKeyId();
         deployer = AwsTestClients.create(CloudFormationClient.builder(), key, Region.US_EAST_1);
@@ -209,7 +270,8 @@ class CloudFormationDataStoreAccessIntegrationTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = Store.class, mode = EnumSource.Mode.EXCLUDE, names = {"HTTP_API", "GRAPHQL_API", "USER_POOL"})
+    @EnumSource(value = Store.class, mode = EnumSource.Mode.EXCLUDE,
+            names = {"HTTP_API", "GRAPHQL_API", "STACK_SET", "USER_POOL"})
     void isMadeAgainOnlyByWhoMayCreateIt(Store store) {
         CfnStackWaits.createStack(root, stack, store.before, "CREATE_COMPLETE");
         store.remove.accept(root.describeStackResource(request -> request.stackName(stack).logicalResourceId("Store"))
@@ -333,7 +395,7 @@ class CloudFormationDataStoreAccessIntegrationTest {
 
     private void grant(String... actions) {
         EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, "iam"), user, "p", policyOf(
-                Stream.concat(Stream.of("cloudformation:*"), Stream.of(actions))
+                Stream.concat(STACKS.stream(), Stream.of(actions))
                         .map(action -> statement("Allow", action, "*")).collect(Collectors.joining(","))));
     }
 

@@ -71,6 +71,7 @@ public class SsoPermissionSetCfnProvisioner implements CfnResourceProvisioner {
         if (inPlace) {
             update(r, settings, tags, ctx);
         } else {
+            ctx.requireCreate(r, props);
             create(r, props, settings, tags, ctx);
         }
         SettledValues.record(r, digest);

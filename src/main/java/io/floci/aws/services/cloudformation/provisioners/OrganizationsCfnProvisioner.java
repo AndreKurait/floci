@@ -196,6 +196,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             r.setPhysicalId(status.getAccountId());
             account = organizationsService.describeAccount(ctx.accountId(), status.getAccountId());
             if (desiredParent != null && !desiredParent.equals(account.getParentId())) {
+                ctx.requireUpdate(r, props);
                 organizationsService.moveAccount(
                         ctx.accountId(), account.getId(), account.getParentId(), desiredParent);
                 account = organizationsService.describeAccount(ctx.accountId(), account.getId());

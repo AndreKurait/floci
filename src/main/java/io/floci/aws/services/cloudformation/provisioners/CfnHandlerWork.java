@@ -219,6 +219,14 @@ public final class CfnHandlerWork {
         }
     }
 
+    /** Requires what changing the resource that the create in flight made takes. */
+    void requireUpdate(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+        if (asks(resource.getResourceType())) {
+            handlers.requireChange(resource.getResourceType(), List.of(Work.UPDATE), properties,
+                    ctx.engine()::resolveNode, resource.getPhysicalId(), resource.getAttributes(), ctx.region());
+        }
+    }
+
     /** Requires what deleting the replaced resource takes, while the update runs and not in the cleanup after it. */
     void requireDelete(StackResource resource, ProvisionContext ctx) {
         if (asks(resource.getResourceType())) {

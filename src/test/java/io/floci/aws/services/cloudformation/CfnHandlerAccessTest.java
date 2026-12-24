@@ -335,7 +335,7 @@ class CfnHandlerAccessTest {
                 "{\"SecurityGroupIds\": [\"sg-1\"], \"GroupSet\": [\"sg-1\"], \"SubnetId\": \"%s\"}".formatted(id));
         Function<String, Executable> run = statements -> () -> new CfnHandlerAccess(
                 CfnResourceAccesses.enforcing(policy(statements))).requireGrants("AWS::EC2::" + type,
-                Map.of(property, Grant.GIVE), given, UnaryOperator.identity(), id, Map.of(), REGION);
+                Map.of(property, List.of(Grant.GIVE)), given, UnaryOperator.identity(), id, Map.of(), REGION);
 
         AwsException refused = assertRefused(run.apply(statement("Allow", "ec2:CreateTags")));
         assertTrue(refused.getMessage().contains("ec2:" + action), refused.getMessage());

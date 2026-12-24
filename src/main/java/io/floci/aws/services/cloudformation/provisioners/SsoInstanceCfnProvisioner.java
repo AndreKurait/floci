@@ -117,6 +117,7 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
             if (!tags.isEmpty()) {
                 create.set("Tags", tagList(tags));
             }
+            ctx.requireCreate(resource, props);
             instance = ssoAdminService.createInstance(create, ctx.accountId(), ctx.region());
         }
         resource.setPhysicalId(instance.instanceArn());

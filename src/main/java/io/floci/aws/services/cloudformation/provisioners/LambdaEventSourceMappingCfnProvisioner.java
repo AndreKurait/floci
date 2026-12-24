@@ -232,6 +232,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             if (!tags.isEmpty()) {
                 req.put("Tags", tags);
             }
+            ctx.requireCreate(r, props);
             EventSourceMapping esm = lambdaService.createEventSourceMapping(ctx.region(), req,
                     operationCaller.caller(ctx.region()));
             String esmArn = LambdaArnUtils.eventSourceMappingArn(esm.getRegion(), esm.getAccountId(), esm.getUuid());

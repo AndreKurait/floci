@@ -147,6 +147,7 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
                 fn = service.replaceTags(ctx.region(), name, tags);
             }
         } else {
+            ctx.requireCreate(r, props);
             fn = service.createFunctionShell(ctx.region(), name, tags);
         }
         r.setPhysicalId(fn.functionArn);
@@ -172,6 +173,7 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         if (revision == null) {
+            ctx.requireCreate(r, props);
             revision = service.createRevision(ctx.region(), functionName, request);
         }
         r.setPhysicalId(revision.revisionArn);
@@ -217,6 +219,7 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         if (endpoint == null) {
+            ctx.requireCreate(r, props);
             endpoint = service.createEndpoint(ctx.region(), functionName, toCamelCase(resolved, Set.of("FunctionName")));
         }
         r.setPhysicalId(endpoint.endpointArn);

@@ -67,6 +67,7 @@ public class EksIdentityProviderConfigCfnProvisioner extends EksMemberProvisione
         } else {
             AssociateIdentityProviderConfigRequest request = new AssociateIdentityProviderConfigRequest(
                     provider(name, properties.path("Oidc")), tags, null);
+            ctx.requireCreate(r, props);
             create(r, ctx, start, () -> {
                 if (live == null || "Retain".equals(r.getUpdateReplacePolicy())) {
                     eks.associateIdentityProviderConfig(clusterName, request);
@@ -83,6 +84,7 @@ public class EksIdentityProviderConfigCfnProvisioner extends EksMemberProvisione
 
     private void replace(StackResource r, ProvisionContext ctx, OidcIdentityProviderConfig live, String clusterName,
                          AssociateIdentityProviderConfigRequest request) {
+        ctx.requireDelete(r);
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.set("removed", MAPPER.valueToTree(live));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());

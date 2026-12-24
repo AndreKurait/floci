@@ -172,6 +172,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setKubeSchedulerConfig(createSetting(props, "KubeSchedulerConfig", ctx, new TypeReference<>() { }));
         request.setKubeControllerManagerConfig(
                 createSetting(props, "KubeControllerManagerConfig", ctx, new TypeReference<>() { }));
+        ctx.requireCreate(r, props);
         Cluster created = eksService.createCluster(request, operationCaller.caller(ctx.region()));
         // The cluster this resource named before is gone or replaced; publish writes only what the
         // new one has, so its endpoint and certificate must not outlive it.
@@ -897,6 +898,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> templateTags = ctx.resolveTags(props, "Tags");
         request.setTags(ReservedTags.stripReservedTags(templateTags));
 
+        ctx.requireCreate(r, props);
         Nodegroup nodegroup = eksService.createNodeGroup(clusterName, request);
         // The nodegroup this resource named before is gone or replaced; its attributes must not outlive it.
         NODEGROUP_ATTRIBUTES.forEach(r.getAttributes()::remove);
