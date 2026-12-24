@@ -102,6 +102,8 @@ class CloudFormationUpdateAuditTest {
 
     static {
         GENERATED.put(Pattern.compile("\\d{4}-\\d\\d-\\d\\dT[\\d:.]+(Z|[+-]\\d\\d:?\\d\\d)?"), "<time>");
+        // The version of a user pool's domain.
+        GENERATED.put(Pattern.compile("\\b20\\d{12}\\b"), "<time>");
         GENERATED.put(Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), "<uuid>");
         GENERATED.put(Pattern.compile("(?<=AWSServiceRoleForAmazonPrometheusScraper_)[0-9a-f-]+"), "<id>");
         GENERATED.put(Pattern.compile("\\be-[0-9a-z]{10}\\b"), "<environment id>");
