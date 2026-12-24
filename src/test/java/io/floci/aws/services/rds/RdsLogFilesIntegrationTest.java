@@ -4,11 +4,15 @@ import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.List;
+
+import static io.floci.aws.testing.RdsRequests.deleteDatabases;
 import static io.restassured.RestAssured.given;
 import static io.restassured.http.ContentType.URLENC;
 import static org.hamcrest.Matchers.containsString;
@@ -29,6 +33,11 @@ class RdsLogFilesIntegrationTest {
     private static final String AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20261015/us-east-1/rds/aws4_request, "
             + "SignedHeaders=content-type;host, Signature=test";
+
+    @AfterAll
+    static void deleteTheDatabases() {
+        deleteDatabases("test", List.of(INSTANCE), List.of());
+    }
 
     private static RequestSpecification query(String action) {
         return given().header("Authorization", AUTH)

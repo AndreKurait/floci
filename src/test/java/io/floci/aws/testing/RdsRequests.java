@@ -31,6 +31,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import static io.restassured.RestAssured.given;
 import static io.restassured.http.ContentType.URLENC;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.anyOf;
+import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public final class RdsRequests {
@@ -46,6 +48,23 @@ public final class RdsRequests {
         return given().header("Authorization",
                         "AWS4-HMAC-SHA256 Credential=" + accessKey + "/20261011/us-east-1/rds/aws4_request")
                 .contentType(URLENC).formParam("Action", action).formParam("Version", "2014-10-31");
+    }
+
+    /**
+     * Deletes the instances, then the clusters, a test class made. A database left behind keeps its proxy port, and
+     * the classes that share the server after it may expect that port to be free.
+     */
+    public static void deleteDatabases(String accessKey, List<String> instances, List<String> clusters) {
+        for (String id : instances) {
+            rds("DeleteDBInstance", accessKey).formParam("DBInstanceIdentifier", id)
+                    .formParam("SkipFinalSnapshot", "true")
+                    .when().post("/").then().statusCode(anyOf(is(200), is(404)));
+        }
+        for (String id : clusters) {
+            rds("DeleteDBCluster", accessKey).formParam("DBClusterIdentifier", id)
+                    .formParam("SkipFinalSnapshot", "true")
+                    .when().post("/").then().statusCode(anyOf(is(200), is(404)));
+        }
     }
 
     public static RdsClient rdsClient(String region, String account) {

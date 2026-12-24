@@ -4,6 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
@@ -17,6 +18,7 @@ import java.util.Map;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.Ec2Requests.defaultSecurityGroupId;
+import static io.floci.aws.testing.RdsRequests.deleteDatabases;
 import static io.floci.aws.testing.RdsRequests.rdsClient;
 import static io.floci.aws.testing.RdsRequests.vpcSecurityGroupIds;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,6 +39,11 @@ class RdsVpcSecurityGroupsIntegrationTest {
     private static final String INSTANCE = "vpc-groups-db";
     private static final String CLUSTER = "vpc-groups-cluster";
     private static final String MEMBER = "vpc-groups-member";
+
+    @AfterAll
+    static void deleteTheDatabases() {
+        deleteDatabases(ACCOUNT, List.of(INSTANCE, MEMBER), List.of(CLUSTER));
+    }
 
     @Test
     void anInstancesGroupsMustExistAndSitInItsVpc() {
