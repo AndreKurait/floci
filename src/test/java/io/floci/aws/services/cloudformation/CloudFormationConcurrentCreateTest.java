@@ -55,7 +55,7 @@ class CloudFormationConcurrentCreateTest {
     private final class TestProvisioner implements CfnResourceProvisioner {
         @Override
         public Set<String> resourceTypes() {
-            return Set.of(TYPE, "AWS::EC2::VPC", "AWS::EC2::Subnet", "AWS::EC2::InternetGateway",
+            return Set.of(TYPE, "AWS::CloudFormation::CustomResource", "AWS::EC2::VPC", "AWS::EC2::Subnet", "AWS::EC2::InternetGateway",
                     "AWS::EC2::VPCGatewayAttachment", "AWS::EC2::NatGateway");
         }
 
@@ -263,6 +263,63 @@ class CloudFormationConcurrentCreateTest {
 
         assertEquals("CREATE_COMPLETE", stack.getStatus());
         assertEquals("{\"1\":\"ready\"}", stack.getResources().get("Wait").getAttributes().get("Data"));
+    }
+
+    // Catches: a stack that stands still for good, as its custom resource's function waits for the certificate beside it.
+    @Test
+    void aStackGoesOnWhileACustomResourcesFunctionRuns() throws Exception {
+        start(1);
+        creates.put("Validator", event -> {
+            awaitEvent(event);
+            return event;
+        });
+
+        assertEquals("CREATE_COMPLETE", create(validated("Certificate CREATE_COMPLETE")).getStatus());
+        Stack stack = update(validated("Certificate UPDATE_COMPLETE"));
+
+        assertEquals("UPDATE_COMPLETE", stack.getStatus());
+        assertEquals("Certificate UPDATE_COMPLETE", stack.getResources().get("Validator").getAttributes().get("Value"));
+    }
+
+    /** A custom resource whose function waits for {@code event} of the certificate that comes after it. */
+    private static String validated(String event) {
+        return "\"Validator\":{\"Type\":\"Custom::Validator\",\"Properties\":{\"Value\":\"%s\"}},%s".formatted(event,
+                resource("Certificate", '"' + event + '"'));
+    }
+
+    // Catches: a wait condition that holds up the one which the resource that signals it waits for.
+    @Test
+    void waitConditionsWaitAtTheSameTime() throws Exception {
+        start(1);
+        for (String signaller : List.of("SignalsFirst", "SignalsSecond")) {
+            creates.put(signaller, handle -> {
+                signals.signal(WaitConditionSignals.tokenOf(handle).orElseThrow(),
+                        mapper.createObjectNode().put("Status", "SUCCESS").put("UniqueId", "1").put("Data", "ready"));
+                return handle;
+            });
+        }
+
+        assertEquals("CREATE_COMPLETE", create(twoWaits("One")).getStatus());
+        assertEquals("UPDATE_COMPLETE", update(twoWaits("Two")).getStatus());
+    }
+
+    private static String twoWaits(String version) {
+        return """
+                "First%1$s": {"Type": "AWS::CloudFormation::WaitConditionHandle"},
+                "Second%1$s": {"Type": "AWS::CloudFormation::WaitConditionHandle"},
+                "First": {"Type": "AWS::CloudFormation::WaitCondition", "Properties": {
+                  "Handle": {"Ref": "First%1$s"}, "Timeout": "900"}},
+                "Second": {"Type": "AWS::CloudFormation::WaitCondition", "Properties": {
+                  "Handle": {"Ref": "Second%1$s"}, "Timeout": "900"}},
+                """.formatted(version) + resource("SignalsFirst", "{\"Ref\":\"First" + version + "\"}", "Second") + ","
+                + resource("SignalsSecond", "{\"Ref\":\"Second" + version + "\"}");
+    }
+
+    private Stack update(String resources) throws Exception {
+        service.createChangeSet("concurrent", "update", "UPDATE", "{\"Resources\":{" + resources + "}}", null,
+                Map.of(), List.of(), Map.of(), REGION);
+        service.executeChangeSet("concurrent", "update", REGION).get(30, TimeUnit.SECONDS);
+        return service.describeStacks("concurrent", REGION).getFirst();
     }
 
     @Test
