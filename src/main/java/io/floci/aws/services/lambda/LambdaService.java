@@ -1929,7 +1929,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return false;
         }
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
-            warmPool.deleteProvisionedQualifier(fn, qualifier);
+            warmPool.deleteQualifier(fn, qualifier);
             warmPool.drainEnvironment(version.get());
             synchronized (lockForPolicyMutation(fn.getFunctionArn())) {
                 functionStore.deleteVersion(region, name, qualifier);
@@ -1973,7 +1973,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // in parallel — the very serialization this map exists to prevent.
         synchronized (lockForConcurrencyOp(arn)) {
             List<LambdaFunction> deletedVersions = functionStore.listVersions(region, functionName);
-            warmPool.deleteProvisionedFunction(fn);
+            warmPool.deleteFunction(fn);
             if (concurrencyLimiter != null) {
                 concurrencyLimiter.reset(arn);
             }
@@ -4679,7 +4679,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaFunction fn = getFunction(region, functionName); // throws 404 if not found
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             Optional<LambdaFunction> deletedVersion = functionStore.get(region, fn.getFunctionName(), version);
-            warmPool.deleteProvisionedQualifier(fn, version);
+            warmPool.deleteQualifier(fn, version);
             functionStore.deleteVersion(region, fn.getFunctionName(), version);
             deletedVersion.ifPresent(snapshot -> warmPool.retireFunctionCode(List.of(snapshot)));
         }
@@ -4825,7 +4825,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaFunction fn = getFunction(region, canonical);
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             getAlias(region, canonical, aliasName); // verify it exists
-            warmPool.deleteProvisionedQualifier(fn, aliasName);
+            warmPool.deleteQualifier(fn, aliasName);
             // The alias's policy goes with it: a recreated alias starts without one (measured on AWS: D1).
             synchronized (lockForPolicyMutation(fn.getFunctionArn())) {
                 if (aliasStore != null) aliasStore.delete(region, canonical, aliasName);

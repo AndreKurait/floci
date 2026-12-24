@@ -1147,13 +1147,18 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         return provisioned == null ? 0 : provisioned.configured(fn, qualifier);
     }
 
-    void deleteProvisionedFunction(LambdaFunction fn) {
+    /** Ends what is kept ready for the calls of a function that is deleted. */
+    void deleteFunction(LambdaFunction fn) {
+        String scope = functionScope(fn);
+        kept.keySet().removeIf(named -> matchesFunctionScope(named, scope));
         if (provisioned != null) {
             provisioned.deleteFunction(fn);
         }
     }
 
-    void deleteProvisionedQualifier(LambdaFunction fn, String qualifier) {
+    /** Ends what is kept ready for the calls that name a version or an alias that is deleted. */
+    void deleteQualifier(LambdaFunction fn, String qualifier) {
+        kept.remove(functionScope(fn) + ":" + qualifier);
         if (provisioned != null) {
             provisioned.deleteQualifier(fn, qualifier);
         }
