@@ -84,6 +84,24 @@ class SsmCommandTargetsSdkIntegrationTest extends SsmCommandIntegrationFixture {
     }
 
     @Test
+    void anEmptyListOfTargetsNamesNoNode() {
+        String node = managedNode();
+        try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            SsmException refused = assertThrows(SsmException.class, () -> ssm.sendCommand(r -> r
+                    .documentName("AWS-RunShellScript").targets(List.of())
+                    .parameters(Map.of("commands", List.of("true")))));
+            Command sent = ssm.sendCommand(r -> r.documentName("AWS-RunShellScript").targets(List.of())
+                    .instanceIds(node).parameters(Map.of("commands", List.of("true")))).command();
+
+            assertAll(() -> assertEquals("InvalidInstanceId", refused.awsErrorDetails().errorCode()),
+                    () -> assertEquals(List.of(node), sent.instanceIds()),
+                    () -> assertEquals(Set.of(node), invokedNodes(ssm, sent)));
+        } finally {
+            cleanupCommands(ACCOUNT, REGION, node);
+        }
+    }
+
+    @Test
     void otherKindsOfTargetsAreRefused() {
         String node = managedNode();
         try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {

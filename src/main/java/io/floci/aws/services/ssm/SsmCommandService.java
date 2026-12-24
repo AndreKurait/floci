@@ -212,13 +212,14 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
             throw new AwsException("InvalidDocument", "DocumentName is required.", 400);
         }
 
-        List<SsmAssociation.Target> targets = SsmJsonHandler.parseTargets(request);
+        List<SsmAssociation.Target> named = SsmJsonHandler.parseTargets(request);
+        // An empty list names no node, like none at all, and never stands for all of them.
+        List<SsmAssociation.Target> targets = named == null || named.isEmpty() ? null : named;
         List<String> instanceIds = new ArrayList<>();
         request.path("InstanceIds").forEach(n -> instanceIds.add(JsonNodes.asText(n)));
         if (targets != null) {
             instanceIds.addAll(targetedNodes(targets, instanceIds, region));
-        }
-        else if (instanceIds.isEmpty()) {
+        } else if (instanceIds.isEmpty()) {
             throw new AwsException("InvalidInstanceId", "At least one InstanceId is required.", 400);
         }
         if (request.path("InstanceIds").size() > MAX_INSTANCE_IDS) {
