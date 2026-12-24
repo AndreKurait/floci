@@ -9,6 +9,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
+import org.hamcrest.Matcher;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
@@ -24,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.elasticache.ElastiCacheTestConnections.command;
@@ -33,6 +35,7 @@ import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -129,16 +132,19 @@ class ElastiCacheOTelMetricsDockerNightlyIntegrationTest {
                 .body("data.result[0].metric.'valkey.role'", equalTo("primary"))
                 .body("data.result[0].metric.'@resource.aws.elasticache.node.id'", equalTo(GROUP_ID + "-001"))
                 .body("data.result[0].metric.'@instrumentation.cloudwatch.solution'", equalTo("vended"));
-        for (String series : List.of("\"system.network.io\", \"network.io.direction\"=\"receive\"",
-                "\"system.memory.usage\", \"system.memory.state\"=\"free\"",
-                "\"process.cpu.time\", \"cpu.mode\"=\"user\", \"thread.type\"=\"main\"")) {
-            promQl().queryParam("query", "{" + series + ", \"@resource.aws.elasticache.replication_group.id\"=\""
+        // A node that has just started may have used no processor time yet, so that series may still be zero.
+        for (Map.Entry<String, Matcher<String>> series : Map.of(
+                "\"system.network.io\", \"network.io.direction\"=\"receive\"", not(equalTo("0")),
+                "\"system.memory.usage\", \"system.memory.state\"=\"free\"", not(equalTo("0")),
+                "\"process.cpu.time\", \"cpu.mode\"=\"user\", \"thread.type\"=\"main\"", notNullValue(String.class))
+                .entrySet()) {
+            promQl().queryParam("query", "{" + series.getKey() + ", \"@resource.aws.elasticache.replication_group.id\"=\""
                             + GROUP_ID + "\"}")
                     .queryParam("time", MINUTE.getEpochSecond())
                     .get("/api/v1/query")
                     .then().statusCode(200)
                     .body("data.result", hasSize(1))
-                    .body("data.result[0].value[1]", not(equalTo("0")))
+                    .body("data.result[0].value[1]", series.getValue())
                     .body("data.result[0].metric.'valkey.role'", equalTo("primary"));
         }
     }
