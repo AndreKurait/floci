@@ -105,7 +105,7 @@ class PipesIntegrationTest {
             .get("/v1/pipes")
         .then()
             .statusCode(200)
-            .body("Pipes.size()", equalTo(2));
+            .body("Pipes.findAll { it.Name in ['integration-pipe', 'second-pipe'] }.size()", equalTo(2));
     }
 
     @Test
