@@ -5964,6 +5964,17 @@ def test_a_record_field_named_after_the_end_of_a_types_name_reaches_that_type_an
                           {"microvmId": ["microvmImage"]}) == [{"types": ["microvmImage"], "through": "microvmIdentifier"}]
 
 
+def test_a_list_of_what_a_member_names_reaches_the_type_each_of_them_does():
+    reached = {"SavedQueryId": ["workgroup"]}
+    ids = {"SavedQueryIds": "SavedQueryIds[]"}
+    assert r.with_through([], ["workgroup"], ids, reached, "BatchGetSavedQuery") == [
+        {"types": ["workgroup"], "through": "SavedQueryIds[]"}]
+    # The one a request names by the member itself is what it acts on, and a listing's ids only narrow its answer.
+    assert r.with_through([], ["workgroup"], ids | {"SavedQueryId": "SavedQueryId"}, reached, "RunSavedQuery") == [
+        {"types": ["workgroup"], "through": "SavedQueryId"}]
+    assert r.with_through([], ["workgroup"], ids, reached, "ListRuns") == []
+
+
 def test_a_rename_names_the_resource_by_its_current_name():
     formats = {"group": "arn:${Partition}:svc:${Region}:${Account}:group:${AppName}/${GroupName}"}
     assert r.resources_for("svc:UpdateGroup", ["group"], formats,

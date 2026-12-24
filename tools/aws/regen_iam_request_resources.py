@@ -9070,7 +9070,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                                             formats, types, members),
                                             types, formats, members, found_keys(models, formats),
                                             requested_members(models), member_leads(models, name)),
-                                 types, members, through_members(models, formats))
+                                 types, members, through_members(models, formats), name)
         resources = with_documented(operation, types, formats, models, resources)
     resources = without_other_enums(resources, name, models)
     resources = with_bare_variables(resources, name, types, formats, members, member_leads(models, name))
@@ -10390,10 +10390,11 @@ def _found_keys(model: dict, formats: dict[str, str]) -> dict[str, list[str]]:
 
 
 def with_through(resources: list[dict], types: list[str], members: dict[str, str],
-                 reached: dict[str, list[str]]) -> list[dict]:
+                 reached: dict[str, list[str]], operation: str = "") -> list[dict]:
     """The resources, and the types the action acts on that each member of the request naming a resource of its
     service's own reaches (`through_members`), named through that member: the reader asks the service for the ARN of
-    the caller's resource at the other end."""
+    the caller's resource at the other end. So does a list of what the member names, its plural (Athena's
+    `BatchGetNamedQuery`'s `NamedQueryIds`), but where a `List` call's answer is narrowed by it."""
     through = []
     for member, kinds in sorted(reached.items()):
         on = [kind for kind in types if kind in kinds]
@@ -10402,6 +10403,8 @@ def with_through(resources: list[dict], types: list[str], members: dict[str, str
         given = member if members.get(member) == member else next(
             (other for other, path in sorted(members.items()) if path == other and stem(other) == stem(member)
              and kind_of(other) in ("id", "identifier")), None)
+        if given is None and members.get(member + "s") == member + "s[]" and not operation.startswith("List"):
+            given = member + "s[]"
         if on and given and not any(resource.get("through") == given for resource in through):
             through.append({"types": on, "through": given})
     return resources + through

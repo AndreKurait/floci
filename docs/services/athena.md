@@ -348,8 +348,12 @@ With IAM enforcement on, a request naming a query execution by its `QueryExecuti
 `arn:aws:athena:<region>:<account>:workgroup/<name>`, `primary` for one naming none, as the Service Authorization
 Reference gives these actions the workgroup. A query execution is checked on its workgroup in the Region it was
 started in, whichever Region the request is sent to, so a grant on another Region's workgroup of the same name does
-not reach it and a deny on its own workgroup holds. An id Athena holds none of names no workgroup, and the request is
-checked as one naming none.
+not reach it and a deny on its own workgroup holds.
+[`BatchGetQueryExecution`](https://docs.aws.amazon.com/athena/latest/APIReference/API_BatchGetQueryExecution.html) and
+[`BatchGetNamedQuery`](https://docs.aws.amazon.com/athena/latest/APIReference/API_BatchGetNamedQuery.html) require
+access to the workgroup of the executions or queries, so each one they name is checked on its own. AWS does not say what
+a request naming one the caller may read and one it may not gets; Floci refuses it whole. An id Athena holds none of
+names no workgroup, and a request with no other is checked as one naming none.
 
 ### Glue permissions under IAM enforcement
 

@@ -37,6 +37,8 @@ class AthenaStoredResourceArnsTest {
 
         assertEquals(List.of(WORKGROUPS + "etl"), stored.through("QueryExecutionId", "q-1", REGION));
         assertEquals(List.of(WORKGROUPS + "reports"), stored.through("NamedQueryId", "n-1", REGION));
+        assertEquals(List.of(WORKGROUPS + "etl"), stored.through("QueryExecutionIds[]", "q-1", REGION));
+        assertEquals(List.of(WORKGROUPS + "reports"), stored.through("NamedQueryIds[]", "n-1", REGION));
     }
 
     @Test
@@ -65,6 +67,8 @@ class AthenaStoredResourceArnsTest {
         when(namedQueries.findNamedQuery(REGION, "missing")).thenReturn(Optional.empty());
         assertEquals(List.of(), stored.through("QueryExecutionId", "missing", REGION));
         assertEquals(List.of(), stored.through("NamedQueryId", "missing", REGION));
+        assertEquals(List.of(), stored.through("QueryExecutionIds[]", "missing", REGION));
+        assertEquals(List.of(), stored.through("NamedQueryIds[]", "missing", REGION));
         assertEquals(List.of(), stored.through("NotebookId", "nb-1", REGION));
     }
 

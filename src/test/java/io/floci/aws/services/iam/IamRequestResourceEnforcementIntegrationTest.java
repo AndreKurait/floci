@@ -57,7 +57,9 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
@@ -6207,6 +6209,54 @@ class IamRequestResourceEnforcementIntegrationTest {
         user.policy(allowOn("athena:GetNamedQuery", workgroups + "reports"));
         refusedJson(send(user, "athena", "AmazonAthena.GetNamedQuery", "1.1", "{\"NamedQueryId\":\"" + id + "\"}"),
                 "athena:GetNamedQuery");
+    }
+
+    /**
+     * A batch of Athena named queries is checked on the workgroup each of them runs in: a deny on one workgroup, or a
+     * grant on the other alone, refuses a batch with a query of it. An id Athena holds none of adds no workgroup, and a
+     * batch of none but those is checked as one naming none.
+     */
+    @Test
+    void aBatchOfAthenaNamedQueriesIsCheckedOnTheWorkgroupOfEach() {
+        String group = "res-" + suffix();
+        adminJson("athena", "AmazonAthena.CreateWorkGroup").body("{\"Name\":\"" + group + "\"}")
+                .post("/").then().statusCode(200);
+        cleanup.register(() -> adminJson("athena", "AmazonAthena.DeleteWorkGroup")
+                .body("{\"WorkGroup\":\"" + group + "\",\"RecursiveDeleteOption\":true}").post("/"));
+        String own = athenaNamedQuery(group);
+        String primary = athenaNamedQuery("primary");
+        String missing = UUID.randomUUID().toString();
+        String batch = "athena:BatchGetNamedQuery";
+        String workgroups = "arn:aws:athena:" + REGION + ":" + ACCOUNT + ":workgroup/";
+        User user = user("res-athena-batch");
+
+        user.policy(allowOn(batch, workgroups + group));
+        batchGetNamedQuery(user, own, missing).statusCode(200).body("NamedQueries.NamedQueryId", contains(own))
+                .body("UnprocessedNamedQueryIds.NamedQueryId", contains(missing));
+        refusedJson(batchGetNamedQuery(user, primary), batch);
+        refusedJson(batchGetNamedQuery(user, own, primary), batch);
+        refusedJson(batchGetNamedQuery(user, missing), batch);
+
+        user.policy(allowOn(batch, "*") + "," + denyOn(batch, workgroups + group));
+        refusedJson(batchGetNamedQuery(user, own), batch);
+        refusedJson(batchGetNamedQuery(user, primary, own), batch);
+        batchGetNamedQuery(user, primary).statusCode(200).body("NamedQueries.NamedQueryId", contains(primary));
+        batchGetNamedQuery(user, missing).statusCode(200).body("NamedQueries", empty());
+    }
+
+    private String athenaNamedQuery(String workgroup) {
+        String id = adminJson("athena", "AmazonAthena.CreateNamedQuery")
+                .body("{\"Name\":\"res-" + suffix() + "\",\"Database\":\"db\",\"QueryString\":\"select 1\","
+                        + "\"WorkGroup\":\"" + workgroup + "\"}")
+                .post("/").then().statusCode(200).extract().path("NamedQueryId");
+        cleanup.register(() -> adminJson("athena", "AmazonAthena.DeleteNamedQuery")
+                .body("{\"NamedQueryId\":\"" + id + "\"}").post("/"));
+        return id;
+    }
+
+    private static ValidatableResponse batchGetNamedQuery(User user, String... ids) {
+        return send(user, "athena", "AmazonAthena.BatchGetNamedQuery", "1.1",
+                "{\"NamedQueryIds\":[\"" + String.join("\",\"", ids) + "\"]}");
     }
 
     /**

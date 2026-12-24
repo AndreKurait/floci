@@ -34,7 +34,7 @@ public class CodeDeployStoredResourceArns implements StoredResourceArns {
 
     @Override
     public List<String> through(String member, String value, String region) {
-        return "deploymentId".equals(member)
+        return "deploymentId".equals(member) || "deploymentIds[]".equals(member)
                 ? codeDeploy.findDeploymentGroupArn(region, value).stream().toList() : List.of();
     }
 

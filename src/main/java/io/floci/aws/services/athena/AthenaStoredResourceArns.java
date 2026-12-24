@@ -54,23 +54,24 @@ public class AthenaStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The workgroup the caller's query execution ({@code QueryExecutionId}) or named query ({@code NamedQueryId}) of the
-     * id runs in, {@code primary} for one naming none, as Athena checks a request naming it: an execution's in the
-     * Region it was started in, whichever Region the request is sent to, so neither a grant on another Region's
-     * workgroup of the same name nor a request sent to another Region passes a check its own workgroup refuses; a named
-     * query's in the Region of the request, which holds it. None for an id Athena holds none of, or a scoped execution whose
-     * Region it did not record, so a request naming one is checked as naming no workgroup. An unscoped legacy execution instead uses
-     * its stored Region or the configured legacy default; discovery reads every record in place.
+     * The workgroup the caller's query execution ({@code QueryExecutionId}, or one of {@code QueryExecutionIds}) or
+     * named query ({@code NamedQueryId}, or one of {@code NamedQueryIds}) of the id runs in, {@code primary} for one
+     * naming none, as Athena checks a request naming it: an execution's in the Region it was started in, whichever
+     * Region the request is sent to, so neither a grant on another Region's workgroup of the same name nor a request
+     * sent to another Region passes a check its own workgroup refuses; a named query's in the Region of the request,
+     * which holds it. None for an id Athena holds none of, or a scoped execution whose Region it did not record, so a
+     * request naming one is checked as naming no workgroup. An unscoped legacy execution instead uses its stored Region
+     * or the configured legacy default; discovery reads every record in place.
      */
     @Override
     public List<String> through(String member, String value, String region) {
         return switch (member) {
-            case "QueryExecutionId" -> athena.findQueryExecution(value)
+            case "QueryExecutionId", "QueryExecutionIds[]" -> athena.findQueryExecution(value)
                     .flatMap(execution -> athena.findQueryExecutionRegion(value)
                             .or(() -> athena.findLegacyQueryExecutionRegion(value))
                             .map(startedIn -> workGroupArn(startedIn, execution.getWorkGroup())))
                     .stream().toList();
-            case "NamedQueryId" -> namedQueries.findNamedQuery(region, value)
+            case "NamedQueryId", "NamedQueryIds[]" -> namedQueries.findNamedQuery(region, value)
                     .map(query -> workGroupArn(region, query.workGroup()))
                     .stream().toList();
             default -> List.of();

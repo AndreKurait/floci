@@ -16,6 +16,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.CodeDeployException;
 import software.amazon.awssdk.services.codedeploy.model.ComputePlatform;
+import software.amazon.awssdk.services.codedeploy.model.DeploymentInfo;
 import software.amazon.awssdk.services.codedeploy.model.MinimumHealthyHostsType;
 import software.amazon.awssdk.services.codedeploy.model.RevisionLocationType;
 import software.amazon.awssdk.services.codedeploy.model.Tag;
@@ -110,6 +111,21 @@ class CodeDeployResourceIamIntegrationTest {
         String foreign = deployment(other);
         refused(() -> caller.getDeployment(r -> r.deploymentId(foreign)));
         assertEquals(own, caller.getDeployment(r -> r.deploymentId(owned)).deploymentInfo().applicationName());
+
+        refused(() -> caller.batchGetDeployments(r -> r.deploymentIds(foreign)));
+        refused(() -> caller.batchGetDeployments(r -> r.deploymentIds(owned, foreign)));
+        assertEquals(List.of(own), applications(owned));
+
+        policy(EnforcementFixtures.statement("Allow", "codedeploy:*", "*"),
+                EnforcementFixtures.statement("Deny", "codedeploy:BatchGetDeployments",
+                        ARNS + "deploymentgroup:" + other + "/live"));
+        refused(() -> caller.batchGetDeployments(r -> r.deploymentIds(owned, foreign)));
+        assertEquals(List.of(own), applications(owned));
+    }
+
+    private List<String> applications(String... deployments) {
+        return caller.batchGetDeployments(r -> r.deploymentIds(deployments)).deploymentsInfo().stream()
+                .map(DeploymentInfo::applicationName).toList();
     }
 
     @Test

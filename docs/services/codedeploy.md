@@ -107,7 +107,7 @@ Stack deletion removes the owned configuration.
 | `StopDeployment` | Stops an in-progress deployment; S3 Server deployments honor explicit `autoRollbackEnabled` |
 | `ContinueDeployment` | Accepted (no-op for fully automated deployments) |
 | `ListDeployments` | Returns deployment IDs filtered by application, group, status, or creation time range, with `nextToken` continuation |
-| `BatchGetDeployments` | Returns info for multiple deployments |
+| `BatchGetDeployments` | Returns info for multiple deployments; with IAM enforcement enabled it is checked on the deployment group of each |
 | `ListDeploymentTargets` | Returns target IDs for a deployment |
 | `GetDeploymentTarget` | Returns one target and its lifecycle event diagnostics |
 | `BatchGetDeploymentTargets` | Returns target details including lifecycle event status |
