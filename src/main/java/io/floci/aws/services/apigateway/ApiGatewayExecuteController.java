@@ -416,13 +416,19 @@ public class ApiGatewayExecuteController {
     }
 
     /**
-     * The answer to a call through the default execute-api endpoint of an API that disabled it: the developer guide
-     * says clients "will receive a 403 Forbidden status code". Both the host form and Floci's own path-style address
-     * of the stage end here, and so does {@link ApiGatewayExecuteApiHostFilter}'s answer for an HTTP API's host.
+     * The answer to a call through the default execute-api endpoint of a REST or WebSocket API that disabled it: the
+     * developer guide says clients "will receive a 403 Forbidden status code". Both the host form and Floci's own
+     * path-style address of the stage end here. An HTTP API answers as for a route it does not have.
      */
     private Response executeApiEndpointDisabled() {
         return Response.status(Response.Status.FORBIDDEN)
                 .entity(jsonMessage("Forbidden"))
+                .type(MediaType.APPLICATION_JSON).build();
+    }
+
+    private Response httpApiNotFound() {
+        return Response.status(Response.Status.NOT_FOUND)
+                .entity(jsonMessage("Not Found"))
                 .type(MediaType.APPLICATION_JSON).build();
     }
 
@@ -3742,7 +3748,7 @@ public class ApiGatewayExecuteController {
         try {
             api = apiGatewayV2Service.getApi(region, apiId);
             if (api.isDisableExecuteApiEndpoint() && routeContext.mappedDomain() == null) {
-                return executeApiEndpointDisabled();
+                return "HTTP".equals(api.getProtocolType()) ? httpApiNotFound() : executeApiEndpointDisabled();
             }
         } catch (AwsException e) {
             LOG.debugv(e, "HTTP API lookup failed before execute-api dispatch: apiId={0}, region={1}",
@@ -3765,9 +3771,7 @@ public class ApiGatewayExecuteController {
         }
         // A route without a target answers as an unmatched one, with no CORS header (measured).
         if (route == null || route.getTarget() == null) {
-            return Response.status(404)
-                    .entity(jsonMessage("Not Found"))
-                    .type(MediaType.APPLICATION_JSON).build();
+            return httpApiNotFound();
         }
         observeRoute(region, apiId, stageName, route);
         return withHttpApiCors(cors, httpMethod, headers, dispatchMatchedRouteV2(route, httpMethod, apiId, stageName,

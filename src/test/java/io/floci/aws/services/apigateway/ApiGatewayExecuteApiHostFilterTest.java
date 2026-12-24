@@ -149,7 +149,7 @@ class ApiGatewayExecuteApiHostFilterTest {
     }
 
     @Test
-    void rejectsDisabledExecuteApiEndpoint() {
+    void answersNotFoundForTheDisabledEndpointOfAnHttpApi() {
         FakeApiGatewayLookup lookup = new FakeApiGatewayLookup();
         lookup.addApi(API_ID);
         lookup.addStage(API_ID, "$default");
@@ -157,6 +157,24 @@ class ApiGatewayExecuteApiHostFilterTest {
         RecordingRequest request = new RecordingRequest(
                 "abc123.execute-api.localhost.floci.io",
                 URI.create("http://abc123.execute-api.localhost.floci.io/accounts"));
+
+        new ApiGatewayExecuteApiHostFilter(lookup, new RegionResolver(REGION, "000000000000"))
+                .filter(request.context());
+
+        assertNull(request.routedUri());
+        assertEquals(404, request.abortedResponse().getStatus());
+        assertEquals("{\"message\":\"Not Found\"}", request.abortedResponse().getEntity());
+    }
+
+    @Test
+    void refusesConnectionManagementAtTheDisabledEndpointOfAWebSocketApi() {
+        FakeApiGatewayLookup lookup = new FakeApiGatewayLookup();
+        lookup.addApi(REGION, API_ID, "WEBSOCKET");
+        lookup.addStage(API_ID, "dev");
+        lookup.disableExecuteApiEndpoint(API_ID);
+        RecordingRequest request = new RecordingRequest(
+                "abc123.execute-api.localhost.floci.io",
+                URI.create("http://abc123.execute-api.localhost.floci.io/dev/@connections/c1"));
 
         new ApiGatewayExecuteApiHostFilter(lookup, new RegionResolver(REGION, "000000000000"))
                 .filter(request.context());

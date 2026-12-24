@@ -37,7 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * guide's page on disabling the default endpoint says "Clients can still connect to your default endpoint, but they
  * will receive a 403 Forbidden status code" and that the setting is for clients that "can access your API only by
  * using a custom domain name". Both addresses of the default endpoint, the execute-api host and Floci's path-style
- * address of the stage, answer {@code 403 {"message":"Forbidden"}}; a custom domain mapped to the API still serves it.
+ * address of the stage, answer {@code 403 {"message":"Forbidden"}}, and {@code 404 {"message":"Not Found"}} for an
+ * HTTP API, as AWS does; a custom domain mapped to the API still serves it.
  *
  * <p>The guide says the setting "takes effect when you update any setting on any stage"; Floci enforces it as soon as
  * the API is updated, so a call made between the update and the next deployment is refused, never served.
@@ -52,6 +53,7 @@ class ApiGatewayDisableExecuteApiEndpointIntegrationTest {
     private static final String WEBSOCKET_DOMAIN = "ws-" + SUFFIX + ".example.test";
     private static final String HTTP_BODY = "backend-answer";
     private static final String FORBIDDEN = "Forbidden";
+    private static final String NOT_FOUND = "Not Found";
 
     private static HttpServer backend;
     private static int backendPort;
@@ -154,10 +156,10 @@ class ApiGatewayDisableExecuteApiEndpointIntegrationTest {
                 ",\"disableExecuteApiEndpoint\":true", "$default", backendPort, "/hello");
 
         given().when().get("/execute-api/" + httpApiId + "/$default/hello")
-                .then().statusCode(403).body("message", equalTo(FORBIDDEN));
+                .then().statusCode(404).body("message", equalTo(NOT_FOUND));
         given().header("Host", httpApiId + ".execute-api.localhost.floci.io")
                 .when().get("/hello")
-                .then().statusCode(403).body("message", equalTo(FORBIDDEN));
+                .then().statusCode(404).body("message", equalTo(NOT_FOUND));
     }
 
     @Test
@@ -180,7 +182,7 @@ class ApiGatewayDisableExecuteApiEndpointIntegrationTest {
                 .when().get("/hello")
                 .then().statusCode(200).body(equalTo(HTTP_BODY));
         given().when().get("/execute-api/" + httpApiId + "/$default/hello")
-                .then().statusCode(403).body("message", equalTo(FORBIDDEN));
+                .then().statusCode(404).body("message", equalTo(NOT_FOUND));
     }
 
     @Test

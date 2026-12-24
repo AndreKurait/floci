@@ -660,7 +660,7 @@ class ApiGatewayV2OpenApiImportTest {
         assertEquals("dualstack", imported.get("ipAddressType").asString());
         given().contentType(ContentType.JSON).body("{\"stageName\":\"$default\"}")
                 .post("/v2/apis/" + apiId + "/stages").then().statusCode(201);
-        given().get("/execute-api/" + apiId + "/$default/items").then().statusCode(403);
+        given().get("/execute-api/" + apiId + "/$default/items").then().statusCode(404);
 
         // A document that says nothing leaves the endpoint as it is.
         for (Map.Entry<String, Boolean> step : List.of(Map.entry("", true),

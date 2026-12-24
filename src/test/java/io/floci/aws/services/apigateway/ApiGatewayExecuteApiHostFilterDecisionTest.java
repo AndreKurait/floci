@@ -101,7 +101,7 @@ class ApiGatewayExecuteApiHostFilterDecisionTest {
 
         ApiGatewayExecuteApiHostFilter.RouteDecision decision = filter.decide(HOST, "/dev/accounts", null);
 
-        assertEquals(ApiGatewayExecuteApiHostFilter.RouteKind.DISABLED, decision.kind());
+        assertEquals(ApiGatewayExecuteApiHostFilter.RouteKind.HTTP_API_DISABLED, decision.kind());
         assertEquals(owner, decision.owner());
     }
 

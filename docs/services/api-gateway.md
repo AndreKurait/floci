@@ -1681,11 +1681,12 @@ they do not replace the client address in the event context.
 
 ### Disabling the default endpoint
 
-A REST, HTTP or WebSocket API with `disableExecuteApiEndpoint` set refuses a call to its default
+A REST or WebSocket API with `disableExecuteApiEndpoint` set refuses a call to its default
 execute-api endpoint with `403 {"message":"Forbidden"}`, as AWS does: "Clients can still connect to
 your default endpoint, but they will receive a 403 Forbidden status code" (API Gateway developer
-guide, "Disable the default endpoint for REST APIs"). Floci's default endpoint has two addresses
-and both refuse: the `{apiId}.execute-api.*` host, and the path-style address of a stage
+guide, "Disable the default endpoint for REST APIs"). An HTTP API answers `404 {"message":"Not Found"}`,
+as AWS answers for one, the same as for a route the API does not have. Floci's default endpoint has two
+addresses and both refuse: the `{apiId}.execute-api.*` host, and the path-style address of a stage
 (`/execute-api/{apiId}/{stage}/...`, `/restapis/{apiId}/{stage}/_user_request_/...`, and
 `/ws/{apiId}/{stage}` for a WebSocket upgrade). A call made through a custom domain mapped to the
 API is not a call to the default endpoint and is served. This covers the `@connections` API of a

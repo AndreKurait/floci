@@ -132,7 +132,8 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
 
         switch (decision.kind()) {
             case NONE -> { }
-            case DISABLED -> requestContext.abortWith(forbiddenResponse());
+            case HTTP_API_DISABLED -> requestContext.abortWith(refusal(Response.Status.NOT_FOUND, NOT_FOUND_BODY));
+            case WEBSOCKET_API_DISABLED -> requestContext.abortWith(refusal(Response.Status.FORBIDDEN, FORBIDDEN_BODY));
             case REST_API -> routeToRestApi(requestContext, originalUri, originalPath, decision.apiId());
             case HTTP_API -> routeToHttpApi(requestContext, host, originalUri, originalPath, decision);
         }
@@ -150,7 +151,7 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
             Optional<String> apiRegion = switch (decision.kind()) {
                 case HTTP_API -> Optional.of(decision.region());
                 case REST_API -> apiGatewayLookup.findRestApiRegion(decision.apiId());
-                case NONE, DISABLED -> Optional.empty();
+                case NONE, HTTP_API_DISABLED, WEBSOCKET_API_DISABLED -> Optional.empty();
             };
             String hostRegion = regionResolver.resolveRegionFromHost(host);
             return apiRegion.isPresent() && (hostRegion == null || hostRegion.equals(apiRegion.get()));
@@ -160,10 +161,10 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
         }
     }
 
-    /** A call to the default endpoint of an API that disabled it: clients "will receive a 403 Forbidden status code". */
-    private static Response forbiddenResponse() {
-        return Response.status(Response.Status.FORBIDDEN)
-                .entity(FORBIDDEN_BODY)
+    /** The answer to a call to the default endpoint of an API that disabled it. */
+    private static Response refusal(Response.Status status, String body) {
+        return Response.status(status)
+                .entity(body)
                 .type(MediaType.APPLICATION_JSON)
                 .build();
     }
@@ -217,7 +218,9 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
                 return RouteDecision.none(owner);
             }
             if (apiGatewayLookup.executeApiEndpointDisabled(region, apiId)) {
-                return RouteDecision.disabled(owner);
+                return RouteDecision.disabled(
+                        "HTTP".equals(protocolType) ? RouteKind.HTTP_API_DISABLED : RouteKind.WEBSOCKET_API_DISABLED,
+                        owner);
             }
         } catch (AwsException e) {
             // The v2 owner lookup is account-independent. When it found no owner, let the
@@ -303,7 +306,7 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
         }
     }
 
-    enum RouteKind { NONE, DISABLED, REST_API, HTTP_API }
+    enum RouteKind { NONE, HTTP_API_DISABLED, WEBSOCKET_API_DISABLED, REST_API, HTTP_API }
 
     /**
      * The outcome of the routing decision. {@code owner} is the HTTP or WebSocket API owner found for
@@ -316,8 +319,8 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
             return new RouteDecision(RouteKind.NONE, null, owner, null, null, null);
         }
 
-        static RouteDecision disabled(ApiGatewayV2Service.ApiOwner owner) {
-            return new RouteDecision(RouteKind.DISABLED, null, owner, null, null, null);
+        static RouteDecision disabled(RouteKind kind, ApiGatewayV2Service.ApiOwner owner) {
+            return new RouteDecision(kind, null, owner, null, null, null);
         }
 
         static RouteDecision restApi(String apiId) {
