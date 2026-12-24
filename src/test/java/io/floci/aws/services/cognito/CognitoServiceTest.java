@@ -2723,6 +2723,13 @@ class CognitoServiceTest {
         userStore.put(pool.getId() + "::" + user.getUsername(), user);
     }
 
+    /** A user stored without an attribute, as one created before the attribute became required would be. */
+    private void removeStoredAttribute(UserPool pool, String username, String name) {
+        CognitoUser user = service.adminGetUser(pool.getId(), username);
+        user.getAttributes().remove(name);
+        userStore.put(pool.getId() + "::" + user.getUsername(), user);
+    }
+
     private JsonNode idTokenIdentities(UserPool pool, String username) throws Exception {
         UserPoolClient client = openClient(service, pool.getId(), "identities-client", false);
         String idToken = service.generateSignedJwt(
@@ -6540,20 +6547,94 @@ class CognitoServiceTest {
     }
 
     @Test
-    void newPasswordAnswerSetsAnImmutableAttributeTheUserDoesNotHaveYet() {
+    void newPasswordAnswerRefusesAnImmutableAttributeThatIsNotRequiredEvenWhenTheUserLacksIt() {
         UserPool pool = poolWithImmutableGivenName(service);
         service.adminCreateUser(pool.getId(), "jane", Map.of("family_name", "Doe"), "TempPass1!");
         UserPoolClient client = openClient(service, pool.getId(), "immutable-first-client", false);
         Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
                 Map.of("USERNAME", "jane", "PASSWORD", "TempPass1!"));
+        String before = service.adminGetUser(pool.getId(), "jane").getPasswordHash();
         Map<String, String> responses = Map.of("USERNAME", "jane", "NEW_PASSWORD", "Permanent99!",
                 "userAttributes.given_name", "Jane");
 
-        Map<String, Object> tokens = service.respondToAuthChallenge(
-                client.getClientId(), "NEW_PASSWORD_REQUIRED", (String) challenge.get("Session"), responses);
+        AwsException error = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", (String) challenge.get("Session"), responses));
+
+        assertEquals("user.given_name: Attribute cannot be updated.\n", error.getMessage());
+        CognitoUser user = service.adminGetUser(pool.getId(), "jane");
+        assertEquals(before, user.getPasswordHash());
+        assertNull(user.getAttributes().get("given_name"));
+    }
+
+    @Test
+    void newPasswordAnswerSetsARequiredImmutableAttributeTheUserLacksAndTheChallengeNamesIt() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "RequiredImmutablePool", "Schema", List.of(
+                Map.of("Name", "given_name", "AttributeDataType", "String", "Mutable", false, "Required", true))),
+                "us-east-1");
+        service.adminCreateUser(pool.getId(), "jane", Map.of("given_name", "Jane"), "TempPass1!");
+        removeStoredAttribute(pool, "jane", "given_name");
+        UserPoolClient client = openClient(service, pool.getId(), "required-immutable-client", false);
+        Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "jane", "PASSWORD", "TempPass1!"));
+        Map<?, ?> params = (Map<?, ?>) challenge.get("ChallengeParameters");
+        assertEquals("[\"userAttributes.given_name\"]", params.get("requiredAttributes"));
+
+        Map<String, Object> tokens = service.respondToAuthChallenge(client.getClientId(), "NEW_PASSWORD_REQUIRED",
+                (String) challenge.get("Session"), Map.of("USERNAME", "jane", "NEW_PASSWORD", "Permanent99!",
+                        "userAttributes.given_name", "Jane"));
 
         assertNotNull(((Map<String, Object>) tokens.get("AuthenticationResult")).get("AccessToken"));
         assertEquals("Jane", service.adminGetUser(pool.getId(), "jane").getAttributes().get("given_name"));
+    }
+
+    @Test
+    void newPasswordAnswerKeepsARequiredAttributeThatHasAValueAndRefusesAChangeOrADelete() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "RequiredMutablePool", "Schema", List.of(
+                Map.of("Name", "family_name", "AttributeDataType", "String", "Mutable", true, "Required", true))),
+                "us-east-1");
+        service.adminCreateUser(pool.getId(), "jane", Map.of("family_name", "Doe"), "TempPass1!");
+        UserPoolClient client = openClient(service, pool.getId(), "required-mutable-client", false);
+        Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "jane", "PASSWORD", "TempPass1!"));
+        String session = (String) challenge.get("Session");
+        String before = service.adminGetUser(pool.getId(), "jane").getPasswordHash();
+
+        AwsException changed = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", session, Map.of("USERNAME", "jane",
+                        "NEW_PASSWORD", "Permanent99!", "userAttributes.family_name", "Major")));
+        assertEquals("user.family_name: Attribute cannot be updated.\n", changed.getMessage());
+        AwsException deleted = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", session, Map.of("USERNAME", "jane",
+                        "NEW_PASSWORD", "Permanent99!", "userAttributes.family_name", "")));
+        assertEquals("user.family_name: Required attribute cannot be deleted.\n", deleted.getMessage());
+        assertEquals(before, service.adminGetUser(pool.getId(), "jane").getPasswordHash());
+
+        Map<String, Object> tokens = service.respondToAuthChallenge(client.getClientId(), "NEW_PASSWORD_REQUIRED",
+                session, Map.of("USERNAME", "jane", "NEW_PASSWORD", "Permanent99!"));
+        assertNotNull(((Map<String, Object>) tokens.get("AuthenticationResult")).get("AccessToken"));
+        assertEquals("Doe", service.adminGetUser(pool.getId(), "jane").getAttributes().get("family_name"));
+    }
+
+    @Test
+    void newPasswordAnswerWritesOnlyTheAttributesTheClientMayWrite() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "WriteAttributesPool"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "leo", Map.of("email", "leo@example.com"), "TempPass1!");
+        UserPoolClient client = openClient(service, pool.getId(), "write-attributes-client", false);
+        client.setWriteAttributes(List.of("email"));
+        Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "leo", "PASSWORD", "TempPass1!"));
+        String session = (String) challenge.get("Session");
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", session, Map.of("USERNAME", "leo",
+                        "NEW_PASSWORD", "Permanent99!", "userAttributes.given_name", "Leo")));
+        assertEquals("NotAuthorizedException", refused.getErrorCode());
+        assertEquals("A client attempted to write unauthorized attribute", refused.getMessage());
+        assertNull(service.adminGetUser(pool.getId(), "leo").getAttributes().get("given_name"));
+
+        Map<String, Object> tokens = service.respondToAuthChallenge(client.getClientId(), "NEW_PASSWORD_REQUIRED",
+                session, Map.of("USERNAME", "leo", "NEW_PASSWORD", "Permanent99!"));
+        assertNotNull(((Map<String, Object>) tokens.get("AuthenticationResult")).get("AccessToken"));
     }
 
     @Test

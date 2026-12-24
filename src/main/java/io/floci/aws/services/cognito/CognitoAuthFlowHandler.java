@@ -573,7 +573,7 @@ final class CognitoAuthFlowHandler {
                     requireCustomSession(pool, client, session, challengeName);
                     validateCustomUsername(pool, client, state, responses);
                     requireEnabled(service.adminGetUser(pool.getId(), state.username));
-                    changePassword(pool, responses);
+                    changePassword(pool, client, responses);
                     consumeCustomSession(session, state);
                     state.history.get(state.history.size() - 1).put("challengeResult", true);
                 }
@@ -597,7 +597,7 @@ final class CognitoAuthFlowHandler {
                 if (pendingUser != null) {
                     requireEnabled(pendingUser);
                 }
-                changePassword(pool, responses);
+                changePassword(pool, client, responses);
                 passwordChangeSessions.remove(session, pending);
             }
             CognitoUser user = applyNewPasswordAttributes(pool, client.getClientId(), pending.username(), responses);
@@ -607,7 +607,7 @@ final class CognitoAuthFlowHandler {
         throw new AwsException("InvalidParameterException", "Unsupported challenge: " + challengeName, 400);
     }
 
-    private void changePassword(UserPool pool, Map<String, String> responses) {
+    private void changePassword(UserPool pool, UserPoolClient client, Map<String, String> responses) {
         String username = responses.get("USERNAME");
         String newPassword = responses.get("NEW_PASSWORD");
         if (username == null || newPassword == null) {
@@ -615,7 +615,7 @@ final class CognitoAuthFlowHandler {
         }
         Map<String, String> attributes = newPasswordAttributes(responses);
         CognitoService.requireNoVerificationFlag(attributes);
-        service.validateNewPasswordAttributes(pool.getId(), username, attributes);
+        service.validateNewPasswordAttributes(pool.getId(), client, username, attributes);
         service.adminSetUserPassword(pool.getId(), username, newPassword, true);
     }
 
@@ -917,14 +917,14 @@ final class CognitoAuthFlowHandler {
         Map<String, Object> result = new HashMap<>();
         result.put("ChallengeName", "NEW_PASSWORD_REQUIRED");
         result.put("Session", session);
-        result.put("ChallengeParameters", newPasswordChallengeParameters(user));
+        result.put("ChallengeParameters", newPasswordChallengeParameters(pool, user));
         return result;
     }
 
-    private static Map<String, String> newPasswordChallengeParameters(CognitoUser user) {
+    private static Map<String, String> newPasswordChallengeParameters(UserPool pool, CognitoUser user) {
         Map<String, String> params = new HashMap<>();
         params.put("USER_ID_FOR_SRP", user.getUsername());
-        params.put("requiredAttributes", "[]");
+        params.put("requiredAttributes", CognitoService.requiredAttributesLacking(pool, user));
         try {
             params.put("userAttributes",
                     JacksonConfig.jsonMapper().writeValueAsString(user.getAttributes() == null ? Map.of() : user.getAttributes()));
@@ -2092,7 +2092,7 @@ final class CognitoAuthFlowHandler {
         }
         state.currentChallengeName = challengeName;
         Map<String, String> params = "NEW_PASSWORD_REQUIRED".equals(challengeName)
-                ? newPasswordChallengeParameters(user) : new HashMap<>();
+                ? newPasswordChallengeParameters(pool, user) : new HashMap<>();
         params.put("USERNAME", state.username);
         applyCreateResponse(state, challengeName, "CUSTOM_CHALLENGE".equals(challengeName)
                 ? createAuthChallenge(pool, client, user, state, challengeName) : Map.of(), params);

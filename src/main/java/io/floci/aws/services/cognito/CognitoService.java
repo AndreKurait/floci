@@ -3048,15 +3048,70 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * The new-password answer may give an immutable attribute the user does not have yet: AWS takes the required
-     * attributes there, and an immutable one is set once. That is AWS's documentation, not a recorded case.
+     * What a NEW_PASSWORD_REQUIRED answer may change. A required attribute the user lacks is given there, since the
+     * first sign-in cannot finish without it; a required attribute that has a value keeps it, and a blank value would
+     * delete it. An immutable attribute is written only at creation, so the answer takes one only when it is required
+     * and the user lacks a value; any other immutable attribute is refused.
      */
-    private void requireUnsetImmutableAttributes(UserPool pool, CognitoUser user, Iterable<String> attributeNames) {
-        for (String name : attributeNames) {
-            if (isImmutableInPool(pool, name) && blankToNull(user.getAttributes().get(name)) != null) {
+    private static void requireNewPasswordAttributes(UserPool pool, CognitoUser user,
+                                                     Map<String, String> attributes) {
+        List<Map<String, Object>> schema = CognitoStandardAttributes.merge(pool.getSchemaAttributes());
+        for (Map.Entry<String, String> attribute : attributes.entrySet()) {
+            String name = attribute.getKey();
+            String value = attribute.getValue();
+            Map<String, Object> definition = schema.stream()
+                    .filter(candidate -> Objects.equals(name, candidate.get("Name")))
+                    .findFirst()
+                    .orElse(Map.of());
+            boolean required = Boolean.TRUE.equals(definition.get("Required"));
+            boolean immutable = Boolean.FALSE.equals(definition.get("Mutable"));
+            String current = user.getAttributes().get(name);
+            boolean hasValue = current != null && !current.isBlank();
+            if (required && hasValue) {
+                if (value == null || value.isBlank()) {
+                    throw new AwsException("InvalidParameterException",
+                            "user." + name + ": Required attribute cannot be deleted.\n", 400);
+                }
+                if (!value.equals(current)) {
+                    throw new AwsException("InvalidParameterException",
+                            "user." + name + ": Attribute cannot be updated.\n", 400);
+                }
+            }
+            if (immutable && !(required && !hasValue)) {
                 throw immutableAttributeRefused(name);
             }
         }
+    }
+
+    /** A client whose WriteAttributes names attributes writes only those; an unset or empty list writes all. */
+    private static void requireWritableByClient(UserPoolClient client, Iterable<String> attributeNames) {
+        List<String> writable = client == null ? null : client.getWriteAttributes();
+        if (writable == null || writable.isEmpty()) {
+            return;
+        }
+        for (String name : attributeNames) {
+            if (!writable.contains(name)) {
+                throw new AwsException("NotAuthorizedException",
+                        "A client attempted to write unauthorized attribute", 400);
+            }
+        }
+    }
+
+    /**
+     * The required attributes the user has no value for, as a JSON list of {@code userAttributes.<name>}: the form the
+     * SDKs strip the prefix from. For the NEW_PASSWORD_REQUIRED challenge.
+     */
+    static String requiredAttributesLacking(UserPool pool, CognitoUser user) {
+        List<String> names = CognitoStandardAttributes.merge(pool.getSchemaAttributes()).stream()
+                .filter(attribute -> Boolean.TRUE.equals(attribute.get("Required")))
+                .map(attribute -> (String) attribute.get("Name"))
+                .filter(name -> {
+                    String value = user.getAttributes().get(name);
+                    return value == null || value.isBlank();
+                })
+                .map(name -> "userAttributes." + name)
+                .toList();
+        return MAPPER.writeValueAsString(names);
     }
 
     private static boolean isImmutableInPool(UserPool pool, String name) {
@@ -5710,11 +5765,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /** Checks what a NEW_PASSWORD_REQUIRED answer would change, before the answer sets the password. */
-    void validateNewPasswordAttributes(String userPoolId, String username, Map<String, String> attributes) {
+    void validateNewPasswordAttributes(String userPoolId, UserPoolClient client, String username,
+                                       Map<String, String> attributes) {
         requireMutableAttributes(attributes.keySet());
+        requireWritableByClient(client, attributes.keySet());
         UserPool pool = describeUserPool(userPoolId);
         CognitoUser user = adminGetUser(userPoolId, username);
-        requireUnsetImmutableAttributes(pool, user, attributes.keySet());
+        requireNewPasswordAttributes(pool, user, attributes);
         validateAttributeChange(pool, user, attributes);
     }
 
