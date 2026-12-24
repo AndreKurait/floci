@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-23",
+    "retrieved": "2026-12-24",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -3273,6 +3273,265 @@
           ],
           "callerPolicyWhenChained": false
         }
+      ],
+      "PutAccountPolicy": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn",
+          "on": [
+            "policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "policyDocument#OtlpDestination.Authentication.BearerToken.SecretArn",
+          "on": [
+            "policyDocument#OtlpDestination.Authentication.BearerToken.SecretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "policyDocument#OtlpDestination.Authentication.HttpBasic.SecretArn",
+          "on": [
+            "policyDocument#OtlpDestination.Authentication.HttpBasic.SecretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutDeliverySource": [
+        {
+          "action": "bedrock:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "knowledge-base",
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock-agentcore:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "memory",
+            "payment-manager"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudfront:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "distribution"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "config:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "ConfigurationRecorder"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ecs:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "events:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "event-bus",
+            "subscriber"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "bucket"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "securityhub:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "hub",
+            "hubv2"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ses:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "mailmanager-ingress-point",
+            "mailmanager-rule-set"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutSubscriptionFilter": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "otlpDestination.authentication.apiKey.secretArn",
+          "on": [
+            "otlpDestination.authentication.apiKey.secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "otlpDestination.authentication.bearerToken.secretArn",
+          "on": [
+            "otlpDestination.authentication.bearerToken.secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "otlpDestination.authentication.httpBasic.secretArn",
+          "on": [
+            "otlpDestination.authentication.httpBasic.secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
       ]
     },
     "memorydb": {
@@ -4533,6 +4792,133 @@
           }
         }
       ]
+    },
+    "aps": {
+      "CreateWorkspace": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "aps"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "aps",
+          "request": {
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "GenerateDataKey",
+              "Decrypt",
+              "DescribeKey"
+            ],
+            "GranteePrincipal": "${ServicePrincipal}"
+          }
+        }
+      ]
+    },
+    "airflow": {
+      "CreateEnvironment": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-grant-for-env-mgmt-role-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "CreateGrant",
+              "DescribeKey",
+              "RetireGrant"
+            ]
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-grant-for-lambda-exec-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey",
+              "RetireGrant"
+            ]
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-grant-for-cfn-mgmt-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey"
+            ]
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-fargate-access-for-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey",
+              "RetireGrant"
+            ]
+          }
+        }
+      ]
     }
   },
   "secretReferences": {
@@ -4624,6 +5010,9 @@
     },
     "newObjectsOnly": [
       "s3:PutObject"
+    ],
+    "ownersOnly": [
+      "s3:DeleteObject"
     ]
   },
   "serviceGrants": {
@@ -4766,6 +5155,25 @@
         "sts": [
           "sts:AssumeRole"
         ]
+      }
+    }
+  },
+  "serviceOperationGrants": {
+    "ses": {
+      "CreateImportJob": {
+        "kms": {
+          "actions": [
+            "kms:Decrypt"
+          ]
+        },
+        "s3": {
+          "actions": [
+            "s3:GetObject"
+          ],
+          "context": {
+            "aws:Referer": "account"
+          }
+        }
       }
     }
   },
@@ -5509,6 +5917,28 @@
     },
     "deadLetter": "sqs:SendMessage"
   },
+  "ruleTargets": {
+    "principal": "events.amazonaws.com",
+    "resourcePolicies": {
+      "execute-api": [
+        "execute-api:Invoke"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "logs": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
+      ]
+    },
+    "roleNotAssumed": "FAILED_TO_ASSUME_ROLE"
+  },
   "executionRole": {
     "states": {
       "Activity Task": [
@@ -6083,6 +6513,48 @@
       "sqs:ReceiveMessage",
       "sqs:DeleteMessage",
       "sqs:GetQueueAttributes"
+    ]
+  },
+  "onFailureDestinationRoleActions": {
+    "kafka-cluster": [
+      {
+        "action": "kafka-cluster:WriteData",
+        "arnFormats": [
+          "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}"
+        ]
+      }
+    ],
+    "s3": [
+      {
+        "action": "s3:PutObject",
+        "arnFormats": [
+          "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+          "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+        ]
+      },
+      {
+        "action": "s3:ListBucket",
+        "arnFormats": [
+          "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+          "arn:${Partition}:s3:::${BucketName}"
+        ]
+      }
+    ],
+    "sns": [
+      {
+        "action": "sns:Publish",
+        "arnFormats": [
+          "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"
+        ]
+      }
+    ],
+    "sqs": [
+      {
+        "action": "sqs:SendMessage",
+        "arnFormats": [
+          "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"
+        ]
+      }
     ]
   },
   "authTokens": {
