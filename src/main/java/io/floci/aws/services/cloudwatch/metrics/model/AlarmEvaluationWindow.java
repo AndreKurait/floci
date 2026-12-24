@@ -7,7 +7,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
  * An alarm's {@code EvaluationWindow}, a union of a sliding window, which has no members, and a wall clock window,
- * kept as the caller set it. The alarm evaluator reads neither: every alarm is evaluated over a sliding window.
+ * kept as the caller set it. An alarm without one has a sliding window.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)

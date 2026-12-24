@@ -658,6 +658,16 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                 .toList();
     }
 
+    /**
+     * The second at which the first period of a request begins, and each other one follows from there: a one-hour period
+     * from 23:18 on gives datapoints of 23:18, 00:18 and so on, as in the CLI reference's example. "CloudWatch rounds the
+     * specified time stamp" down "to the nearest whole minute", and for a shorter period to a multiple of that.
+     */
+    static long firstPeriod(Instant startTime, int periodSeconds) {
+        int step = Math.min(periodSeconds, 60);
+        return Math.floorDiv(startTime.getEpochSecond(), step) * step;
+    }
+
     private Map<Long, List<MetricDatum>> periodBuckets(String namespace, String metricName,
                                                        List<Dimension> dimensions,
                                                        Instant startTime, Instant endTime,
@@ -665,7 +675,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         String dimKey = dimensions != null ? buildDimKey(dimensions) : "";
         String prefix = region + "::" + namespace + "::" + metricName + "::" + dimKey + "::";
 
-        long startEpoch = startTime != null ? startTime.getEpochSecond() : 0;
+        long startEpoch = startTime != null ? firstPeriod(startTime, periodSeconds) : 0;
         // An end time with a fractional second includes datapoints stamped in that second.
         long endExclusive = endTime == null ? Long.MAX_VALUE
                 : endTime.getEpochSecond() + (endTime.getNano() > 0 ? 1 : 0);
@@ -685,7 +695,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         // Group by period bucket
         Map<Long, List<MetricDatum>> buckets = new LinkedHashMap<>();
         for (MetricDatum d : matching) {
-            long bucket = (d.getTimestamp() / periodSeconds) * periodSeconds;
+            long bucket = startEpoch + (d.getTimestamp() - startEpoch) / periodSeconds * periodSeconds;
             buckets.computeIfAbsent(bucket, k -> new ArrayList<>()).add(d);
         }
 

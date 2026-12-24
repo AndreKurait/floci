@@ -6,10 +6,15 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -209,6 +214,31 @@ class CloudWatchMetricsGetMetricDataTest {
     }
 
     // ──────────────────────────── Empty results ────────────────────────────
+
+    /** As in the CLI reference's example, where hours from 23:18 on give datapoints of 23:18, 00:18 and so on. */
+    @ParameterizedTest
+    @ValueSource(strings = {"2026-04-08T23:18:00Z", "2026-04-08T23:18:40Z"})
+    void periodsBeginAtTheWholeMinuteOfTheStartTime(String start) {
+        long minute = Instant.parse("2026-04-08T23:18:00Z").getEpochSecond();
+        service.putMetricData(NAMESPACE, List.of(datumAt("Calls", 1, minute), datumAt("Calls", 2, minute + 3599),
+                datumAt("Calls", 4, minute + 3600), datumAt("Calls", 8, minute + 9000)), REGION);
+        Instant from = Instant.parse(start);
+        Instant to = Instant.ofEpochSecond(minute + 3 * 3600);
+
+        List<CloudWatchMetricsService.Datapoint> points = service.getMetricStatistics(NAMESPACE, "Calls", List.of(),
+                from, to, 3600, List.of("Sum"), null, REGION);
+        CloudWatchMetricsService.MetricDataResult filled = service.getMetricData(List.of(
+                metricStatQuery("none", NAMESPACE, "Errors", List.of(), 3600, "Sum"),
+                metricStatQuery("calls", NAMESPACE, "Calls", List.of(), 3600, "Sum"),
+                new CloudWatchMetricsService.MetricDataQuery("sum", null, "FILL(none, 0) + calls", null, true)),
+                from, to, REGION).getLast();
+
+        Map<Long, Double> sums = Map.of(minute, 3.0, minute + 3600, 4.0, minute + 7200, 8.0);
+        assertEquals(sums, points.stream().collect(Collectors.toMap(point -> point.timestamp().getEpochSecond(),
+                CloudWatchMetricsService.Datapoint::sum)));
+        assertEquals(sums, IntStream.range(0, filled.values().size()).boxed().collect(Collectors.toMap(
+                index -> filled.timestamps().get(index).getEpochSecond(), filled.values()::get)));
+    }
 
     @Test
     void getMetricDataReturnsEmptyWhenNoMatchingData() {
