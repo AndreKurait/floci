@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 
 import static io.floci.aws.core.common.SmithyValidationErrors.Violations.QUOTED;
 
-/** What is JSON to an input transformer, and what PutTargets refuses in one. */
+/** What is JSON to a target's input, and what PutTargets refuses in an Input and an InputTransformer. */
 final class InputTransformerValidation {
 
     static final String RESERVED_VARIABLES = "aws.events.";
@@ -77,6 +77,13 @@ final class InputTransformerValidation {
     }
 
     static void validate(Target target) {
+        if (target.getInput() != null) {
+            try {
+                requireJson(target.getInput());
+            } catch (JacksonException e) {
+                throw invalid("JSON syntax error in input for target " + target.getId() + ": " + e.getLocation());
+            }
+        }
         InputTransformer transformer = target.getInputTransformer();
         if (transformer == null) {
             return;

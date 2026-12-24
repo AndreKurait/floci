@@ -269,6 +269,18 @@ class EventBridgeInputTransformerIntegrationTest {
                     "Only one of Input, InputPath, or InputTransformer must be provided for target T0."));
     }
 
+    @Test
+    void anInputThatIsNotJsonIsRefused() {
+        request("AWSEvents.PutTargets", """
+                {"Rule":"eb-it-limits","Targets":[
+                 {"Id":"T0","Arn":"arn:aws:sqs:us-east-1:000000000000:eb-it-limits","Input":"order placed"}]}
+                """)
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("JSON syntax error in input for target T0: "
+                    + "[Source: (String)\"order placed\"; line: 1, column: 1]"));
+    }
+
     private static void assertRefused(Map<String, Object> transformer, String message) {
         assertEquals(message, refusal(transformer));
     }
