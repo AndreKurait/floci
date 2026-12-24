@@ -64,7 +64,7 @@ class Ec2InstanceTypeCatalogTest {
                 "m8gd.large",
                 "m8gd.2xlarge"));
         for (String resource : List.of("/ec2/graviton-instance-types.csv", "/ec2/x86-instance-types.csv",
-                "/ec2/c8gn-instance-types.csv")) {
+                "/ec2/c8gn-instance-types.csv", "/ec2/described-instance-types.csv")) {
             try (BufferedReader rows = new BufferedReader(new InputStreamReader(
                     getClass().getResourceAsStream(resource), StandardCharsets.UTF_8))) {
                 rows.lines().skip(1)
@@ -112,9 +112,9 @@ class Ec2InstanceTypeCatalogTest {
 
     @Test
     void largeGravitonTypesHaveExactMetadata() {
-        assertLargeGravitonType("m6gd.large");
-        assertLargeGravitonType("m7gd.large");
-        assertLargeGravitonType("m8gd.large");
+        assertLargeGravitonType("m6gd.large", false, false);
+        assertLargeGravitonType("m7gd.large", false, true);
+        assertLargeGravitonType("m8gd.large", true, true);
     }
 
     @Test
@@ -123,6 +123,13 @@ class Ec2InstanceTypeCatalogTest {
         assertT2Type("t2.large", 2, 8192, 12, 3);
         assertT2Type("t2.xlarge", 4, 16384, 15, 3);
         assertT2Type("t2.2xlarge", 8, 32768, 15, 3);
+    }
+
+    @Test
+    void typesThatAreNotSoldOnDemandAndAsSpotAloneSaySo() {
+        assertEquals(List.of("on-demand"), instanceTypeCatalog.find("t2.nano").orElseThrow().supportedUsageClasses);
+        assertEquals(List.of("capacity-block", "on-demand", "spot"),
+                instanceTypeCatalog.find("p4d.24xlarge").orElseThrow().supportedUsageClasses);
     }
 
     @Test
@@ -270,13 +277,14 @@ class Ec2InstanceTypeCatalogTest {
         assertTrue(instanceType.currentGeneration, name);
     }
 
-    private void assertLargeGravitonType(String name) {
+    private void assertLargeGravitonType(String name, boolean currentGeneration, boolean encryptionInTransit) {
         Ec2InstanceTypeCatalog.CatalogInstanceType instanceType = instanceTypeCatalog.find(name).orElseThrow();
 
         assertEquals(2, instanceType.vcpu);
         assertEquals(8192, instanceType.memoryMib);
         assertEquals(118, instanceType.localStorageGiB);
         assertEquals(List.of("arm64"), instanceType.supportedArchitectures);
-        assertTrue(instanceType.currentGeneration);
+        assertEquals(currentGeneration, instanceType.currentGeneration);
+        assertEquals(encryptionInTransit, instanceType.encryptionInTransitSupported);
     }
 }
