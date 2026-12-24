@@ -106,8 +106,10 @@ class EmbeddedDnsReverseLookupTest {
     }
 
     @Test
-    void aPacketThatIsNoStandardQueryIsPassedOn() {
-        assertEquals(EmbeddedDnsServer.QueryPlan.UPSTREAM, dns.planQuery(PRIVATE, GUEST, FLOCI, PTR, false));
+    void aPacketThatIsNoStandardQueryIsRefusedAndGoesNoFurther() {
+        assertEquals(DnsAnswer.refused(), answer(dns.planQuery(PRIVATE, GUEST, FLOCI, PTR, false)));
+        assertEquals(EmbeddedDnsServer.QueryPlan.UPSTREAM,
+                dns.planQuery("8.8.8.8.in-addr.arpa", GUEST, FLOCI, PTR, false));
     }
 
     /** "If you want to override an autodefined rule, you can create a conditional forwarding rule for the same domain name." */
