@@ -53,10 +53,15 @@ class CloudFormationConcurrentCreateTest {
 
     /** Creates each logical id as {@link #creates} says, its {@code Value} property its attribute of that name. */
     private final class TestProvisioner implements CfnResourceProvisioner {
+        private final Set<String> types;
+
+        private TestProvisioner(String... types) {
+            this.types = Set.of(types);
+        }
+
         @Override
         public Set<String> resourceTypes() {
-            return Set.of(TYPE, "AWS::EC2::VPC", "AWS::EC2::Subnet", "AWS::EC2::InternetGateway",
-                    "AWS::EC2::VPCGatewayAttachment", "AWS::EC2::NatGateway");
+            return types;
         }
 
         @Override
@@ -77,8 +82,11 @@ class CloudFormationConcurrentCreateTest {
         ContainerReachableEndpoint endpoint = mock(ContainerReachableEndpoint.class);
         when(endpoint.customResourceResponseBaseUrl()).thenReturn("http://floci.test");
         WaitConditionCfnProvisioner waits = new WaitConditionCfnProvisioner(signals, endpoint, mapper);
-        List<CfnResourceProvisioner> provisioners =
-                List.of(new TestProvisioner(), waits, new WaitConditionHandleCfnProvisioner(waits));
+        List<CfnResourceProvisioner> provisioners = List.of(
+                new TestProvisioner(TYPE, "AWS::EC2::VPC", "AWS::EC2::Subnet", "AWS::EC2::InternetGateway",
+                        "AWS::EC2::VPCGatewayAttachment", "AWS::EC2::NatGateway"),
+                new TestProvisioner("AWS::CloudFormation::CustomResource"),
+                waits, new WaitConditionHandleCfnProvisioner(waits));
         service = CloudFormationServiceFixture.create(new CfnResourceDispatcher(mapper,
                 new CloudFormationResourceRegistry(provisioners), null, null,
                 CfnResourceAccesses.unchecked()), maxConcurrentResources, signals);
@@ -263,6 +271,71 @@ class CloudFormationConcurrentCreateTest {
 
         assertEquals("CREATE_COMPLETE", stack.getStatus());
         assertEquals("{\"1\":\"ready\"}", stack.getResources().get("Wait").getAttributes().get("Data"));
+    }
+
+    // Catches: a stack that stands still for good, as its custom resource's function waits for the certificate beside it,
+    // and two such functions that run at once although resources are made one at a time.
+    @Test
+    void aStackGoesOnWhileACustomResourcesFunctionRuns() throws Exception {
+        start(1);
+        creates.put("Validator", event -> {
+            awaitEvent(event);
+            return event;
+        });
+        creates.put("Second", event -> {
+            assertTrue(events(service.describeStacks("concurrent", REGION).getFirst()).contains(event), event);
+            return event;
+        });
+
+        assertEquals("CREATE_COMPLETE", create(validated("CREATE_COMPLETE")).getStatus());
+        Stack stack = update(validated("UPDATE_COMPLETE"));
+
+        assertEquals("UPDATE_COMPLETE", stack.getStatus());
+        assertEquals("Certificate UPDATE_COMPLETE", stack.getResources().get("Validator").getAttributes().get("Value"));
+        assertEquals("Validator UPDATE_COMPLETE", stack.getResources().get("Second").getAttributes().get("Value"));
+    }
+
+    /** The first custom resource's function waits for the certificate after it, the second one needs the first to have ended. */
+    private static String validated(String status) {
+        return """
+                "Validator":{"Type":"Custom::Validator","Properties":{"Value":"Certificate %1$s"}},
+                "Second":{"Type":"Custom::Validator","Properties":{"Value":"Validator %1$s"}},
+                """.formatted(status) + resource("Certificate", '"' + status + '"');
+    }
+
+    // Catches: a wait condition that holds up the one which the resource that signals it waits for.
+    @Test
+    void waitConditionsWaitAtTheSameTime() throws Exception {
+        start(1);
+        for (String signaller : List.of("SignalsFirst", "SignalsSecond")) {
+            creates.put(signaller, handle -> {
+                signals.signal(WaitConditionSignals.tokenOf(handle).orElseThrow(),
+                        mapper.createObjectNode().put("Status", "SUCCESS").put("UniqueId", "1").put("Data", "ready"));
+                return handle;
+            });
+        }
+
+        assertEquals("CREATE_COMPLETE", create(twoWaits("One")).getStatus());
+        assertEquals("UPDATE_COMPLETE", update(twoWaits("Two")).getStatus());
+    }
+
+    private static String twoWaits(String version) {
+        return """
+                "First%1$s": {"Type": "AWS::CloudFormation::WaitConditionHandle"},
+                "Second%1$s": {"Type": "AWS::CloudFormation::WaitConditionHandle"},
+                "First": {"Type": "AWS::CloudFormation::WaitCondition", "Properties": {
+                  "Handle": {"Ref": "First%1$s"}, "Timeout": "900"}},
+                "Second": {"Type": "AWS::CloudFormation::WaitCondition", "Properties": {
+                  "Handle": {"Ref": "Second%1$s"}, "Timeout": "900"}},
+                """.formatted(version) + resource("SignalsFirst", "{\"Ref\":\"First" + version + "\"}", "Second") + ","
+                + resource("SignalsSecond", "{\"Ref\":\"Second" + version + "\"}");
+    }
+
+    private Stack update(String resources) throws Exception {
+        service.createChangeSet("concurrent", "update", "UPDATE", "{\"Resources\":{" + resources + "}}", null,
+                Map.of(), List.of(), Map.of(), REGION);
+        service.executeChangeSet("concurrent", "update", REGION).get(30, TimeUnit.SECONDS);
+        return service.describeStacks("concurrent", REGION).getFirst();
     }
 
     @Test
