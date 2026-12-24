@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.elbv2.ElbV2HealthChecker;
@@ -28,6 +29,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -168,12 +170,19 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public void delete(StackResource resource, String region) {
-        deleteOwnedBy(resource, resource.getResourceType(), resource.getPhysicalId(), region);
+        delete(resource, region, List.of());
     }
 
-    private void deleteOwnedBy(StackResource resource, String resourceType, String physicalId, String region) {
+    /** A certificate stays on its listener while another resource of the stack put it there too. */
+    @Override
+    public void delete(StackResource resource, String region, Collection<StackResource> peers) {
+        deleteOwnedBy(resource, resource.getResourceType(), resource.getPhysicalId(), region, peers);
+    }
+
+    private void deleteOwnedBy(StackResource resource, String resourceType, String physicalId, String region,
+                               Collection<StackResource> peers) {
         if (LISTENER_CERTIFICATE.equals(resourceType)) {
-            removeListenerCertificates(resource, physicalId, region);
+            removeListenerCertificates(resource, physicalId, region, peers);
         } else {
             delete(resourceType, physicalId, region);
         }
@@ -191,12 +200,17 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return completeUpdate(resource, List.of());
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
         if ("UPDATE_COMPLETE".equals(resource.getStatus())) {
             UPDATE_SNAPSHOTS.forEach(resource.getAttributes()::remove);
         }
         clearTargetUpdateRecords(resource);
         return ReplacementCleanup.complete(resource,
-                (type, physicalId, region) -> deleteOwnedBy(resource, type, physicalId, region));
+                (type, physicalId, region) -> deleteOwnedBy(resource, type, physicalId, region, peers));
     }
 
     @Override
@@ -259,10 +273,16 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        return rollbackUpdate(resource, event -> { }, List.of());
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress,
+                                  Collection<StackResource> peers) {
         boolean replaced;
         try {
             replaced = ReplacementCleanup.rollback(resource,
-                    (type, physicalId, region) -> deleteOwnedBy(resource, type, physicalId, region));
+                    (type, physicalId, region) -> deleteOwnedBy(resource, type, physicalId, region, peers));
         } finally {
             DECLARED_TARGETS.restorePrior(resource);
         }
@@ -907,7 +927,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * <p>The record kept per physical id holds the stack's Region, the certificates the template
      * declares, and the ones the resource added: a certificate the listener's list already held when
      * it was declared was not added by the resource, so neither its removal from the template nor the
-     * resource's delete takes it off the listener.
+     * resource's delete takes it off the listener. One that another resource of the stack added counts as
+     * added by both, and the last of them takes it off: a resource that gets another logical ID is such a
+     * pair during the update.
      */
     private void provisionListenerCertificate(StackResource r, JsonNode props, ProvisionContext ctx) {
         String listenerArn = ctx.resolveOptional(props, "ListenerArn");
@@ -924,6 +946,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         JsonNode priorRecord = prior == null ? null : records.get(prior);
         boolean kept = priorRecord != null && listenerArn.equals(certificateListener(prior));
         List<String> held = heldCertificates(region, listenerArn);
+        List<Map<String, String>> peers = CfnWrittenPolicy.peersOf(ctx, r);
+        List<String> peersAdded = held.stream()
+                .filter(arn -> CfnWrittenPolicy.isClaimed(peers, certificateKey(listenerArn, arn))).toList();
         List<String> added;
         if (kept) {
             r.setPhysicalId(prior);
@@ -934,18 +959,29 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             List<String> newlyAdded = add.stream().filter(arn -> !held.contains(arn)).toList();
             List<String> nextAdded = new ArrayList<>(previouslyAdded);
             nextAdded.removeAll(remove);
-            nextAdded.addAll(newlyAdded);
+            nextAdded.addAll(add.stream().filter(arn -> !held.contains(arn) || peersAdded.contains(arn)).toList());
+            List<String> takeOff = remove.stream().filter(arn -> !peersAdded.contains(arn)).toList();
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorCertificates(r),
-                    () -> changeListenerCertificates(r, region, listenerArn, add, remove, newlyAdded, priorRecord));
+                    () -> changeListenerCertificates(r, region, listenerArn, add, takeOff, newlyAdded, priorRecord));
             added = nextAdded;
         } else {
             elbV2Service.addListenerCertificates(region, listenerArn, certificates);
             r.setPhysicalId(listenerArn + "|" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
-            added = certificates.stream().filter(arn -> !held.contains(arn)).toList();
+            added = certificates.stream().filter(arn -> !held.contains(arn) || peersAdded.contains(arn)).toList();
         }
         records.set(r.getPhysicalId(), certificateRecord(region, certificates, added));
         writeCertificateRecords(r, records);
+        claimCertificates(r, listenerArn, added);
         r.getAttributes().put("Id", r.getPhysicalId());
+    }
+
+    private static void claimCertificates(StackResource r, String listenerArn, List<String> added) {
+        CfnWrittenPolicy.claim(r.getAttributes(),
+                added.stream().map(arn -> certificateKey(listenerArn, arn)).toList(), null);
+    }
+
+    private static String certificateKey(String listenerArn, String certificateArn) {
+        return listenerArn + "|" + certificateArn;
     }
 
     /** The certificates {@code previous} declared, {@code declared} no longer does, and the resource added. */
@@ -1011,22 +1047,26 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         ObjectNode records = certificateRecords(resource.getAttributes());
         records.set(resource.getPhysicalId(), prior.deepCopy());
         writeCertificateRecords(resource, records);
+        claimCertificates(resource, listenerArn, certificateList(prior.path("added")));
         resource.getAttributes().remove(CfnRollback.LISTENER_CERTIFICATES_UPDATE_SNAPSHOT_ATTR);
     }
 
     /**
      * Removes from its listener the certificates {@code physicalId} added, in the Region it was
-     * provisioned in, and drops its record. A listener already gone took them with it; an id with no
-     * record names nothing this stack added.
+     * provisioned in, and drops its record. One that a peer added too stays. A listener already gone took
+     * them with it; an id with no record names nothing this stack added.
      */
-    private void removeListenerCertificates(StackResource resource, String physicalId, String region) {
+    private void removeListenerCertificates(StackResource resource, String physicalId, String region,
+                                            Collection<StackResource> peers) {
         String listenerArn = physicalId == null ? null : certificateListener(physicalId);
         if (listenerArn == null) {
             return;
         }
         ObjectNode records = certificateRecords(resource.getAttributes());
         JsonNode record = records.get(physicalId);
-        List<String> added = record == null ? List.of() : certificateList(record.path("added"));
+        List<Map<String, String>> peerAttributes = CfnWrittenPolicy.attributesOf(peers);
+        List<String> added = record == null ? List.of() : certificateList(record.path("added")).stream()
+                .filter(arn -> !CfnWrittenPolicy.isClaimed(peerAttributes, certificateKey(listenerArn, arn))).toList();
         if (!added.isEmpty()) {
             String recordedRegion = recordRegion(record, listenerArn, region);
             CfnDeletes.safeDelete("listener certificates", physicalId,

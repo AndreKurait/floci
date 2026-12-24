@@ -30,7 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * DescribeListenerCertificates: the stack adds the declared certificates to the listener's certificate list beside
  * its default one, an update adds the ones the template gains and removes the ones it drops under the same physical
  * id, a failed update puts them back, a resource moved to another listener leaves the first one once the update
- * commits, and a resource the template drops takes the certificates it added off the listener.
+ * commits, and a resource the template drops takes the certificates it added off the listener. A certificate that two
+ * resources of the stack name goes with the last of them.
  */
 @QuarkusTest
 class CloudFormationElbV2ListenerCertificateIntegrationTest {
@@ -97,6 +98,45 @@ class CloudFormationElbV2ListenerCertificateIntegrationTest {
         assertEquals(Set.of(extraCertificate), sni(other));
     }
 
+    // Catches: the certificates left the listener when only the logical ID of their resource changed, in an update that
+    // reported UPDATE_COMPLETE, and also when that update was rolled back.
+    @Test
+    void theCertificatesStayWhenTheirResourceGetsAnotherLogicalId() {
+        String main = certificate();
+        String first = certificate();
+        String second = certificate();
+        String listener = output(stack.create(template(main, "Https", false, first, second)), "Https");
+
+        stack.update(renamed(template(main, "Https", true, first, second)), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of(first, second), sni(listener));
+
+        stack.update(renamed(template(main, "Https", false, first, second)), "UPDATE_COMPLETE");
+        assertEquals(Set.of(first, second), sni(listener));
+
+        stack.update(template(main, null, false), "UPDATE_COMPLETE");
+        assertEquals(Set.of(), sni(listener));
+    }
+
+    // Catches: a certificate that one of two resources let go of left the listener, though the other still names it.
+    @Test
+    void aCertificateThatTwoResourcesNameGoesWithTheLastOfThem() {
+        String main = certificate();
+        String first = certificate();
+        String second = certificate();
+        String both = beside(template(main, "Https", false, first, second), "Https", second);
+        String listener = output(stack.create(both), "Https");
+
+        stack.update(beside(template(main, "Https", false, first), "Https", second), "UPDATE_COMPLETE");
+        assertEquals(Set.of(first, second), sni(listener));
+
+        stack.update(both, "UPDATE_COMPLETE");
+        stack.update(template(main, "Https", false, first, second), "UPDATE_COMPLETE");
+        assertEquals(Set.of(first, second), sni(listener));
+
+        stack.update(template(main, "Https", false, first), "UPDATE_COMPLETE");
+        assertEquals(Set.of(first), sni(listener));
+    }
+
     private ElasticLoadBalancingV2Client elb() {
         return stack.client(ElasticLoadBalancingV2Client.builder());
     }
@@ -140,13 +180,8 @@ class CloudFormationElbV2ListenerCertificateIntegrationTest {
      * {@code on} is null; with a resource that fails after it when {@code laterFails}.
      */
     private static String template(String main, String on, boolean laterFails, String... certificates) {
-        String extra = on == null ? "" : """
-                ,
-                  "Extra": {"Type": "AWS::ElasticLoadBalancingV2::ListenerCertificate", "Properties": {
-                    "ListenerArn": {"Ref": "%s"}, "Certificates": [%s]}}%s""".formatted(on,
-                Arrays.stream(certificates).map(arn -> "{\"CertificateArn\": \"" + arn + "\"}")
-                        .collect(Collectors.joining(", ")),
-                laterFails ? CfnStackWaits.failingResourceAfter("Extra") : "");
+        String extra = on == null ? "" : listenerCertificate("Extra", on, certificates)
+                + (laterFails ? CfnStackWaits.failingResourceAfter("Extra") : "");
         String extraOutput = on == null ? "" : ", \"Extra\": {\"Value\": {\"Ref\": \"Extra\"}}";
         return """
                 {"Resources": {
@@ -157,6 +192,25 @@ class CloudFormationElbV2ListenerCertificateIntegrationTest {
                 }, "Outputs": {"Https": {"Value": {"Ref": "Https"}}, "Other": {"Value": {"Ref": "Other"}}%s}}
                 """.formatted(Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"), Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000"),
                 listener(443, main), listener(8443, main), extra, extraOutput);
+    }
+
+    /** {@code template} with the {@code Extra} resource under another logical ID. */
+    private static String renamed(String template) {
+        return template.replace("\"Extra\"", "\"Renamed\"");
+    }
+
+    /** {@code template} with a second listener certificate resource, on the listener {@code on} names. */
+    private static String beside(String template, String on, String... certificates) {
+        return template.replace("}, \"Outputs\"", listenerCertificate("Second", on, certificates) + "}, \"Outputs\"");
+    }
+
+    private static String listenerCertificate(String name, String on, String... certificates) {
+        return """
+                ,
+                  "%s": {"Type": "AWS::ElasticLoadBalancingV2::ListenerCertificate", "Properties": {
+                    "ListenerArn": {"Ref": "%s"}, "Certificates": [%s]}}""".formatted(name, on,
+                Arrays.stream(certificates).map(arn -> "{\"CertificateArn\": \"" + arn + "\"}")
+                        .collect(Collectors.joining(", ")));
     }
 
     private static String listener(int port, String certificate) {

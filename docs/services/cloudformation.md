@@ -1927,6 +1927,8 @@ publishes no format for this resource's identifier, so the format is Floci's.
   and removed from the old one once the update commits.
 - Deleting the resource removes the certificates it added. One that is also the listener's default
   certificate is refused with `OperationNotPermitted`, as `RemoveListenerCertificates` refuses it.
+- A certificate that two resources of the stack name goes with the last of them. So the certificates stay
+  when the resource gets another logical ID, which makes the update create the new one and then delete the old one.
 - A certificate the listener's list already held when the resource declared it, one added outside
   the stack for instance, was not added by the resource: neither dropping it from `Certificates` nor
   deleting the resource takes it off the listener.

@@ -325,7 +325,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     /** The rule stays while another resource of the stack names it. */
     @Override
     public void delete(StackResource resource, String region, Collection<StackResource> peers) {
-        if (CfnWrittenPolicy.claimed(CfnWrittenPolicy.attributesOf(peers), resource.getPhysicalId()).isEmpty()) {
+        if (!CfnWrittenPolicy.isClaimed(CfnWrittenPolicy.attributesOf(peers), resource.getPhysicalId())) {
             delete(resource, region);
         }
     }

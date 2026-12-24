@@ -978,7 +978,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private void deleteUnlessNamedByPeer(String resourceType, String physicalId, String region,
                                          Collection<StackResource> peers) {
         if (SUBSCRIPTION.equals(resourceType)
-                && !CfnWrittenPolicy.claimed(CfnWrittenPolicy.attributesOf(peers), physicalId).isEmpty()) {
+                && CfnWrittenPolicy.isClaimed(CfnWrittenPolicy.attributesOf(peers), physicalId)) {
             LOG.debugv("Subscription {0} is left as it is: another resource of the stack names it", physicalId);
             return;
         }

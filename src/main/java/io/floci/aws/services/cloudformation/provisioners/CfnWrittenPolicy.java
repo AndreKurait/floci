@@ -28,6 +28,9 @@ import java.util.function.Supplier;
  *
  * <p>Two resources that wrote the same document claim the same thing: the delete of the first leaves what the second
  * has, and the delete of the second takes it off.
+ *
+ * <p>Other resources that attach something to an entity claim it by its key alone ({@link #isClaimed}), as a second
+ * resource can name the same: a security group rule, a subscription, a listener's certificate.
  */
 final class CfnWrittenPolicy {
 
@@ -92,6 +95,11 @@ final class CfnWrittenPolicy {
                     .forEach(line -> digests.add(line.substring(0, line.length() - suffix.length())));
         }
         return digests;
+    }
+
+    /** Whether one of the peers claims {@code key}, whatever document it names. */
+    static boolean isClaimed(Collection<Map<String, String>> peers, String key) {
+        return !claimed(peers, key).isEmpty();
     }
 
     /** Whether a target holding {@code current} holds a document one of the {@code claimed} digests names. */
