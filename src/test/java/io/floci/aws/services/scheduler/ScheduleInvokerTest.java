@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.services.batch.BatchTagHandler;
 import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudfront.model.Invalidation;
@@ -610,6 +611,38 @@ class ScheduleInvokerTest {
         verify(executionRole).refusal(any(), eq("batch:TagResource"), request.capture(), eq("us-east-1"));
         assertEquals(arn, request.getValue().path("resourceArn").asString());
         assertEquals("v", request.getValue().path("tags").path("k").asString());
+    }
+
+    @Test
+    void universalStepFunctionsStartsTheStateMachineTheRoleIsCheckedOn() {
+        String arn = "arn:aws:states:us-east-1:000000000000:stateMachine:m";
+        String other = "arn:aws:states:us-east-1:000000000000:stateMachine:other";
+
+        invoke(universalTarget("sfn:startExecution", "{\"StateMachineArn\":\"" + arn + "\",\"stateMachineArn\":\""
+                + other + "\"}"), "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(executionRole).refusal(any(), eq("states:StartExecution"), request.capture(), eq("us-east-1"));
+        assertEquals(arn, request.getValue().path("stateMachineArn").asString());
+        verify(stepFunctionsService).startExecution(arn, null, null, "us-east-1");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"batch,batch:TagResource,job-queue/", "fis,fis:TagResource,experiment-template/"})
+    void universalTagResourceTagsTheResourceTheRoleIsCheckedOnWithTheTagsItIsCheckedOn(
+            String service, String operation, String resource) {
+        String arn = "arn:aws:" + service + ":us-east-1:000000000000:" + resource;
+        TagHandler tagged = "batch".equals(service) ? batchTags : fisService;
+        when(tagged.tagsBodyKey()).thenReturn("tags");
+
+        invoke(universalTarget(service + ":tagResource", "{\"ResourceArn\":\"" + arn + "mine\",\"Tags\":{\"k\":\"v\"},"
+                + "\"resourceArn\":\"" + arn + "other\",\"tags\":{\"k\":\"w\"}}"), "us-east-1");
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(executionRole).refusal(any(), eq(operation), request.capture(), eq("us-east-1"));
+        assertEquals(arn + "mine", request.getValue().path("resourceArn").asString());
+        assertEquals("v", request.getValue().path("tags").path("k").asString());
+        verify(tagged).tagResource("us-east-1", arn + "mine", Map.of("k", "v"));
     }
 
     @Test

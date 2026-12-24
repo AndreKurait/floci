@@ -786,11 +786,11 @@ public class ScheduleInvoker {
             }
             case "sfn:startExecution" -> {
                 requireEnabled("states");
-                requireAllowed(schedule, serviceAction, ApiShapeConverter.convert(params, SDK_MEMBERS),
-                        region);
-                String stateMachineArn = text(params, "StateMachineArn");
-                String name = text(params, "Name");
-                String executionInput = text(params, "Input");
+                JsonNode request = apiRequest(params, "StateMachineArn", "Name", "Input");
+                requireAllowed(schedule, serviceAction, request, region);
+                String stateMachineArn = text(request, "stateMachineArn");
+                String name = text(request, "name");
+                String executionInput = text(request, "input");
                 RequestScopes.callAs(scheduleAccountId, region, () -> stepFunctionsService.startExecution(
                         stateMachineArn, name, executionInput, region));
                 LOG.debugv("Scheduler started Step Functions execution (universal target): {0}", stateMachineArn);
@@ -811,15 +811,17 @@ public class ScheduleInvoker {
             }
             case "batch:tagResource" -> {
                 requireEnabled("batch");
-                requireAllowed(schedule, serviceAction, ApiShapeConverter.convert(params, SDK_MEMBERS), region);
-                tagThroughHandler(batchTags, params, region, scheduleAccountId);
-                LOG.debugv("Scheduler tagged a Batch resource (universal target): {0}", text(params, "ResourceArn"));
+                JsonNode request = apiRequest(params, "ResourceArn", "Tags");
+                requireAllowed(schedule, serviceAction, request, region);
+                tagThroughHandler(batchTags, request, region, scheduleAccountId);
+                LOG.debugv("Scheduler tagged a Batch resource (universal target): {0}", text(request, "resourceArn"));
             }
             case "fis:tagResource" -> {
                 requireEnabled("fis");
-                requireAllowed(schedule, serviceAction, ApiShapeConverter.convert(params, SDK_MEMBERS), region);
-                tagThroughHandler(fisService, params, region, scheduleAccountId);
-                LOG.debugv("Scheduler tagged a FIS resource (universal target): {0}", text(params, "ResourceArn"));
+                JsonNode request = apiRequest(params, "ResourceArn", "Tags");
+                requireAllowed(schedule, serviceAction, request, region);
+                tagThroughHandler(fisService, request, region, scheduleAccountId);
+                LOG.debugv("Scheduler tagged a FIS resource (universal target): {0}", text(request, "resourceArn"));
             }
             case "fis:startExperiment" -> {
                 requireEnabled("fis");
@@ -865,13 +867,27 @@ public class ScheduleInvoker {
         }
     }
 
-    private void tagThroughHandler(TagHandler handler, JsonNode params, String region, String accountId) {
+    /**
+     * The API request for {@code members} of the Input, spelled as the SDK spells them there. The role is checked on it
+     * and the service is called with it, so a member the Input spells another way counts for neither.
+     */
+    private JsonNode apiRequest(JsonNode params, String... members) {
+        ObjectNode named = objectMapper.createObjectNode();
+        for (String member : members) {
+            if (params.has(member)) {
+                named.set(member, params.get(member));
+            }
+        }
+        return ApiShapeConverter.convert(named, SDK_MEMBERS);
+    }
+
+    private void tagThroughHandler(TagHandler handler, JsonNode request, String region, String accountId) {
         ObjectNode body = objectMapper.createObjectNode();
-        if (params.get("Tags") != null) {
-            body.set(handler.tagsBodyKey(), params.get("Tags"));
+        if (request.get("tags") != null) {
+            body.set(handler.tagsBodyKey(), request.get("tags"));
         }
         Map<String, String> tags = TagDispatcher.parseTags(handler, body);
-        String resourceArn = text(params, "ResourceArn");
+        String resourceArn = text(request, "resourceArn");
         RequestScopes.runAs(accountId, region, () -> handler.tagResource(region, resourceArn, tags));
     }
 
