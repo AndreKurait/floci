@@ -59,6 +59,7 @@ import io.floci.aws.services.s3.S3CloudTrailEvents;
 import io.floci.aws.services.s3.S3CloudTrailFilter;
 import io.floci.aws.services.s3.S3ControlTagConditionKeys;
 import io.floci.aws.services.s3.S3ObjectActions;
+import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3ScratchSpace;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3SignatureConditions;
@@ -2304,7 +2305,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             emitS3DenialIfApplicable(akid, resource, ctx, region, s3Message);
         }
         abortIamAware(ctx, s3Message != null
-                        ? s3XmlAccessDenied(s3Message, formatS3ResourcePath(resource))
+                        ? s3XmlAccessDenied(s3Message, formatS3ResourcePath(reachedResource(resource)))
                         : accessDeniedForRequest(action, credentialScope, ctx, resource,
                                 policyRefusal(ctx, credentialScope, caller, akid, accountId, action, resource,
                                         denial.decided())),
@@ -4092,7 +4093,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 return;
             }
             // A management event is recorded by S3CloudTrailFilter, from the refusal this filter answers.
-            String[] target = parseS3Resource(resource);
+            String[] target = parseS3Resource(reachedResource(resource));
             S3CloudTrailEvents.Event event = S3CloudTrailEvents.of(ctx.getMethod(), target[0], target[1],
                     ctx.getUriInfo().getQueryParameters().keySet(), ctx.getHeaderString("x-amz-copy-source"));
             if (event != null && event.category() == S3CloudTrailEvents.Category.MANAGEMENT) {
@@ -4137,7 +4138,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private void emitS3Denial(String akid, String eventName, Map<String, String> queryParameters,
                               ObjectNode requestHeaders, String resource, String region, String denyMessage) {
         try {
-            String[] bk = parseS3Resource(resource);
+            String[] bk = parseS3Resource(reachedResource(resource));
             String bucket = bk[0];
             String key = bk[1];
 
@@ -4260,6 +4261,23 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return partition != null
                 ? partition
                 : RegionResolver.effectivePartition(config.defaultRegion(), config.partitions().id());
+    }
+
+    /**
+     * The bucket or object the request reaches through the access point {@code resource} names, or {@code resource}
+     * itself for any other: S3 answers a refusal with the bucket's path, and CloudTrail records it, by which a trail
+     * selects the events of a bucket.
+     */
+    private String reachedResource(String resource) {
+        String accessPoint = requestContext.getS3AccessPointArn();
+        if (accessPoint == null || !accessPoint.equals(AccessPointRequests.accessPointOf(resource))) {
+            return resource;
+        }
+        String partition = AwsArnUtils.parse(accessPoint).partition();
+        String bucket = requestContext.getS3AccessPointBucket();
+        return resource.equals(accessPoint) ? S3ResourceArns.bucket(partition, bucket)
+                : S3ResourceArns.object(partition, bucket,
+                        resource.substring((accessPoint + "/object/").length()));
     }
 
     /** Returns [bucket, key] (key may be null if the resource is a bucket-level ARN). */

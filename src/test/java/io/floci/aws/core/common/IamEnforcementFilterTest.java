@@ -4056,6 +4056,49 @@ class IamEnforcementFilterTest {
                 "x-amz-expected-bucket-owner", "222233334444", "s3:GetBucketPolicy", "s3:GetBucketPolicy"));
     }
 
+    /** The access point's ARN names no bucket, so a trail selecting the bucket's events would miss the refusal. */
+    @Test
+    void aRefusalOnAnObjectThroughAnAccessPointIsAnsweredAndRecordedUnderItsBucket() {
+        String accessPoint = "arn:aws:s3:us-east-1:222233334444:accesspoint/reports";
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        when(containerRequest.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY))
+                .thenReturn("s3:GetObject");
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getPath()).thenReturn("/bucket/a/object.txt");
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(containerRequest.getUriInfo()).thenReturn(uriInfo);
+        when(containerRequest.getMethod()).thenReturn("GET");
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAPOINT/20260706/us-east-1/s3/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("222233334444");
+        requestContext.setRegion("us-east-1");
+        requestContext.setS3AccessPointRoute(accessPoint, "bucket", "222233334444");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAPOINT");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
+        when(actionRegistry.resolveRoute("s3", containerRequest)).thenReturn("s3:GetObject");
+        when(actionRegistry.operationForRoute("s3", "s3:GetObject", containerRequest)).thenReturn("s3:GetObject");
+        when(iamService.resolveCallerContext(eq("AKIAPOINT"), any())).thenReturn(CallerContext.of(List.of()));
+        when(arnBuilder.buildResources(eq("s3"), any(), eq(containerRequest), eq("us-east-1"), eq("222233334444"),
+                eq("aws"))).thenReturn(List.of("arn:aws:s3:::bucket/a/object.txt"));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(),
+                eq("arn:aws:s3:::bucket/a/object.txt"), any())).thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(),
+                eq(accessPoint + "/object/a/object.txt"), any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+        CloudTrailService cloudTrail = mock(CloudTrailService.class);
+
+        newFilter(mock(CurrentVertxRequest.class), cloudTrail).filter(containerRequest);
+
+        ArgumentCaptor<Response> denied = ArgumentCaptor.captor();
+        verify(containerRequest).abortWith(denied.capture());
+        assertEquals(403, denied.getValue().getStatus());
+        assertTrue(entityString(denied.getValue()).contains("<Resource>/bucket/a/object.txt</Resource>"));
+        ArgumentCaptor<CloudTrailService.S3EventInput> event = ArgumentCaptor.captor();
+        verify(cloudTrail).emitS3DataEvent(event.capture());
+        assertEquals("bucket", event.getValue().bucketName());
+        assertEquals("a/object.txt", event.getValue().key());
+    }
+
     @Test
     void theGovernanceBypassDecisionIsRecordedForS3ToHonour() {
         // S3Controller lets a delete bypass a lock only as far as this check approved it, so a lock set
