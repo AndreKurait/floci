@@ -773,15 +773,13 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
     }
 
     /**
-     * READY once all environments that the allocation gets are initialized: the requested ones, or those the limit
-     * leaves it. Where READY answers the number asked for whatever stands behind it, an environment counts once a
-     * call can take it, not while it is initialized and its worker has yet to admit it: a call right after READY
-     * would start an environment of its own.
+     * READY once a call can take all environments that the allocation gets: the requested ones, or those the limit
+     * leaves it. One that is initialized while its worker has yet to admit it does not count: a call right after
+     * READY would start an environment of its own.
      */
     private void readyWhenComplete(Allocation allocation) {
         long healthy = allocation.handles.stream().filter(this::healthy)
-                .filter(handle -> !staysReady() || allocation.idle.contains(handle)
-                        || leases.get(handle) == allocation)
+                .filter(handle -> allocation.idle.contains(handle) || leases.get(handle) == allocation)
                 .count();
         if (healthy >= allocation.configuration.requested()
                 || (allocation.launching == 0 && healthy == allocation.handles.size()
