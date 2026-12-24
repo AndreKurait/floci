@@ -6,6 +6,7 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -56,7 +57,7 @@ class ElbV2AccessLogsTest {
     void bucketTakesTheLogs() {
         when(s3Service.bucketPartition("logs")).thenReturn("aws");
         when(s3Service.defaultEncryptionAlgorithm("logs")).thenReturn(Optional.of("AES256"));
-        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
+        when(authorizer.decide(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.ALLOW);
     }
 
@@ -138,15 +139,18 @@ class ElbV2AccessLogsTest {
 
     @Test
     void aBucketPolicyThatKeepsTheServiceOutGetsNoFiles() {
-        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
+        when(authorizer.decide(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.DENY);
         when(authorizer.authorizeAccount(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.DENY);
         logs.record(LOG, record(NOW, "10.0.1.15", "/a"));
 
-        logs.deliver();
+        List<String> logged = refusals(logs::deliver);
 
         verify(s3Service, never()).putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+        assertEquals(1, logged.size(), logged.toString());
+        assertTrue(logged.getFirst().startsWith("IAM enforcement DENY: Elastic Load Balancing action=s3:PutObject"
+                + " resource=arn:aws:s3:::logs/my-prefix/AWSLogs/"), logged.getFirst());
     }
 
     @Test
@@ -181,14 +185,14 @@ class ElbV2AccessLogsTest {
 
     @Test
     void theLegacyRegionalAccountIsLetInWhereTheServiceIsNot() {
-        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
+        when(authorizer.decide(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.DENY);
         when(authorizer.authorizeAccount(eq("arn:aws:iam::127311923021:root"), eq("s3:PutObject"),
                 startsWith("arn:aws:s3:::logs/my-prefix/AWSLogs/"), eq(ARN), eq("123456789012"),
                 eq(Map.of("s3:x-amz-acl", List.of("bucket-owner-full-control")))))
                 .thenReturn(Decision.ALLOW);
 
-        logs.requireDeliverable(LOG);
+        assertEquals(List.of(), refusals(() -> logs.requireDeliverable(LOG)));
 
         verify(s3Service).putObject(eq("logs"), anyString(), any(byte[].class), eq("text/plain"), eq(Map.of()));
     }
@@ -196,7 +200,7 @@ class ElbV2AccessLogsTest {
     @Test
     void aRegionWithoutALegacyAccountNeedsTheService() {
         ElbV2AccessLogs.Log log = new ElbV2AccessLogs.Log("123456789012", "ap-south-2", ARN, "logs", "");
-        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
+        when(authorizer.decide(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.DENY);
 
         assertThrows(AwsException.class, () -> logs.requireDeliverable(log));
@@ -247,6 +251,11 @@ class ElbV2AccessLogsTest {
                 "10.0.0.1:80", 0.001, 0.002, 0.0, 200, 200, 34, 366, "GET http://example.com:80" + path + " HTTP/1.1",
                 "curl/7.46.0", null, null, null, "Root=1-58337262-36d228ad5d99923122bbe354", null, null, "0", time,
                 "forward", null, null, "TID_1234abcd5678ef90", nodeAddress);
+    }
+
+    private static List<String> refusals(Runnable action) {
+        return LogCapture.formattedFromThisThread(ElbV2AccessLogs.class, action).stream()
+                .filter(line -> line.startsWith("IAM enforcement DENY")).toList();
     }
 
     // The request paths of a file's entries, in order.
