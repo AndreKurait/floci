@@ -73,6 +73,7 @@ class ElbV2ZoneBatchTest {
     private static final String REGION = "us-east-1";
     private static final String BALANCER =
             "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123";
+    private static final String SECOND = BALANCER + "4";
     private static final List<String> ZONES = List.of("a", "b", "c");
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -362,8 +363,8 @@ class ElbV2ZoneBatchTest {
         await(listening);
 
         CompletableFuture<Boolean> others = CompletableFuture.supplyAsync(() -> {
-            boolean selected = manager.selectFrontend("other", BALANCER + "4", 443);
-            manager.publishFrontend("other", BALANCER + "4", 443, this, new Backend(10443, true, () -> true));
+            boolean selected = manager.selectFrontend("other", SECOND, 443);
+            manager.publishFrontend("other", SECOND, 443, this, new Backend(10443, true, () -> true));
             return selected && manager.selectFrontend("second", BALANCER, 9443);
         }, Thread::startVirtualThread);
         assertTrue(others.get(5, TimeUnit.SECONDS));
@@ -446,6 +447,51 @@ class ElbV2ZoneBatchTest {
     }
 
     @Test
+    void anEndpointsInterfaceServesThoughAnotherLoadBalancerOfTheServiceChangesMeanwhile() {
+        servedByTwo();
+        AtomicBoolean changed = new AtomicBoolean();
+        onStep = (step, zone) -> {
+            if (step.equals("listen") && zone.equals("b") && changed.compareAndSet(false, true)) {
+                manager.selectFrontend("added", SECOND, 9443);
+            }
+        };
+
+        manager.attachPrivateLinks(ACCOUNT, REGION, List.of(launch("a"), launch("b", SECOND), launch("c")));
+
+        assertNotNull(sources.ticket(transport("a")));
+        assertNotNull(sources.ticket(transport("c")));
+        assertNull(sources.ticket(transport("b")), "it serves again only with every listener that is asked for");
+        manager.publishFrontend("added", SECOND, 9443, this, new Backend(19443, false, () -> true));
+        assertNotNull(sources.ticket(transport("b")));
+    }
+
+    @Test
+    void anInterfaceThatFailsLeavesNothingOfAnotherLoadBalancersEither() {
+        servedByTwo();
+        onStep = (step, zone) -> {
+            if (step.equals("listen") && zone.equals("b")) {
+                throw new IllegalStateException("listen failed");
+            }
+        };
+
+        assertEquals("listen failed", assertThrows(IllegalStateException.class, () -> manager.attachPrivateLinks(
+                ACCOUNT, REGION, List.of(launch("a"), launch("b", SECOND)))).getMessage());
+
+        verify(lifecycle).removeIfExistsStrict("helper-a");
+        verify(lifecycle).removeIfExistsStrict("helper-b");
+        assertNull(sources.ticket(transport("a")));
+        assertNull(sources.ticket(transport("b")));
+    }
+
+    /** Gives each of the two load balancers of an endpoint's service a listener. */
+    private void servedByTwo() {
+        manager.selectFrontend("listener", BALANCER, 8443);
+        manager.publishFrontend("listener", BALANCER, 8443, this, new Backend(18443, false, () -> true));
+        manager.selectFrontend("second", SECOND, 8443);
+        manager.publishFrontend("second", SECOND, 8443, this, new Backend(28443, false, () -> true));
+    }
+
+    @Test
     void noMoreInterfacesStartAtOnceThanTheBound() {
         AtomicInteger running = new AtomicInteger();
         AtomicInteger most = new AtomicInteger();
@@ -506,7 +552,11 @@ class ElbV2ZoneBatchTest {
     }
 
     private static ElbV2VpcNetworkManager.Launch launch(String zone) {
-        return new ElbV2VpcNetworkManager.Launch(BALANCER, eni(zone), List.of("sg-node"));
+        return launch(zone, BALANCER);
+    }
+
+    private static ElbV2VpcNetworkManager.Launch launch(String zone, String balancer) {
+        return new ElbV2VpcNetworkManager.Launch(balancer, eni(zone), List.of("sg-node"));
     }
 
     private static LoadBalancer balancer() {

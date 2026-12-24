@@ -121,20 +121,29 @@ public class ElbV2FrontendManager {
         }
     }
 
-    /** Starts the frontends of one load balancer or endpoint that registered together; all of them serve, or none. */
+    /**
+     * Starts the frontends of one load balancer or endpoint that registered together, those of each load balancer in its
+     * own turn. Those of one all serve, or none; after a failure the caller retires every one.
+     */
     void reconcile(List<String> enis) {
-        List<Node> batch = nodes(enis);
-        if (batch.isEmpty()) {
-            return;
-        }
+        byBalancer(nodes(enis)).forEach(this::reconcile);
+    }
+
+    private void reconcile(String balancer, List<Node> batch) {
         long asked = System.nanoTime();
-        synchronized (turn(batch.getFirst().balancer)) {
+        synchronized (turn(balancer)) {
             StartTimes.since(StartTimes.Step.WAITING, asked);
             synchronized (this) {
                 batch.forEach(node -> node.registered = true);
             }
             synchronize(batch);
         }
+    }
+
+    /** An endpoint of a service with several load balancers has interfaces of each. */
+    private static Map<String, List<Node>> byBalancer(List<Node> nodes) {
+        return nodes.stream().collect(
+                Collectors.groupingBy(node -> node.balancer, LinkedHashMap::new, Collectors.toList()));
     }
 
     private Object turn(String balancer) {
@@ -259,7 +268,7 @@ public class ElbV2FrontendManager {
     }
 
     /**
-     * Brings nodes of one owner to the listeners of their load balancer, in its turn. All of them refuse traffic before
+     * Brings nodes of one owner and load balancer to its listeners, in its turn. All of them refuse traffic before
      * a listener changes in any, and serve again only once every one has its listeners. The monitor is free while the
      * helpers work. Whatever is asked for in the meantime leaves the nodes withdrawn and comes with a turn of its own.
      */
@@ -410,8 +419,7 @@ public class ElbV2FrontendManager {
     void retire(List<String> enis) {
         List<Node> leaving = nodes(enis);
         withdraw(leaving);
-        leaving.stream().collect(Collectors.groupingBy(node -> node.balancer, LinkedHashMap::new, Collectors.toList()))
-                .forEach(this::retire);
+        byBalancer(leaving).forEach(this::retire);
     }
 
     private void retire(String balancer, List<Node> batch) {
