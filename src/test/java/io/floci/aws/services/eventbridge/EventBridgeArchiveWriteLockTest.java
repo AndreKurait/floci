@@ -10,6 +10,7 @@ import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -33,7 +34,7 @@ class EventBridgeArchiveWriteLockTest {
                 archives, new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), JacksonConfig.jsonMapper(), null,
                 mock(TargetDispatcher.class), mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
-                mock(AppSyncTargetValidator.class));
+                mock(AppSyncTargetValidator.class), allowServiceRoles());
         service.createArchive("guarded", SOURCE, "d", null, 7, REGION);
         archives.parkNextWrite();
     }

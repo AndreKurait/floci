@@ -19,6 +19,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -75,7 +76,7 @@ class EventBridgeArchiveCaptureConcurrencyTest {
                 .withStore("eventbridge-archives.json", archives)
                 .withStore("eventbridge-archived-events.json", events);
         return new EventBridgeService(stores, null, new RegionResolver(REGION, account), JacksonConfig.jsonMapper(),
-                null, null, null, new ResourceGroupsTaggingService(null), null, null);
+                null, null, null, new ResourceGroupsTaggingService(null), null, null, allowServiceRoles());
     }
 
     private static void createDefaultBusArchive(EventBridgeService owner) {

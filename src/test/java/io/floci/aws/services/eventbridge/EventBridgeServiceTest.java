@@ -53,6 +53,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.doThrow;
@@ -106,7 +107,8 @@ class EventBridgeServiceTest {
                 replayDispatcherMock,
                 new ResourceGroupsTaggingService(null),
                 mock(AppSyncTargetValidator.class),
-                v2Service
+                v2Service,
+                allowServiceRoles()
         );
     }
 
@@ -2552,7 +2554,7 @@ class EventBridgeServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
                 new ObjectMapper(), null, dispatcherMock, replayDispatcherMock,
                 new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class),
-                new ManualClock(Instant.parse(now)));
+                new ManualClock(Instant.parse(now)), allowServiceRoles());
         service.putRule("timestamp-rule", null, "{\"source\":[\"example.app\"]}", null, RuleState.ENABLED,
                 null, null, null, REGION);
         Target target = new Target();
@@ -3127,7 +3129,8 @@ class EventBridgeServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
                 new ObjectMapper(), null, mock(TargetDispatcher.class), replays,
-                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class), clock);
+                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class), clock,
+                allowServiceRoles());
 
         EventBus bus = timed.createEventBus("orders", null, null, REGION);
         Archive archive = timed.createArchive("kept", bus.getArn(), null, null, 0, REGION);
@@ -3159,7 +3162,8 @@ class EventBridgeServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
                 new ObjectMapper(), null, mock(TargetDispatcher.class), mock(ReplayDispatcher.class),
-                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class), clock);
+                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class), clock,
+                allowServiceRoles());
 
         Rule created = timed.putManagedRule("managed", "events.amazonaws.com", "{\"source\":[\"app\"]}",
                 new Target("t1", "arn:aws:sqs:us-east-1:000000000000:q", null, null), REGION);

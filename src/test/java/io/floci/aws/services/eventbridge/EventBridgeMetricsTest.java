@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -100,7 +101,7 @@ class EventBridgeMetricsTest {
                 mock(ReplayDispatcher.class),
                 new ResourceGroupsTaggingService(null),
                 mock(AppSyncTargetValidator.class),
-                mock(Instance.class));
+                mock(Instance.class), allowServiceRoles());
     }
 
     @Test

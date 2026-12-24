@@ -19,6 +19,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -49,7 +50,7 @@ class EventBridgeManagedRuleTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), MAPPER, null,
                 dispatcher, mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
-                mock(AppSyncTargetValidator.class));
+                mock(AppSyncTargetValidator.class), allowServiceRoles());
         handler = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), MAPPER);
         service.putManagedRule(RULE, PRINCIPAL, "{\"source\":[\"aws.ssm\"]}", new Target(RULE, BUS_ARN, null, null),
                 REGION);

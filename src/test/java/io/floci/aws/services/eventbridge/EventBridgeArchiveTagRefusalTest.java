@@ -16,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -42,7 +43,7 @@ class EventBridgeArchiveTagRefusalTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), MAPPER, null,
                 mock(TargetDispatcher.class), mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
-                mock(AppSyncTargetValidator.class));
+                mock(AppSyncTargetValidator.class), allowServiceRoles());
         handler = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), MAPPER);
         service.createArchive("guarded", SOURCE, "d", null, 7, REGION);
     }

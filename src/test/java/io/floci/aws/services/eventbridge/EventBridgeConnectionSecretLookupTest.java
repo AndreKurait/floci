@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Optional;
 import java.util.Set;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.spy;
@@ -96,6 +97,7 @@ class EventBridgeConnectionSecretLookupTest {
                                               RegionResolver regions) {
         return new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), connections,
-                new InMemoryStorage<>(), regions, JacksonConfig.jsonMapper(), null, null, null, null, null);
+                new InMemoryStorage<>(), regions, JacksonConfig.jsonMapper(), null, null, null, null, null,
+                allowServiceRoles());
     }
 }

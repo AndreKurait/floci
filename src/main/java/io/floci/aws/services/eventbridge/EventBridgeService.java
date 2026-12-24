@@ -12,6 +12,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StarWildcard;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -38,6 +39,7 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2ResourceType;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
@@ -135,6 +137,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private final Clock clock;
     private final Instance<EventBridgeV2Service> v2Service;
     private final Instance<KmsService> kmsService;
+    private final ServiceRoleAuthorizer serviceRoles;
 
     public EventBridgeService(StorageFactory storageFactory,
                               EmulatorConfig config,
@@ -145,9 +148,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                               ReplayDispatcher replayDispatcher,
                               ResourceGroupsTaggingService resourceGroupsTaggingService,
                               AppSyncTargetValidator appSyncTargetValidator,
-                              Instance<EventBridgeV2Service> v2Service) {
+                              Instance<EventBridgeV2Service> v2Service,
+                              ServiceRoleAuthorizer serviceRoles) {
         this(storageFactory, config, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
-                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, null);
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, null, serviceRoles);
     }
 
     @Inject
@@ -161,7 +165,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                               ResourceGroupsTaggingService resourceGroupsTaggingService,
                               AppSyncTargetValidator appSyncTargetValidator,
                               Instance<EventBridgeV2Service> v2Service,
-                              Instance<KmsService> kmsService) {
+                              Instance<KmsService> kmsService,
+                              ServiceRoleAuthorizer serviceRoles) {
         this(
                 storageFactory.create("eventbridge", "eventbridge-buses.json",
                         new TypeReference<Map<String, EventBus>>() {}),
@@ -180,7 +185,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 storageFactory.create("eventbridge", "eventbridge-api-destinations.json",
                         new TypeReference<Map<String, ApiDestination>>() {}),
                 regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
-                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, kmsService, Clock.systemUTC()
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, kmsService, Clock.systemUTC(),
+                serviceRoles
         );
     }
 
@@ -198,10 +204,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                        TargetDispatcher dispatcher,
                        ReplayDispatcher replayDispatcher,
                        ResourceGroupsTaggingService resourceGroupsTaggingService,
-                       AppSyncTargetValidator appSyncTargetValidator) {
+                       AppSyncTargetValidator appSyncTargetValidator,
+                       ServiceRoleAuthorizer serviceRoles) {
         this(busStore, ruleStore, targetStore, archiveStore, archivedEventStore, replayStore, connectionStore,
                 apiDestinationStore, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
-                resourceGroupsTaggingService, appSyncTargetValidator, null, Clock.systemUTC());
+                resourceGroupsTaggingService, appSyncTargetValidator, null, Clock.systemUTC(), serviceRoles);
     }
 
     EventBridgeService(StorageBackend<String, EventBus> busStore,
@@ -219,31 +226,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                        ReplayDispatcher replayDispatcher,
                        ResourceGroupsTaggingService resourceGroupsTaggingService,
                        AppSyncTargetValidator appSyncTargetValidator,
-                       Clock clock) {
+                       Clock clock,
+                       ServiceRoleAuthorizer serviceRoles) {
         this(busStore, ruleStore, targetStore, archiveStore, archivedEventStore, replayStore, connectionStore,
                 apiDestinationStore, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
-                resourceGroupsTaggingService, appSyncTargetValidator, null, clock);
-    }
-
-    EventBridgeService(StorageBackend<String, EventBus> busStore,
-                       StorageBackend<String, Rule> ruleStore,
-                       StorageBackend<String, List<Target>> targetStore,
-                       StorageBackend<String, Archive> archiveStore,
-                       StorageBackend<String, List<ArchivedEvent>> archivedEventStore,
-                       StorageBackend<String, Replay> replayStore,
-                       StorageBackend<String, Connection> connectionStore,
-                       StorageBackend<String, ApiDestination> apiDestinationStore,
-                       RegionResolver regionResolver,
-                       ObjectMapper objectMapper,
-                       RuleScheduler ruleScheduler,
-                       TargetDispatcher dispatcher,
-                       ReplayDispatcher replayDispatcher,
-                       ResourceGroupsTaggingService resourceGroupsTaggingService,
-                       AppSyncTargetValidator appSyncTargetValidator,
-                       Instance<EventBridgeV2Service> v2Service) {
-        this(busStore, ruleStore, targetStore, archiveStore, archivedEventStore, replayStore, connectionStore,
-                apiDestinationStore, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
-                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, Clock.systemUTC());
+                resourceGroupsTaggingService, appSyncTargetValidator, null, clock, serviceRoles);
     }
 
     EventBridgeService(StorageBackend<String, EventBus> busStore,
@@ -262,10 +249,33 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                        ResourceGroupsTaggingService resourceGroupsTaggingService,
                        AppSyncTargetValidator appSyncTargetValidator,
                        Instance<EventBridgeV2Service> v2Service,
-                       Clock clock) {
+                       ServiceRoleAuthorizer serviceRoles) {
         this(busStore, ruleStore, targetStore, archiveStore, archivedEventStore, replayStore, connectionStore,
                 apiDestinationStore, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
-                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, null, clock);
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, Clock.systemUTC(), serviceRoles);
+    }
+
+    EventBridgeService(StorageBackend<String, EventBus> busStore,
+                       StorageBackend<String, Rule> ruleStore,
+                       StorageBackend<String, List<Target>> targetStore,
+                       StorageBackend<String, Archive> archiveStore,
+                       StorageBackend<String, List<ArchivedEvent>> archivedEventStore,
+                       StorageBackend<String, Replay> replayStore,
+                       StorageBackend<String, Connection> connectionStore,
+                       StorageBackend<String, ApiDestination> apiDestinationStore,
+                       RegionResolver regionResolver,
+                       ObjectMapper objectMapper,
+                       RuleScheduler ruleScheduler,
+                       TargetDispatcher dispatcher,
+                       ReplayDispatcher replayDispatcher,
+                       ResourceGroupsTaggingService resourceGroupsTaggingService,
+                       AppSyncTargetValidator appSyncTargetValidator,
+                       Instance<EventBridgeV2Service> v2Service,
+                       Clock clock,
+                       ServiceRoleAuthorizer serviceRoles) {
+        this(busStore, ruleStore, targetStore, archiveStore, archivedEventStore, replayStore, connectionStore,
+                apiDestinationStore, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service, null, clock, serviceRoles);
     }
 
     EventBridgeService(StorageBackend<String, EventBus> busStore,
@@ -285,8 +295,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                        AppSyncTargetValidator appSyncTargetValidator,
                        Instance<EventBridgeV2Service> v2Service,
                        Instance<KmsService> kmsService,
-                       Clock clock) {
+                       Clock clock,
+                       ServiceRoleAuthorizer serviceRoles) {
         this.clock = clock;
+        this.serviceRoles = serviceRoles;
         this.busStore = busStore;
         this.ruleStore = ruleStore;
         this.targetStore = targetStore;
@@ -640,6 +652,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         String effectiveBus = busNameHere(busName, region);
         ensureBusExists(effectiveBus, region);
+        requireAssumableRole(roleArn, buildRuleArn(region, effectiveBus, name));
 
         String key = ruleKey(region, effectiveBus, name);
         Rule rule;
@@ -687,6 +700,18 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
         LOG.infov("Put rule: {0} on bus {1}", name, effectiveBus);
         return rule;
+    }
+
+    /** With IAM enforcement on, refuses a rule role EventBridge cannot assume for the rule. */
+    private void requireAssumableRole(String roleArn, String ruleArn) {
+        if (roleArn == null || roleArn.isBlank()) {
+            return;
+        }
+        String principal = ServicePrincipals.of("events");
+        if (serviceRoles.refusal(roleArn, regionResolver.getAccountId(), principal, ruleArn, List.of()).isPresent()) {
+            throw new AwsException("ValidationException", "Provided role '" + roleArn
+                    + "' cannot be assumed by principal '" + principal + "'.", 400);
+        }
     }
 
     /**

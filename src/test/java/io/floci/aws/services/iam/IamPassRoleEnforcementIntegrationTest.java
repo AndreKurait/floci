@@ -876,7 +876,10 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void anEventBridgeRuleAndEachOfItsTargetsNeedPassRoleOnTheirRoles() {
-        String role = role("events");
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "events-" + suffix(),
+                EnforcementFixtures.policyOf("{\"Effect\":\"Allow\",\"Principal\":"
+                        + "{\"Service\":\"events.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}"),
+                EnforcementFixtures.policyOf(allow("s3:*", "*")));
         String targetRole = role("events-target");
         User user = user("passrole-events");
         String rule = "passrole-rule-" + suffix();

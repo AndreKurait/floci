@@ -19,6 +19,7 @@ import jakarta.enterprise.inject.Instance;
 import java.time.Clock;
 import java.util.List;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
@@ -30,7 +31,7 @@ final class EventBridgeTargetLookupFixtures {
                                       StorageBackend<String, List<Target>> targets, RegionResolver resolver) {
         return new EventBridgeService(buses, rules, targets, new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), resolver,
-                JacksonConfig.jsonMapper(), null, null, null, null, null);
+                JacksonConfig.jsonMapper(), null, null, null, null, null, allowServiceRoles());
     }
 
     /** The eight stores of an EventBridge service as the backend holds them, keys and all, before account scoping. */
@@ -67,6 +68,7 @@ final class EventBridgeTargetLookupFixtures {
                 new AccountAwareStorageBackend<>(stores.replays(), context, defaultAccount),
                 new AccountAwareStorageBackend<>(stores.connections(), context, defaultAccount),
                 new AccountAwareStorageBackend<>(stores.destinations(), context, defaultAccount),
-                regions, JacksonConfig.jsonMapper(), null, null, null, null, null, Clock.systemUTC());
+                regions, JacksonConfig.jsonMapper(), null, null, null, null, null, Clock.systemUTC(),
+                allowServiceRoles());
     }
 }

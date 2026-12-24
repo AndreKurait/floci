@@ -489,6 +489,12 @@ accounts:
 A job definition or task definition named by its family alone is resolved to its latest active revision once: that
 revision is the one checked, and the one submitted or run, even when another is registered in between.
 
+The rule's own `RoleArn` is checked when it is set: with IAM enforcement on, `PutRule`, and a stack that
+creates or updates the rule, refuse a role EventBridge cannot assume with `ValidationException` and the message
+`Provided role '<arn>' cannot be assumed by principal 'events.amazonaws.com'.`, and a stored rule stays as it
+was. The role has to exist in the rule's account and trust `events.amazonaws.com`, and its trust policy sees
+[the rule's ARN as `aws:SourceArn`](https://docs.aws.amazon.com/eventbridge/latest/userguide/cross-service-confused-deputy-prevention.html).
+
 ## API Destination Targets
 
 A matching rule can send events directly to HTTP or HTTPS endpoints via API destinations. An API destination pairs an HTTP endpoint URL and HTTP method with an EventBridge Connection for authentication (API key, basic auth, or OAuth client credentials).

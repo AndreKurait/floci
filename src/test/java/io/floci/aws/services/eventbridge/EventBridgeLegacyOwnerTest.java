@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** EventBridge resources saved before stores kept accounts apart; targets and archived events go with their parent. */
@@ -53,7 +54,8 @@ class EventBridgeLegacyOwnerTest extends LegacyOwnerContract {
 
     @Override
     protected void start(StorageFactory stores) {
-        new EventBridgeService(stores, null, regions, JacksonConfig.jsonMapper(), null, null, null, null, null, null)
+        new EventBridgeService(stores, null, regions, JacksonConfig.jsonMapper(), null, null, null, null, null, null,
+                allowServiceRoles())
                 .init();
     }
 

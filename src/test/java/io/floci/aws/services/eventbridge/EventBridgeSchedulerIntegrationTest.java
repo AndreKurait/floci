@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -65,7 +66,7 @@ class EventBridgeSchedulerIntegrationTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, ACCOUNT),
                 JacksonConfig.jsonMapper(), scheduler, dispatcher, replayDispatcher,
-                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class));
+                new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class), allowServiceRoles());
     }
 
     @AfterEach
