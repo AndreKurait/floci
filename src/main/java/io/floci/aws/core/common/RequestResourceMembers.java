@@ -54,6 +54,14 @@ final class RequestResourceMembers {
             "[A-Za-z][A-Za-z0-9_]*(\\[])?(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)?"
                     + "|[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*){2}"
                     + "|[A-Za-z][A-Za-z0-9_]*\\{\\}(\\.[A-Za-z][A-Za-z0-9_]*){1,2}");
+    /** The step of a path that stands for a structure and every structure inside it, any deep. */
+    static final String ANY_DEPTH = "**";
+    /**
+     * A field of a structure that holds others of its own kind, or of each of a list's, wherever in it the field is:
+     * CreateWebACL's {@code Rules[].**.ARN}, a rule's statement holding statements.
+     */
+    private static final Pattern ANY_DEPTH_MEMBER = Pattern.compile(
+            "[A-Za-z][A-Za-z0-9_]*(\\[])?\\.\\*\\*(\\.[A-Za-z][A-Za-z0-9_]*){1,2}");
     /**
      * A list of structures read below may be a field of a top-level structure, one step before it: RequestSpotFleet's
      * {@code SpotFleetRequestConfig.LaunchSpecifications[].ImageId}; a list of strings there is still none.
@@ -2284,7 +2292,7 @@ final class RequestResourceMembers {
                                                     boolean elementWise, boolean listAbsent) {
         Map<String, List<String>> values = new LinkedHashMap<>();
         members.properties().forEach(member -> {
-            Member read = foundMember(operation, member.getKey());
+            Member read = conditionMember(operation, member.getKey());
             boolean absent = listAbsent && member.getValue().isArray() && member.getValue().size() == 1
                     && member.getValue().get(0).isNull();
             if (read.list() && read.field() == null && !absent || !elementWise && elementWise(member.getKey())
@@ -2346,10 +2354,29 @@ final class RequestResourceMembers {
 
     /**
      * The member a path the table names a resource {@code when} or {@code unless} by reads: a member, a field of its
-     * structures any deep, or of each of a list's structures, read for each of them ({@link #elementWise}).
+     * structures any deep, or of each of a list's structures, read for each of them ({@link #elementWise}), or the first
+     * of a field at any depth ({@link #ANY_DEPTH}).
      */
     static Member conditionMember(String path) {
-        return foundMember("", path);
+        return conditionMember("", path);
+    }
+
+    private static Member conditionMember(String operation, String path) {
+        return ANY_DEPTH_MEMBER.matcher(path).matches() ? anyDepthMember(operation, path) : foundMember(operation, path);
+    }
+
+    private static Member anyDepthMember(String operation, String path) {
+        int dot = path.indexOf('.');
+        if (dot < 0) {
+            return member(operation, path);
+        }
+        Member field = anyDepthMember(operation, path.substring(dot + 1));
+        String step = path.substring(0, dot);
+        if (ANY_DEPTH.equals(step)) {
+            return new Member(step, false, field);
+        }
+        Member outer = member(operation, step);
+        return new Member(outer.name(), outer.list(), field);
     }
 
     /**
@@ -2358,7 +2385,7 @@ final class RequestResourceMembers {
      * from those it holds for (CreateFleet's template named by its name in each config giving no id).
      */
     static boolean elementWise(String path) {
-        return path.contains("[].");
+        return path.contains("[].") && !ANY_DEPTH_MEMBER.matcher(path).matches();
     }
 
     /**
@@ -2447,6 +2474,9 @@ final class RequestResourceMembers {
 
     /** A possibly nested ARN selector; {@code []} reads array elements and {@code {}} reads map values. */
     private static Member arnMember(String operation, String path) {
+        if (ANY_DEPTH_MEMBER.matcher(path).matches()) {
+            return anyDepthMember(operation, path);
+        }
         if (!ARN_MEMBER.matcher(path).matches()) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path + ", which is no member");
         }

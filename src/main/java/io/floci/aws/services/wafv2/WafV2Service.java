@@ -687,35 +687,6 @@ public class WafV2Service {
                 .orElse(Map.of());
     }
 
-    /**
-     * The ARN of the caller's web ACL, IP set, regex pattern set or rule group whose current lock token is
-     * {@code lockToken}, of either scope a request in {@code region} reaches: the resource an update naming that token
-     * acts on, as its handler checks the token against it. Empty for none, a token another change has replaced
-     * among them.
-     */
-    public Optional<String> lockHolder(String lockToken, String region) {
-        List<StorageBackend<String, ? extends WafV2Resource>> stores =
-                List.of(webAclStore, ipSetStore, regexStore, ruleGroupStore);
-        for (String scope : List.of("REGIONAL", "CLOUDFRONT")) {
-            String prefix;
-            try {
-                prefix = homeRegion(scope, region) + KEY_SEPARATOR + scope + ":";
-            } catch (AwsException e) {
-                continue;
-            }
-            for (StorageBackend<String, ? extends WafV2Resource> store : stores) {
-                Optional<String> holder = store.scan(key -> key.startsWith(prefix)).stream()
-                        .filter(resource -> lockToken.equals(resource.getLockToken()))
-                        .map(WafV2Resource::getArn)
-                        .findFirst();
-                if (holder.isPresent()) {
-                    return holder;
-                }
-            }
-        }
-        return Optional.empty();
-    }
-
     // ──────────────────────────── Helpers ────────────────────────────
 
     private WafV2Resource taggable(String resourceArn) {

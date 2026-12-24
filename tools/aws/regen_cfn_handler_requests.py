@@ -920,9 +920,9 @@ PAGES = {
 
 def named_by(resource: dict) -> dict[str, str]:
     """The request members a resource is named by, each with the ARN variable it fills, or itself for one naming the
-    resource whole."""
+    resource whole; the whole member where an ARN is at any depth of it (`Rules[]` for `Rules[].**.ARN`)."""
     members = {member: variable for variable, member in resource.get("fill", {}).items()}
-    for member in [*resource.get("find", []), *([resource["arn"]] if "arn" in resource else [])]:
+    for member in [*resource.get("find", []), *([resource["arn"].split(".**.")[0]] if "arn" in resource else [])]:
         members.setdefault(member, member)
     return members
 

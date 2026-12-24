@@ -375,6 +375,37 @@ class CfnHandlerAccessTest {
                 "arn:aws:cognito-idp:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":userpool/us-east-1_a").isPresent());
     }
 
+    /** A template gives what a rule uses as {@code Arn}, where the request has {@code ARN}. */
+    @ParameterizedTest
+    @CsvSource({"AWS::WAFv2::WebACL, WebACL, webacl", "AWS::WAFv2::RuleGroup, RuleGroup, rulegroup"})
+    void whatTheRulesOfATemplateUseIsAskedForToo(String type, String name, String kind) {
+        String scope = ACL.replace("webacl/", "");
+        String set = scope + "ipset/office/c3d4";
+        String properties = """
+                {"Name": "portal", "Scope": "REGIONAL", "Rules": [{"Name": "office", "Statement": {"NotStatement":
+                  {"Statement": {"IPSetReferenceStatement": {"Arn": "%s"}}}}}]}""".formatted(set);
+        String create = "wafv2:Create" + name;
+        String update = "wafv2:Update" + name;
+        WafV2StoredResourceArns stored = new WafV2StoredResourceArns(mock(WafV2Service.class));
+        Function<String, Executable> creating = statements -> () -> new CfnHandlerAccess(CfnResourceAccesses.enforcing(
+                policy(statements), stored)).requireCreate(type, JacksonConfig.jsonMapper().readTree(properties),
+                UnaryOperator.identity(), Set.of(), REGION);
+        Function<String, Executable> updating = statements -> () -> new CfnHandlerAccess(CfnResourceAccesses.enforcing(
+                policy(statements), stored)).requireChange(type, List.of(Work.UPDATE),
+                JacksonConfig.jsonMapper().readTree(properties), UnaryOperator.identity(), "portal|a1b2|REGIONAL",
+                Map.of("Arn", scope + kind + "/portal/a1b2"), REGION);
+
+        for (Map.Entry<String, Function<String, Executable>> work : Map.of(create, creating, update, updating)
+                .entrySet()) {
+            String own = on("Allow", work.getKey(), scope + kind + "/portal/*");
+            assertTrue(assertRefused(work.getValue().apply(own)).getMessage().contains(set), work.getKey());
+            assertDoesNotThrow(work.getValue().apply(own + "," + on("Allow", work.getKey(), set)));
+            assertRefused(work.getValue().apply(statement("Allow", "*") + "," + on("Deny", work.getKey(), set)));
+            assertRefused(work.getValue().apply(on("Allow", work.getKey(), scope + kind + "/other/*") + ","
+                    + on("Allow", work.getKey(), set)));
+        }
+    }
+
     private static Optional<String> letGo(String statements, String resource) {
         return new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statements))).refusal(
                 "AWS::WAFv2::WebACLAssociation", Work.DELETE, resource + "|" + ACL + "portal/a1b2", Map.of(), REGION);
@@ -504,7 +535,7 @@ class CfnHandlerAccessTest {
 
         AwsException refused = assertRefused(() -> create(creates, IP_SET, ipSet("red"), Set.of()));
         assertTrue(refused.getMessage().contains("is not authorized to perform: wafv2:TagResource on resource: "
-                + sets.formatted("REGIONAL")), refused.getMessage());
+                + sets.formatted("REGIONAL").replace("*", "blocked/")), refused.getMessage());
         assertDoesNotThrow(() -> create(creates + "," + on("Allow", "wafv2:TagResource", sets.formatted("REGIONAL")),
                 IP_SET, ipSet("red"), Set.of()));
         assertRefused(() -> create(creates + "," + on("Allow", "wafv2:TagResource", sets.formatted("CLOUDFRONT")),

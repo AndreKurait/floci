@@ -5241,6 +5241,108 @@ def test_a_required_resource_name_names_the_types_with_a_minted_id_no_other_memb
     assert read([], ["Box"], "CreateView") == [held]
 
 
+def firewall_model() -> dict:
+    """A model of AWS WAF's calls: a rule's statement holds an IP set's ARN, or statements that do."""
+    named = {"Name": "String", "Scope": "String"}
+    service = model({"CreateWebACL": named | {"Rules": "Rules"}, "GetIPSet": named | {"Id": "String"},
+                     "ListKeys": {"Scope": "String", "WebACLName": "String", "WebACLId": "String", "Name": "String"},
+                     "UpdateRuleSetExpiry": named | {"Id": "String"}, "PutSetVersions": named})
+    service["shapes"].update({
+        "Rules": {"type": "list", "member": {"shape": "Rule"}},
+        "Rule": {"type": "structure", "members": {"Name": {"shape": "String"}, "Statement": {"shape": "Statement"}}},
+        "Statement": {"type": "structure", "members": {
+            "NotStatement": {"shape": "NotStatement"}, "IPSetReferenceStatement": {"shape": "IPSetReferenceStatement"},
+            "SoldStatement": {"shape": "SoldStatement"}, "Send": {"shape": "Send"}}},
+        "NotStatement": {"type": "structure", "members": {"Statement": {"shape": "Statement"}}},
+        "IPSetReferenceStatement": {"type": "structure", "members": {"ARN": {"shape": "String"}}},
+        "Send": {"type": "structure", "members": {"RoleArn": {"shape": "String"}, "ARN": {"shape": "String"}}},
+        "SoldStatement": {"type": "structure", "required": ["Name"], "members": {
+            "Name": {"shape": "String", "documentation": "<p>The name of the managed rule group. You use it.</p>"}}}})
+    service["operations"]["PutSetVersions"]["documentation"] = (
+        "<p>The name that you provide here for your managed rule set is the name the customer sees for the "
+        "corresponding managed rule group.</p>")
+    service["shapes"]["UpdateRuleSetExpiryIn"]["members"]["Name"]["documentation"] = "<p>The name of the rule set.</p>"
+    return service
+
+
+FIREWALL_FORMATS = {kind: "arn:${Partition}:svc:${Region}:${Account}:${Scope}/" + kind + "/${Name}/${Id}"
+                    for kind in ("ipset", "managedruleset", "ruleset", "webacl")}
+
+
+def test_a_variable_called_only_name_or_id_is_filled_by_the_member_of_that_very_name():
+    models = {"svc": firewall_model()}
+
+    def read(resources, operation, *types):
+        return r.with_bare_variables(resources, operation, list(types), FIREWALL_FORMATS,
+                                     r.request_members(models, operation), r.member_leads(models, operation))
+
+    whole = {"Id": "Id", "Name": "Name", "Scope": "Scope"}
+    scope = {"type": "ipset", "fill": {"Scope": "Scope"}}
+    assert read([scope], "GetIPSet", "ipset") == [{"type": "ipset", "fill": whole}]
+    # A create names what it makes by all but the id, and no other type it acts on.
+    assert read([], "CreateWebACL", "ipset", "webacl") == [
+        {"type": "webacl", "fill": {"Name": "Name", "Scope": "Scope"}}]
+    # The type's own members name it before the bare one, which is another thing's.
+    assert read([], "ListKeys", "webacl") == [
+        {"type": "webacl", "fill": {"Id": "WebACLId", "Name": "WebACLName", "Scope": "Scope"}}]
+    # An operation about something of the type says so of the member.
+    assert read([], "UpdateRuleSetExpiry", "ruleset") == [{"type": "ruleset", "fill": whole}]
+    assert read([], "UpdateRuleSetExpiry", "webacl") == []
+    # A type its service finds, and one of a single variable, are named as they are.
+    found = {"type": "ipset", "fill": {}, "find": ["Name"]}
+    assert read([found], "GetIPSet", "ipset")[0] == found
+    single = {"ipset": "arn:${Partition}:svc:${Region}:${Account}:ipset/${Name}"}
+    assert r.with_bare_variables([], "GetIPSet", ["ipset"], single, {"Name": "Name"}, {}) == []
+    # One under a parent the request leaves out is not named by its own name.
+    nested = {"ipset": "arn:${Partition}:svc:${Region}:${Account}:vault/${VaultId}/ipset/${Name}"}
+    assert r.with_bare_variables([], "GetIPSet", ["ipset"], nested, {"Name": "Name"}, {}) == []
+
+
+def test_a_variable_an_enum_is_called_is_filled_by_that_enum_alone():
+    models = {"svc": model({"GetLogging": {"Scope": "Scope", "LogScope": "LogScope", "WebACLScope": "String"}})}
+    models["svc"]["shapes"] |= {"Scope": {"type": "string", "enum": ["REGIONAL"]},
+                                "LogScope": {"type": "string", "enum": ["CUSTOMER"]}}
+    by_arn = {"types": ["webacl"], "arn": "ResourceArn"}
+
+    def read(fill):
+        return r.without_other_enums([by_arn, {"type": "webacl", "fill": fill}], "GetLogging", models)[1:]
+
+    assert read({"Scope": "Scope"}) == [{"type": "webacl", "fill": {"Scope": "Scope"}}]
+    assert read({"Scope": "WebACLScope"}) == [{"type": "webacl", "fill": {"Scope": "WebACLScope"}}]
+    assert read({"Scope": "LogScope"}) == []
+    assert read({"Scope": "LogScope", "Name": "Name"}) == [{"type": "webacl", "fill": {"Name": "Name"}}]
+
+
+def test_what_a_structure_that_may_hold_itself_names_is_read_at_any_depth():
+    models = {"svc": firewall_model()}
+    types = ["ipset", "managedruleset", "webacl"]
+    # Only the ARN of a structure named after a type: a role to send to is no resource of the action.
+    assert r.with_arns_at_any_depth([], "CreateWebACL", types, FIREWALL_FORMATS, models) == [
+        {"types": ["ipset"], "arn": "Rules[].**.ARN"}]
+    assert r.with_arns_at_any_depth([], "CreateWebACL", ["webacl"], FIREWALL_FORMATS, models) == []
+    assert r.with_arns_at_any_depth([], "GetIPSet", types, FIREWALL_FORMATS, models) == []
+    # A rule that uses what vendors make as another thing names that type, whichever of it.
+    assert r.with_offered_types([], "CreateWebACL", types, FIREWALL_FORMATS, models) == [
+        {"type": "managedruleset", "fill": {"Scope": "Scope"}, "unless": {"Rules[].**.SoldStatement.Name": [None]}}]
+    assert r.with_offered_types([], "CreateWebACL", ["ipset"], FIREWALL_FORMATS, models) == []
+    assert r.with_offered_types([], "GetIPSet", types, FIREWALL_FORMATS, models) == []
+
+
+def test_a_path_at_any_depth_is_an_arns_and_a_condition_for_absent_only():
+    row = {"types": ["ipset"], "arn": "Rules[].**.ARN"}
+    kinds = {"ipset", "managedruleset"}
+
+    def problems(resource):
+        return r._resource_problems("svc:CreateWebACL", resource, kinds, FIREWALL_FORMATS)
+
+    assert problems(row) == []
+    assert problems(dict(row, arn="Rules[].**"))
+    sold = {"type": "managedruleset", "fill": {"Scope": "Scope"}, "unless": {"Rules[].**.SoldStatement.Name": [None]}}
+    assert problems(sold) == []
+    assert problems(dict(sold, unless={"Rules[].**.SoldStatement.Name": ["x"]}))
+    assert problems(dict(sold, fill={"Name": "Rules[].**.Name"}))
+
+
 def test_a_resource_id_variable_takes_a_member_named_so_and_a_bare_id_the_member_named_after_the_type():
     # CreateOpsMetadata names `opsmetadata/${ResourceId}` by its `ResourceId`.
     assert r._filling("ResourceId", "opsmetadata", 1, {"ResourceId": "ResourceId", "Tags": "Tags[]"}, set()) == \

@@ -48,19 +48,23 @@ Floci emulates the AWS WAF v2 management API. Web ACLs, IP sets, regex pattern s
 | `ListTagsForResource` | Lists tags for a WAF resource |
 <!-- floci:actions:end -->
 
-With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
-Reference lists for it, read from the request: a web ACL, IP set, regex pattern set or rule group by
-the ARN member a request gives (`ARN`, `ResourceARN`, `ResourceArn`, `WebACLArn`), as
-`arn:aws:wafv2:<region>:<account>:regional/webacl/<name>/<id>` or `global/...`, the ARNs WAF v2
-mints. `UpdateWebACL` and `UpdateRuleGroup` are checked on the resource whose current `LockToken`
-they give, of either scope the request's Region reaches. A request naming a resource by its `Name`,
-`Scope` and `Id` alone, and `CreateIPSet` and `CreateRegexPatternSet`, are checked on
-`<scope>/<type>/*/*`, the scope as
+With IAM enforcement on, each action is checked on the resources the AWS [Service Authorization
+Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awswafv2.html)
+lists for it, read from the request: a web ACL, IP set, regex pattern set or rule group by
+the ARN member a request gives (`ARN`, `ResourceARN`, `ResourceArn`, `WebACLArn`), or by its `Scope`,
+`Name` and `Id`, as `arn:aws:wafv2:<region>:<account>:regional/webacl/<name>/<id>`, the scope as
 [the ARNs spell it](https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html)
-(`regional`, or `global` for `CLOUDFRONT`), and
-`CreateWebACL` and `CreateRuleGroup` on `*`, as the generated table reads them. An
-`aws:ResourceTag` condition reads the tags Floci keeps on the web ACL, IP set, regex pattern set or
-rule group.
+(`regional`, or `global` for `CLOUDFRONT`). What a create makes has no ID yet: it is checked on
+`<scope>/<type>/<name>/*`.
+
+`CreateWebACL`, `UpdateWebACL`, `CreateRuleGroup` and `UpdateRuleGroup` are also checked on each IP set,
+regex pattern set and rule group whose ARN the rules give, in nested statements too, so a caller needs
+the action on these as well as on the web ACL or rule group. A web ACL with a
+`ManagedRuleGroupStatement` needs it on `<scope>/managedruleset/*/*`: the customers of a vendor see
+[its managed rule sets as managed rule groups](https://docs.aws.amazon.com/waf/latest/APIReference/API_PutManagedRuleSetVersions.html),
+and the request gives no ID of one. A stack's `AWS::WAFv2::WebACL` and `AWS::WAFv2::RuleGroup` need the
+same. An `aws:ResourceTag` condition reads the tags Floci keeps on the web ACL, IP set, regex pattern
+set or rule group.
 
 ## Scope
 

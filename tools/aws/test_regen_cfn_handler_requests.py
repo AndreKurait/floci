@@ -544,6 +544,11 @@ def test_the_id_of_a_type_named_as_a_member_ends_is_what_its_requests_reach_the_
     assert member("AWS::EC2::VPCCidrBlock") == {"AssociationId": "Id"}
 
 
+def test_a_member_an_arn_is_at_any_depth_of_is_given_whole():
+    assert r.named_by({"types": ["ipset"], "arn": "Rules[].**.ARN"}) == {"Rules[]": "Rules[]"}
+    assert r.giving({"Rules[]": "Rules[]"}, ["Name", "Rules"], False) == {"Rules[]": "Rules"}
+
+
 def test_a_delete_is_named_by_the_properties_named_as_its_members_too():
     fills = {"test:DeleteThing": [{"type": "thing", "fill": {"Thing": "thingName", "Of": "size", "Part": "PartId"}}]}
     needed, _ = needs({"delete": ["test:DeleteThing"]}, operations=fills, identifier=("Id",),

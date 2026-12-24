@@ -1357,6 +1357,12 @@ class RequestResourceMembersTest {
                                     allowed.getFirst());
                         }
                     });
+                    // One named only beside another member, whatever that says (a web ACL's managed rule groups).
+                    resource.unless().forEach((member, refused) -> {
+                        if (refused.equals(List.of(""))) {
+                            given.putIfAbsent(RequestResourceMembers.conditionMember(member), "x");
+                        }
+                    });
                     // A member the table locates in a REST request's path, query or headers goes there, where the
                     // reader takes it from, and the body and the form give it another value, which names nothing.
                     // REST map selectors have no Query form encoding, so they are checked only as JSON.

@@ -3463,6 +3463,10 @@ public final class RequestResources {
 
     /** A body's selector values, traversing structures, array elements and map values. */
     private static void addBodyValues(List<String> values, JsonNode node, RequestResourceMembers.Member member) {
+        if (RequestResourceMembers.ANY_DEPTH.equals(member.name())) {
+            addAtAnyDepth(values, node, member.field());
+            return;
+        }
         JsonNode value = node.get(member.name());
         if (value == null) {
             return;
@@ -3484,6 +3488,18 @@ public final class RequestResources {
                 addElement(values, element, member.field());
             }
         }
+    }
+
+    /**
+     * The values of {@code field} in {@code node} and in everything inside it, its name read in any letter case: a
+     * template's {@code Arn} is the {@code ARN} of the request a stack makes.
+     */
+    private static void addAtAnyDepth(List<String> values, JsonNode node, RequestResourceMembers.Member field) {
+        if (node.isObject()) {
+            node.properties().stream().filter(member -> member.getKey().equalsIgnoreCase(field.name()))
+                    .forEach(member -> addElement(values, member.getValue(), field.field()));
+        }
+        node.forEach(inside -> addAtAnyDepth(values, inside, field));
     }
 
     private static void addElement(List<String> values, JsonNode element, RequestResourceMembers.Member field) {

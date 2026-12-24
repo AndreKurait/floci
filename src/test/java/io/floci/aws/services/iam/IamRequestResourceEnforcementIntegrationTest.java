@@ -5769,12 +5769,12 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
-     * A WAF v2 update is checked on the web ACL whose current lock token it gives, as the table reads it through
-     * {@code LockToken}: a grant on one web ACL's ARN updates it and refuses another. A tag call is checked on the
-     * resource its {@code ResourceARN} names, an {@code aws:ResourceTag} condition reading the tags WAF v2 keeps on it.
+     * A WAF v2 update is checked on the web ACL its {@code Scope}, {@code Name} and {@code Id} name: a grant on one web
+     * ACL's ARN updates it and refuses another. A tag call is checked on the resource its {@code ResourceARN} names, an
+     * {@code aws:ResourceTag} condition reading the tags WAF v2 keeps on it.
      */
     @Test
-    void aWafV2UpdateIsCheckedOnTheWebAclItsLockTokenHolds() {
+    void aWafV2UpdateIsCheckedOnTheWebAclItNames() {
         JsonPath data = webAcl("data");
         JsonPath web = webAcl("web");
         User user = user("res-waf");

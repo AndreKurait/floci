@@ -34079,6 +34079,7 @@
             "action": "wafv2:CreateIPSet",
             "call": "wafv2:CreateIPSet",
             "members": {
+              "Name": "Name",
               "Scope": "Scope"
             },
             "requestTags": true
@@ -34089,6 +34090,8 @@
             "action": "wafv2:UpdateIPSet",
             "call": "wafv2:UpdateIPSet",
             "members": {
+              "Id": "Id",
+              "Name": "Name",
               "Scope": "Scope"
             }
           }
@@ -34098,6 +34101,8 @@
             "action": "wafv2:DeleteIPSet",
             "call": "wafv2:DeleteIPSet",
             "members": {
+              "Id": "Id",
+              "Name": "Name",
               "Scope": "Scope"
             }
           }
@@ -34162,6 +34167,7 @@
             "action": "wafv2:CreateRegexPatternSet",
             "call": "wafv2:CreateRegexPatternSet",
             "members": {
+              "Name": "Name",
               "Scope": "Scope"
             },
             "requestTags": true
@@ -34172,6 +34178,8 @@
             "action": "wafv2:UpdateRegexPatternSet",
             "call": "wafv2:UpdateRegexPatternSet",
             "members": {
+              "Id": "Id",
+              "Name": "Name",
               "Scope": "Scope"
             }
           }
@@ -34181,6 +34189,8 @@
             "action": "wafv2:DeleteRegexPatternSet",
             "call": "wafv2:DeleteRegexPatternSet",
             "members": {
+              "Id": "Id",
+              "Name": "Name",
               "Scope": "Scope"
             }
           }
@@ -34210,13 +34220,24 @@
           {
             "action": "wafv2:CreateRuleGroup",
             "call": "wafv2:CreateRuleGroup",
+            "members": {
+              "Name": "Name",
+              "Scope": "Scope",
+              "Rules[]": "Rules"
+            },
             "requestTags": true
           }
         ],
         "update": [
           {
             "action": "wafv2:UpdateRuleGroup",
-            "call": "wafv2:UpdateRuleGroup"
+            "call": "wafv2:UpdateRuleGroup",
+            "members": {
+              "Id": "Id",
+              "Name": "Name",
+              "Scope": "Scope",
+              "Rules[]": "Rules"
+            }
           }
         ],
         "delete": [
@@ -34224,6 +34245,8 @@
             "action": "wafv2:DeleteRuleGroup",
             "call": "wafv2:DeleteRuleGroup",
             "members": {
+              "Id": "Id",
+              "Name": "Name",
               "Scope": "Scope"
             }
           }
@@ -34253,13 +34276,24 @@
           {
             "action": "wafv2:CreateWebACL",
             "call": "wafv2:CreateWebACL",
+            "members": {
+              "Name": "Name",
+              "Scope": "Scope",
+              "Rules[]": "Rules"
+            },
             "requestTags": true
           }
         ],
         "update": [
           {
             "action": "wafv2:UpdateWebACL",
-            "call": "wafv2:UpdateWebACL"
+            "call": "wafv2:UpdateWebACL",
+            "members": {
+              "Id": "Id",
+              "Name": "Name",
+              "Scope": "Scope",
+              "Rules[]": "Rules"
+            }
           }
         ],
         "delete": [
@@ -34267,6 +34301,8 @@
             "action": "wafv2:DeleteWebACL",
             "call": "wafv2:DeleteWebACL",
             "members": {
+              "Id": "Id",
+              "Name": "Name",
               "Scope": "Scope"
             }
           }

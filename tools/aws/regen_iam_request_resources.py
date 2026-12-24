@@ -223,6 +223,12 @@ Beyond the members' names, botocore's shapes and documentation say what a member
 - the type a non-create is about, which its action does not act on, reaches the acted-on types through their
   service (`through`: a CodeBuild build id, its project), and so does a `ResourceId` naming whatever the action acts
   on (an EMR cluster or Studio its tag calls name);
+- a variable the reference calls only `Name` or `Id`, of a type named by several, is filled by the member of that very
+  name of an operation about the type, or by the type's own (WAF's `GetIPSet`, `GetRateBasedStatementManagedKeys`'
+  `WebACLName`);
+- the `ARN` of a structure named after a type, in one that may hold itself, names one at any depth of it, `**` standing
+  for that depth (`Rules[].**.ARN`, of WAF's `CreateWebACL`), and a structure using what the vendors of a type offer
+  under another word names that type, by its scope alone (`managedruleset`, of a `ManagedRuleGroupStatement`);
 - a request's one required member of the shape `ResourceName` that names nothing else names the types with a minted id
   no other member does, when the request leaves out their ARN: found by it (`find`) where one is left, reached through
   it (`through`) where several are (Lightsail's `GetSetupHistory` and `TagResource`);
@@ -9066,6 +9072,10 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                             requested_members(models), member_leads(models, name)),
                                  types, members, through_members(models, formats))
         resources = with_documented(operation, types, formats, models, resources)
+    resources = without_other_enums(resources, name, models)
+    resources = with_bare_variables(resources, name, types, formats, members, member_leads(models, name))
+    resources = with_arns_at_any_depth(resources, name, types, formats, models)
+    resources = with_offered_types(resources, name, types, formats, models)
     resources = with_valid_arns(resources, name, types, formats, models)
     resources = with_nested_record_find(resources, types, formats, members, models)
     resources = with_find_scope(resources, models, name, formats)
@@ -9327,6 +9337,145 @@ def with_minted_names(operation: str, resources: list[dict], formats: dict[str, 
                 and not {"find", "when", "unless", "default"} & set(resource):
             resource = dict(resource, fill={variables[0]: named[0]})
         found.append(resource)
+    return found
+
+
+def without_other_enums(resources: list[dict], operation: str, models: dict[str, dict]) -> list[dict]:
+    """The resources, without a variable an enum of the service is called, filled by a member of another enum: WAF's
+    `Scope` is `CLOUDFRONT` or `REGIONAL`, and `GetLoggingConfiguration`'s `LogScope` says who manages the logging. One
+    left with nothing is not named by the request."""
+    enums = {shape for model in models.values() for shape, spec in model["shapes"].items() if "enum" in spec}
+    given = _request_shapes(models, operation)
+    found = []
+    for resource in resources:
+        fill = {variable: member for variable, member in resource.get("fill", {}).items()
+                if variable not in enums or given.get(member, variable) == variable or given[member] not in enums}
+        if fill or not resource.get("fill"):
+            found.append(dict(resource, fill=fill) if "fill" in resource else resource)
+    return found
+
+
+def with_bare_variables(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                        members: dict[str, str], leads: dict[str, str]) -> list[dict]:
+    """The resources, with the variables its reference calls no more than `Name` or `Id` of a type named by several
+    filled by the request's members of these very names, of an operation that is about the type or documents one of
+    them as the type's, or by the type's own (`WebACLName`): WAF's `GetIPSet` names
+    `${Scope}/ipset/${Name}/${Id}` whole, `CreateIPSet` all but the id its service mints, and
+    `UpdateManagedRuleSetVersionExpiryDate`'s `Name` is "The name of the managed rule set"."""
+    found = list(resources)
+    single = {member.lower(): member for member, path in members.items() if path == member}
+    subject = stem(SUBJECT_RE.sub("", operation))
+    for kind in types:
+        variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
+        bare = [v for v in variables if not stem(v)]
+        own = {v: single[stem(kind) + v.lower()] for v in bare if stem(kind) + v.lower() in single}
+        plain = {v: single[v.lower()] for v in bare if v.lower() in single}
+        if not own and (related(subject, stem(kind))
+                        or any(doc_names(leads.get(member, ""), kind, formats) for member in plain.values())):
+            own = plain
+        # One under a parent the request leaves out stays to the service that knows the parent (AgentCore's token vault).
+        if len(variables) < 2 or not own or any(stem(v) and v.lower() not in single for v in variables):
+            continue
+        row = next((resource for resource in found if resource.get("type") == kind and "find" not in resource), None)
+        if row is None:
+            row = {"type": kind, "fill": {}}
+            found.append(row)
+        fill = {v: single[v.lower()] for v in variables if stem(v) and v.lower() in single} | own | row["fill"]
+        found[found.index(row)] = dict(row, fill=dict(sorted(fill.items())))
+    return found
+
+
+def _nesting(shapes: dict, name: str) -> tuple[set[str], set[str]]:
+    """The structures a botocore shape holds, itself among them, and those of them inside one that may hold itself."""
+    inside: dict[str, set[str]] = {}
+    left = [name]
+    while left:
+        shape = left.pop()
+        if shape not in inside:
+            held = shapes[shape]
+            inside[shape] = {ref["shape"] for ref in [*held.get("members", {}).values(),
+                                                      *(held[key] for key in ("member", "value") if key in held)]}
+            left += inside[shape]
+
+    def reached(start: str) -> set[str]:
+        seen: set[str] = set()
+        todo = list(inside[start])
+        while todo:
+            shape = todo.pop()
+            if shape not in seen:
+                seen.add(shape)
+                todo += inside[shape]
+        return seen
+
+    nested = {held for shape in inside if shape in reached(shape) for held in reached(shape)}
+    structures = {shape for shape in inside if shapes[shape].get("type") == "structure"}
+    return structures, structures & nested
+
+
+def _nested_structures(models: dict[str, dict], operation: str) -> list[tuple[str, dict, set[str]]]:
+    """Each top-level structure of the operation's request, and list of them (`Rules[]`), that holds a structure that may
+    hold itself, with its model's shapes and the structures inside that one."""
+    found = []
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        shapes = model["shapes"]
+        for member, ref in shapes[spec["input"]["shape"]].get("members", {}).items():
+            listed = shapes[ref["shape"]].get("type") == "list"
+            held = shapes[ref["shape"]]["member"]["shape"] if listed else ref["shape"]
+            nested = _nesting(shapes, held)[1] if shapes[held].get("type") == "structure" else set()
+            if nested:
+                found.append((member + ("[]" if listed else ""), shapes, nested))
+    return found
+
+
+def with_arns_at_any_depth(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                           models: dict[str, dict]) -> list[dict]:
+    """The resources, with those of the action's types whose `ARN` a structure named after the type gives at any depth of
+    one that may hold itself: a statement of WAF's `CreateWebACL` holds an `IPSetReferenceStatement`, or statements
+    that do (`Rules[].**.ARN`)."""
+    found = list(resources)
+    for path, shapes, nested in _nested_structures(models, operation):
+        kinds = [kind for kind in types if kind in formats and any(
+            stem(shape).startswith(stem(kind)) and "ARN" in shapes[shape].get("members", {}) for shape in nested)]
+        row = {"types": kinds, "arn": f"{path}.**.ARN"}
+        if kinds and row not in found:
+            found.append(row)
+    return found
+
+
+# What the vendors of a thing call it and what its users do: "The name that you provide here for your managed rule set is
+# the name the customer sees for the corresponding managed rule group."
+OFFERED_AS_RE = re.compile(r"\bfor your (?P<kind>[a-z ]+?) is the name the customer sees for the corresponding "
+                           r"(?P<offered>[a-z ]+)\.")
+
+
+def with_offered_types(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                       models: dict[str, dict]) -> list[dict]:
+    """The resources, with each type of the action its vendors offer under another word (`OFFERED_AS_RE`), of a request
+    that gives a structure documented to use one by that word: WAF's `managedruleset`, of a `CreateWebACL` with a
+    `ManagedRuleGroupStatement`, whose `Name` is "The name of the managed rule group". Its scope is the request's; its
+    name and id stay open, as AWS's own refusals give it (`global/managedruleset/*/*`)."""
+    found = list(resources)
+    offered = {match.group("offered"): kind for model in models.values() for spec in model["operations"].values()
+               for match in [OFFERED_AS_RE.search(_lead_text(spec.get("documentation")))] if match
+               for kind in types if kind in formats and re.sub(r"[^a-z]", "", match.group("kind")) == kind.lower()}
+    for path, shapes, nested in _nested_structures(models, operation) if offered else ():
+        for holder in sorted(nested):
+            for name, ref in shapes[holder].get("members", {}).items():
+                users = shapes[ref["shape"]]
+                for member in users.get("required", []) if users.get("type") == "structure" else ():
+                    lead = re.match(r"the name of the (.+)$", _lead(users["members"][member].get("documentation")))
+                    if lead is None or lead.group(1) not in offered:
+                        continue
+                    kind = offered[lead.group(1)]
+                    scope = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES and stem(v)
+                             and v in request_members(models, operation)]
+                    row = {"type": kind, "fill": {v: v for v in scope},
+                           "unless": {f"{path}.**.{name}.{member}": [None]}}
+                    if row not in found:
+                        found.append(row)
     return found
 
 
@@ -11272,6 +11421,8 @@ FIND_PATH_RE = re.compile(r"^" + IN_STRUCTURE
 # each of a list's structures, which holds for each of them apart beside a find by that list.
 WHEN_PATH_RE = re.compile(r"^" + IN_STRUCTURE
                           + r"[A-Za-z][A-Za-z0-9_]*(\[](\.[A-Za-z][A-Za-z0-9_]*)+|(\.[A-Za-z][A-Za-z0-9_]*)*)$")
+# A field of a structure that may hold others of its own kind, or of each of a list's, wherever in it the field is.
+ANY_DEPTH = r"[A-Za-z][A-Za-z0-9_]*(?:\[])?\.\*\*(?:\.[A-Za-z][A-Za-z0-9_]*){1,2}"
 # A top-level list of values a resource is named `unless` the request gives none of (`Name[]`, only `[None]`, only
 # for `unless`).
 LISTED_WHEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*\[]$")
@@ -11288,8 +11439,8 @@ FILL_PATH_RE = re.compile(r"^" + IN_STRUCTURE
                           + r"[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*"
                           r"|\[](\.[A-Za-z][A-Za-z0-9_]*(\[]|\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\{}"
                           r"|\{}\.[A-Za-z][A-Za-z0-9_]*|\.[A-Za-z][A-Za-z0-9_]*(\[]|\.[A-Za-z][A-Za-z0-9_]*(\[])?)?)?$")
-# ARN paths can traverse structures, array elements ([]) and map values ({}).
-ARN_PATH_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)?"
+# ARN paths can traverse structures, array elements ([]), map values ({}) and a structure's own kind any deep (**).
+ARN_PATH_RE = re.compile(r"^(?:" + ANY_DEPTH + r"|[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)?"
                          r"|[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){2}"
                          r"|[A-Za-z][A-Za-z0-9_]*\{\}(\.[A-Za-z][A-Za-z0-9_]*){1,2})$")
 # A format's resource that is a literal and one variable, at its end.
@@ -11825,7 +11976,8 @@ def _conditions_problems(operation: str, kinds: list[str], resource: dict) -> li
     for key in ("when", "unless"):
         when = resource.get(key, {})
         if not isinstance(when, dict) or not all(
-                key == "unless" and isinstance(path, str) and LISTED_WHEN_RE.match(path) and values == [None]
+                key == "unless" and isinstance(path, str) and values == [None]
+                and (LISTED_WHEN_RE.match(path) or re.fullmatch(ANY_DEPTH, path))
                 or isinstance(path, str) and WHEN_PATH_RE.match(path) and isinstance(values, list)
                 and values and all(value is None or isinstance(value, str) for value in values)
                 and ("[]" not in path or isinstance(read, str)
