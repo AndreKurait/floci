@@ -247,15 +247,54 @@ class IssuedSessionIntegrationTest {
     }
 
     @Test
-    void otherStsIssuanceIsRefusedEvenWithItsRealTokenAndSecret() throws Exception {
-        ValidatableResponse issued = query("sts", Map.of("Action", "GetSessionToken")).statusCode(200);
-        String prefix = "GetSessionTokenResponse.GetSessionTokenResult.Credentials.";
-        String key = issued.extract().path(prefix + "AccessKeyId");
-        issuedKeys.add(key);
-        String token = issued.extract().path(prefix + "SessionToken");
-        String secret = issued.extract().path(prefix + "SecretAccessKey");
-        given().contentType("application/json").body(proof(key, token, secret)).post(BASE + "verify")
-                .then().statusCode(403).body("code", equalTo("IssuedSessionVerificationFailed"));
+    void aSessionOfTheAccountsRootIsRefusedEvenWithItsRealTokenAndSecret() throws Exception {
+        verified(sessionToken("test"), null).statusCode(403).body("code", equalTo("IssuedSessionVerificationFailed"));
+    }
+
+    @Test
+    void aUserIsVerifiedByItsOwnKeyAndByASessionOfGetSessionToken() throws Exception {
+        String name = "verify-" + UUID.randomUUID();
+        String arn = query("iam", Map.of("Action", "CreateUser", "UserName", name)).statusCode(200)
+                .extract().path("CreateUserResponse.CreateUserResult.User.Arn");
+        String id = iam.getUser(name).getUserId();
+        ValidatableResponse created = query("iam", Map.of("Action", "CreateAccessKey", "UserName", name)).statusCode(200);
+        String prefix = "CreateAccessKeyResponse.CreateAccessKeyResult.AccessKey.";
+        String key = created.extract().path(prefix + "AccessKeyId");
+        List<String> own = List.of(key, "", created.extract().path(prefix + "SecretAccessKey"));
+        List<String> session = sessionToken(key);
+        for (List<String> credential : List.of(own, session)) {
+            Map<String, Object> identity = verified(credential, null).statusCode(200).body("kind", equalTo("USER"))
+                    .body("accountId", equalTo("000000000000")).body("principalArn", equalTo(arn))
+                    .body("principalId", equalTo(id)).body("sessionPolicyPresent", equalTo(false)).extract().as(Map.class);
+            assertEquals(credential == session, identity.containsKey("expiresAt"));
+            assertFalse(identity.containsKey("roleArn") || identity.containsKey("roleId")
+                    || identity.containsKey("roleSessionName"), identity::toString);
+            verified(credential, Map.of("signature", "0".repeat(64))).statusCode(403);
+            verified(credential, Map.of("sessionToken", "another")).statusCode(403);
+        }
+        verified(session, Map.of("sessionToken", "")).statusCode(400);
+        query("iam", Map.of("Action", "UpdateAccessKey", "UserName", name, "AccessKeyId", key, "Status", "Inactive"))
+                .statusCode(200);
+        verified(own, null).statusCode(403);
+        query("iam", Map.of("Action", "DeleteAccessKey", "UserName", name, "AccessKeyId", key)).statusCode(200);
+        query("iam", Map.of("Action", "DeleteUser", "UserName", name)).statusCode(200);
+        verified(session, null).statusCode(403);
+    }
+
+    /** The key, the token and the secret of a session that {@code caller}'s key gets from GetSessionToken. */
+    private List<String> sessionToken(String caller) {
+        ValidatableResponse issued = given().header("Authorization", authorization("sts", caller))
+                .formParams(Map.of("Action", "GetSessionToken")).post("/").then().statusCode(200);
+        List<String> found = List.of("AccessKeyId", "SessionToken", "SecretAccessKey").stream().map(field ->
+                issued.extract().<String>path("GetSessionTokenResponse.GetSessionTokenResult.Credentials." + field)).toList();
+        issuedKeys.add(found.getFirst());
+        return found;
+    }
+
+    private static ValidatableResponse verified(List<String> credential, Map<String, String> changed) throws Exception {
+        Map<String, String> request = proof(credential.get(0), credential.get(1), credential.get(2));
+        request.putAll(changed == null ? Map.of() : changed);
+        return given().contentType("application/json").body(request).post(BASE + "verify").then();
     }
 
     private static AwsRequestSigner signed(ValidatableResponse assumed) {

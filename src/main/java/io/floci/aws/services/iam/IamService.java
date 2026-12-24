@@ -7237,6 +7237,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .map(AccessKey::getSecretAccessKey);
     }
 
+    /**
+     * What an IAM user signs with: its active access key, whichever account holds it, or a live session of
+     * GetSessionToken, which has a token and an end.
+     */
+    record UserCredential(String accountId, IamUser user, String secretAccessKey, String sessionToken, Instant expiration) {
+        @Override
+        public String toString() {
+            return "UserCredential[redacted]";
+        }
+    }
+
+    Optional<UserCredential> userCredential(String accessKeyId) {
+        return activeAccessKeyInAnyAccount(accessKeyId)
+                .filter(key -> !accountClosed(key.accountId()))
+                .flatMap(key -> findUser(key.accountId(), key.value().getUserName()).map(user -> new UserCredential(
+                        key.accountId(), user, key.value().getSecretAccessKey(), "", null)))
+                .or(() -> acceptedSession(accessKeyId).filter(SessionCredential::isSessionTokenCredential)
+                        .flatMap(session -> issuingUser(session).map(user -> new UserCredential(
+                                session.getOriginAccountId(), user, session.getSecretAccessKey(),
+                                session.getSessionToken(), session.getExpiration()))));
+    }
+
     public record EksSessionIdentity(String accountId, String roleArn, String roleId, String instanceId) {}
 
     /** Returns only identity metadata, never the session secret or token. */
