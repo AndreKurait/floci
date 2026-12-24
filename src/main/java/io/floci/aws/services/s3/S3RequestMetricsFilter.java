@@ -134,9 +134,10 @@ public class S3RequestMetricsFilter implements ContainerRequestFilter, Container
         if (key != null && !key.isEmpty() && specs.stream().anyMatch(S3MetricsFilterSpec::needsObjectTags)) {
             objectTags = objectTags(request, bucket, key);
         }
+        String accessPointArn = s3Service.accessPointMadeThrough();
         List<S3RequestMetricsActivity.Target> targets = new ArrayList<>();
         for (S3MetricsFilterSpec spec : specs) {
-            if (spec.matches(key, objectTags)) {
+            if (spec.matches(key, objectTags, accessPointArn)) {
                 targets.add(new S3RequestMetricsActivity.Target(metered.accountId(), metered.region(), bucket,
                         spec.id(), metered.arn(), metered.tags()));
             }

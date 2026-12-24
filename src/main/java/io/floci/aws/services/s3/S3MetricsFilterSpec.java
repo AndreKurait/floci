@@ -10,9 +10,9 @@ import java.util.Optional;
 /**
  * The filter of one stored bucket metrics configuration, read back from the form {@link S3MetricsConfiguration}
  * stored it in: which objects' requests the configuration's metrics count. A configuration without a filter counts
- * every request to the bucket, bucket-level ones included. A filter with a prefix or tags counts only requests that
- * name an object, so a bucket-level request such as a listing is not counted by it. An {@code AccessPointArn} filter
- * counts requests made through that access point, which Floci does not route, so it counts none.
+ * every request to the bucket, bucket-level ones included. A filter, by prefix, tags or access point, counts only
+ * requests that name an object, so a bucket-level request such as a listing is not counted by it, and one with an
+ * {@code AccessPointArn} only those made through that access point.
  */
 record S3MetricsFilterSpec(String id, String prefix, Map<String, String> tags, String accessPointArn) {
 
@@ -48,15 +48,15 @@ record S3MetricsFilterSpec(String id, String prefix, Map<String, String> tags, S
         return Optional.of(new S3MetricsFilterSpec(id.text(), prefix, Map.copyOf(tags), accessPointArn));
     }
 
-    /** Whether a request to the object {@code key} (null: the bucket itself) holding {@code objectTags} counts. */
-    boolean matches(String key, Map<String, String> objectTags) {
-        if (accessPointArn != null) {
-            return false;
-        }
-        if (prefix == null && tags.isEmpty()) {
+    /**
+     * Whether a request to the object {@code key} (null: the bucket itself) holding {@code objectTags} counts, made
+     * through the access point {@code madeThrough}, or to the bucket for null.
+     */
+    boolean matches(String key, Map<String, String> objectTags, String madeThrough) {
+        if (prefix == null && tags.isEmpty() && accessPointArn == null) {
             return true;
         }
-        if (key == null || key.isEmpty()) {
+        if (key == null || key.isEmpty() || accessPointArn != null && !accessPointArn.equals(madeThrough)) {
             return false;
         }
         if (prefix != null && !key.startsWith(prefix)) {

@@ -20,18 +20,18 @@ class S3MetricsFilterSpecTest {
         S3MetricsFilterSpec spec = spec("<Id>EntireBucket</Id>");
 
         assertEquals("EntireBucket", spec.id());
-        assertTrue(spec.matches(null, Map.of()));
-        assertTrue(spec.matches("a/b.txt", Map.of()));
+        assertTrue(spec.matches(null, Map.of(), null));
+        assertTrue(spec.matches("a/b.txt", Map.of(), null));
     }
 
     @Test
     void aPrefixFilterCountsTheObjectsUnderThePrefixOnly() {
         S3MetricsFilterSpec spec = spec("<Id>images</Id><Filter><Prefix>images/</Prefix></Filter>");
 
-        assertTrue(spec.matches("images/a.png", Map.of()));
-        assertFalse(spec.matches("docs/a.txt", Map.of()));
-        assertFalse(spec.matches(null, Map.of()));
-        assertFalse(spec.matches("", Map.of()));
+        assertTrue(spec.matches("images/a.png", Map.of(), null));
+        assertFalse(spec.matches("docs/a.txt", Map.of(), null));
+        assertFalse(spec.matches(null, Map.of(), null));
+        assertFalse(spec.matches("", Map.of(), null));
     }
 
     @Test
@@ -40,10 +40,10 @@ class S3MetricsFilterSpecTest {
                 "<Id>blue</Id><Filter><Tag><Key>team</Key><Value>blue</Value></Tag></Filter>");
 
         assertTrue(spec.needsObjectTags());
-        assertTrue(spec.matches("a.txt", Map.of("team", "blue", "other", "x")));
-        assertFalse(spec.matches("a.txt", Map.of("team", "red")));
-        assertFalse(spec.matches("a.txt", Map.of()));
-        assertFalse(spec.matches(null, Map.of("team", "blue")));
+        assertTrue(spec.matches("a.txt", Map.of("team", "blue", "other", "x"), null));
+        assertFalse(spec.matches("a.txt", Map.of("team", "red"), null));
+        assertFalse(spec.matches("a.txt", Map.of(), null));
+        assertFalse(spec.matches(null, Map.of("team", "blue"), null));
     }
 
     @Test
@@ -52,18 +52,32 @@ class S3MetricsFilterSpecTest {
                 + "<Tag><Key>env</Key><Value>prod</Value></Tag><Tag><Key>team</Key><Value>core</Value></Tag>"
                 + "</And></Filter>");
 
-        assertTrue(spec.matches("logs/a", Map.of("env", "prod", "team", "core")));
-        assertFalse(spec.matches("logs/a", Map.of("env", "prod")));
-        assertFalse(spec.matches("other/a", Map.of("env", "prod", "team", "core")));
+        assertTrue(spec.matches("logs/a", Map.of("env", "prod", "team", "core"), null));
+        assertFalse(spec.matches("logs/a", Map.of("env", "prod"), null));
+        assertFalse(spec.matches("other/a", Map.of("env", "prod", "team", "core"), null));
     }
 
     @Test
-    void anAccessPointFilterCountsNothingBecauseFlociRoutesNoAccessPointRequestsToTheBucket() {
-        S3MetricsFilterSpec spec = spec("<Id>ap</Id><Filter><AccessPointArn>"
-                + "arn:aws:s3:us-east-1:111111111111:accesspoint/ap</AccessPointArn></Filter>");
+    void anAccessPointFilterCountsTheObjectRequestsMadeThroughItAlone() {
+        String accessPoint = "arn:aws:s3:us-east-1:111111111111:accesspoint/ap";
+        S3MetricsFilterSpec spec = spec("<Id>ap</Id><Filter><AccessPointArn>" + accessPoint
+                + "</AccessPointArn></Filter>");
 
-        assertFalse(spec.matches("a.txt", Map.of()));
-        assertFalse(spec.matches(null, Map.of()));
+        assertTrue(spec.matches("a.txt", Map.of(), accessPoint));
+        assertFalse(spec.matches("a.txt", Map.of(), null));
+        assertFalse(spec.matches("a.txt", Map.of(), accessPoint + "2"));
+        assertFalse(spec.matches(null, Map.of(), accessPoint));
+    }
+
+    @Test
+    void anAccessPointAndAPrefixAreBothNeeded() {
+        String accessPoint = "arn:aws:s3:us-east-1:111111111111:accesspoint/ap";
+        S3MetricsFilterSpec spec = spec("<Id>both</Id><Filter><And><Prefix>logs/</Prefix><AccessPointArn>"
+                + accessPoint + "</AccessPointArn></And></Filter>");
+
+        assertTrue(spec.matches("logs/a", Map.of(), accessPoint));
+        assertFalse(spec.matches("logs/a", Map.of(), null));
+        assertFalse(spec.matches("docs/a", Map.of(), accessPoint));
     }
 
     @Test
