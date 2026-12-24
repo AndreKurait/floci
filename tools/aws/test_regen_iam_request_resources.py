@@ -10927,6 +10927,27 @@ def test_a_request_acts_on_what_the_thing_it_names_is_kept_in_where_its_action_r
     assert acts_on(both, "key", "vault") == [both]
 
 
+def test_a_delete_acts_on_all_that_what_it_deletes_holds_where_its_action_requires_it():
+    arn = "arn:${Partition}:glue:${Region}:${Account}:"
+    formats = {"rootcatalog": arn + "catalog", "database": arn + "database/${DatabaseName}",
+               "table": arn + "table/${DatabaseName}/${TableName}", "session": arn + "session/${SessionId}"}
+    database = {"type": "database", "fill": {"DatabaseName": "Name"}, "catalog": {"member": "CatalogId"}}
+    rows = [{"type": "rootcatalog", "fill": {}}, database]
+
+    def acts_on(operation: str, *required: str) -> list[dict]:
+        return r.with_required_held(rows, f"glue:{operation}", formats, set(required))
+
+    # Every table of the database, in the catalog the database is in.
+    assert acts_on("DeleteDatabase", "database", "rootcatalog", "table") == [*rows, dict(database, type="table")]
+    # Not one its action does not require, one the database does not hold, or one of another call.
+    assert acts_on("DeleteDatabase", "database") == acts_on("DeleteDatabase", "session") == rows
+    assert acts_on("UpdateDatabase", "table") == rows
+    held = {row["type"]: row["fill"] for row in
+            json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["glue:DeleteDatabase"]["resources"]}
+    assert held == {"rootcatalog": {}, "database": {"DatabaseName": "Name"}, "table": {"DatabaseName": "Name"},
+                    "userdefinedfunction": {"DatabaseName": "Name"}}
+
+
 def test_the_vendored_table_checks_an_agentcore_provider_and_identity_on_what_keeps_it():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     for kind, container in (("ApiKeyCredentialProvider", "token-vault"), ("Oauth2CredentialProvider", "token-vault"),

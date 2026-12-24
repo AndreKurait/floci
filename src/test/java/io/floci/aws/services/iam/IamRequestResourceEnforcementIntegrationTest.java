@@ -5121,6 +5121,30 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * Deleting a Glue database deletes the tables and the user-defined functions in it, so it takes a grant on all of
+     * them beside the catalog's and the database's, however the request spells the database.
+     */
+    @Test
+    void aGlueDatabaseIsDeletedOnlyByWhoMayDeleteAllItHolds() {
+        String database = "res_held_" + suffix();
+        String glueArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT + ":";
+        glue("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"" + database + "\"}}").statusCode(200);
+        cleanup.register(() -> glue("DeleteDatabase", "{\"Name\":\"" + database + "\"}"));
+        String delete = "{\"Name\":\"" + database.toUpperCase(Locale.ROOT) + "\"}";
+        List<String> needed = List.of(glueArn + "catalog", glueArn + "database/" + database,
+                glueArn + "table/" + database + "/*", glueArn + "userDefinedFunction/" + database + "/*");
+
+        User user = user("res-glue-held");
+        for (String missing : needed) {
+            user.policy(allowOn("glue:DeleteDatabase", needed.stream().filter(arn -> !arn.equals(missing)).toList()));
+            refusedJson(glue(user, "DeleteDatabase", delete), "glue:DeleteDatabase on resource: " + missing);
+        }
+        glue("GetDatabase", delete).statusCode(200);
+        user.policy(allowOn("glue:DeleteDatabase", needed));
+        glue(user, "DeleteDatabase", delete).statusCode(200);
+    }
+
+    /**
      * Glue finds a database, a table and a function by its name in any case and stores it in lower case, so a request
      * is checked on the stored name however it spells it: an allow and a deny on it both hold, for a name, for the
      * name a create gives and for a whole ARN, whose tags are the stored resource's.

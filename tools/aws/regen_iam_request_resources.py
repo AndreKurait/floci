@@ -6469,6 +6469,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
                                     account_members(models, operation.split(":", 1)[1]),
                                     uri_labels(models, operation.split(":", 1)[1]))
     resources = with_required_container(resources, formats, required)
+    resources = with_required_held(resources, operation, formats, required)
     resources = with_single_values(resources, known_formats, single_values(models))
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
     # instance's volumes whatever snapshot a mapping names.
@@ -7667,6 +7668,24 @@ def with_required_container(resources: list[dict], formats: dict[str, str], requ
         if inside is not None:
             own = VARIABLE_RE.findall(formats[kind])
             added.append({"type": kind, "fill": {v: path for v, path in inside["fill"].items() if v in own}})
+    return resources + added
+
+
+def with_required_held(resources: list[dict], operation: str, formats: dict[str, str], required: set[str]) -> list[dict]:
+    """The resources, and for a delete every one of each type the vendored Service Authorization Reference marks the
+    action as requiring that no row names and that what a row names holds, its format having that one's variables beside
+    its own. Glue's DeleteDatabase acts on each `table/<database>/*` and `userDefinedFunction/<database>/*`: "all delete
+    operations require permission on all children of that resource"
+    (https://docs.aws.amazon.com/glue/latest/dg/glue-specifying-resource-arns.html)."""
+    if not operation.split(":", 1)[1].startswith("Delete"):
+        return resources
+    named = {kind for resource in resources for kind in _kinds(resource)}
+    added = []
+    for kind in sorted((required & set(formats)) - named):
+        own = set(VARIABLE_RE.findall(formats[kind])) - KNOWN_VARIABLES
+        holder = next((resource for resource in resources if resource.get("fill") and set(resource["fill"]) < own), None)
+        if holder is not None:
+            added.append(dict(holder, type=kind))
     return resources + added
 
 

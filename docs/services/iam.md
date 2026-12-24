@@ -3189,7 +3189,10 @@ Center's `ListApplicationProviders` on `applicationProvider/*` and Bedrock's `Li
 `application-inference-profile/*` and `inference-profile/*`, whichever type of profile it lists. A list of what is
 kept in another resource it requires is checked on that one too: AgentCore's `ListWorkloadIdentities` on
 `workload-identity-directory/default/workload-identity/*` and on `workload-identity-directory/default`. So is a
-request for one of them, as `GetWorkloadIdentity` is. A type the
+request for one of them, as `GetWorkloadIdentity` is. A delete is checked on all that its resource holds where its
+action requires it: Glue's `DeleteDatabase` on `table/<database>/*` and `userDefinedFunction/<database>/*` beside the
+database and the catalog, as
+[Glue asks](https://docs.aws.amazon.com/glue/latest/dg/glue-specifying-resource-arns.html). A type the
 reference lists without requiring it is not one a list is checked on, as `dataset` for CloudWatch's `ListMetrics`. A
 request naming no resource, whatever the reference lists for its action, is checked on the one AWS is recorded to
 refuse the action on: Step Functions' `ListStateMachines` on `stateMachine:*`, RDS's `DescribeDBInstances` with no
