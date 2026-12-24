@@ -112,11 +112,20 @@ class Ec2ExternalImageCatalogTest {
         assertTrue(error.getMessage().contains("defaultDockerImage"));
     }
 
+    @Test
+    void anImageNamesTheDeviceOfItsSwapVolume() throws Exception {
+        ResolvedAmiImage image = new AmiImageResolver(extension("", "swapDevice: sdc")).resolveImage("ami-local-worker");
+        assertEquals("/dev/sdc", image.swapDevice());
+        assertEquals(0, image.swapGib());
+        assertThrows(IllegalStateException.class, () -> extension("", "swapDevice: ../sdc"));
+    }
+
     private Ec2ImageCatalog extension(String settings, String field) throws Exception {
         Path file = directory.resolve("extension.yaml");
         String id = field.startsWith("imageId: ") ? field.substring("imageId: ".length()) : "ami-local-worker";
         String aliases = field.startsWith("aliases: ") ? field : "aliases: [ami-worker-alias]";
-        String parameter = field.startsWith("publicParameterNames: ") ? "    " + field + "\n" : "";
+        String parameter = field.startsWith("publicParameterNames: ") || field.startsWith("swapDevice: ")
+                ? "    " + field + "\n" : "";
         Files.writeString(file, settings + """
                 includeDefaultImages: true
                 images:

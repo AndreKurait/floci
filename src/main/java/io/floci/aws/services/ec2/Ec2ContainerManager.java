@@ -1773,6 +1773,8 @@ public class Ec2ContainerManager {
                 limits = catalogType.get();
                 specBuilder.withMemoryMb(limits.memoryMib);
                 specBuilder.withCpuUnits(limits.vcpu * 1024);
+                // Docker's own default would let it swap as much as it has memory.
+                specBuilder.withMemorySwapBytes((limits.memoryMib + image.swapGib() * 1024L) * 1024 * 1024);
             } else {
                 LOG.debugv("EC2 instance {0} has unknown instance type {1}; launching without resource limits",
                         instanceId, instanceType);
@@ -1780,7 +1782,7 @@ public class Ec2ContainerManager {
         }
         if (ownUsage != null && guestVmType == null) {
             Set<String> mounted = options.mounts().stream().map(Mount::getTarget).collect(Collectors.toSet());
-            ownUsage.files(instanceId, limits).forEach((file, hidden) -> {
+            ownUsage.files(instanceId, limits, image.swapDevice(), image.swapGib()).forEach((file, hidden) -> {
                 if (!mounted.contains(hidden)) {
                     specBuilder.withReadOnlyBind(file, hidden);
                 }

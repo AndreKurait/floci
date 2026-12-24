@@ -237,6 +237,7 @@ public class Ec2ImageCatalog {
             require(image.architecture, "architecture");
             require(image.creationDate, "creationDate");
             image.validateVolumeMounts();
+            image.validateSwapDevice();
             image.validateGuestVm();
 
             for (String alias : image.aliases()) {
@@ -358,6 +359,11 @@ public class Ec2ImageCatalog {
          * cluster whose every worker image does so runs no CoreDNS Deployment. Only a guest VM image may declare it.
          */
         public Boolean nodeLocalClusterDns;
+        /**
+         * Where the image's boot looks for an EBS volume to make its swap space of. An instance launched with a volume
+         * there can swap as much as the volume holds, and sees that in {@code /proc/swaps}.
+         */
+        public String swapDevice;
         public String provenance;
         public List<VolumeMount> volumeMounts = List.of();
 
@@ -404,6 +410,21 @@ public class Ec2ImageCatalog {
                         throw new IllegalStateException("Conflicting EC2 image catalog volume mounts");
                     }
                 }
+            }
+        }
+
+        private void validateSwapDevice() {
+            if (swapDevice == null) {
+                return;
+            }
+            if (!Ec2Service.validDeviceName(swapDevice)) {
+                throw new IllegalStateException("Invalid EC2 image catalog swap device: " + swapDevice);
+            }
+            swapDevice = Ec2Service.normalizedDevice(swapDevice);
+            if (guestVmMemoryOverheadMib != null
+                    || volumeMounts.stream().anyMatch(mount -> mount.device().equals(swapDevice))) {
+                throw new IllegalStateException("EC2 image catalog image " + imageId
+                        + " cannot have its swap device in a guest VM or at a volume mount");
             }
         }
 

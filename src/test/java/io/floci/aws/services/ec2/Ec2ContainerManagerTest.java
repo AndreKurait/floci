@@ -3196,6 +3196,18 @@ class Ec2ContainerManagerTest {
         assertEquals("container:" + (protectedNamespace ? "firewall-helper" : TEST_HELPER_ID), spec.networkMode());
     }
 
+    /** A t3.micro, which has 1 GiB of memory, with and without a volume of 2 GiB at the image's swap device. */
+    @Test
+    void anInstanceSwapsAsMuchAsItsSwapVolumeHolds() throws Exception {
+        ResolvedAmiImage image = new ResolvedAmiImage("ubuntu:24.04", ResolvedAmiImage.DEFAULT_RUNTIME, false, null,
+                List.of(), 0, "/dev/sdc", 0);
+
+        assertEquals(3L * 1024 * 1024 * 1024, launchConfiguredGuest(image.withSwapGib(2), Map.of(), false, false, false)
+                .linuxOptions().memorySwapBytes());
+        assertEquals(1024L * 1024 * 1024, launchConfiguredGuest(image, Map.of(), false, false, false)
+                .linuxOptions().memorySwapBytes());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aGuestVmImageIsSizedFromItsInstanceTypeAndHoldsOnlyItsSandboxCapabilities(boolean protectedNamespace)

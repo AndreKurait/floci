@@ -56,8 +56,9 @@ class Ec2OwnUsageTest {
     void oneHelperGivesEveryInstanceItsFiles() {
         assertEquals(Map.of("/volumes/usage/_data/i-1/stat", "/proc/stat",
                 "/volumes/usage/_data/i-1/loadavg", "/proc/loadavg",
-                "/volumes/usage/_data/i-1/meminfo", "/proc/meminfo"), usage.files("i-1", small));
-        assertEquals(3, usage.files("i-2", null).size());
+                "/volumes/usage/_data/i-1/meminfo", "/proc/meminfo",
+                "/volumes/usage/_data/i-1/swaps", "/proc/swaps"), usage.files("i-1", small, null, 0));
+        assertEquals(4, usage.files("i-2", null, null, 0).size());
         verify(containers).createAndStart(any());
 
         when(containers.isContainerRunning("helper")).thenReturn(false);
@@ -71,9 +72,9 @@ class Ec2OwnUsageTest {
                 .thenReturn(new ContainerInfo("helper", Map.of()));
         ContainerExecStubs.completeEveryExec(docker, "helper", 1L, "", "No cgroup v2");
 
-        assertEquals(Map.of(), usage.files("i-1", small));
-        assertEquals(Map.of(), usage.files("i-2", small));
-        assertEquals(Map.of(), usage.files("i-3", small));
+        assertEquals(Map.of(), usage.files("i-1", small, null, 0));
+        assertEquals(Map.of(), usage.files("i-2", small, null, 0));
+        assertEquals(Map.of(), usage.files("i-3", small, null, 0));
 
         // Once more after a fault of Docker's, but not on a host that cannot do it.
         verify(containers, times(2)).createAndStart(any());
@@ -82,8 +83,8 @@ class Ec2OwnUsageTest {
 
     @Test
     void itEndsWithTheLastInstance() {
-        usage.files("i-1", small);
-        usage.files("i-2", small);
+        usage.files("i-1", small, null, 0);
+        usage.files("i-2", small, null, 0);
         when(containers.ownContainerId(anyString(), any())).thenReturn(Optional.of("helper"));
 
         ContainerExecStubs.completeEveryExec(docker, "helper", 0L, "i-2\n", "");
@@ -98,7 +99,7 @@ class Ec2OwnUsageTest {
 
     @Test
     void whenFlociStopsItStaysWithAnInstanceThatRuns() {
-        usage.files("i-1", small);
+        usage.files("i-1", small, null, 0);
         when(containers.ownContainerId(anyString(), any())).thenReturn(Optional.of("helper"));
 
         instances(container("i-1", "running"), container("volume-helper", "running"));
@@ -130,7 +131,7 @@ class Ec2OwnUsageTest {
 
     @Test
     void aShutdownDropsAllFilesAtOnce() {
-        usage.files("i-1", small);
+        usage.files("i-1", small, null, 0);
         clearInvocations(docker);
         usage.beginShutdown();
         usage.forget("i-1");
