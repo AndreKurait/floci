@@ -171,7 +171,15 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             return Long.parseLong(field);
         }
 
-        /** What came after {@code earlier}, a reading of the same device. */
+        /** Whether this is a later reading of the same device. One that was made anew counts from 0 again. */
+        public boolean follows(IoCounters earlier) {
+            return device.equals(earlier.device) && reads >= earlier.reads && readBytes >= earlier.readBytes
+                    && readMillis >= earlier.readMillis && writes >= earlier.writes
+                    && writtenBytes >= earlier.writtenBytes && writeMillis >= earlier.writeMillis
+                    && busyMillis >= earlier.busyMillis && queuedMillis >= earlier.queuedMillis;
+        }
+
+        /** What came after {@code earlier}, which this {@link #follows}. */
         public IoCounters since(IoCounters earlier) {
             return new IoCounters(device, reads - earlier.reads, readBytes - earlier.readBytes,
                     readMillis - earlier.readMillis, writes - earlier.writes, writtenBytes - earlier.writtenBytes,

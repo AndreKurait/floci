@@ -93,6 +93,21 @@ class EbsVolumeMetricsPublisherTest {
         assertEquals(60, point("VolumeIdleTime", FIRST_TICK.plusSeconds(240), "vol-data", null).sum());
     }
 
+    /** The host removes a loop device and makes one of the same name, which begins to count anew. */
+    @Test
+    void aDeviceThatWasMadeAnewHasNoSampleOfThatMinute() {
+        attached(volume("vol-data", "gp3", "i-1"));
+        IoCounters anew = new IoCounters("loop3", 2, 8_192, 1, 3, 12_288, 1, 2, 2);
+        when(devices.ioCounters()).thenReturn(Map.of("vol-data", BEFORE), Map.of("vol-data", anew));
+
+        publisher.publish(FIRST_TICK);
+        publisher.publish(SECOND_TICK);
+        publisher.publish(SECOND_TICK.plusSeconds(60));
+
+        assertNull(point("VolumeWriteOps", SECOND_TICK, "vol-data", null));
+        assertEquals(0, point("VolumeWriteOps", SECOND_TICK.plusSeconds(60), "vol-data", null).sum());
+    }
+
     private void attached(VolumeInUse... volumes) {
         when(ec2.volumesOfRunningInstances()).thenReturn(List.of(volumes));
     }

@@ -110,7 +110,7 @@ public class EbsVolumeMetricsPublisher {
             IoCounters then = before.get(volume.volumeId());
             if (now == null) {
                 uses.add(new Use(volume, IDLE));
-            } else if (then != null && then.device().equals(now.device())) {
+            } else if (then != null && now.follows(then)) {
                 uses.add(new Use(volume, now.since(then)));
             }
         }
