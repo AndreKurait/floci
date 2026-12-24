@@ -6512,13 +6512,15 @@ public class CloudFormationService implements ResourceProvider {
             if (resource.getPhysicalId() == null || (!completed && !ownedFailedResource)) {
                 continue;
             }
-            if (skipRetainedResource(stack, resource, true)
-                    || skipReplacedResource(stack, resource, region, ownerAccount(stack))) {
+            if (skipRetainedResource(stack, resource, true)) {
                 continue;
             }
             addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                     resource.getResourceType(), "DELETE_IN_PROGRESS", null);
             try {
+                if (skipReplacedResource(stack, resource, region, ownerAccount(stack))) {
+                    continue;
+                }
                 deleteResourcePhysically(stack, resource, region, ownerAccount(stack), true);
                 completeResourceDeletion(stack, resource);
             } catch (Exception e) {
@@ -6565,8 +6567,7 @@ public class CloudFormationService implements ResourceProvider {
 
         List<StackResource> failed = new ArrayList<>();
         for (StackResource resource : removedOrConditionFalseResources(stack, resources, conditions, region)) {
-            if (resource.getPhysicalId() == null || skipRetainedResource(stack, resource, false)
-                    || skipReplacedResource(stack, resource, region, ownerAccount(stack))) {
+            if (resource.getPhysicalId() == null || skipRetainedResource(stack, resource, false)) {
                 stack.getResources().remove(resource.getLogicalId());
                 continue;
             }
@@ -6609,6 +6610,10 @@ public class CloudFormationService implements ResourceProvider {
     private UpdateCleanupFailure deleteRemovedResource(Stack stack, StackResource resource, String region,
                                                        boolean lastAttempt) {
         try {
+            if (skipReplacedResource(stack, resource, region, ownerAccount(stack))) {
+                stack.getResources().remove(resource.getLogicalId());
+                return null;
+            }
             deleteResourcePhysically(stack, resource, region, ownerAccount(stack), false);
             addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                     resource.getResourceType(), "DELETE_COMPLETE", null);
@@ -7081,13 +7086,15 @@ public class CloudFormationService implements ResourceProvider {
                 if (resource.getPhysicalId() == null || !isDeletableOnStackDelete(resource)) {
                     continue;
                 }
-                if (skipRetainedResource(stack, resource, createRollback)
-                        || skipReplacedResource(stack, resource, region, accountId)) {
+                if (skipRetainedResource(stack, resource, createRollback)) {
                     continue;
                 }
                 addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                         resource.getResourceType(), "DELETE_IN_PROGRESS", null);
                 try {
+                    if (skipReplacedResource(stack, resource, region, accountId)) {
+                        continue;
+                    }
                     deleteResourcePhysically(stack, resource, region, accountId, undoesCreates);
                     completeResourceDeletion(stack, resource);
                 } catch (Exception e) {
@@ -7200,7 +7207,8 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * Leaves alone an entity that a delete retried after it failed finds is not the one the stack made: it was
      * removed and made again under the same name since, and the name is all the stack's record holds. The resource
-     * is reported {@code DELETE_SKIPPED} with the reason, and the entity stays as it is.
+     * is reported {@code DELETE_SKIPPED} with the reason, and the entity stays as it is. An entity that cannot be
+     * read to tell fails the delete instead, which the caller treats as any delete that failed.
      *
      * @return {@code true} when the entity was left in place
      */

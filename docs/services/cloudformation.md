@@ -3246,6 +3246,18 @@ parameter is refused when the stack is in any other status, when it names a reso
 not have or has already deleted, or when it names one twice. A retry while that delete is still
 running must repeat the same list in the same order.
 
+A resource whose delete failed keeps, with the stack, what tells the entity it failed on from one made
+later under the same name. It does so for the types whose physical id is only a name: an S3 bucket,
+a DynamoDB table or global table, an SQS queue, a log group, a Kinesis stream, an SNS topic, an IAM
+role and an IAM managed policy. What it keeps is the creation time or the id the service gave the
+entity. A retried delete, from `DeleteStack` or from the cleanup of an update, reads it again
+first. When the entity was removed and another was made under the same name since, the retry leaves
+the new one in place and reports the resource as `DELETE_SKIPPED`, with the reason in the status
+reason and in the event; the stack still reaches `DELETE_COMPLETE`, and an update drops the resource
+from the stack. When the entity cannot be read to tell, the resource stays `DELETE_FAILED` for the
+next retry. A resource of any other type, and a resource saved without this note, such as one whose
+delete failed in a stack stored by an earlier version, is deleted on a retry by its name as before.
+
 A `DeleteStack` that arrives while the stack is still being created or updated waits for that
 operation: a create stops before its next resource, an update runs to its end, and the delete then
 removes everything the stack holds, its exports included. Until the delete starts, the stack keeps

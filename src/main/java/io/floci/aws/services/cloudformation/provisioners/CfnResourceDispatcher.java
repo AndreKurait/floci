@@ -57,11 +57,18 @@ public class CfnResourceDispatcher {
     private final CfnChosenIds chosenIds;
     private final CfnResourceAccess access;
     private final CfnHandlerAccess handlers;
+    private final CfnEntityIdentities identities;
+
+    public CfnResourceDispatcher(ObjectMapper objectMapper, CloudFormationResourceRegistry registry,
+                                 CfnDynamicReferences dynamicReferences, EmulatorConfig config,
+                                 CfnResourceAccess access) {
+        this(objectMapper, registry, dynamicReferences, config, access, CfnEntityIdentities.none());
+    }
 
     @Inject
     public CfnResourceDispatcher(ObjectMapper objectMapper, CloudFormationResourceRegistry registry,
                                  CfnDynamicReferences dynamicReferences, EmulatorConfig config,
-                                 CfnResourceAccess access) {
+                                 CfnResourceAccess access, CfnEntityIdentities identities) {
         this.objectMapper = objectMapper;
         this.registry = registry;
         this.dynamicReferences = dynamicReferences;
@@ -70,6 +77,7 @@ public class CfnResourceDispatcher {
         this.access = Objects.requireNonNull(access, "access");
         this.handlers = new CfnHandlerAccess(access, resourceType -> registry.forType(resourceType)
                 .map(owner -> owner.requiresItsRequests(resourceType)).orElse(false));
+        this.identities = Objects.requireNonNull(identities, "identities");
     }
 
     /**
@@ -552,48 +560,25 @@ public class CfnResourceDispatcher {
 
     /**
      * Keeps what tells the entity of a resource whose delete just failed from one made later under the same name, for
-     * {@link #replacedSinceDeleteFailed}. Nothing is kept when the type cannot tell or the entity is gone, and what an
-     * earlier failure kept stays: it names the entity the stack made.
+     * {@link #replacedSinceDeleteFailed}; see {@link CfnEntityIdentities#record}.
      */
     public void recordIdentity(StackResource resource, String region, String accountId) {
-        if (resource.getAttributes().containsKey(CfnDeletes.IDENTITY_ATTR)) {
-            return;
-        }
-        try {
-            liveIdentity(resource, region, accountId)
-                    .ifPresent(identity -> resource.getAttributes().put(CfnDeletes.IDENTITY_ATTR, identity));
-        } catch (RuntimeException e) {
-            LOG.debugv(e, "Could not read the identity of {0} ({1}) after its delete failed",
-                    resource.getResourceType(), resource.getPhysicalId());
+        if (!isStub(resource.getPhysicalId(), resource.getAttributes())) {
+            identities.record(resource, region, accountId);
         }
     }
 
     /**
-     * Why a delete retried after it failed leaves the entity alone, or empty when it goes ahead: the resource kept
-     * what identified the entity it failed on, and the entity under the name now is another one, made since, which
-     * the stack never created. An entity that cannot be read to tell is left alone too.
+     * Why a delete retried after it failed leaves the entity alone, or empty when it goes ahead; see
+     * {@link CfnEntityIdentities#replacedSince}.
+     *
+     * @throws IllegalStateException when the entity cannot be read to tell
      */
     public Optional<String> replacedSinceDeleteFailed(StackResource resource, String region, String accountId) {
-        String kept = resource.getAttributes().get(CfnDeletes.IDENTITY_ATTR);
-        if (kept == null || !"DELETE_FAILED".equals(resource.getStatus())) {
-            return Optional.empty();
-        }
-        String subject = resource.getResourceType() + " " + resource.getPhysicalId();
-        try {
-            return liveIdentity(resource, region, accountId).filter(live -> !live.equals(kept))
-                    .map(live -> subject + " is no longer the one this stack created, so it is left in place");
-        } catch (RuntimeException e) {
-            return Optional.of(subject + " could not be read to tell whether it is the one this stack created,"
-                    + " so it is left in place: " + e.getMessage());
-        }
-    }
-
-    private Optional<String> liveIdentity(StackResource resource, String region, String accountId) {
         if (isStub(resource.getPhysicalId(), resource.getAttributes())) {
             return Optional.empty();
         }
-        return registry.forType(resource.getResourceType())
-                .flatMap(owner -> owner.identity(resource, region, accountId));
+        return identities.replacedSince(resource, region, accountId);
     }
 
     /**

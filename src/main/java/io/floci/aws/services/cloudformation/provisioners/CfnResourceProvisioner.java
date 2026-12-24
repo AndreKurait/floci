@@ -162,16 +162,6 @@ public interface CfnResourceProvisioner {
     }
 
     /**
-     * What tells the entity this resource names from one made later under the same name: an id or a creation time
-     * the service gave it, read from the live entity. Empty when the entity is gone or this type cannot tell. A type
-     * whose physical id is only a name answers, so that a delete retried after it failed removes the entity it
-     * failed on and leaves one that has taken the name since.
-     */
-    default Optional<String> identity(StackResource resource, String region, String accountId) {
-        return Optional.empty();
-    }
-
-    /**
      * Why the stack operation being run may not delete {@code resource}, for a type whose resource provider schema does
      * not say what a delete needs; empty, the default, when it may.
      */

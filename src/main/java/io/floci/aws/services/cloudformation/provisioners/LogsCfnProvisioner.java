@@ -22,7 +22,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -419,14 +418,6 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         if (!tags.isEmpty()) {
             logsService.tagLogGroup(name, tags, region);
         }
-    }
-
-    /** The creation time of the group under the name, which a group made later under it does not share. */
-    @Override
-    public Optional<String> identity(StackResource resource, String region, String accountId) {
-        return Optional.ofNullable(heldGroup(resource.getPhysicalId(), region))
-                .filter(group -> group.getCreatedTime() != 0)
-                .map(group -> String.valueOf(group.getCreatedTime()));
     }
 
     @Override

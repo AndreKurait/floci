@@ -46,7 +46,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -154,18 +153,6 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             case "Custom::DynamoDBReplica" -> deleteReplica(resource, region);
             default -> delete(resource.getResourceType(), resource.getPhysicalId(), region);
         }
-    }
-
-    /** The creation time of the table under the name, which a table made later under it does not share. */
-    @Override
-    public Optional<String> identity(StackResource resource, String region, String accountId) {
-        if (!"AWS::DynamoDB::Table".equals(resource.getResourceType())
-                && !"AWS::DynamoDB::GlobalTable".equals(resource.getResourceType())) {
-            return Optional.empty();
-        }
-        return Optional.ofNullable(describeOrNull(new Scope(accountId, region), resource.getPhysicalId()))
-                .map(table -> table.getCreationDateTime())
-                .map(Object::toString);
     }
 
     @Override
