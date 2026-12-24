@@ -980,10 +980,38 @@ class EmrServerlessJobRunServiceTest {
         }
 
         assertEquals("s3://logs/app-level/applications/" + logged + "/jobs/" + inherited + "/SPARK_DRIVER/",
-                runner.jobs.get(0).logFolder());
+                runner.jobs.get(0).logFolder().uri());
         assertEquals("s3://logs/job-level/applications/" + logged + "/jobs/" + overridden + "/SPARK_DRIVER/",
-                runner.jobs.get(1).logFolder());
+                runner.jobs.get(1).logFolder().uri());
         assertNull(runner.jobs.get(2).logFolder());
+    }
+
+    /** The key belongs to the destination it is given with, so a run with its own has the application's no more. */
+    @Test
+    void aRunsDriverLogsAreEncryptedWithTheKeyOfTheirDestination() {
+        FakeRunner runner = new FakeRunner();
+        EmrServerlessJobRunService service = dockerService(runner);
+        MonitoringConfiguration monitoring = new MonitoringConfiguration();
+        monitoring.setProperty("s3MonitoringConfiguration",
+                Map.of("logUri", "s3://logs/app-level", "encryptionKeyArn", "app-key"));
+        String logged = application("logged", "emr-7.5.0", monitoring);
+        StartJobRunRequest ownKey = request(null, null);
+        ownKey.setConfigurationOverrides(Map.of("monitoringConfiguration", Map.of("s3MonitoringConfiguration",
+                Map.of("logUri", "s3://logs/job-level/", "encryptionKeyArn", "job-key"))));
+        StartJobRunRequest noKey = request(null, null);
+        noKey.setConfigurationOverrides(Map.of("monitoringConfiguration",
+                Map.of("s3MonitoringConfiguration", Map.of("logUri", "s3://logs/job-level/"))));
+
+        service.startJobRun(logged, request(null, null));
+        service.startJobRun(logged, ownKey);
+        service.startJobRun(logged, noKey);
+        for (int i = 0; i < 3; i++) {
+            runNext();
+        }
+
+        assertEquals("app-key", runner.jobs.get(0).logFolder().kmsKeyId());
+        assertEquals("job-key", runner.jobs.get(1).logFolder().kmsKeyId());
+        assertNull(runner.jobs.get(2).logFolder().kmsKeyId());
     }
 
     @Test
@@ -992,13 +1020,13 @@ class EmrServerlessJobRunServiceTest {
         app.setMonitoringConfiguration(s3LogUri("s3://logs"));
 
         assertEquals("s3://logs/applications/app/jobs/run/attempts/1/SPARK_DRIVER/",
-                EmrServerlessJobRunService.driverLogFolder(app, run("emr-7.1.0", "STREAMING", null)));
+                EmrServerlessJobRunService.driverLogFolder(app, run("emr-7.1.0", "STREAMING", null)).uri());
         assertEquals("s3://logs/applications/app/jobs/run/attempts/1/SPARK_DRIVER/",
-                EmrServerlessJobRunService.driverLogFolder(app, run("emr-spark-8.1.0", "BATCH", 3)));
+                EmrServerlessJobRunService.driverLogFolder(app, run("emr-spark-8.1.0", "BATCH", 3)).uri());
         assertEquals("s3://logs/applications/app/jobs/run/SPARK_DRIVER/",
-                EmrServerlessJobRunService.driverLogFolder(app, run("emr-7.1.0", "BATCH", 1)));
+                EmrServerlessJobRunService.driverLogFolder(app, run("emr-7.1.0", "BATCH", 1)).uri());
         assertEquals("s3://logs/applications/app/jobs/run/SPARK_DRIVER/",
-                EmrServerlessJobRunService.driverLogFolder(app, run("emr-7.0.0", "STREAMING", null)));
+                EmrServerlessJobRunService.driverLogFolder(app, run("emr-7.0.0", "STREAMING", null)).uri());
     }
 
     @Test
@@ -1026,7 +1054,7 @@ class EmrServerlessJobRunServiceTest {
         // "the attempt generates its own set of logs".
         String driver = "s3://logs/applications/" + logged + "/jobs/" + jobRunId + "/attempts/%d/SPARK_DRIVER/";
         assertEquals(List.of(driver.formatted(1), driver.formatted(2), driver.formatted(3)),
-                runner.jobs.stream().map(SparkJobRunner.Job::logFolder).toList());
+                runner.jobs.stream().map(job -> job.logFolder().uri()).toList());
         JobRun first = service.getJobRun(logged, jobRunId, 1);
         assertEquals("FAILED", first.getState());
         assertEquals("Job run failed: the Spark driver exited with code 1.", first.getStateDetails());
@@ -1979,7 +2007,8 @@ class EmrServerlessJobRunServiceTest {
                 "--hiveconf", "hive.exec.reducers.max=4", "--hivevar", "day=2026-11-03"), job.application());
         assertEquals(Map.of(), job.sparkDefaults());
         assertEquals(List.of(), job.archives());
-        assertEquals("s3://logs/hive/applications/" + hive + "/jobs/" + jobRunId + "/HIVE_DRIVER/", job.logFolder());
+        assertEquals("s3://logs/hive/applications/" + hive + "/jobs/" + jobRunId + "/HIVE_DRIVER/",
+                job.logFolder().uri());
         assertEquals("SUCCESS", service.getJobRun(hive, jobRunId, null).getState());
     }
 

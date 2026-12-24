@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.emrserverless.EmrServerlessJobRunService;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -152,10 +153,10 @@ final class EmrContainersSparkJobs {
      * /logUri/virtual-cluster-id/jobs/job-id/containers/spark-application-id/spark-job-id-driver/(stderr.gz/stdout.gz)"
      * (EMR on EKS Development Guide, "Configure a job run to use Amazon S3 logs").
      */
-    static String driverLogFolder(ObjectNode run, String sparkApplicationId, String driverPod) {
+    static LogFolder driverLogFolder(ObjectNode run, String sparkApplicationId, String driverPod) {
         String logUri = run.path("configurationOverrides").path("monitoringConfiguration")
                 .path("s3MonitoringConfiguration").path("logUri").stringValue(null);
-        return EmrServerlessSparkRunner.logFolder(logUri, driverLogPath(run, sparkApplicationId, driverPod) + "/");
+        return LogFolder.under(logUri, driverLogPath(run, sparkApplicationId, driverPod) + "/", null);
     }
 
     /**

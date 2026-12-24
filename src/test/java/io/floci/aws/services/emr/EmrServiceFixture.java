@@ -9,6 +9,7 @@ import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.EmrNotebookExecution;
 import io.floci.aws.services.emr.model.EmrStep;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -299,8 +300,8 @@ final class EmrServiceFixture {
 
         @Override
         public void archiveContainerLogs(String clusterId, String instanceRole, String accountId, String region,
-                                         String logFolder) {
-            containerLogs.add(List.of(clusterId, logFolder));
+                                         LogFolder logFolder) {
+            containerLogs.add(List.of(clusterId, logFolder.uri()));
             containerLogRoles.add(instanceRole);
         }
 

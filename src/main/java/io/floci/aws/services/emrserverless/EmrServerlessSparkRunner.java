@@ -1114,22 +1114,6 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     }
 
     /**
-     * The folder {@code path} names under {@code logUri}, the S3 location a service writes its logs to, or
-     * null when there is none: {@code path} follows {@code logUri} after one slash, whether or not
-     * {@code logUri} ends in one.
-     */
-    public static String logFolder(String logUri, String path) {
-        if (logUri == null || logUri.isBlank()) {
-            return null;
-        }
-        int end = logUri.length();
-        while (end > 0 && logUri.charAt(end - 1) == '/') {
-            end--;
-        }
-        return logUri.substring(0, end) + "/" + path;
-    }
-
-    /**
      * The image a release's Spark runs use: {@code imageTemplate}, with {@code %s} standing for the release
      * label, or, when it is null, the release's public EMR Serverless image.
      */
@@ -2203,12 +2187,14 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return Outcome.halted();
     }
 
-    private void putLog(Job job, SessionCreds session, ServiceRole logRole, String bucket, String key,
-                        InputStream gzipped) {
+    private void putLog(Job job, SessionCreds session, ServiceRole logRole, String file, InputStream gzipped) {
+        S3Uri folder = job.logFolder().location();
+        String key = folder.key() + file;
+        String kmsKeyId = job.logFolder().kmsKeyId();
         if (logRole != null) {
-            s3Access.write(logRole, job.region(), bucket, key, gzipped, GZIP);
+            s3Access.write(logRole, job.region(), folder.bucket(), key, gzipped, GZIP, kmsKeyId);
         } else {
-            s3Access.write(session, job.accountId(), job.region(), bucket, key, gzipped, GZIP);
+            s3Access.write(session, job.accountId(), job.region(), folder.bucket(), key, gzipped, GZIP, kmsKeyId);
         }
     }
 
@@ -2243,9 +2229,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             try (InputStream stdout = output.gzipped(StreamType.STDOUT);
                  InputStream stderr = output.gzipped(StreamType.STDERR)) {
-                S3Uri folder = S3Uri.parseAnyScheme(job.logFolder());
-                putLog(job, session, logRole, folder.bucket(), folder.key() + "stdout.gz", stdout);
-                putLog(job, session, logRole, folder.bucket(), folder.key() + "stderr.gz", stderr);
+                putLog(job, session, logRole, "stdout.gz", stdout);
+                putLog(job, session, logRole, "stderr.gz", stderr);
             }
         } catch (InterruptedException e) {
             // Floci is shutting down: the run ends as its driver did, without its logs.

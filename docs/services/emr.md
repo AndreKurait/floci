@@ -1476,9 +1476,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   logging, step logs will not be uploaded to S3 even if you provide a StepMonitoringConfiguration". The guide gives no
   layout under a step's own destination, so it is the cluster's. A node a resize removes while such steps run puts its
   containers' logs at their destination when they share one, and at the cluster's otherwise. `DescribeStep` and
-  `ListSteps` give a step's own `LogUri` and `EncryptionKeyArn` back; the logs are not encrypted with the key. Logs
-  that cannot be written,
-  to a bucket that does not exist say, leave the step as it ended. On a cluster that runs YARN, the logs of its
+  `ListSteps` give a step's own `LogUri` and `EncryptionKeyArn` back. Logs are encrypted with the AWS KMS key their
+  destination names, the cluster's `LogEncryptionKmsKeyId` from release 5.30.0 but not on 6.0.0, or the step's
+  `EncryptionKeyArn` at its own `LogUri`. Under IAM enforcement the cluster's EC2 instance profile
+  [must have permission to use `kms:GenerateDataKey`](https://docs.aws.amazon.com/emr/latest/ManagementGuide/emr-plan-debugging.html)
+  on it. Logs that cannot be written, to a bucket that does not exist or with a key that is disabled say, leave the
+  step as it ended. On a cluster that runs YARN, the logs of its
   applications' containers, a cluster-mode driver's output among them, go gzipped to
   `<LogUri>/<cluster-id>/containers/<application>/<container>/` when a step ends, "Application container logs. The logs
   for each YARN application are stored in these locations", but for the `launch_container.sh` that holds a container's

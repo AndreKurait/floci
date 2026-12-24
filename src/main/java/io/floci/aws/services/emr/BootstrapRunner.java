@@ -1,5 +1,7 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.services.emrserverless.LogFolder;
+
 import java.util.List;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
@@ -44,12 +46,12 @@ public interface BootstrapRunner {
      * {@link ClusterStorage.Node#id} has it, with that node's instance role, MASTER, CORE or TASK.
      */
     record Bootstrap(String clusterId, String accountId, String region, String releaseLabel, String imageTemplate,
-                     String dockerNetwork, String role, List<Action> actions, String logFolder,
+                     String dockerNetwork, String role, List<Action> actions, LogFolder logFolder,
                      String metadataNetwork, String metadataAddress, String node, String instanceRole) {
 
         /** The primary node's bootstrap. */
         Bootstrap(String clusterId, String accountId, String region, String releaseLabel, String imageTemplate,
-                  String dockerNetwork, String role, List<Action> actions, String logFolder) {
+                  String dockerNetwork, String role, List<Action> actions, LogFolder logFolder) {
             this(clusterId, accountId, region, releaseLabel, imageTemplate, dockerNetwork, role, actions, logFolder,
                     null, null, null, "MASTER");
         }
@@ -74,7 +76,7 @@ public interface BootstrapRunner {
          * {@code folder}, as on that node's own instance, before the relay is told where it is (see
          * {@link #onMetadata}).
          */
-        Bootstrap onNode(String id, String nodeRole, String folder) {
+        Bootstrap onNode(String id, String nodeRole, LogFolder folder) {
             return new Bootstrap(clusterId, accountId, region, releaseLabel, imageTemplate, dockerNetwork, role,
                     actions, folder, null, null, id, nodeRole);
         }

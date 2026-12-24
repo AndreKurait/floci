@@ -1067,12 +1067,13 @@ class EmrContainersServiceTest {
 
         SparkJobRunner.Job job = runner.jobs.getFirst();
         String driver = clusterId + "/jobs/" + id + "/containers/spark-[0-9a-f]{32}/spark-" + id + "-driver/";
-        assertTrue(job.logFolder().matches("s3://logs/" + driver), job.logFolder());
+        assertTrue(job.logFolder().uri().matches("s3://logs/" + driver), job.logFolder().uri());
         assertEquals("jobs", job.cloudWatchLogs().logGroup());
         assertTrue(job.cloudWatchLogs().stdoutStream().matches("p/" + driver + "stdout"));
         assertEquals(job.cloudWatchLogs().stdoutStream().replace("/stdout", "/stderr"),
                 job.cloudWatchLogs().stderrStream());
-        assertTrue(job.logFolder().endsWith(job.cloudWatchLogs().stdoutStream().substring(2).replace("stdout", "")),
+        assertTrue(job.logFolder().uri()
+                .endsWith(job.cloudWatchLogs().stdoutStream().substring(2).replace("stdout", "")),
                 "the same Spark application id names both");
     }
 
@@ -1116,7 +1117,7 @@ class EmrContainersServiceTest {
         assertEquals(3, run.at("/retryPolicyConfiguration/maxAttempts").intValue());
         assertEquals(3, runner.jobs.size(), "a driver for each attempt");
         assertEquals(2, delays.delays.size(), "no backoff after the last");
-        List<String> folders = runner.jobs.stream().map(SparkJobRunner.Job::logFolder).toList();
+        List<String> folders = runner.jobs.stream().map(job -> job.logFolder().uri()).toList();
         for (String folder : folders) {
             assertTrue(folder.matches("s3://logs/" + clusterId + "/jobs/" + id
                     + "/containers/spark-[0-9a-f]{32}/spark-" + id + "-driver-[0-9a-z]{5}/"), folder);
@@ -1148,7 +1149,7 @@ class EmrContainersServiceTest {
 
         List<SparkJobRunner.Job> attempts = runner.jobs.stream().filter(job -> job.runId().equals(id)).toList();
         assertEquals(2, attempts.size());
-        assertEquals(attempts.get(0).logFolder().split("/")[7], attempts.get(1).logFolder().split("/")[7]);
+        assertEquals(attempts.get(0).logFolder().uri().split("/")[7], attempts.get(1).logFolder().uri().split("/")[7]);
         assertEquals("FAILED", state(jobRun(service, clusterId, id)));
     }
 
@@ -1182,7 +1183,8 @@ class EmrContainersServiceTest {
         assertEquals(2, run.at("/retryPolicyExecution/currentAttemptCount").intValue());
         assertEquals(1, runner.jobs.size());
         assertTrue(runner.leftoversRemoved.isEmpty());
-        assertEquals(failing.jobs.get(0).logFolder().split("/")[7], runner.jobs.get(0).logFolder().split("/")[7],
+        assertEquals(failing.jobs.get(0).logFolder().uri().split("/")[7],
+                runner.jobs.get(0).logFolder().uri().split("/")[7],
                 "the same Spark application");
     }
 

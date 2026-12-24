@@ -39,6 +39,7 @@ import io.floci.aws.services.emr.model.EmrSession;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.emr.model.SecurityConfiguration;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkConnectSession;
 import io.floci.aws.services.emrserverless.SparkConnectSessionOwner;
@@ -4116,7 +4117,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             StepLaunch launch = new StepLaunch(accountId, region, cluster.getId(), step.getId(),
                     generationOf(accountId), teardownsOf(accountId));
             executing.add(stepKey(accountId, step.getId()));
-            String containerLogs = yarn ? EmrSparkSteps.containerLogFolder(cluster, step) : null;
+            LogFolder containerLogs = yarn ? EmrSparkSteps.containerLogFolder(cluster, step) : null;
             String refusal = flinkMissing ? EmrSparkSteps.FLINK_NOT_RUN
                     : sqoopMissing ? EmrSparkSteps.SQOOP_NOT_RUN : EmrSparkSteps.NOT_RUN;
             onThread(accountId, () -> runStep(job, refusal, launch, onCluster.releaseImage(), onCluster.hdfs(),
@@ -4255,7 +4256,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // does not run its kind. A cluster with Hive's or YARN's image is made first, when it is not there yet, so a
     // failure to make it fails the step.
     private void runStep(SparkJobRunner.Job job, String refusal, StepLaunch launch, Supplier<String> releaseImage,
-                         BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, String containerLogs,
+                         BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs,
+                         LogFolder containerLogs,
                          Instance primary, String instanceRole) {
         String failure;
         if (job == null) {
@@ -4335,7 +4337,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 bootstrapping.add(clusterKey(accountId, cluster.getId()));
                 return;
             }
-            String logFolder = bootstrapLogFolder(cluster, masterInstanceId(cluster));
+            LogFolder logFolder = bootstrapLogFolder(cluster, masterInstanceId(cluster));
             BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap(cluster.getId(), accountId, region,
                     cluster.getReleaseLabel(), imageTemplate, dockerNetwork, instanceProfileRole(cluster, accountId),
                     bootstrapActions(cluster), logFolder);
@@ -5032,7 +5034,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /** A core or task node a cluster's bootstrap actions run on: the node, the EC2 instance it is, its log folder. */
-    private record BootstrapNode(ClusterStorage.Node node, Instance instance, String logFolder) {}
+    private record BootstrapNode(ClusterStorage.Node node, Instance instance, LogFolder logFolder) {}
 
     /** How a core or task node's bootstrap ended. */
     private record NodeRun(BootstrapNode node, BootstrapRunner.Outcome outcome) {}
@@ -5042,9 +5044,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     // "logs/<cluster-id>/node/<instance-id>/bootstrap-actions/<action-number>/stdout.gz", each node's under its own
     // instance.
-    private static String bootstrapLogFolder(EmrCluster cluster, String instanceId) {
-        return EmrServerlessSparkRunner.logFolder(cluster.getLogUri(),
-                cluster.getId() + "/node/" + instanceId + "/bootstrap-actions/");
+    private static LogFolder bootstrapLogFolder(EmrCluster cluster, String instanceId) {
+        return LogFolder.under(cluster.getLogUri(), cluster.getId() + "/node/" + instanceId + "/bootstrap-actions/",
+                EmrSparkSteps.logKey(cluster));
     }
 
     // A cluster's core and task nodes that run its bootstrap actions and have no image of their own yet: those it runs

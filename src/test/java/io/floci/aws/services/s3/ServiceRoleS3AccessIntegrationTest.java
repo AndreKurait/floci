@@ -78,7 +78,7 @@ class ServiceRoleS3AccessIntegrationTest {
 
     @AfterEach
     void cleanUp() {
-        iam.deleteRolePolicy(name, "Objects");
+        iam.listRolePolicies(name).forEach(policy -> iam.deleteRolePolicy(name, policy));
         iam.deleteRole(name);
     }
 
@@ -218,6 +218,26 @@ class ServiceRoleS3AccessIntegrationTest {
         assertEquals(List.of(), s3.listObjects(name, "output/", null, 10));
     }
 
+    /** A policy's conditions on the encryption of an object are asked of the write that names a key. */
+    @Test
+    void aWorkloadEncryptsWithTheKeyItsWriteNames() {
+        String key = kms.createKey(name, REGION).getArn();
+        String condition = """
+                {"StringEquals":{"s3:x-amz-server-side-encryption":"aws:kms",
+                 "s3:x-amz-server-side-encryption-aws-kms-key-id":"%s"}}""".formatted(key);
+        allow("s3:PutObject", "*", condition);
+        SessionCreds session = session(null);
+        assertRefused("s3:PutObject", () -> write(session, "output/log", null));
+        assertRefused("kms:GenerateDataKey", () -> write(session, "output/log", key));
+        assertEquals(List.of(), s3.listObjects(name, "output/", null, 10));
+
+        iam.putRolePolicy(name, "Key", allowing("kms:GenerateDataKey", key));
+        write(session, "output/log", key.substring(key.lastIndexOf('/') + 1));
+        S3Object written = s3.headObject(name, "output/log");
+        assertEquals("aws:kms", written.getServerSideEncryption());
+        assertEquals(key, written.getSseKmsKeyId());
+    }
+
     @Test
     void aWorkloadWithoutASessionOrPastItsEndUsesNothing() {
         allow("s3:*", "*", "{}");
@@ -242,7 +262,11 @@ class ServiceRoleS3AccessIntegrationTest {
     }
 
     private void write(SessionCreds session, String key) {
-        access.write(session, ACCOUNT, REGION, name, key, new ByteArrayInputStream(FIRST), "text/plain");
+        write(session, key, null);
+    }
+
+    private void write(SessionCreds session, String key, String kmsKeyId) {
+        access.write(session, ACCOUNT, REGION, name, key, new ByteArrayInputStream(FIRST), "text/plain", kmsKeyId);
     }
 
     private void assertWritten(SessionCreds session, String key) throws IOException {

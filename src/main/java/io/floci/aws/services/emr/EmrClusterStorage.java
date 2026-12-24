@@ -28,6 +28,7 @@ import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
@@ -855,7 +856,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
 
     @Override
     public void archiveContainerLogs(String clusterId, String instanceRole, String accountId, String region,
-                                     String logFolder) {
+                                     LogFolder logFolder) {
         archiveNodeLogs(clusterId, hdfsName(clusterId), instanceRole, accountId, region, logFolder);
         Collection<String> nodes;
         try {
@@ -871,18 +872,17 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     }
 
     private void archiveNodeLogs(String clusterId, String name, String instanceRole, String accountId, String region,
-                                 String logFolder) {
+                                 LogFolder logFolder) {
         Map<String, Long> archived = archivedLogs.computeIfAbsent(name, node -> new ConcurrentHashMap<>());
         // One step's end at a time for a node, so of two reading a log that is still growing the later is written last.
         synchronized (archived) {
             try {
-                S3Uri folder = S3Uri.parseAnyScheme(logFolder);
                 if (lifecycleManager.probeContainer(name) == ContainerLiveness.NOT_RUNNING) {
-                    archiveStoppedNodeLogs(name, archived, instanceRole, accountId, region, folder);
+                    archiveStoppedNodeLogs(name, archived, instanceRole, accountId, region, logFolder);
                     return;
                 }
                 for (String log : changedLogs(name, archived)) {
-                    archiveLog(name, log, archived, instanceRole, accountId, region, folder);
+                    archiveLog(name, log, archived, instanceRole, accountId, region, logFolder);
                 }
             } catch (IOException | RuntimeException e) {
                 LOG.warnv(e, "Could not write the container logs of EMR cluster {0} to {1}: {2}", clusterId, logFolder,
@@ -917,7 +917,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     // ends its container, but Docker still copies its files: the whole folder, as this is the last look at a node that
     // goes.
     private void archiveStoppedNodeLogs(String name, Map<String, Long> archived, String instanceRole, String accountId,
-                                        String region, S3Uri folder) throws IOException {
+                                        String region, LogFolder folder) throws IOException {
         try (InputStream archive = lifecycleManager.getDockerClient().copyArchiveFromContainerCmd(name, YARN_LOGS)
                 .exec(); TarArchiveInputStream entries = new TarArchiveInputStream(archive)) {
             TarArchiveEntry entry;
@@ -929,8 +929,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                 }
                 String log = path[1] + "/" + path[2] + "/" + path[3];
                 if (!Objects.equals(archived.get(log), entry.getSize())) {
-                    putContainerLog(entries, instanceRole, accountId, region, folder.bucket(),
-                            folder.key() + log + ".gz");
+                    putContainerLog(entries, instanceRole, accountId, region, folder, log + ".gz");
                     archived.put(log, entry.getSize());
                 }
             }
@@ -938,14 +937,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     }
 
     private void archiveLog(String name, String log, Map<String, Long> archived, String instanceRole, String accountId,
-                            String region, S3Uri folder) throws IOException {
+                            String region, LogFolder folder) throws IOException {
         try (InputStream archive = lifecycleManager.getDockerClient()
                 .copyArchiveFromContainerCmd(name, YARN_LOGS + "/" + log).exec();
                 TarArchiveInputStream entries = new TarArchiveInputStream(archive)) {
             TarArchiveEntry entry = entries.getNextEntry();
             if (entry != null && entry.isFile()) {
-                putContainerLog(entries, instanceRole, accountId, region, folder.bucket(),
-                        folder.key() + log + ".gz");
+                putContainerLog(entries, instanceRole, accountId, region, folder, log + ".gz");
                 // The size Docker gave, which the next look compares, as the log may have grown since it was listed.
                 archived.put(log, entry.getSize());
             }
@@ -953,16 +951,18 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     }
 
     // Spooled to a file while it is gzipped, as a container's log can be larger than memory should hold.
-    private void putContainerLog(InputStream log, String instanceRole, String accountId, String region, String bucket,
-                                 String key) throws IOException {
+    private void putContainerLog(InputStream log, String instanceRole, String accountId, String region,
+                                 LogFolder folder, String file) throws IOException {
+        S3Uri location = folder.location();
         Path spool = Files.createTempFile("floci-emr-container-log", ".gz");
         try {
             try (OutputStream gzip = new GZIPOutputStream(Files.newOutputStream(spool))) {
                 log.transferTo(gzip);
             }
             try (InputStream gzipped = Files.newInputStream(spool)) {
-                s3Access.write(EmrRoleTrust.instanceRole(instanceRole, accountId, region), region, bucket, key,
-                        gzipped, EmrServerlessSparkRunner.GZIP);
+                s3Access.write(EmrRoleTrust.instanceRole(instanceRole, accountId, region), region,
+                        location.bucket(), location.key() + file, gzipped, EmrServerlessSparkRunner.GZIP,
+                        folder.kmsKeyId());
             }
         } finally {
             Files.deleteIfExists(spool);

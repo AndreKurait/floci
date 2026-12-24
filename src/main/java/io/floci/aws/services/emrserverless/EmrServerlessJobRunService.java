@@ -569,8 +569,9 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
         } else if (logs.managedStorage() == null) {
             // An attempt stored before Floci kept whether its logs were in managed storage: as the run's own
             // configuration says, or else as its application's now does.
-            logs = new DriverLogDestinations(logs.s3Folder(), logs.logGroup(), logs.stdoutStream(),
-                    logs.stderrStream(), managedStorage(applications.getApplication(applicationId), run));
+            logs = new DriverLogDestinations(logs.s3Folder(), logs.s3KmsKeyArn(), logs.logGroup(),
+                    logs.stdoutStream(), logs.stderrStream(),
+                    managedStorage(applications.getApplication(applicationId), run));
         }
         return new DashboardView(run, logs);
     }
@@ -965,7 +966,9 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
 
     private static DriverLogDestinations driverLogDestinations(Application app, JobRun run) {
         SparkJobRunner.CloudWatchLogs cloudWatch = driverCloudWatchLogs(app, run);
-        return new DriverLogDestinations(driverLogFolder(app, run), cloudWatch != null ? cloudWatch.logGroup() : null,
+        LogFolder s3 = driverLogFolder(app, run);
+        return new DriverLogDestinations(s3 != null ? s3.uri() : null, s3 != null ? s3.kmsKeyId() : null,
+                cloudWatch != null ? cloudWatch.logGroup() : null,
                 cloudWatch != null ? cloudWatch.stdoutStream() : null,
                 cloudWatch != null ? cloudWatch.stderrStream() : null, managedStorage(app, run));
     }
@@ -986,6 +989,10 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
     private static DriverLogDestinations keptDriverLogs(JobRunRecord record, Application app) {
         DriverLogDestinations logs = record.getDriverLogs().get(record.getJobRun().getAttempt());
         return logs != null ? logs : driverLogDestinations(app, record.getJobRun());
+    }
+
+    private static LogFolder s3Logs(DriverLogDestinations logs) {
+        return logs.s3Folder() != null ? new LogFolder(logs.s3Folder(), logs.s3KmsKeyArn()) : null;
     }
 
     private static SparkJobRunner.CloudWatchLogs cloudWatchLogs(DriverLogDestinations logs) {
@@ -1018,7 +1025,7 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
             job = new SparkJobRunner.Job(SERVICE, run.getJobRunId(), arn.accountId(), arn.region(),
                     run.getReleaseLabel(), SparkJobRunner.Engine.HIVE, hiveImageTemplate, customImage(app),
                     dockerNetwork, run.getExecutionRole(), Map.of(), hiveArguments(app, run, hive), null, timeout,
-                    logs.s3Folder(), cloudWatchLogs(logs), Map.of(), List.of(), null, Map.of(),
+                    s3Logs(logs), cloudWatchLogs(logs), Map.of(), List.of(), null, Map.of(),
                     Map.of(), Map.of(), Map.of(), Map.of(), null);
         } else {
             JobDriver.SparkSubmit sparkSubmit = run.getJobDriver().getSparkSubmit();
@@ -1029,7 +1036,7 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
                     dockerNetwork, run.getExecutionRole(),
                     withItsOwnCredentials(sparkDefaults, sparkProperties, run.getReleaseLabel()),
                     application(sparkSubmit), null, timeout,
-                    logs.s3Folder(), cloudWatchLogs(logs), driverEnvironment(run, sparkProperties),
+                    s3Logs(logs), cloudWatchLogs(logs), driverEnvironment(run, sparkProperties),
                     archives(sparkProperties), null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
                     executors(app, executorContainers));
             // Its event logs, kept for its Spark History Server once it ends, as EMR Serverless keeps them in its
@@ -1787,17 +1794,21 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
     }
 
     /**
-     * The S3 folder a run's driver logs go to, or null without an S3 log destination: the run's
+     * The S3 folder a run's driver logs go to and the {@code encryptionKeyArn} "to encrypt the logs published to the
+     * given Amazon S3 destination", or null without an S3 log destination: the run's
      * {@code s3MonitoringConfiguration} or else the application's, an empty one at the run removing it. Under
      * its {@code logUri} the user guide puts a run's logs at {@code /applications/<applicationId>/jobs/<jobId>},
      * with {@code /attempts/<attemptNumber>} after it for "all streaming jobs and any batch jobs that have retry
      * enabled" from release 7.1.0, and the driver's in {@code SPARK_DRIVER/}, or a Hive run's in
      * {@code HIVE_DRIVER/}: "EMR Serverless continuously uploads the Hive driver to the HIVE_DRIVER folder".
      */
-    static String driverLogFolder(Application app, JobRun run) {
-        String logUri = monitoring(app, run, S3_MONITORING) instanceof Map<?, ?> configuration
-                && configuration.get("logUri") instanceof String uri ? uri : null;
-        return EmrServerlessSparkRunner.logFolder(logUri, driverLogPath(run).substring(1) + "/");
+    static LogFolder driverLogFolder(Application app, JobRun run) {
+        if (!(monitoring(app, run, S3_MONITORING) instanceof Map<?, ?> configuration)
+                || !(configuration.get("logUri") instanceof String logUri)) {
+            return null;
+        }
+        return LogFolder.under(logUri, driverLogPath(run).substring(1) + "/",
+                configuration.get("encryptionKeyArn") instanceof String key ? key : null);
     }
 
     /**

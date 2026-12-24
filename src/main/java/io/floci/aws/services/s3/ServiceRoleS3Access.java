@@ -107,13 +107,10 @@ public class ServiceRoleS3Access {
 
     /** As the other {@code write}, with the content read from {@code data}, so that it need not be held in memory. */
     public void write(ServiceRole role, String region, String bucket, String key, InputStream data,
-                      String contentType) {
+                      String contentType, String kmsKeyId) {
         as(role, region, () -> {
-            if (!enforced()) {
-                return s3.putObjectFromStream(bucket, key, data, contentType, Map.of());
-            }
-            requireWrite(role, region, bucket, key, null);
-            return s3.putObject(bucket, key, data, UploadChecksums.NONE, contentType, Map.of(), writtenBy(role, null));
+            requireWrite(role, region, bucket, key, kmsKeyId);
+            return s3.putObjectFromStream(bucket, key, data, contentType, Map.of(), writtenBy(role, kmsKeyId));
         });
     }
 
@@ -123,24 +120,29 @@ public class ServiceRoleS3Access {
      * session, with the session policies it is scoped by. Under IAM enforcement a null session is refused.
      */
     public S3Object head(SessionCreds session, String accountId, String region, String bucket, String key) {
-        return as(session, accountId, region, "s3:GetObject", bucket, key, () -> s3.headObject(bucket, key));
+        return as(session, accountId, region, "s3:GetObject", bucket, key, null,
+                () -> s3.headObject(bucket, key));
     }
 
     /** As {@link #head}, the object with its content still to be read, which the caller closes. */
     public S3Service.ObjectRead open(SessionCreds session, String accountId, String region, String bucket,
                                      String key) {
-        return as(session, accountId, region, "s3:GetObject", bucket, key, () -> s3.openObject(bucket, key, null));
+        return as(session, accountId, region, "s3:GetObject", bucket, key, null,
+                () -> s3.openObject(bucket, key, null));
     }
 
-    /** Writes {@code data} as the object {@code key} of {@code bucket}, for a workload as {@link #head} reads. */
+    /**
+     * Writes {@code data} as the object {@code key} of {@code bucket}, for a workload as {@link #head} reads, encrypted
+     * as the other {@code write} says.
+     */
     public void write(SessionCreds session, String accountId, String region, String bucket, String key,
-                      InputStream data, String contentType) {
-        as(session, accountId, region, "s3:PutObject", bucket, key,
-                () -> s3.putObjectFromStream(bucket, key, data, contentType, Map.of()));
+                      InputStream data, String contentType, String kmsKeyId) {
+        as(session, accountId, region, "s3:PutObject", bucket, key, kmsKeyId,
+                () -> s3.putObjectFromStream(bucket, key, data, contentType, Map.of(), encryptedWith(kmsKeyId)));
     }
 
     private <T> T as(SessionCreds session, String accountId, String region, String action, String bucket, String key,
-                     Supplier<T> call) {
+                     String kmsKeyId, Supplier<T> call) {
         return RequestScopes.callAsService(accountId, region, () -> {
             if (!enforced()) {
                 return call.get();
@@ -153,7 +155,7 @@ public class ServiceRoleS3Access {
             }
             String object = S3ResourceArns.object(s3.bucketPartition(bucket), bucket, key);
             roleAccess.sessionRefusal(policies, caller.get(), action, object, region,
-                    resourceKeys("s3:PutObject".equals(action) ? Map.of()
+                    resourceKeys("s3:PutObject".equals(action) ? encryptionKeys(accountId, region, bucket, kmsKeyId)
                             : conditions.objectVersionConditions(action, object, null), action, object), null)
                     .ifPresent(refusal -> {
                         throw denied(refusal);
@@ -178,11 +180,21 @@ public class ServiceRoleS3Access {
                 });
     }
 
+    /** The condition keys of the encryption a write names, its key as the ARN S3 finds for it. */
+    private Map<String, List<String>> encryptionKeys(String accountId, String region, String bucket,
+                                                     String kmsKeyId) {
+        return kmsKeyId == null ? Map.of() : conditions.withFoundResourceArns("s3:PutObject",
+                S3ObjectActions.encryptionConditions(KMS_ENCRYPTION, kmsKeyId), accountId,
+                s3.findBucketRegion(bucket).orElse(region));
+    }
+
     private PutObjectOptions writtenBy(ServiceRole role, String kmsKeyId) {
+        PutObjectOptions options = encryptedWith(kmsKeyId);
+        return enforced() ? options.withCallerRole(role.arn()) : options;
+    }
+
+    private static PutObjectOptions encryptedWith(String kmsKeyId) {
         PutObjectOptions options = new PutObjectOptions();
-        if (enforced()) {
-            options.withCallerRole(role.arn());
-        }
         return kmsKeyId == null ? options
                 : options.withServerSideEncryption(KMS_ENCRYPTION).withSseKmsKeyId(kmsKeyId);
     }

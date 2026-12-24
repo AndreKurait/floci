@@ -151,7 +151,7 @@ class EmrServerlessSparkRunnerTest {
     private final EcrRegistryManager ecr = mock(EcrRegistryManager.class);
 
     EmrServerlessSparkRunnerTest() {
-        when(s3.putObjectFromStream(any(), any(), any(), any(), any())).thenAnswer(putting -> {
+        when(s3.putObjectFromStream(any(), any(), any(), any(), any(), any())).thenAnswer(putting -> {
             // Null as a test stubs the put over again, which calls it with its matchers.
             InputStream body = putting.getArgument(2);
             if (body != null) {
@@ -2675,7 +2675,8 @@ class EmrServerlessSparkRunnerTest {
 
         for (String log : List.of("stdout.gz", "stderr.gz")) {
             verify(s3Access).write(eq(session), eq("123456789012"), eq("eu-west-1"), eq("logs"),
-                    eq("emr/j-1/steps/s-1/" + log), any(InputStream.class), eq("application/x-gzip"));
+                    eq("emr/j-1/steps/s-1/" + log), any(InputStream.class), eq("application/x-gzip"),
+                    eq("log-key"));
         }
         verifyNoMoreInteractions(s3Access);
     }
@@ -2694,7 +2695,8 @@ class EmrServerlessSparkRunnerTest {
 
         for (String log : List.of("stdout.gz", "stderr.gz")) {
             verify(s3Access).write(eq(instances), eq("eu-west-1"), eq("logs"), eq("emr/j-1/steps/s-1/" + log),
-                    any(InputStream.class), eq("application/x-gzip"));
+                    any(InputStream.class), eq("application/x-gzip"),
+                    eq("log-key"));
         }
         verifyNoMoreInteractions(s3Access);
     }
@@ -2733,7 +2735,7 @@ class EmrServerlessSparkRunnerTest {
         order.verify(lifecycle).stop("driver", 0);
         order.verify(docker).logContainerCmd("driver");
         order.verify(s3).putObjectFromStream(eq("logs"), eq("emr/j-1/steps/s-1/stdout.gz"), any(), anyString(),
-                anyMap());
+                anyMap(), any());
         order.verify(lifecycle).stopAndRemove("driver", null, 0);
     }
 
@@ -2756,7 +2758,7 @@ class EmrServerlessSparkRunnerTest {
 
             assertEquals(0, outcome.exitCode());
             verify(stream).close();
-            verify(s3, never()).putObjectFromStream(anyString(), anyString(), any(), anyString(), anyMap());
+            verify(s3, never()).putObjectFromStream(anyString(), anyString(), any(), anyString(), anyMap(), any());
         } finally {
             assertTrue(Thread.interrupted());
         }
@@ -2766,7 +2768,7 @@ class EmrServerlessSparkRunnerTest {
     void logsThatCannotBeWrittenLeaveTheRunAsItEnded() {
         EmrServerlessSparkRunner runner = runner();
         driverWrote(new Frame(StreamType.STDOUT, bytes("done\n")));
-        when(s3.putObjectFromStream(anyString(), anyString(), any(), anyString(), anyMap()))
+        when(s3.putObjectFromStream(anyString(), anyString(), any(), anyString(), anyMap(), any()))
                 .thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist", 404));
 
         SparkJobRunner.Outcome outcome = runner.run(job("s3://missing/emr/j-1/steps/s-1/"), progress);
@@ -2787,7 +2789,7 @@ class EmrServerlessSparkRunnerTest {
 
         assertTrue(outcome.stopped());
         verify(docker, never()).logContainerCmd(anyString());
-        verify(s3, never()).putObjectFromStream(anyString(), anyString(), any(), anyString(), anyMap());
+        verify(s3, never()).putObjectFromStream(anyString(), anyString(), any(), anyString(), anyMap(), any());
     }
 
     @Test
@@ -2835,13 +2837,13 @@ class EmrServerlessSparkRunnerTest {
 
     @Test
     void aLogFolderFollowsTheLogUriAfterOneSlash() {
-        assertEquals("s3://logs/emr/j-1/steps/s-1/",
-                EmrServerlessSparkRunner.logFolder("s3://logs/emr/", "j-1/steps/s-1/"));
-        assertEquals("s3://logs/emr/j-1/steps/s-1/",
-                EmrServerlessSparkRunner.logFolder("s3://logs/emr", "j-1/steps/s-1/"));
-        assertEquals("s3://logs/j-1/steps/s-1/", EmrServerlessSparkRunner.logFolder("s3://logs//", "j-1/steps/s-1/"));
-        assertNull(EmrServerlessSparkRunner.logFolder(null, "j-1/steps/s-1/"));
-        assertNull(EmrServerlessSparkRunner.logFolder(" ", "j-1/steps/s-1/"));
+        LogFolder folder = new LogFolder("s3://logs/emr/j-1/steps/s-1/", "log-key");
+        assertEquals(folder, LogFolder.under("s3://logs/emr/", "j-1/steps/s-1/", "log-key"));
+        assertEquals(folder, LogFolder.under("s3://logs/emr", "j-1/steps/s-1/", "log-key"));
+        assertEquals(new LogFolder("s3://logs/j-1/steps/s-1/", null),
+                LogFolder.under("s3://logs//", "j-1/steps/s-1/", " "));
+        assertNull(LogFolder.under(null, "j-1/steps/s-1/", "log-key"));
+        assertNull(LogFolder.under(" ", "j-1/steps/s-1/", "log-key"));
     }
 
     @Test
@@ -3091,7 +3093,7 @@ class EmrServerlessSparkRunnerTest {
     // The object the runner put at key, gunzipped; read as S3 reads it, during the put, the runner closing its stream
     // after.
     private String written(String bucket, String key) throws IOException {
-        verify(s3).putObjectFromStream(eq(bucket), eq(key), any(), eq("application/x-gzip"), eq(Map.of()));
+        verify(s3).putObjectFromStream(eq(bucket), eq(key), any(), eq("application/x-gzip"), eq(Map.of()), any());
         try (GZIPInputStream gunzip = new GZIPInputStream(new ByteArrayInputStream(put.get(bucket + "/" + key)))) {
             return new String(gunzip.readAllBytes(), StandardCharsets.UTF_8);
         }
@@ -3185,7 +3187,9 @@ class EmrServerlessSparkRunnerTest {
                                           SparkJobRunner.CloudWatchLogs cloudWatchLogs) {
         return new SparkJobRunner.Job("emr-serverless", "00f0000000000001", "123456789012", "eu-west-1", "emr-7.5.0",
                 SPARK, imageTemplate, null, "floci-network", "arn:aws:iam::123456789012:role/job", sparkDefaults,
-                application, null, timeout, logFolder, cloudWatchLogs, Map.of(), List.of(), null, Map.of(), Map.of(),
+                application, null, timeout,
+                logFolder != null ? new LogFolder(logFolder, "log-key") : null, cloudWatchLogs, Map.of(), List.of(),
+                null, Map.of(), Map.of(),
                 Map.of(), Map.of(), Map.of(), null);
     }
 

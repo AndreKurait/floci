@@ -2,6 +2,7 @@ package io.floci.aws.services.emr;
 
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
 import tools.jackson.databind.JsonNode;
@@ -130,7 +131,7 @@ public interface ClusterStorage {
      * profile, null for none. Logs that cannot be read or written leave the step as it ended, and are only logged.
      */
     void archiveContainerLogs(String clusterId, String instanceRole, String accountId, String region,
-                              String logFolder);
+                              LogFolder logFolder);
 
     /**
      * Hive's metastore service on a cluster's primary node, which reaches S3 as the cluster's EC2 instance profile's
@@ -204,7 +205,7 @@ public interface ClusterStorage {
      * one with Tez; the HBase its nodes run, null for none; and the Flink history server its primary node runs, as on a
      * cluster with Floci's Flink, null for none. A primary node that works runs a DataNode as well.
      */
-    record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, String logFolder,
+    record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, LogFolder logFolder,
                 String logRole, boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi,
                 Hbase hbase, FlinkHistory flinkHistory) {
 
@@ -222,7 +223,7 @@ public interface ClusterStorage {
          * This YARN on these nodes, its HDFS keeping {@code copies} of a block, its logs going to {@code folder}, its
          * primary node working when none of them is a core node.
          */
-        Yarn onNodes(List<Node> workers, int copies, String folder) {
+        Yarn onNodes(List<Node> workers, int copies, LogFolder folder) {
             return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder, logRole,
                     workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi, hbase, flinkHistory);
         }

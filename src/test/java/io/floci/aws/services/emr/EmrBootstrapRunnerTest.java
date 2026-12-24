@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.FakeAwsCli;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.IamRole;
@@ -113,7 +114,7 @@ class EmrBootstrapRunnerTest {
         script("bucket", "bootstrap/install.sh");
         script("bucket", "bootstrap/jars.sh");
         when(s3.putObjectFromStream(anyString(), anyString(), any(InputStream.class), eq("application/x-gzip"),
-                anyMap())).thenAnswer(put -> {
+                anyMap(), any())).thenAnswer(put -> {
                     try (GZIPInputStream gunzip = new GZIPInputStream(put.<InputStream>getArgument(2))) {
                         uploaded.put(put.getArgument(0) + "/" + put.getArgument(1),
                                 new String(gunzip.readAllBytes(), StandardCharsets.UTF_8));
@@ -314,13 +315,13 @@ class EmrBootstrapRunnerTest {
 
         BootstrapRunner.Outcome outcome = asRole.run(new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION,
                 "emr-7.5.0", null, null, role.arn(), List.of(action("s3://bucket/bootstrap/install.sh"),
-                action("s3://bucket/bootstrap/refused.sh")), "s3://logs/j-1/"), () -> false);
+                action("s3://bucket/bootstrap/refused.sh")), new LogFolder("s3://logs/j-1/", "log-key")), () -> false);
 
         assertEquals(BootstrapRunner.Outcome.notDownloaded(2, "The role may not read it"), outcome);
         verify(access).write(eq(role), eq(REGION), eq("logs"), eq("j-1/1/stdout.gz"), any(InputStream.class),
-                eq("application/x-gzip"));
+                eq("application/x-gzip"), eq("log-key"));
         verify(access).write(eq(role), eq(REGION), eq("logs"), eq("j-1/1/stderr.gz"), any(InputStream.class),
-                eq("application/x-gzip"));
+                eq("application/x-gzip"), eq("log-key"));
         // The node's files and the first action.
         assertEquals(2, commands.size());
     }
@@ -350,7 +351,9 @@ class EmrBootstrapRunnerTest {
         when(docker.inspectImageCmd(repository + ":j-1-1-2").exec().getId()).thenReturn(nodeImage);
 
         BootstrapRunner.Outcome outcome = runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh"))
-                .onNode("1-2", "CORE", "s3://logs/j-1/node/i-00000000000000003/bootstrap-actions/"), () -> false);
+                .onNode("1-2", "CORE",
+                        new LogFolder("s3://logs/j-1/node/i-00000000000000003/bootstrap-actions/", null)),
+                () -> false);
 
         // Apart from the primary node's, and from each other node's, with a session of its own.
         assertEquals(BootstrapRunner.Outcome.succeeded(nodeImage), outcome);
@@ -646,6 +649,7 @@ class EmrBootstrapRunnerTest {
 
     private static BootstrapRunner.Bootstrap bootstrap(String logFolder, BootstrapRunner.Action... actions) {
         return new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null, null,
-                "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", List.of(actions), logFolder);
+                "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", List.of(actions),
+                logFolder != null ? new LogFolder(logFolder, null) : null);
     }
 }

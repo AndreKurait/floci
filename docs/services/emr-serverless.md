@@ -487,7 +487,11 @@ worker of its own on EMR Serverless (see **Executors** below).
   `<logUri>/applications/<applicationId>/jobs/<jobRunId>/SPARK_DRIVER/`, with `attempts/<n>/` before
   `SPARK_DRIVER/` for a `STREAMING` run, or a `BATCH` run whose `retryPolicy` allows more than one
   attempt, on release 7.1.0 or later, each attempt's logs under its own number. A cancelled run's logs hold what its driver wrote until it was
-  stopped. Logs that cannot be written, to a bucket that does not exist say, leave the run as it
+  stopped. They are encrypted with the AWS KMS key of that destination's `encryptionKeyArn`, for which under IAM
+  enforcement the job runtime role
+  [must have `kms:GenerateDataKey`](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/jobs-log-encryption.html);
+  whether the caller of `StartJobRun` may use the key is not checked.
+  Logs that cannot be written, to a bucket that does not exist say, leave the run as it
   ended. With IAM enforcement on they are written with the run's own credentials, so its execution role, and the
   run's `executionIamPolicy` if it has one, have to allow
   [`s3:PutObject` on the log bucket](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/logging.html).

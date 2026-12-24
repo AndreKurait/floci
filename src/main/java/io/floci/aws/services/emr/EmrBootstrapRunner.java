@@ -19,6 +19,7 @@ import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
@@ -265,13 +266,13 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
 
     // An action's output goes to its own folder under the cluster's: bootstrap-actions/<number>/.
     private void writeLogs(Bootstrap bootstrap, int number, ActionOutput stdout, ActionOutput stderr) {
-        String folder = bootstrap.logFolder() + number + "/";
+        LogFolder folder = bootstrap.logFolder().folder(String.valueOf(number));
         try (InputStream stdoutGzip = stdout.finish(); InputStream stderrGzip = stderr.finish()) {
-            S3Uri location = S3Uri.parseAnyScheme(folder);
+            S3Uri location = folder.location();
             s3Access.write(instanceRole(bootstrap), bootstrap.region(), location.bucket(),
-                    location.key() + "stdout.gz", stdoutGzip, GZIP);
+                    location.key() + "stdout.gz", stdoutGzip, GZIP, folder.kmsKeyId());
             s3Access.write(instanceRole(bootstrap), bootstrap.region(), location.bucket(),
-                    location.key() + "stderr.gz", stderrGzip, GZIP);
+                    location.key() + "stderr.gz", stderrGzip, GZIP, folder.kmsKeyId());
         } catch (IOException | RuntimeException e) {
             LOG.warnv("Could not write the logs of bootstrap action {0} of EMR cluster {1} to {2}: {3}", number,
                     bootstrap.clusterId(), folder, e.getMessage());

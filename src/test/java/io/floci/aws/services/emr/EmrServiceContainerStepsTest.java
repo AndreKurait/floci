@@ -15,6 +15,7 @@ import io.floci.aws.services.emr.model.EmrInstanceFleet;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
@@ -202,7 +203,7 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
 
         assertEquals("s3n://aws-logs-" + ACCOUNT + "-" + REGION + "/elasticmapreduce/" + cluster.getId() + "/steps/"
-                + cluster.getSteps().get(0).getId() + "/", runner.jobs.get(0).logFolder());
+                + cluster.getSteps().get(0).getId() + "/", runner.jobs.get(0).logFolder().uri());
     }
 
     @Test
@@ -3276,7 +3277,8 @@ class EmrServiceContainerStepsTest {
                 "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", List.of(
                         new BootstrapRunner.Action("pandas", INSTALL, List.of("pandas", "2.2")),
                         new BootstrapRunner.Action("jars", "s3://bucket/bootstrap/jars.sh", List.of())),
-                "s3://logs/emr/" + cluster.getId() + "/node/i-00000000000000001/bootstrap-actions/"),
+                new LogFolder("s3://logs/emr/" + cluster.getId() + "/node/i-00000000000000001/bootstrap-actions/",
+                        null)),
                 bootstrap.bootstraps.get(0));
         assertEquals("RUNNING", bootstrapping.service.describeCluster(cluster.getId()).getState());
         assertEquals("RUNNING", bootstrapping.service.describeStep(cluster.getId(), stepId).getState());
@@ -3339,7 +3341,7 @@ class EmrServiceContainerStepsTest {
         assertEquals("true", fixture.clusterStorage.hdfs.get(0).get(4));
         assertEquals(Map.of("hive.exec.reducers.max", "8"), fixture.clusterStorage.metastores.get(0).settings());
         assertEquals(hdfsStorage(cluster).withHiveMetastore("thrift://ip-10-0-0-1.ec2.internal:9083"), job.storage());
-        assertEquals("s3://logs/emr/" + cluster.getId() + "/steps/" + stepId + "/", job.logFolder());
+        assertEquals("s3://logs/emr/" + cluster.getId() + "/steps/" + stepId + "/", job.logFolder().uri());
         assertEquals(List.of(cluster.getId()), fixture.clusterStorage.created);
         assertEquals("COMPLETED", service.describeStep(cluster.getId(), stepId).getState());
         // Held from when the step got it until it ended, so no newer image of its kind removed it under the step.
@@ -3465,9 +3467,9 @@ class EmrServiceContainerStepsTest {
         assertEquals("CORE", byNode.get("1-2").instanceRole());
         assertEquals("TASK", byNode.get("2-1").instanceRole());
         assertEquals("s3://logs/emr/" + id + "/node/i-00000000000000001/bootstrap-actions/",
-                byNode.get("null").logFolder());
+                byNode.get("null").logFolder().uri());
         assertEquals("s3://logs/emr/" + id + "/node/i-00000000000000004/bootstrap-actions/",
-                byNode.get("2-1").logFolder());
+                byNode.get("2-1").logFolder().uri());
         assertEquals(byNode.get("null").imageTemplate(), byNode.get("2-1").imageTemplate());
         assertEquals(byNode.get("null").actions(), byNode.get("1-2").actions());
         EmrCluster ready = bootstrapping.service.describeCluster(id);

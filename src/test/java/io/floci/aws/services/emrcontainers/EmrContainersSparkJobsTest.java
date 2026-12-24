@@ -106,7 +106,7 @@ class EmrContainersSparkJobsTest {
         SparkJobRunner.Job job = EmrContainersSparkJobs.job(run, null, null, APPLICATION, DRIVER);
 
         String driver = "vc1/jobs/run1/containers/" + APPLICATION + "/spark-run1-driver/";
-        assertEquals("s3://logs/emr/" + driver, job.logFolder());
+        assertEquals("s3://logs/emr/" + driver, job.logFolder().uri());
         assertEquals(new SparkJobRunner.CloudWatchLogs("/emr-on-eks/jobs", "nightly/" + driver + "stdout",
                 "nightly/" + driver + "stderr"), job.cloudWatchLogs());
     }
@@ -123,7 +123,7 @@ class EmrContainersSparkJobsTest {
         SparkJobRunner.Job job = EmrContainersSparkJobs.job(run, null, null, APPLICATION, DRIVER);
 
         String driver = "vc1/jobs/run1/containers/" + APPLICATION + "/spark-run1-driver/";
-        assertEquals("s3://logs/" + driver, job.logFolder());
+        assertEquals("s3://logs/" + driver, job.logFolder().uri());
         assertEquals(new SparkJobRunner.CloudWatchLogs("jobs", driver + "stdout", driver + "stderr"),
                 job.cloudWatchLogs());
     }

@@ -44,6 +44,7 @@ import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
@@ -151,12 +152,13 @@ class EmrClusterStorageTest {
     private static final BooleanSupplier NOT_STOPPED = () -> false;
     private static final String CORE_HOST = "ip-10-1-0-1.ec2.internal";
     private static final String TASK_HOST = "ip-10-2-0-1.ec2.internal";
+    private static final LogFolder CONTAINER_LOGS = new LogFolder("s3://logs/j-1/containers/", "log-key");
     private static final ClusterStorage.Node CORE_NODE = new ClusterStorage.Node("1-1", CORE_HOST, true);
     private static final ClusterStorage.Node TASK_NODE = new ClusterStorage.Node("2-1", TASK_HOST, false);
     private static final ClusterStorage.Yarn TWO_NODES = new ClusterStorage.Yarn(4096, 4)
-            .onNodes(List.of(CORE_NODE, TASK_NODE), 1, "s3://logs/j-1/containers/");
+            .onNodes(List.of(CORE_NODE, TASK_NODE), 1, CONTAINER_LOGS);
     private static final ClusterStorage.Yarn CORE_ONLY = new ClusterStorage.Yarn(4096, 4)
-            .onNodes(List.of(CORE_NODE), 1, "s3://logs/j-1/containers/");
+            .onNodes(List.of(CORE_NODE), 1, CONTAINER_LOGS);
     // A cluster with Hive, whose EC2 instance profile's role is r, with no core-site or hive-site.
     private static final ClusterStorage.HiveMetastore METASTORE =
             new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of());
@@ -381,7 +383,7 @@ class EmrClusterStorageTest {
         // Each from the image its own bootstrap left: the task node's is new, as a resize added it again.
         ClusterStorage.Yarn ownImages = new ClusterStorage.Yarn(4096, 4).onNodes(List.of(
                 new ClusterStorage.Node("1-1", CORE_HOST, true, "sha256:core-node"),
-                new ClusterStorage.Node("2-1", TASK_HOST, false, "sha256:task-node")), 1, "s3://logs/j-1/containers/");
+                new ClusterStorage.Node("2-1", TASK_HOST, false, "sha256:task-node")), 1, CONTAINER_LOGS);
         when(containerBuilder.newContainer("sha256:task-node")).thenReturn(spec);
 
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> ownImages,
@@ -1977,13 +1979,14 @@ class EmrClusterStorageTest {
         when(docker.copyArchiveFromContainerCmd(taskName, "/mnt/yarn/logs")).thenReturn(copy);
 
         storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/j-1/containers/");
+                CONTAINER_LOGS);
         storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/j-1/containers/");
+                CONTAINER_LOGS);
 
         verify(s3, times(1)).putObjectFromStream(eq("logs"),
-                eq("j-1/containers/application_1_0001/container_1_0001_01_000002/stdout.gz"), any(), anyString(), any());
-        verify(s3, times(1)).putObjectFromStream(anyString(), anyString(), any(), anyString(), any());
+                eq("j-1/containers/application_1_0001/container_1_0001_01_000002/stdout.gz"), any(), anyString(),
+                any(), any());
+        verify(s3, times(1)).putObjectFromStream(anyString(), anyString(), any(), anyString(), any(), any());
         verify(docker, never()).execCreateCmd(taskName);
     }
 
@@ -1993,7 +1996,7 @@ class EmrClusterStorageTest {
         when(docker.copyArchiveFromContainerCmd(hdfsName, "/mnt/yarn/logs")).thenThrow(new NotFoundException("none"));
 
         assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/j-1/containers/"));
+                CONTAINER_LOGS));
     }
 
     @Test
@@ -2003,7 +2006,7 @@ class EmrClusterStorageTest {
         when(docker.listContainersCmd()).thenThrow(new IllegalStateException("Docker went away"));
 
         assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/j-1/containers/"));
+                CONTAINER_LOGS));
     }
 
     @Test
@@ -2015,9 +2018,9 @@ class EmrClusterStorageTest {
         nodeLogs(taskName, Map.of("application_1_0001/container_1_0001_01_000002/stdout", "from task"));
 
         storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/j-1/containers/");
+                CONTAINER_LOGS);
 
-        verify(s3, times(2)).putObjectFromStream(anyString(), anyString(), any(), anyString(), any());
+        verify(s3, times(2)).putObjectFromStream(anyString(), anyString(), any(), anyString(), any(), any());
     }
 
     // Those of a running node and of a stopped one, whose NodeManager ended.
@@ -2036,12 +2039,12 @@ class EmrClusterStorageTest {
         when(copy.exec()).thenAnswer(reading -> new ByteArrayInputStream(logs));
         when(docker.copyArchiveFromContainerCmd(taskName, "/mnt/yarn/logs")).thenReturn(copy);
 
-        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1", "s3://logs/j-1/containers/");
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1", CONTAINER_LOGS);
 
         for (String container : List.of("container_1_0001_01_000001", "container_1_0001_01_000002")) {
             verify(access).write(eq(ARCHIVES), eq("us-east-1"), eq("logs"),
                     eq("j-1/containers/application_1_0001/" + container + "/stdout.gz"), any(InputStream.class),
-                    eq("application/x-gzip"));
+                    eq("application/x-gzip"), eq("log-key"));
         }
         verifyNoInteractions(s3);
     }
@@ -2063,7 +2066,7 @@ class EmrClusterStorageTest {
 
         verify(access).write(eq(ARCHIVES), eq("us-east-1"), eq("logs"),
                 eq("j-1/containers/application_1_0001/container_1_0001_01_000002/stdout.gz"), any(InputStream.class),
-                eq("application/x-gzip"));
+                eq("application/x-gzip"), eq("log-key"));
         verifyNoInteractions(s3);
     }
 
@@ -2775,7 +2778,7 @@ class EmrClusterStorageTest {
         nodeLogs(Map.of(container + "stdout", "Pi is roughly 3.14",
                 container + "launch_container.sh", "export AWS_SECRET_ACCESS_KEY=secret"));
         List<String> put = new ArrayList<>();
-        when(s3.putObjectFromStream(eq("logs"), anyString(), any(), eq("application/x-gzip"), any()))
+        when(s3.putObjectFromStream(eq("logs"), anyString(), any(), eq("application/x-gzip"), any(), any()))
                 .thenAnswer(putting -> {
                     try (InputStream gzipped = new GZIPInputStream(putting.<InputStream>getArgument(2))) {
                         put.add(putting.getArgument(1) + "=" + new String(gzipped.readAllBytes(), UTF_8));
@@ -2784,9 +2787,9 @@ class EmrClusterStorageTest {
                 });
 
         storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/emr/j-1/containers/");
+                new LogFolder("s3://logs/emr/j-1/containers/", null));
         storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/emr/j-1/containers/");
+                new LogFolder("s3://logs/emr/j-1/containers/", null));
 
         String key = "emr/j-1/containers/application_1_0001/container_1_0001_01_000001/stdout.gz=";
         assertEquals(List.of(key + "Pi is roughly 3.14"), put);
@@ -2795,7 +2798,7 @@ class EmrClusterStorageTest {
         // A log that has grown goes again.
         nodeLogs(Map.of(container + "stdout", "Pi is roughly 3.1415"));
         storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/emr/j-1/containers/");
+                new LogFolder("s3://logs/emr/j-1/containers/", null));
 
         assertEquals(List.of(key + "Pi is roughly 3.14", key + "Pi is roughly 3.1415"), put);
     }
@@ -2806,7 +2809,7 @@ class EmrClusterStorageTest {
         String later = "application_1_0002/container_1_0002_01_000001/stdout";
         List<List<String>> listings = nodeLogs(Map.of(earlier, "one"));
         storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/j-1/containers/");
+                CONTAINER_LOGS);
         // A primary node whose core nodes run the NodeManagers has no such folder, which is none to list and no
         // failure.
         assertEquals(List.of(List.of("bash", "-c", "[ ! -d /mnt/yarn/logs ] || exec find /mnt/yarn/logs -mindepth 3"
@@ -2814,11 +2817,11 @@ class EmrClusterStorageTest {
 
         nodeLogs(Map.of(earlier, "one", later, "two"));
         storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/j-1/containers/");
+                CONTAINER_LOGS);
 
         verify(docker).copyArchiveFromContainerCmd(hdfsName, "/mnt/yarn/logs/" + earlier);
         verify(docker).copyArchiveFromContainerCmd(hdfsName, "/mnt/yarn/logs/" + later);
-        verify(s3, times(2)).putObjectFromStream(anyString(), anyString(), any(), anyString(), any());
+        verify(s3, times(2)).putObjectFromStream(anyString(), anyString(), any(), anyString(), any(), any());
     }
 
     @Test
@@ -2826,7 +2829,7 @@ class EmrClusterStorageTest {
         nodeLogs(Map.of("application_1_0001/container_1_0001_01_000001/stdout", "older"));
         CountDownLatch uploading = new CountDownLatch(1);
         CountDownLatch finish = new CountDownLatch(1);
-        when(s3.putObjectFromStream(anyString(), anyString(), any(), anyString(), any())).thenAnswer(putting -> {
+        when(s3.putObjectFromStream(anyString(), anyString(), any(), anyString(), any(), any())).thenAnswer(putting -> {
             uploading.countDown();
             assertTrue(finish.await(10, TimeUnit.SECONDS));
             return null;
@@ -2835,12 +2838,12 @@ class EmrClusterStorageTest {
         ExecutorService steps = Executors.newFixedThreadPool(2);
         try {
             Future<?> first = steps.submit(() -> storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012",
-                    "us-east-1", "s3://logs/j-1/containers/"));
+                    "us-east-1", CONTAINER_LOGS));
             assertTrue(uploading.await(10, TimeUnit.SECONDS));
             Future<?> later = steps.submit(() -> {
                 second.set(Thread.currentThread());
                 storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                        "s3://logs/j-1/containers/");
+                        CONTAINER_LOGS);
             });
 
             awaitBlocked(second);
@@ -2859,12 +2862,12 @@ class EmrClusterStorageTest {
         nodeLogs(Map.of("application_1_0001/container_1_0001_01_000001/stdout", "out"));
 
         storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/j-1/containers/");
+                CONTAINER_LOGS);
         storage.remove("j-1");
         storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/j-1/containers/");
+                CONTAINER_LOGS);
 
-        verify(s3, times(2)).putObjectFromStream(anyString(), anyString(), any(), anyString(), any());
+        verify(s3, times(2)).putObjectFromStream(anyString(), anyString(), any(), anyString(), any(), any());
     }
 
     @Test
@@ -2874,7 +2877,7 @@ class EmrClusterStorageTest {
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 1L, "3 " + log + "\n", "find: no such folder");
 
         assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/emr/j-1/containers/"));
+                new LogFolder("s3://logs/emr/j-1/containers/", null)));
 
         verify(docker, never()).copyArchiveFromContainerCmd(hdfsName, "/mnt/yarn/logs/" + log);
     }
@@ -2886,9 +2889,9 @@ class EmrClusterStorageTest {
         when(docker.copyArchiveFromContainerCmd(hdfsName, "/mnt/yarn/logs/" + log)).thenThrow(new NotFoundException("gone"));
 
         assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
-                "s3://logs/emr/j-1/containers/"));
+                new LogFolder("s3://logs/emr/j-1/containers/", null)));
 
-        verify(s3, never()).putObjectFromStream(anyString(), anyString(), any(), anyString(), any());
+        verify(s3, never()).putObjectFromStream(anyString(), anyString(), any(), anyString(), any(), any());
     }
 
     @Test
