@@ -11,21 +11,26 @@
 #include <unistd.h>
 
 /*
- * The kernel's /proc/stat, /proc/loadavg and /proc/meminfo are those of the whole machine, so a program that watches
- * its EC2 instance would take what all containers use for the instance's own. Floci makes a directory here for each
- * instance, with the three files that Docker lays over the kernel's, and a file that names the instance's container.
- * This program keeps them current from the cgroup v2 of that container, the first ten times a second.
+ * The kernel's /proc/stat, /proc/loadavg, /proc/meminfo and /proc/swaps are those of the whole machine, so a program
+ * that watches its EC2 instance would take what all containers use for the instance's own. Floci makes a directory here
+ * for each instance, with the four files that Docker lays over the kernel's, a file that names the instance's container,
+ * and one that says where and how large its swap space is, if it has one. This program keeps the four current from the
+ * cgroup v2 of that container, the first ten times a second.
  */
 #define INSTANCES "/instances"
+#define FILES 4
 #define IDENTIFIER 64
 #define HEXADECIMAL "0123456789abcdef"
 
 struct instance {
     struct instance *next;
     char name[NAME_MAX + 1];
-    int present, files[3], lengths[3];
+    int present, files[FILES], lengths[FILES];
     /* The cgroup's files, or -1 while the container does not run. */
-    int cpu_max, cpu_stat, memory_max, memory_current, memory_stat;
+    int cpu_max, cpu_stat, memory_max, memory_current, memory_stat, swap_current;
+    char swap_device[IDENTIFIER];
+    /* In KiB, 0 for none. */
+    unsigned long long swap;
     long boot_time;
     double booted, averages[3], counted_at, counted_use;
     unsigned long long cpus, idle;
@@ -120,6 +125,13 @@ static unsigned long long machine_memory(void) {
     return (unsigned long long)sysconf(_SC_PHYS_PAGES) * (unsigned long long)sysconf(_SC_PAGESIZE);
 }
 
+/* In KiB. Docker lets the container have no more swap than this, whatever swap the machine has. */
+static unsigned long long swap_used(struct instance *instance) {
+    char read[32];
+    unsigned long long used = strtoull(contents(instance->swap_current, read, sizeof(read)), NULL, 10) / 1024;
+    return used < instance->swap ? used : instance->swap;
+}
+
 static int memory_sizes(struct instance *instance, char *text, size_t size) {
     char read[8192];
     unsigned long long limit = strtoull(contents(instance->memory_max, read, sizeof(read)), NULL, 10);
@@ -138,8 +150,8 @@ static int memory_sizes(struct instance *instance, char *text, size_t size) {
         {"SwapCached:", 0},
         {"Active:", number(kinds, "active_anon") + active_file},
         {"Inactive:", number(kinds, "inactive_anon") + inactive_file},
-        {"SwapTotal:", 0},
-        {"SwapFree:", 0},
+        {"SwapTotal:", instance->swap * 1024},
+        {"SwapFree:", (instance->swap - swap_used(instance)) * 1024},
         {"Dirty:", number(kinds, "file_dirty")},
         {"AnonPages:", number(kinds, "anon")},
         {"Mapped:", number(kinds, "file_mapped")},
@@ -155,10 +167,23 @@ static int memory_sizes(struct instance *instance, char *text, size_t size) {
     return length;
 }
 
+/* With the kernel's columns. The first swap space of a machine has priority -2. */
+static int swap_spaces(struct instance *instance, char *text, size_t size) {
+    int length = snprintf(text, size, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n");
+    if (instance->swap > 0) {
+        unsigned long long used = swap_used(instance);
+        length += snprintf(text + length, size - (size_t)length, "%-40spartition\t%llu%s\t%llu%s\t-2\n",
+                           instance->swap_device, instance->swap, instance->swap < 10000000 ? "\t" : "",
+                           used, used < 10000000 ? "\t" : "");
+    }
+    return length;
+}
+
 static const struct {
     const char *name;
     int (*write)(struct instance *, char *, size_t);
-} own_files[3] = {{"stat", cpu_times}, {"loadavg", load_averages}, {"meminfo", memory_sizes}};
+} own_files[FILES] = {{"stat", cpu_times}, {"loadavg", load_averages}, {"meminfo", memory_sizes},
+                      {"swaps", swap_spaces}};
 
 /*
  * Goes to the cgroup of a container and returns whether there is one, as there is while the container runs. Docker
@@ -182,7 +207,9 @@ static int enter_cgroup(const char *container) {
 }
 
 static int find_cgroup(struct instance *instance, int directory) {
-    char container[IDENTIFIER + 16];
+    char container[IDENTIFIER + 16], swap[IDENTIFIER + 24];
+    instance->swap = 0;
+    sscanf(contents_of(directory, "swap", swap, sizeof(swap)), "%63s %llu", instance->swap_device, &instance->swap);
     contents_of(directory, "container", container, sizeof(container));
     if (strspn(container, HEXADECIMAL) != IDENTIFIER || !enter_cgroup(container)) {
         return 0;
@@ -192,6 +219,7 @@ static int find_cgroup(struct instance *instance, int directory) {
     instance->memory_max = open("memory.max", O_RDONLY | O_CLOEXEC);
     instance->memory_current = open("memory.current", O_RDONLY | O_CLOEXEC);
     instance->memory_stat = open("memory.stat", O_RDONLY | O_CLOEXEC);
+    instance->swap_current = open("memory.swap.current", O_RDONLY | O_CLOEXEC);
     /* A guest with a clock of its own has booted now. The processes of any other count from the machine's boot. */
     double now = seconds(CLOCK_BOOTTIME);
     instance->booted = strstr(container, " own-clock") != NULL ? now : 0;
@@ -221,9 +249,9 @@ static void refresh(struct instance *instance, int each) {
 }
 
 static void close_all(struct instance *instance) {
-    int *const files[] = {&instance->files[0], &instance->files[1], &instance->files[2], &instance->cpu_max,
-                          &instance->cpu_stat, &instance->memory_max, &instance->memory_current,
-                          &instance->memory_stat};
+    int *const files[] = {&instance->files[0], &instance->files[1], &instance->files[2], &instance->files[3],
+                          &instance->cpu_max, &instance->cpu_stat, &instance->memory_max, &instance->memory_current,
+                          &instance->memory_stat, &instance->swap_current};
     for (size_t each = 0; each < sizeof(files) / sizeof(files[0]); each++) {
         if (*files[each] >= 0) {
             close(*files[each]);
@@ -239,9 +267,13 @@ static void keep_current(struct instance *instance, int directory) {
         /* The container has stopped. The next one gets another cgroup, and other files if Floci made it anew. */
         close_all(instance);
     }
-    for (int each = 0; each < 3; each++) {
+    for (int each = 0; each < FILES; each++) {
         if (instance->files[each] < 0) {
             instance->files[each] = openat(directory, own_files[each].name, O_WRONLY | O_CLOEXEC);
+            if (instance->files[each] < 0 && own_files[each].write == swap_spaces) {
+                /* An earlier Floci made this instance. */
+                continue;
+            }
             if (instance->files[each] < 0 || fstat(instance->files[each], &found) != 0) {
                 return;
             }
@@ -250,9 +282,9 @@ static void keep_current(struct instance *instance, int directory) {
     }
     int started = instance->cpu_stat < 0;
     if (!started || find_cgroup(instance, directory)) {
-        for (int each = 0; each < 3; each++) {
-            /* A program compares the CPUs' times over a moment. The other two are averages and sizes. */
-            if (each == 0 || beat == 0 || started) {
+        for (int each = 0; each < FILES; each++) {
+            /* A program compares the CPUs' times over a moment. The others are averages and sizes. */
+            if (instance->files[each] >= 0 && (each == 0 || beat == 0 || started)) {
                 refresh(instance, each);
             }
         }
@@ -271,8 +303,9 @@ static struct instance *remembered(struct instance **instances, const char *name
         exit(EXIT_FAILURE);
     }
     snprintf(added->name, sizeof(added->name), "%s", name);
-    added->files[0] = added->files[1] = added->files[2] = -1;
+    added->files[0] = added->files[1] = added->files[2] = added->files[3] = -1;
     added->cpu_max = added->cpu_stat = added->memory_max = added->memory_current = added->memory_stat = -1;
+    added->swap_current = -1;
     added->next = *instances;
     return *instances = added;
 }

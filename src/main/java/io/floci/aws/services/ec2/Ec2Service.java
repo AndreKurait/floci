@@ -7459,6 +7459,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if (launchMounts.size() != dockerImage.volumeMounts().size()) {
                     dockerImage = dockerImage.withVolumeMounts(launchMounts);
                 }
+                String swapDevice = dockerImage.swapDevice();
+                if (swapDevice != null) {
+                    dockerImage = dockerImage.withSwapGib(launchVolumes.stream()
+                            .filter(volume -> isSameDevice(volume.deviceName(), swapDevice))
+                            .mapToInt(LaunchVolume::size).findFirst().orElse(0));
+                }
             }
             if (dryRun) {
                 throw dryRunOperation();
@@ -10542,7 +10548,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // a snapshot holds no container file system here; upgrade when snapshots capture one.
         String sourceImageId = imageId != null ? imageId : inst.getImageId();
         ResolvedAmiImage image = config.services().ec2().mock() ? null
-                : resolveReplacementImage(region, sourceImageId);
+                : withSwapOf(region, instanceId, resolveReplacementImage(region, sourceImageId));
         if (dryRun) {
             throw dryRunOperation();
         }
@@ -10594,6 +10600,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     inProgress, replaced, failed);
         }
         return answer;
+    }
+
+    /** The image with the size of the volume that the instance has at the image's swap device. */
+    private ResolvedAmiImage withSwapOf(String region, String instanceId, ResolvedAmiImage image) {
+        return image.swapDevice() == null ? image : image.withSwapGib(volumes.scan(k -> k.startsWith(region + "::"))
+                .stream().filter(volume -> volume.getAttachments().stream()
+                        .anyMatch(attachment -> instanceId.equals(attachment.getInstanceId())
+                                && isSameDevice(image.swapDevice(), attachment.getDevice())))
+                .mapToInt(Volume::getSize).findFirst().orElse(0));
     }
 
     /**
