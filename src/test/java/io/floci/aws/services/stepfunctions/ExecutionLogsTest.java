@@ -324,6 +324,11 @@ class ExecutionLogsTest {
         private int largestBatch;
 
         @Override
+        public ContainerLogSink writingAs(Writer writer) {
+            throw new AssertionError("Vended log delivery writes a state machine's log, not its role");
+        }
+
+        @Override
         public void ensureGroup(String accountId, String logGroup, String kmsKeyArn, String region) {
             throw new AssertionError("Step Functions creates no log group");
         }

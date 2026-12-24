@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda.launcher;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.model.SessionCreds;
@@ -50,6 +51,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -63,6 +65,7 @@ class ProcessLauncherTest {
     private static final String ACCOUNT = "123456789012";
     private static final String REGION = "us-east-1";
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:fn";
+    private static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/fn";
 
     /** Answers each invocation with its event, handler and SDK endpoint, polling the Runtime API with curl. */
     private static final String CURL_BOOTSTRAP = """
@@ -105,7 +108,7 @@ class ProcessLauncherTest {
         awsEnv = mock(LaunchedContainerAwsEnv.class);
         when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any()))
                 .thenReturn(List.of("AWS_REGION=" + REGION, "AWS_ENDPOINT_URL=http://127.0.0.1:4566"));
-        logStreamer = mock(ContainerLogStreamer.class);
+        logStreamer = mock(ContainerLogStreamer.class, RETURNS_SELF);
         when(logStreamer.generateLogStreamName(anyString())).thenReturn("2026/01/01/[$LATEST]stream");
 
         roleCredentials = mock(LambdaExecutionRoleCredentials.class);
@@ -270,6 +273,8 @@ class ProcessLauncherTest {
     void outputReachesTheFunctionsLogStream() throws IOException {
         launch(function(codeDirectory("echo ready\nexec sleep 30\n", true)));
 
+        verify(logStreamer, timeout(10_000)).writingAs(new ContainerLogSink.Writer(ACCOUNT, ROLE_ARN,
+                "lambda.amazonaws.com", FUNCTION_ARN));
         verify(logStreamer, timeout(10_000)).ensureLogGroupAndStreamForAccount(ACCOUNT, "/aws/lambda/fn",
                 "2026/01/01/[$LATEST]stream", REGION);
         verify(logStreamer, timeout(10_000)).streamToCloudWatchLogsForAccount(ACCOUNT, "/aws/lambda/fn",
@@ -432,6 +437,7 @@ class ProcessLauncherTest {
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("fn");
         fn.setFunctionArn(FUNCTION_ARN);
+        fn.setRole(ROLE_ARN);
         fn.setRuntime("provided.al2023");
         fn.setHandler("function.handler");
         fn.setPackageType("Zip");

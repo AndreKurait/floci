@@ -51,6 +51,7 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerEngineDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -76,6 +77,7 @@ import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.CreationInfo;
 import io.floci.aws.services.efs.model.PosixUser;
 import io.floci.aws.services.efs.model.RootDirectory;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.LambdaConcurrencyLimiter;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
@@ -116,6 +118,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
@@ -160,6 +163,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static io.floci.aws.testing.DockerDaemonVersionFixtures.stubDaemonVersion;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -193,7 +197,7 @@ class ContainerLauncherTest {
     private static final Duration HANG_GUARD = Duration.ofSeconds(20);
 
     @Mock ContainerLifecycleManager lifecycleManager;
-    @Mock ContainerLogStreamer logStreamer;
+    @Mock(answer = Answers.RETURNS_SELF) ContainerLogStreamer logStreamer;
     @Mock ImageResolver imageResolver;
     @Mock RuntimeApiServerFactory runtimeApiServerFactory;
     @Mock DockerHostResolver dockerHostResolver;
@@ -502,7 +506,8 @@ class ContainerLauncherTest {
     @ValueSource(booleans = {false, true})
     void fastRuntimeExitKeepsItsFinalOutputAndExitStatusBeforeDaemonRemoval(boolean exitBeforeOutput) {
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer actualStreamer = new ContainerLogStreamer(dockerClient, new CloudWatchLogsContainerLogSink(logs));
+        ContainerLogStreamer actualStreamer = new ContainerLogStreamer(dockerClient,
+                new CloudWatchLogsContainerLogSink(logs, allowing(ServiceRoleRequestAuthorizer.class)));
         ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
         LaunchedContainerAwsEnv awsEnv = new LaunchedContainerAwsEnv(
                 new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566));
@@ -2584,6 +2589,7 @@ class ContainerLauncherTest {
         fn.setCodeLocalPath(codePath.toString());
         fn.setFunctionArn("arn:aws:lambda:us-east-1:000000000000:function:custom-logs-fn");
         fn.setLogGroup("/shared/app-logs");
+        fn.setRole("arn:aws:iam::000000000000:role/custom-logs");
 
         launcher.launch(fn);
 
@@ -2594,6 +2600,8 @@ class ContainerLauncherTest {
                 .findFirst().orElseThrow()
                 .substring("AWS_LAMBDA_LOG_STREAM_NAME=".length());
         assertTrue(stream.matches("\\d{4}/\\d{2}/\\d{2}/custom-logs-fn\\[\\$LATEST][0-9a-f]{8}"), stream);
+        verify(logStreamer).writingAs(new ContainerLogSink.Writer("000000000000",
+                "arn:aws:iam::000000000000:role/custom-logs", "lambda.amazonaws.com", fn.getFunctionArn()));
         verify(logStreamer).ensureLogGroupAndStreamForAccount(
                 eq("000000000000"), eq("/shared/app-logs"), eq(stream), eq("us-east-1"));
         verify(logStreamer).attachBeforeStartForAccount(
@@ -4440,7 +4448,8 @@ class ContainerLauncherTest {
                 lifecycleManager,
                 streamingDockerClient,
                 dockerHttp,
-                new ContainerLogStreamer(streamingDockerClient, new CloudWatchLogsContainerLogSink(cloudWatchLogs)),
+                new ContainerLogStreamer(streamingDockerClient, new CloudWatchLogsContainerLogSink(cloudWatchLogs,
+                        allowing(ServiceRoleRequestAuthorizer.class))),
                 imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
                 ecrRegistryManager,
                 mock(LambdaLayerService.class),

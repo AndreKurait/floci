@@ -17,6 +17,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.lambda.LambdaLayerFixtures;
 import io.floci.aws.services.lambda.LambdaLayerService;
+import io.floci.aws.services.lambda.LambdaLogDestinations;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.ImageResolver;
 import io.floci.aws.services.lambda.model.ContainerState;
@@ -166,7 +167,7 @@ class KubernetesPodLauncherTest {
 
         layerService = mock(LambdaLayerService.class);
         logStreamer = mock(KubernetesPodLogStreamer.class);
-        lenient().when(logStreamer.attachForAccount(anyString(), anyString(), anyString(), anyString(),
+        lenient().when(logStreamer.attachAs(any(), anyString(), anyString(), anyString(),
                 anyString(), anyString(), anyString())).thenReturn(() -> { });
         lenient().when(logStreamer.logStreamName(any(), anyString())).thenReturn("2026/07/25/[$LATEST]test");
         s3Service = mock(S3Service.class);
@@ -245,6 +246,7 @@ class KubernetesPodLauncherTest {
         fn.setFunctionName("my-fn");
         fn.setAccountId("000000000000");
         fn.setFunctionArn("arn:aws:lambda:us-east-1:000000000000:function:my-fn");
+        fn.setRole("arn:aws:iam::000000000000:role/my-fn");
         fn.setRuntime("python3.12");
         fn.setHandler("index.handler");
         fn.setMemorySize(128);
@@ -484,8 +486,8 @@ class KubernetesPodLauncherTest {
                 .contains(tuple("AWS_LAMBDA_RUNTIME_API", "10.0.0.5:9200"));
         assertThat(pod.getSpec().getInitContainers().getFirst().getCommand().get(2))
                 .contains("http://10.0.0.5:4566/awslambda-us-east-1-tasks/snapshots/000000000000/my-fn");
-        verify(logStreamer).attachForAccount(
-                eq("000000000000"), eq("default"), eq(handle.getContainerId()),
+        verify(logStreamer).attachAs(
+                eq(LambdaLogDestinations.writer(function(), "000000000000")), eq("default"), eq(handle.getContainerId()),
                 eq("/aws/lambda/my-fn"), eq("2026/07/25/[$LATEST]test"),
                 eq("us-east-1"), eq("lambda:my-fn"));
     }

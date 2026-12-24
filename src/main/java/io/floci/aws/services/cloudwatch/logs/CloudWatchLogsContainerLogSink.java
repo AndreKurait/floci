@@ -1,15 +1,21 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerLogSink;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Sends container log lines to CloudWatch Logs. An {@link AwsException} from creating a log group or stream,
@@ -18,11 +24,22 @@ import java.util.Map;
 @ApplicationScoped
 public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
 
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+
     private final CloudWatchLogsService cloudWatchLogsService;
+    private final ServiceRoleRequestAuthorizer roleRequests;
 
     @Inject
-    public CloudWatchLogsContainerLogSink(CloudWatchLogsService cloudWatchLogsService) {
+    public CloudWatchLogsContainerLogSink(CloudWatchLogsService cloudWatchLogsService,
+                                          ServiceRoleRequestAuthorizer roleRequests) {
         this.cloudWatchLogsService = cloudWatchLogsService;
+        this.roleRequests = roleRequests;
+    }
+
+    @Override
+    public ContainerLogSink writingAs(Writer writer) {
+        return new RoleSink(new ServiceRole(writer.roleArn(), writer.accountId(), writer.servicePrincipal(),
+                writer.sourceArn()));
     }
 
     @Override
@@ -57,5 +74,65 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
             logEvents.add(logEvent);
         }
         cloudWatchLogsService.putLogEventsForAccount(accountId, logGroup, logStream, logEvents, region);
+    }
+
+    /** The same store, each request asked of the role first. */
+    private final class RoleSink implements ContainerLogSink {
+
+        private final ServiceRole role;
+
+        private RoleSink(ServiceRole role) {
+            this.role = role;
+        }
+
+        @Override
+        public ContainerLogSink writingAs(Writer writer) {
+            return CloudWatchLogsContainerLogSink.this.writingAs(writer);
+        }
+
+        @Override
+        public void ensureGroup(String accountId, String logGroup, String kmsKeyArn, String region) {
+            String owner = owner(accountId);
+            boolean exists = cloudWatchLogsService.logGroupExistsForAccount(owner, logGroup, region);
+            if (exists && kmsKeyArn == null) {
+                return;
+            }
+            ObjectNode request = JSON.createObjectNode().put("logGroupName", logGroup);
+            if (kmsKeyArn != null) {
+                request.put("kmsKeyId", kmsKeyArn);
+            }
+            require(exists ? "logs:AssociateKmsKey" : "logs:CreateLogGroup", request, owner, region);
+            CloudWatchLogsContainerLogSink.this.ensureGroup(owner, logGroup, kmsKeyArn, region);
+        }
+
+        @Override
+        public void ensureStream(String accountId, String logGroup, String logStream, String region) {
+            String owner = owner(accountId);
+            require("logs:CreateLogStream", stream(logGroup, logStream), owner, region);
+            CloudWatchLogsContainerLogSink.this.ensureStream(owner, logGroup, logStream, region);
+        }
+
+        @Override
+        public void putEvents(String accountId, String logGroup, String logStream, List<Event> events,
+                              String region) {
+            String owner = owner(accountId);
+            require("logs:PutLogEvents", stream(logGroup, logStream), owner, region);
+            CloudWatchLogsContainerLogSink.this.putEvents(owner, logGroup, logStream, events, region);
+        }
+
+        private String owner(String accountId) {
+            return accountId == null ? role.accountId() : accountId;
+        }
+
+        private static ObjectNode stream(String logGroup, String logStream) {
+            return JSON.createObjectNode().put("logGroupName", logGroup).put("logStreamName", logStream);
+        }
+
+        private void require(String operation, ObjectNode request, String owner, String region) {
+            Optional<String> refusal = roleRequests.refusal(role, operation, request, owner, region);
+            if (refusal.isPresent()) {
+                throw new AwsException("AccessDeniedException", refusal.get(), 400);
+            }
+        }
     }
 }

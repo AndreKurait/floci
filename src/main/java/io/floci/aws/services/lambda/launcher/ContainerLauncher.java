@@ -837,9 +837,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             joinVpcNetwork(fn, containerId, lambdaAccountId, lambdaRegion);
         }
 
+        ContainerLogStreamer functionLogs = logStreamer.writingAs(LambdaLogDestinations.writer(fn, lambdaAccountId));
         LogDestination logDestination = new LogDestination(
-                lambdaAccountId, cwLogGroup, cwLogStream, lambdaRegion);
-        logStreamer.ensureLogGroupAndStreamForAccount(
+                functionLogs, lambdaAccountId, cwLogGroup, cwLogStream, lambdaRegion);
+        functionLogs.ensureLogGroupAndStreamForAccount(
                 lambdaAccountId, cwLogGroup, cwLogStream, lambdaRegion);
         Duration readinessBudget = Duration.ofSeconds(config.docker().connectionRequestTimeoutSeconds());
         long readinessDeadline = nanoTime.getAsLong() + readinessBudget.toNanos();
@@ -850,7 +851,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             exitWatcher = ContainerExitWatcher.watchBeforeStart(dockerClient, streamingDocker, containerId,
                     runtimeApiServer::handleRuntimeProcessExited, readinessBudget);
         }
-        logHandle = logStreamer.attachBeforeStartForAccount(
+        logHandle = functionLogs.attachBeforeStartForAccount(
                 lambdaAccountId, containerId, cwLogGroup, cwLogStream, lambdaRegion,
                 "lambda:" + fn.getFunctionName(),
                 Duration.ofNanos(Math.max(0, readinessDeadline - nanoTime.getAsLong())));
@@ -1810,8 +1811,9 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
      * must be a silent no-op, and a failure launching one extension must not prevent the container
      * (or other extensions) from running.
      */
-    /** Where a container's output is sent: the CloudWatch log group/stream and its region. */
-    private record LogDestination(String accountId, String logGroup, String logStream, String region) { }
+    /** Where a container's output is sent, the CloudWatch log group/stream and its region, and who writes it. */
+    private record LogDestination(ContainerLogStreamer writer, String accountId, String logGroup, String logStream,
+                                  String region) { }
 
     private record VpcLease(String accountId, String region, String subnetId, String address) { }
 
@@ -1860,10 +1862,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 // the container log and an observability extension's output would vanish entirely.
                 // Draining is also required in its own right — an unread exec pipe fills up and
                 // stalls the extension process.
-                ExtensionLogCallback callback = new ExtensionLogCallback(logStreamer.execLogCallbackForAccount(
-                        logDestination.accountId(), logDestination.logGroup(), logDestination.logStream(),
-                        logDestination.region(),
-                        "lambda:" + functionName + ":" + name));
+                ExtensionLogCallback callback = new ExtensionLogCallback(logDestination.writer()
+                        .execLogCallbackForAccount(logDestination.accountId(), logDestination.logGroup(),
+                                logDestination.logStream(), logDestination.region(),
+                                "lambda:" + functionName + ":" + name));
                 // A synchronous connection error may occur after the daemon starts the exec.
                 // Keep the entry with a failed stream, so that shutdown asks the daemon
                 // whether the process runs instead of assuming either answer.

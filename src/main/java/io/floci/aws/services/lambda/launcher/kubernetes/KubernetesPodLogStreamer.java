@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda.launcher.kubernetes;
 
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.lambda.LambdaLogDestinations;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -39,14 +40,12 @@ public class KubernetesPodLogStreamer {
         return cloudWatchWriter.generateLogStreamName(LambdaLogDestinations.logStreamSuffix(fn, shortId));
     }
 
-    public Closeable attach(String namespace, String podName, String logGroup,
-                            String logStream, String region, String logPrefix) {
-        return attachForAccount(null, namespace, podName, logGroup, logStream, region, logPrefix);
-    }
-
-    public Closeable attachForAccount(String accountId, String namespace, String podName,
-                                      String logGroup, String logStream, String region, String logPrefix) {
-        cloudWatchWriter.ensureLogGroupAndStreamForAccount(accountId, logGroup, logStream, region);
+    /** Follows the pod's log into {@code logStream}, writing it as {@code writer}. */
+    public Closeable attachAs(ContainerLogSink.Writer writer, String namespace, String podName,
+                              String logGroup, String logStream, String region, String logPrefix) {
+        String accountId = writer.accountId();
+        ContainerLogStreamer functionLogs = cloudWatchWriter.writingAs(writer);
+        functionLogs.ensureLogGroupAndStreamForAccount(accountId, logGroup, logStream, region);
 
         InputStream logStreamBody = client.openPodLogStream(namespace, podName, "runtime");
 
@@ -62,7 +61,7 @@ public class KubernetesPodLogStreamer {
                         continue;
                     }
                     LOG.infov("[{0}] {1}", logPrefix, trimmed);
-                    cloudWatchWriter.streamToCloudWatchLogsForAccount(
+                    functionLogs.streamToCloudWatchLogsForAccount(
                             accountId, logGroup, logStream, region, trimmed);
                 }
             } catch (IOException e) {

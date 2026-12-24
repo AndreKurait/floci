@@ -35,6 +35,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -228,7 +229,7 @@ class LambdaImageConfigTest {
     class ContainerLauncherImageConfig {
 
         @Mock ContainerLifecycleManager lifecycleManager;
-        @Mock ContainerLogStreamer logStreamer;
+        @Mock(answer = Answers.RETURNS_SELF) ContainerLogStreamer logStreamer;
         @Mock ImageResolver imageResolver;
         @Mock RuntimeApiServerFactory runtimeApiServerFactory;
         @Mock DockerHostResolver dockerHostResolver;

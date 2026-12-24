@@ -1,0 +1,134 @@
+package io.floci.aws.services.cloudwatch.logs;
+
+import io.floci.aws.core.common.docker.ContainerLogSink.Writer;
+import io.floci.aws.core.common.docker.ContainerLogStreamer;
+import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Under IAM enforcement a workload's output reaches CloudWatch Logs as its role: what the role may not create is not
+ * created, and a line it may not write is left out.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class ContainerLogWriterRoleIntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+    private static final String PRINCIPAL = "lambda.amazonaws.com";
+    private static final String STREAM = "2026/12/24/[$LATEST]one";
+    private static final String TRUST = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
+            "Action":"sts:AssumeRole"}]}""";
+
+    @Inject
+    ContainerLogStreamer streamer;
+
+    @Inject
+    CloudWatchLogsService logs;
+
+    @Inject
+    IamService iam;
+
+    private String role;
+    private String group;
+    private String function;
+
+    @BeforeEach
+    void createRole() {
+        role = EnforcementFixtures.uniqueName("log-writer");
+        group = "/aws/lambda/" + role;
+        function = "arn:aws:lambda:us-east-1:000000000000:function:" + role;
+        iam.createRole(role, "/", TRUST.formatted(PRINCIPAL), null, 3600, null);
+    }
+
+    @AfterEach
+    void cleanUp() {
+        iam.deleteRolePolicy(role, "Logs");
+        iam.deleteRole(role);
+        if (logs.logGroupExists(group, REGION)) {
+            logs.deleteLogGroup(group, REGION);
+        }
+    }
+
+    @Test
+    void aLineIsWrittenOnlyWhileTheRoleMayWriteIt() {
+        allow("logs:CreateLogGroup", "logs:CreateLogStream");
+        ContainerLogStreamer writer = streamer.writingAs(writer(PRINCIPAL));
+        writer.ensureLogGroupAndStreamForAccount(ACCOUNT, group, STREAM, REGION);
+        writer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "before");
+        assertEquals(List.of(), messages());
+
+        allow("logs:PutLogEvents");
+        writer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "after");
+        assertEquals(List.of("after"), messages());
+    }
+
+    @Test
+    void aGroupIsCreatedOnlyByARoleThatMayCreateIt() {
+        allow("logs:CreateLogStream", "logs:PutLogEvents");
+        ContainerLogStreamer writer = streamer.writingAs(writer(PRINCIPAL));
+        writer.ensureLogGroupAndStreamForAccount(ACCOUNT, group, STREAM, REGION);
+        assertFalse(logs.logGroupExists(group, REGION));
+
+        logs.createLogGroup(group, null, null, REGION);
+        writer.ensureLogGroupAndStreamForAccount(ACCOUNT, group, STREAM, REGION);
+        writer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "line");
+        assertEquals(List.of("line"), messages());
+    }
+
+    @Test
+    void aStreamIsCreatedOnlyByARoleThatMayCreateIt() {
+        allow("logs:CreateLogGroup", "logs:PutLogEvents");
+        ContainerLogStreamer writer = streamer.writingAs(writer(PRINCIPAL));
+        writer.ensureLogGroupAndStreamForAccount(ACCOUNT, group, STREAM, REGION);
+        assertTrue(logs.logGroupExists(group, REGION));
+        assertEquals(List.of(), logs.describeLogStreams(group, null, REGION));
+    }
+
+    @Test
+    void aRoleItsServiceCannotAssumeWritesNothing() {
+        allow("logs:*");
+        ContainerLogStreamer writer = streamer.writingAs(writer("ecs-tasks.amazonaws.com"));
+        writer.ensureLogGroupAndStreamForAccount(ACCOUNT, group, STREAM, REGION);
+        assertFalse(logs.logGroupExists(group, REGION));
+    }
+
+    /** The logs a service of Floci writes on its own account have no role to ask. */
+    @Test
+    void aServicesOwnLogNeedsNoRole() {
+        allow("s3:GetObject");
+        streamer.ensureLogGroupAndStreamForAccount(ACCOUNT, group, STREAM, REGION);
+        streamer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "line");
+        assertEquals(List.of("line"), messages());
+    }
+
+    private Writer writer(String principal) {
+        return new Writer(ACCOUNT, "arn:aws:iam::" + ACCOUNT + ":role/" + role, principal, function);
+    }
+
+    private void allow(String... actions) {
+        iam.putRolePolicy(role, "Logs", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["%s"],"Resource":"*"}]}"""
+                .formatted(String.join("\",\"", actions)));
+    }
+
+    private List<String> messages() {
+        return logs.getLogEvents(group, STREAM, null, null, 100, true, null, REGION).events().stream()
+                .map(LogEvent::getMessage).toList();
+    }
+}

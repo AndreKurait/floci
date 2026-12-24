@@ -13,6 +13,7 @@ import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsContainerLogSink;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
@@ -42,6 +43,7 @@ import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -67,6 +69,10 @@ class ContainerLogStreamerTest {
 
     private static byte[] utf8(String s) {
         return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static ContainerLogSink sink(CloudWatchLogsService logs) {
+        return new CloudWatchLogsContainerLogSink(logs, allowing(ServiceRoleRequestAuthorizer.class));
     }
 
     private static void write(OutputStream stream, String text) {
@@ -123,7 +129,7 @@ class ContainerLogStreamerTest {
             return callback;
         });
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(docker, new CloudWatchLogsContainerLogSink(logs));
+        ContainerLogStreamer streamer = new ContainerLogStreamer(docker, sink(logs));
         Closeable handle = streamer.attachBeforeStartForAccount(
                 "111111111111", "captured-runtime", "/aws/lambda/example", "stream",
                 "us-east-1", "lambda:example", Duration.ZERO);
@@ -169,7 +175,7 @@ class ContainerLogStreamerTest {
             }
             return callback;
         });
-        ContainerLogStreamer streamer = new ContainerLogStreamer(docker, new CloudWatchLogsContainerLogSink(mock(CloudWatchLogsService.class)));
+        ContainerLogStreamer streamer = new ContainerLogStreamer(docker, sink(mock(CloudWatchLogsService.class)));
 
         assertThrows(IllegalStateException.class, () -> streamer.attachBeforeStartForAccount(
                 "111111111111", "captured-runtime", "/aws/lambda/example", "stream",
@@ -181,7 +187,7 @@ class ContainerLogStreamerTest {
         DockerClient docker = mock(DockerClient.class);
         AttachContainerCmd attach = mock(AttachContainerCmd.class, RETURNS_SELF);
         when(docker.attachContainerCmd("captured-runtime")).thenReturn(attach);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(docker, new CloudWatchLogsContainerLogSink(mock(CloudWatchLogsService.class)));
+        ContainerLogStreamer streamer = new ContainerLogStreamer(docker, sink(mock(CloudWatchLogsService.class)));
         assertThrows(IllegalStateException.class, () -> streamer.attachBeforeStartForAccount(
                 "111111111111", "captured-runtime", "/aws/lambda/example", "stream",
                 "us-east-1", "lambda:example", Duration.ZERO));
@@ -206,7 +212,7 @@ class ContainerLogStreamerTest {
             callback.onStart(transport);
             return callback;
         });
-        ContainerLogStreamer streamer = new ContainerLogStreamer(docker, new CloudWatchLogsContainerLogSink(mock(CloudWatchLogsService.class)));
+        ContainerLogStreamer streamer = new ContainerLogStreamer(docker, sink(mock(CloudWatchLogsService.class)));
         Thread.currentThread().interrupt();
         try {
             assertThrows(IllegalStateException.class, () -> streamer.attachBeforeStartForAccount(

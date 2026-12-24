@@ -21,6 +21,25 @@ public interface ContainerLogSink {
     }
 
     /**
+     * Whose permissions a workload's output is written with: a role of {@code accountId} that the workload's service
+     * assumes.
+     *
+     * @param accountId the workload's account, which owns the role and the log groups
+     * @param roleArn the role's ARN, null or blank when the workload has none
+     * @param servicePrincipal the service principal that assumes the role
+     * @param sourceArn the workload's ARN, the role's trust policy's {@code aws:SourceArn}
+     */
+    record Writer(String accountId, String roleArn, String servicePrincipal, String sourceArn) {
+    }
+
+    /**
+     * This store as {@code writer} reaches it. Under IAM enforcement each call then needs what the same request made
+     * directly by the role would, creating a group only where there is none, and throws when the role may not make it.
+     * A null {@code accountId} means the writer's.
+     */
+    ContainerLogSink writingAs(Writer writer);
+
+    /**
      * Creates the log group if it does not exist yet. Returns normally when it already exists, or when the
      * store refuses the request as an error of its own; throws for any other failure.
      */

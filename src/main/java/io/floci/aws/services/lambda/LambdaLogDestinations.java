@@ -1,5 +1,7 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 
 /**
@@ -11,7 +13,20 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
  */
 public final class LambdaLogDestinations {
 
+    private static final String LAMBDA = ServicePrincipals.of("lambda");
+
     private LambdaLogDestinations() {
+    }
+
+    /**
+     * Whose permissions the function's logs in {@code accountId}, its own account, are written with: "Your execution
+     * role needs the following permissions to upload logs to CloudWatch Logs: logs:CreateLogGroup,
+     * logs:CreateLogStream, logs:PutLogEvents". Without them the function runs all the same, its logs left out.
+     */
+    public static ContainerLogSink.Writer writer(LambdaFunction fn, String accountId) {
+        String arn = fn.getFunctionArn();
+        return new ContainerLogSink.Writer(accountId, fn.getRole(), LAMBDA,
+                arn == null ? null : LambdaArnUtils.unqualifiedArn(arn));
     }
 
     public static String logGroup(LambdaFunction fn) {

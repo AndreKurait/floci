@@ -310,6 +310,11 @@ class MwaaLogShipperTest {
 
     private final class RecordingSink implements ContainerLogSink {
         @Override
+        public ContainerLogSink writingAs(Writer writer) {
+            throw new AssertionError("The environment's logs are written without a role");
+        }
+
+        @Override
         public void ensureGroup(String accountId, String logGroup, String kmsKeyArn, String region) {
             groups.add(accountId + "/" + region + "/" + logGroup);
             groupKeys.add(kmsKeyArn);

@@ -505,6 +505,16 @@ When retries are exhausted, event age is exceeded, or the reserved concurrency i
   by design choice (AWS describes dead-letter queues as an alternative to an on-failure destination without
   specifying precedence).
 
+### Function logs under IAM enforcement
+
+With IAM enforcement on, a function's output, its extensions' included, is written to CloudWatch Logs as its execution
+role, whichever executor runs it: [AWS's page](https://docs.aws.amazon.com/lambda/latest/dg/monitoring-cloudwatchlogs.html)
+says the role needs `logs:CreateLogGroup`, `logs:CreateLogStream` and `logs:PutLogEvents`, which the managed policy
+`AWSLambdaBasicExecutionRole` gives it. `logs:CreateLogGroup` is asked only where the log group does not exist. What the
+role may not create or write is left out of CloudWatch Logs; the function runs all the same, and its output is still in
+Floci's own log. A role is asked for each line, so a change of its policies applies to an environment that is already
+running.
+
 ### Asynchronous Invocation Destinations
 
 An asynchronous invocation delivers its result to the `OnSuccess` or `OnFailure` destination the configuration

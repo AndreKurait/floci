@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsContainerLogSink;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -166,7 +168,8 @@ class CodeBuildRunnerTest {
             events.forEach(event -> messages.add((String) event.get("message")));
             return null;
         });
-        ContainerLogStreamer streamer = new ContainerLogStreamer(null, new CloudWatchLogsContainerLogSink(logs));
+        ContainerLogStreamer streamer = new ContainerLogStreamer(null,
+                new CloudWatchLogsContainerLogSink(logs, allowing(ServiceRoleRequestAuthorizer.class)));
         CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, streamer,
                 null, null, null, null, null, null, null, null, null);
 

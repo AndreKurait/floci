@@ -96,6 +96,15 @@ public class ContainerLogStreamer {
         this.pollInterval = pollInterval;
     }
 
+    /**
+     * This streamer for the output of a workload that has a role: it reaches CloudWatch Logs only as far as
+     * {@code writer} may ({@link ContainerLogSink#writingAs}). A line the role may not write is on the console alone.
+     */
+    public ContainerLogStreamer writingAs(ContainerLogSink.Writer writer) {
+        return new ContainerLogStreamer(dockerClient, pollingDockerClient, logSink.writingAs(writer), pollInterval,
+                gelfLogListener);
+    }
+
     static int validateLogPollIntervalMillis(int millis) {
         if (millis < 100) {
             throw new IllegalArgumentException("floci.docker.log-poll-interval-millis "

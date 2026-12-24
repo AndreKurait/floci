@@ -158,7 +158,9 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
             process.getOutputStream().close();
             runtimeApiServer.markContainerStarted();
             process.onExit().thenAccept(exited -> runtimeApiServer.handleRuntimeProcessExited(exited.exitValue()));
-            forwardOutput(process, fn.getFunctionName(), accountId, logGroup, logStream, region);
+            forwardOutput(process, fn.getFunctionName(),
+                    logStreamer.writingAs(LambdaLogDestinations.writer(fn, accountId)), accountId, logGroup,
+                    logStream, region);
 
             String processId = "process-" + fn.getFunctionName() + "-" + shortId;
             processes.put(processId, process);
@@ -339,13 +341,13 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
      * Reads the process's output until it ends, to Floci's log and the function's CloudWatch stream.
      * The reader always starts: a pipe nobody drains blocks the process once its buffer fills.
      */
-    private void forwardOutput(Process process, String functionName, String accountId, String logGroup,
-                               String logStream, String region) {
+    private void forwardOutput(Process process, String functionName, ContainerLogStreamer functionLogs,
+                               String accountId, String logGroup, String logStream, String region) {
         // A platform thread: a virtual thread blocked on a pipe read keeps its carrier, and enough of
         // them would stall every other virtual thread in Floci.
         Thread.ofPlatform().daemon().name("lambda-process-logs-" + functionName).start(() -> {
             try {
-                logStreamer.ensureLogGroupAndStreamForAccount(accountId, logGroup, logStream, region);
+                functionLogs.ensureLogGroupAndStreamForAccount(accountId, logGroup, logStream, region);
             } catch (RuntimeException e) {
                 LOG.warnv("Could not create the log stream of function {0}: {1}", functionName, e.getMessage());
             }
@@ -360,26 +362,26 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
                             line.append(buffer[i]);
                         }
                         if (buffer[i] == '\n' || line.length() >= MAX_LOG_EVENT_CHARS) {
-                            forwardLine(line, functionName, accountId, logGroup, logStream, region);
+                            forwardLine(line, functionName, functionLogs, accountId, logGroup, logStream, region);
                         }
                     }
                 }
-                forwardLine(line, functionName, accountId, logGroup, logStream, region);
+                forwardLine(line, functionName, functionLogs, accountId, logGroup, logStream, region);
             } catch (IOException | RuntimeException e) {
                 LOG.debugv("Output of the {0} process ended: {1}", functionName, e.getMessage());
             }
         });
     }
 
-    private void forwardLine(StringBuilder line, String functionName, String accountId, String logGroup,
-                             String logStream, String region) {
+    private void forwardLine(StringBuilder line, String functionName, ContainerLogStreamer functionLogs,
+                             String accountId, String logGroup, String logStream, String region) {
         String trimmed = line.toString().stripTrailing();
         line.setLength(0);
         if (trimmed.isEmpty()) {
             return;
         }
         LOG.infov("[lambda:{0}] {1}", functionName, trimmed);
-        logStreamer.streamToCloudWatchLogsForAccount(accountId, logGroup, logStream, region, trimmed);
+        functionLogs.streamToCloudWatchLogsForAccount(accountId, logGroup, logStream, region, trimmed);
     }
 
     /** Stops the process and its children, returning whether the process is confirmed gone. */

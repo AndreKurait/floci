@@ -266,8 +266,8 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
             // so a failure here (e.g. a missing pods/log RBAC verb) must not tear down a
             // healthy execution environment.
             try {
-                Closeable logHandle = logStreamer.attachForAccount(accountId, namespace, podName,
-                        cwLogGroup, cwLogStream, region, "lambda:" + fn.getFunctionName());
+                Closeable logHandle = logStreamer.attachAs(LambdaLogDestinations.writer(fn, accountId), namespace,
+                        podName, cwLogGroup, cwLogStream, region, "lambda:" + fn.getFunctionName());
                 handle.setLogStream(logHandle);
             } catch (Exception logFailure) {
                 LOG.warnv("Log streaming for pod {0} could not start; the environment still "

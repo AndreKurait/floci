@@ -2,11 +2,13 @@ package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerLogSink;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -20,7 +22,8 @@ import static org.mockito.Mockito.verify;
 class CloudWatchLogsContainerLogSinkTest {
 
     private final CloudWatchLogsService cloudWatchLogsService = mock(CloudWatchLogsService.class);
-    private final ContainerLogSink sink = new CloudWatchLogsContainerLogSink(cloudWatchLogsService);
+    private final ContainerLogSink sink = new CloudWatchLogsContainerLogSink(cloudWatchLogsService,
+            allowing(ServiceRoleRequestAuthorizer.class));
 
     @Test
     void ensuresTheGroupAndStreamInTheOwningAccount() {
