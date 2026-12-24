@@ -29,13 +29,17 @@ import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** With IAM enforcement on, a stack changes a domain's root package group only for who may change it directly. */
+/**
+ * With IAM enforcement on, a stack takes over a domain's root package group only for who may change it directly and may
+ * create a package group, which the create handler of the type lists whatever the pattern is.
+ */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class CloudFormationCodeArtifactIamIntegrationTest {
 
-    private static final List<String> NEEDED = List.of("codeartifact:UpdatePackageGroup",
-            "codeartifact:UpdatePackageGroupOriginConfiguration", "codeartifact:TagResource");
+    private static final List<String> NEEDED = List.of("codeartifact:CreatePackageGroup",
+            "codeartifact:UpdatePackageGroup", "codeartifact:UpdatePackageGroupOriginConfiguration",
+            "codeartifact:TagResource");
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();

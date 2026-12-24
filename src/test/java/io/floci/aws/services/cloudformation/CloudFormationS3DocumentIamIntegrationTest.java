@@ -53,8 +53,8 @@ class CloudFormationS3DocumentIamIntegrationTest {
     private static final String ACCOUNT = "741681410052";
     private static final Region REGION = Region.US_EAST_1;
     private static final String STACKS = Stream.of("cloudformation:*", "iam:PassRole", "sns:CreateTopic",
-            "apigateway:*", "appsync:*").map(action -> statement("Allow", action, "*"))
-            .collect(Collectors.joining(","));
+            "apigateway:*", "appsync:*", "cloudfront:CreateKeyValueStore", "states:CreateStateMachine")
+            .map(action -> statement("Allow", action, "*")).collect(Collectors.joining(","));
     private static final String READ = statement("Allow", "s3:GetObject", "arn:aws:s3:::%s/document");
     private static final String TEMPLATE = """
             {"Resources": {"Topic": {"Type": "AWS::SNS::Topic"}}}""";

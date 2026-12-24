@@ -213,7 +213,7 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
 
     @Test
     void theStacksServiceRolePassesTheRole() {
-        String able = serviceRole("able", pass(first, "states"));
+        String able = serviceRole("able", PASSES_NONE + "," + pass(first, "states"));
         Map<String, String> caller = caller(PASSES_NONE, pass(able, "cloudformation"));
 
         createAs(caller, template(Passing.STATE_MACHINE, "first", ""), able);
