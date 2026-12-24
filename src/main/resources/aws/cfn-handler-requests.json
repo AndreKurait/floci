@@ -28657,9 +28657,6 @@
           {
             "action": "route53resolver:AssociateFirewallRuleGroup",
             "call": "route53resolver:AssociateFirewallRuleGroup",
-            "members": {
-              "Name": "Name"
-            },
             "requestTags": true
           }
         ],

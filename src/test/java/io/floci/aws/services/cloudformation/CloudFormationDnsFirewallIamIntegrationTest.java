@@ -91,12 +91,8 @@ class CloudFormationDnsFirewallIamIntegrationTest extends CloudFormationEnforcem
         String arn = "arn:aws:route53resolver:us-east-1:" + account + ":resolver-query-log-config/" + mine;
         String associate = "route53resolver:AssociateResolverQueryLogConfig";
         String disassociate = "route53resolver:DisassociateResolverQueryLogConfig";
-        String key = EnforcementFixtures.createUser(cleanup, port(), auth(account, "iam"),
-                "direct-" + suffix).accessKeyId();
-        EnforcementFixtures.putUserPolicy(port(), auth(account, "iam"), "direct-" + suffix, "inline",
-                policyOf(statement("Allow", associate, arn) + ","
-                        + statement("Allow", disassociate, arn)));
-        String direct = auth(key, "route53resolver");
+        String direct = direct("direct-", statement("Allow", associate, arn) + ","
+                + statement("Allow", disassociate, arn));
         call("AssociateResolverQueryLogConfig", link(other, vpc), direct).statusCode(400)
                 .body(containsString("is not authorized to perform: " + associate));
         call("AssociateResolverQueryLogConfig", link(mine, vpc), direct).statusCode(200);
@@ -109,6 +105,44 @@ class CloudFormationDnsFirewallIamIntegrationTest extends CloudFormationEnforcem
         deploy("CreateStack", caller, resource(type, link(mine, vpc)), "CREATE_COMPLETE");
         deleteRefused(caller, disassociate);
         deleteStack(caller(STACKS_ONLY, statement("Allow", disassociate, arn)));
+    }
+
+    @Test
+    void aGroupIsAssociatedAsTheCallerMayMakeAssociations() {
+        String vpc;
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1)) {
+            vpc = ec2.createVpc(r -> r.cidrBlock("10.65.0.0/16")).vpc().vpcId();
+        }
+        String group = call("CreateFirewallRuleGroup", "\"Name\": \"group\", \"CreatorRequestId\": \"group\"",
+                rootResolver()).statusCode(200).extract().path("FirewallRuleGroup.Id");
+        String members = "\"FirewallRuleGroupId\": \"" + group + "\", \"VpcId\": \"" + vpc
+                + "\", \"Priority\": 101, \"Name\": \"link\"";
+        String associate = "route53resolver:AssociateFirewallRuleGroup";
+        String associations = "arn:aws:route53resolver:us-east-1:" + account + ":firewall-rule-group-association/*";
+        String type = "AWS::Route53Resolver::FirewallRuleGroupAssociation";
+        String denied = allow(associate) + "," + statement("Deny", associate, associations);
+        String allowed = statement("Allow", associate, associations) + ","
+                + allow("route53resolver:DisassociateFirewallRuleGroup");
+
+        call("AssociateFirewallRuleGroup", members, direct("denied-", denied)).statusCode(400)
+                .body(containsString("is not authorized to perform: " + associate));
+        assertCreateRefused(caller(STACKS_ONLY, denied), resource(type, members), associate, associations);
+        deleteStack(root);
+
+        Map<String, String> caller = caller(STACKS_ONLY, allowed);
+        deploy("CreateStack", caller, resource(type, members), "CREATE_COMPLETE");
+        deleteStack(caller);
+        call("AssociateFirewallRuleGroup", members + ", \"CreatorRequestId\": \"direct\"",
+                direct("allowed-", allowed)).statusCode(200);
+    }
+
+    /** What signs the direct requests of a user with these statements. */
+    private String direct(String name, String statements) {
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(account, "iam"), name + suffix)
+                .accessKeyId();
+        EnforcementFixtures.putUserPolicy(port(), auth(account, "iam"), name + suffix, "inline",
+                policyOf(statements));
+        return auth(key, "route53resolver");
     }
 
     private String list(String domain) {

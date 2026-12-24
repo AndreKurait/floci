@@ -2886,6 +2886,9 @@ def test_the_vendored_file_is_well_formed():
     # CreateOutpostResolver's OutpostArn is an Outpost's ARN, so it holds no resolver: it makes its own, id open.
     assert without_apis(operations["route53resolver:CreateOutpostResolver"]["resources"]) == [
         {"type": "outpost-resolver", "fill": {}}]
+    # AssociateFirewallRuleGroup's Name is that of the association it makes, whose ARN has an ID alone.
+    assert without_apis(operations["route53resolver:AssociateFirewallRuleGroup"]["resources"]) == [
+        {"type": "firewall-rule-group-association", "fill": {}}]
     # SageMaker is read whole: a model, an endpoint or a training job by its name.
     assert "sagemaker" in document["namespaces"] and "sagemaker" not in document["notCovered"]
     assert without_apis(operations["sagemaker:DescribeModel"]["resources"]) == [{"type": "model", "fill": {"ModelName": "ModelName"}}]

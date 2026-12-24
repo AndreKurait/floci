@@ -224,8 +224,11 @@ on its `ResourceArn`. The reference's DNSSEC configuration format takes a `Resou
 request gives as the VPC's id, so `GetResolverDnssecConfig` and `UpdateResolverDnssecConfig` are
 checked on `resolver-dnssec-config/<vpc-id>`. A managed domain list, which AWS owns, is checked on
 the ARN this service gives it, the one `ListFirewallDomainLists` returns, not under the caller's
-account. `CreateOutpostResolver` is checked on `outpost-resolver/*`. The list actions name no
-resource and are checked on `*`.
+account. The calls that get or change a VPC's firewall or resolver configuration are checked on
+`firewall-config/<vpc-id>` and `resolver-config/<vpc-id>` too, not on the ARN that they return.
+`CreateOutpostResolver` is checked on `outpost-resolver/*` and `AssociateFirewallRuleGroup` on
+`firewall-rule-group-association/*`. `ListFirewallDomains` and `ListFirewallRules` are checked on the
+list or group they name; the other list actions name no resource and are checked on `*`.
 
 ## Limitations
 

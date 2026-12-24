@@ -3271,7 +3271,12 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
     if about and kinds and not creating and not any(resource.get("type") in kinds and resource.get("fill")
                                                     for resource in resources):
         bare = [fact["path"] for path, fact in sorted(facts.items()) if not fact["nested"] and path.lower() in BARE]
-        if len(bare) == 1:
+        ids = all(kind_of(variable) == "id" for kind in kinds for variable in VARIABLE_RE.findall(formats[kind])
+                  if variable not in KNOWN_VARIABLES)
+        if len(bare) == 1 and kind_of(bare[0]) == "name" and ids:
+            # The name of what the request makes, whose ARN has an ID alone: AssociateFirewallRuleGroup's `Name`.
+            resources += [{"type": kind, "fill": {}} for kind in kinds]
+        elif len(bare) == 1:
             resources.append({"types": kinds, "through": bare[0]})
     return resources
 
