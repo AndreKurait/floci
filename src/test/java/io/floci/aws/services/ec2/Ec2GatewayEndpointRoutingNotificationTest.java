@@ -17,6 +17,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.mockito.InOrder;
 
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,6 +38,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -132,15 +134,34 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         verify(routing, times(1)).reconcile();
     }
 
+    /** The call has its answer, so nobody repeats it because another namespace failed the pass that writes the routes. */
+    @Test
+    void anEndpointWhoseNetworkFailsForTheMomentIsTriedAgain() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        service.endpointNetworkPause = Duration.ofMillis(1);
+        doThrow(new IllegalStateException("a namespace is gone")).doThrow(new IllegalStateException("Docker is busy"))
+                .doNothing().when(routing).reconcile();
+
+        String id = startInterfaceEndpoint(service).getVpcEndpointId();
+
+        await().until(() -> !"pending".equals(stateOf(service, id)));
+        assertEquals("available", stateOf(service, id));
+        verify(routing, times(3)).reconcile();
+    }
+
     @Test
     void anEndpointWhoseNetworkCannotBeMadeHasFailedAndCanBeDeleted() throws Exception {
         VpcRoutingManager routing = mock(VpcRoutingManager.class);
         Ec2Service service = service(routing);
-        doThrow(new IllegalStateException("Docker is busy")).doNothing().when(routing).reconcile();
+        service.endpointNetworkPause = Duration.ofMillis(1);
+        doThrow(new IllegalStateException("Docker is busy")).when(routing).reconcile();
 
         String id = startInterfaceEndpoint(service).getVpcEndpointId();
 
         await().until(() -> "failed".equals(stateOf(service, id)));
+        verify(routing, times(5)).reconcile();
+        doNothing().when(routing).reconcile();
         service.startVpcEndpointDeletion(REGION, List.of(id));
         await().until(() -> service.describeVpcEndpoints(REGION, List.of(), List.of()).isEmpty());
     }
