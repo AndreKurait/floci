@@ -1791,9 +1791,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     // ── Snapshots ─────────────────────────────────────────────────────────────
 
     /**
-     * Takes a manual snapshot of a cluster-mode-disabled replication group: the RDB file of its
-     * backend, complete when this returns, so the snapshot is {@code available} straight away.
-     * A cache cluster id names the group it is a member of.
+     * Takes a manual snapshot of a cluster-mode-disabled replication group, or of a standalone cache
+     * cluster: the RDB file of its backend, complete when this returns, so the snapshot is
+     * {@code available} straight away. The id of a group's cache cluster names that group.
      */
     public ElastiCacheSnapshot createSnapshot(String snapshotName, String groupId, String cacheClusterId) {
         return createSnapshot(snapshotName, groupId, cacheClusterId, Map.of());
@@ -1803,6 +1803,18 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                                               Map<String, String> tags) {
         if (snapshotName == null || snapshotName.isBlank()) {
             throw new AwsException("InvalidParameterValue", "The parameter SnapshotName must be provided.", 400);
+        }
+        if ((groupId == null || groupId.isBlank()) && cacheClusterId != null && !cacheClusterId.isBlank()
+                && !findCacheClusters(cacheClusterId).isEmpty()) {
+            // Under the monitor its delete takes, as for a group below.
+            synchronized (lockFor(ElastiCacheResourceType.SNAPSHOT.prefix() + snapshotName)) {
+                synchronized (lockFor("cc:" + cacheClusterId)) {
+                    CacheCluster cluster = findCacheClusters(cacheClusterId).stream().findFirst().orElseThrow(() ->
+                            new AwsException("CacheClusterNotFound",
+                                    "Cache cluster " + cacheClusterId + " not found.", 404));
+                    return createSnapshotOf(snapshotName, cluster, tags);
+                }
+            }
         }
         ReplicationGroup group = snapshotSource(groupId, cacheClusterId);
         String sourceId = group.getReplicationGroupId();
@@ -1822,44 +1834,72 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     private ElastiCacheSnapshot createSnapshotOf(String snapshotName, ReplicationGroup group, String cacheClusterId,
                                                  Map<String, String> tags) {
         String sourceId = group.getReplicationGroupId();
+        requireUnusedSnapshotName(snapshotName);
+        String archive = readArchive("replication group", "InvalidReplicationGroupState", sourceId,
+                group.getStatus() == ReplicationGroupStatus.AVAILABLE, group.getContainerId());
+        ElastiCacheSnapshot snapshot = new ElastiCacheSnapshot();
+        snapshot.setReplicationGroupId(sourceId);
+        snapshot.setReplicationGroupDescription(group.getDescription());
+        snapshot.setCacheClusterId(cacheClusterId == null || cacheClusterId.isBlank() ? null : cacheClusterId);
+        snapshot.setEngine(group.getEngine());
+        snapshot.setEngineVersion(group.getEngineVersion());
+        snapshot.setCacheNodeType(group.getCacheNodeType());
+        snapshot.setNumCacheClusters(group.getNumCacheClusters());
+        return storeSnapshot(snapshot, snapshotName, group.getArn(), archive, tags);
+    }
+
+    private ElastiCacheSnapshot createSnapshotOf(String snapshotName, CacheCluster cluster, Map<String, String> tags) {
+        String sourceId = cluster.getCacheClusterId();
+        requireUnusedSnapshotName(snapshotName);
+        String archive = readArchive("cache cluster", "InvalidCacheClusterState", sourceId,
+                cluster.getCacheClusterStatus() == CacheClusterStatus.AVAILABLE, cluster.getContainerId());
+        ElastiCacheSnapshot snapshot = new ElastiCacheSnapshot();
+        snapshot.setCacheClusterId(sourceId);
+        snapshot.setEngine(cluster.getEngine());
+        snapshot.setEngineVersion(cluster.getEngineVersion());
+        snapshot.setCacheNodeType(cluster.getCacheNodeType());
+        snapshot.setNumCacheClusters(1);
+        return storeSnapshot(snapshot, snapshotName, cluster.getArn(), archive, tags);
+    }
+
+    private void requireUnusedSnapshotName(String snapshotName) {
         if (snapshots.get(snapshotName).isPresent()) {
             throw new AwsException("SnapshotAlreadyExistsFault",
                     "Snapshot " + snapshotName + " already exists.", 400);
         }
-        if (group.getStatus() != ReplicationGroupStatus.AVAILABLE) {
-            throw new AwsException("InvalidReplicationGroupState",
-                    "Replication group " + sourceId + " is not available.", 400);
+    }
+
+    /** The RDB file of the {@code kind} named {@code sourceId}; {@code stateFault} when it has none to give. */
+    private String readArchive(String kind, String stateFault, String sourceId, boolean available, String containerId) {
+        String source = Character.toUpperCase(kind.charAt(0)) + kind.substring(1) + " " + sourceId;
+        if (!available) {
+            throw new AwsException(stateFault, source + " is not available.", 400);
         }
-        if (group.getContainerId() == null) {
-            throw new AwsException("InvalidReplicationGroupState",
-                    "Replication group " + sourceId + " has no running backend to snapshot.", 400);
+        if (containerId == null) {
+            throw new AwsException(stateFault, source + " has no running backend to snapshot.", 400);
         }
         String archive;
         try {
             // The proxy turns the backend's default user off at its first session, so Floci signs in as its
             // administrator from then on.
-            archive = containerManager.snapshot(group.getContainerId(), proxyManager.backendAdministrator(sourceId));
+            archive = containerManager.snapshot(containerId, proxyManager.backendAdministrator(sourceId));
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Failed to snapshot replication group {0}", sourceId);
-            throw new AwsException("InvalidReplicationGroupState",
-                    "Failed to read the data of replication group " + sourceId + ": " + e.getMessage(), 400);
+            LOG.warnv(e, "Failed to snapshot {0} {1}", kind, sourceId);
+            throw new AwsException(stateFault,
+                    "Failed to read the data of " + kind + " " + sourceId + ": " + e.getMessage(), 400);
         }
         if (archive == null || archive.isEmpty()) {
-            throw new AwsException("InvalidReplicationGroupState",
-                    "Replication group " + sourceId + " returned no data to snapshot.", 400);
+            throw new AwsException(stateFault, source + " returned no data to snapshot.", 400);
         }
-        ElastiCacheSnapshot snapshot = new ElastiCacheSnapshot();
+        return archive;
+    }
+
+    private ElastiCacheSnapshot storeSnapshot(ElastiCacheSnapshot snapshot, String snapshotName, String sourceArn,
+                                              String archive, Map<String, String> tags) {
         snapshot.setSnapshotName(snapshotName);
-        snapshot.setReplicationGroupId(sourceId);
-        snapshot.setReplicationGroupDescription(group.getDescription());
-        snapshot.setCacheClusterId(cacheClusterId == null || cacheClusterId.isBlank() ? null : cacheClusterId);
         snapshot.setSnapshotStatus("available");
         snapshot.setSnapshotSource("manual");
-        snapshot.setEngine(group.getEngine());
-        snapshot.setEngineVersion(group.getEngineVersion());
-        snapshot.setCacheNodeType(group.getCacheNodeType());
-        snapshot.setNumCacheClusters(group.getNumCacheClusters());
-        snapshot.setArn(regionResolver.buildArn("elasticache", regionResolver.regionOf(group.getArn()),
+        snapshot.setArn(regionResolver.buildArn("elasticache", regionResolver.regionOf(sourceArn),
                 ElastiCacheResourceType.SNAPSHOT.prefix() + snapshotName));
         snapshot.setCreatedAt(Instant.now());
         snapshot.setSizeBytes(archive.length() * 3L / 4L);
@@ -1867,7 +1907,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         snapshotArchives.put(snapshotName, archive);
         snapshots.put(snapshotName, snapshot);
         LOG.infov("ElastiCache snapshot {0} of {1} created ({2} bytes)",
-                snapshotName, sourceId, String.valueOf(snapshot.getSizeBytes()));
+                snapshotName, sourceArn, String.valueOf(snapshot.getSizeBytes()));
         return snapshot;
     }
 
@@ -1894,9 +1934,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         if (member.isPresent()) {
             return member.get();
         }
-        if (cacheClusters.get(cacheClusterId).isPresent() || memcachedClusters.get(cacheClusterId).isPresent()) {
-            throw new AwsException("InvalidParameterValue", "Floci takes snapshots of replication groups;"
-                    + " " + cacheClusterId + " is a standalone cache cluster.", 400);
+        if (memcachedClusters.get(cacheClusterId).isPresent()) {
+            throw new AwsException("SnapshotFeatureNotSupportedFault", "Cache cluster " + cacheClusterId
+                    + " runs Memcached, of which there are no snapshots.", 400);
         }
         throw new AwsException("CacheClusterNotFound", "Cache cluster " + cacheClusterId + " not found.", 404);
     }

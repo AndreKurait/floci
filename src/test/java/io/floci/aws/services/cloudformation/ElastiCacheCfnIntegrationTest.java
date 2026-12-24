@@ -21,10 +21,12 @@ import software.amazon.awssdk.services.elasticache.model.Endpoint;
 import software.amazon.awssdk.services.elasticache.model.LogDeliveryConfiguration;
 import software.amazon.awssdk.services.elasticache.model.ReplicationGroup;
 import software.amazon.awssdk.services.elasticache.model.ReplicationGroupNotFoundException;
+import software.amazon.awssdk.services.elasticache.model.Snapshot;
 import software.amazon.awssdk.services.elasticache.model.UserGroupNotFoundException;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
@@ -432,6 +434,71 @@ class ElastiCacheCfnIntegrationTest {
 
         cloudFormation(stack, "DeleteStack", null);
         awaitDeleted(stack);
+    }
+
+    @Test
+    void aStackDeleteUnderSnapshotKeepsACacheThatCannotBeSnapshot() throws Exception {
+        String stack = "elasticache-cfn-final-refused-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Cache": {"Type": "AWS::ElastiCache::CacheCluster", "DeletionPolicy": "Snapshot",
+                          "Properties": {"ClusterName": "cfn-it-final-memcached", "Engine": "memcached",
+                                         "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1}}
+              }
+            }
+            """);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        cloudFormation(stack, "DeleteStack", null);
+        describeStacks(stack, "DELETE_FAILED");
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", CFN_AUTH)
+            .formParam("Action", "DescribeStackEvents")
+            .formParam("StackName", stack)
+        .when().post("/").then().statusCode(200)
+            .body(containsString("ElastiCache cache cluster cfn-it-final-memcached, so it was not deleted: Cache cluster"
+                    + " cfn-it-final-memcached runs Memcached, of which there are no snapshots."));
+        try (ElastiCacheClient client = client()) {
+            assertEquals(1, client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-final-memcached"))
+                    .cacheClusters().size());
+            client.deleteCacheCluster(r -> r.cacheClusterId("cfn-it-final-memcached"));
+        }
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+    }
+
+    @Test
+    void aStackDeleteUnderSnapshotLeavesSnapshotsOfTheCachesItDeletes() throws Exception {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
+        String stack = "elasticache-cfn-final-snapshot-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Group": {"Type": "AWS::ElastiCache::ReplicationGroup", "DeletionPolicy": "Snapshot",
+                          "Properties": {"ReplicationGroupId": "cfn-it-final-group",
+                                         "ReplicationGroupDescription": "cache", "Engine": "redis",
+                                         "CacheNodeType": "cache.t3.micro", "NumCacheClusters": 1}},
+                "Cluster": {"Type": "AWS::ElastiCache::CacheCluster", "DeletionPolicy": "Snapshot",
+                            "Properties": {"ClusterName": "cfn-it-final-cluster", "Engine": "redis",
+                                           "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1}}
+              }
+            }
+            """);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+
+        try (ElastiCacheClient client = client()) {
+            List<Snapshot> snapshots = new ArrayList<>(client.describeSnapshots(
+                    r -> r.replicationGroupId("cfn-it-final-group")).snapshots());
+            snapshots.addAll(client.describeSnapshots(r -> r.cacheClusterId("cfn-it-final-cluster")).snapshots());
+            assertEquals(2, snapshots.size());
+            snapshots.forEach(snapshot -> client.deleteSnapshot(r -> r.snapshotName(snapshot.snapshotName())));
+        }
     }
 
     @Test

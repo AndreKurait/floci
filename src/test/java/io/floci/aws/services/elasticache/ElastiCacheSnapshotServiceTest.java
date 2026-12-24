@@ -39,7 +39,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Snapshots of a cluster-mode-disabled replication group, with the container layer mocked: what a
+ * Snapshots of a cluster-mode-disabled replication group or a standalone cache cluster, with the container layer mocked: what a
  * snapshot reads from its group's backend is what a group created from it loads, and the failure
  * paths leave neither a snapshot nor a group behind.
  */
@@ -340,6 +340,29 @@ class ElastiCacheSnapshotServiceTest {
         assertEquals(CacheClusterStatus.AVAILABLE, cluster.getCacheClusterStatus());
         verify(containerManager).tryStart("restored", "valkey/valkey:8", "us-east-1", RDB);
         assertEquals("restored", service.findCacheClusters("restored").getFirst().getCacheClusterId());
+    }
+
+    @Test
+    void aStandaloneClustersRdbIsItsSnapshotAndSeedsAnother() {
+        service.createCacheCluster(clusterRequest("source", null, null));
+
+        ElastiCacheSnapshot snapshot = service.createSnapshot("snap", null, "source");
+        service.createCacheCluster(clusterRequest("restored", "snap", null));
+
+        assertEquals("source", snapshot.getCacheClusterId());
+        assertNull(snapshot.getReplicationGroupId());
+        assertEquals("available", snapshot.getSnapshotStatus());
+        assertEquals("arn:aws:elasticache:us-east-1:000000000000:snapshot:snap", snapshot.getArn());
+        assertEquals(List.of(snapshot), service.describeSnapshots(null, null, "source", null));
+        verify(containerManager).tryStart("restored", "valkey/valkey:8", "us-east-1", RDB);
+    }
+
+    @Test
+    void aStandaloneClusterWithoutARunningBackendCannotBeSnapshotted() {
+        service.createCacheCluster(clusterRequest("headless", null, null));
+
+        assertEquals("InvalidCacheClusterState", fault(() -> service.createSnapshot("snap", null, "headless")));
+        assertTrue(service.describeSnapshots(null, null, null, null).isEmpty());
     }
 
     @Test

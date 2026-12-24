@@ -11,13 +11,16 @@ import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.UserAuthentication;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
+import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
+import io.floci.aws.services.elasticache.model.ElastiCacheSnapshot;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
+import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -25,6 +28,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -842,6 +846,67 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         }
         boolean noPasswordRequired = Boolean.parseBoolean(noPasswordFlag);
         return UserAuthentication.resolve(type, passwords, noPasswordRequired);
+    }
+
+    /**
+     * Deletes the resource of the stack. {@code DeletionPolicy: Snapshot}: a replication group or cache cluster is
+     * deleted only once its snapshot exists, and a snapshot that cannot be taken fails the delete and keeps it.
+     */
+    @Override
+    public void delete(StackResource resource, String region) {
+        String id = resource.getPhysicalId();
+        CfnFinalSnapshots.Numbered snapshot = finalSnapshot(resource);
+        if (snapshot != null) {
+            boolean group = REPLICATION_GROUP.equals(resource.getResourceType());
+            snapshot.take(group ? "ElastiCache replication group" : "ElastiCache cache cluster", id,
+                    name -> elastiCacheService.createSnapshot(name, group ? id : null, group ? null : id),
+                    elastiCacheService::deleteSnapshot);
+        }
+        delete(resource.getResourceType(), id, region);
+    }
+
+    @Override
+    public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        CfnFinalSnapshots.Numbered snapshot = finalSnapshot(resource);
+        return snapshot == null ? Map.of() : Map.of("elasticache:CreateSnapshot", MAPPER.createObjectNode()
+                .put(REPLICATION_GROUP.equals(resource.getResourceType()) ? "ReplicationGroupId" : "CacheClusterId",
+                        resource.getPhysicalId())
+                .put("SnapshotName", snapshot.id()));
+    }
+
+    /**
+     * The snapshot the stack's delete of {@code resource} takes first, or null when it takes none: another policy or
+     * type, a cache already gone, or one being deleted whose snapshot is taken. It is named after the cache and the
+     * time it was created, which tells it from another of the same name.
+     */
+    private CfnFinalSnapshots.Numbered finalSnapshot(StackResource resource) {
+        if (!CfnFinalSnapshots.owed(resource)) {
+            return null;
+        }
+        String id = resource.getPhysicalId();
+        return switch (resource.getResourceType()) {
+            case REPLICATION_GROUP -> {
+                ReplicationGroup group = findReplicationGroup(id);
+                yield group == null ? null : finalSnapshot(id, group.getCreatedAt(),
+                        group.getStatus() == ReplicationGroupStatus.DELETING,
+                        elastiCacheService.describeSnapshots(null, id, null, null));
+            }
+            case CACHE_CLUSTER -> {
+                CacheCluster cluster = findCluster(id);
+                yield cluster == null ? null : finalSnapshot(id, cluster.getCacheClusterCreateTime(),
+                        cluster.getCacheClusterStatus() == CacheClusterStatus.DELETING,
+                        elastiCacheService.describeSnapshots(null, null, id, null));
+            }
+            default -> null;
+        };
+    }
+
+    private static CfnFinalSnapshots.Numbered finalSnapshot(String id, Instant created, boolean deleting,
+                                                            List<ElastiCacheSnapshot> taken) {
+        CfnFinalSnapshots.Numbered next = CfnFinalSnapshots.Numbered.next(
+                id + "-" + (created == null ? "final" : created.toEpochMilli()),
+                taken.stream().map(ElastiCacheSnapshot::getSnapshotName));
+        return deleting && !next.earlier().isEmpty() ? null : next;
     }
 
     @Override

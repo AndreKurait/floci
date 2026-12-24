@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
@@ -11,6 +12,7 @@ import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
+import io.floci.aws.services.elasticache.model.ElastiCacheSnapshot;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
@@ -20,7 +22,10 @@ import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -30,6 +35,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -43,6 +50,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -1509,5 +1517,133 @@ class ElastiCacheCfnProvisionerTest {
                 props("""
                 {"ClusterName":"mc","Engine":"memcached","CacheNodeType":"cache.t3.micro","NumCacheNodes":1,"CacheSubnetGroupName":"missing-sng"}
                 """), ctx(null)));
+    }
+
+    private static final Instant CREATED = Instant.ofEpochMilli(1_700_000_000_123L);
+    private static final String GROUP = "AWS::ElastiCache::ReplicationGroup";
+    private static final String CLUSTER = "AWS::ElastiCache::CacheCluster";
+    private static final String FINAL_SNAPSHOT = "app-cache-1700000000123";
+
+    /** Has the service hold {@code app-cache} of {@code type}, and the snapshots {@code taken} of it. */
+    private void holdCache(String type, boolean deleting, String... taken) {
+        List<ElastiCacheSnapshot> snapshots = Stream.of(taken).map(name -> {
+            ElastiCacheSnapshot snapshot = new ElastiCacheSnapshot();
+            snapshot.setSnapshotName(name);
+            return snapshot;
+        }).toList();
+        if (GROUP.equals(type)) {
+            ReplicationGroup group = mock(ReplicationGroup.class);
+            when(group.getCreatedAt()).thenReturn(CREATED);
+            when(group.getStatus()).thenReturn(
+                    deleting ? ReplicationGroupStatus.DELETING : ReplicationGroupStatus.AVAILABLE);
+            when(cache.getReplicationGroup("app-cache")).thenReturn(group);
+            when(cache.describeSnapshots(null, "app-cache", null, null)).thenReturn(snapshots);
+        } else {
+            when(cache.findCacheClusters("app-cache")).thenReturn(List.of(new CacheCluster("app-cache",
+                    deleting ? CacheClusterStatus.DELETING : CacheClusterStatus.AVAILABLE, "redis", "7.1",
+                    new Endpoint("localhost", 6400), CREATED)));
+            when(cache.describeSnapshots(null, null, "app-cache", null)).thenReturn(snapshots);
+        }
+    }
+
+    /** A stack's delete of {@code app-cache} by a caller whose policy allows {@code actions} alone. */
+    private void deleteAs(String type, String deletionPolicy, String... actions) {
+        String policy = """
+                {"Statement": {"Effect": "Allow", "Resource": "*", "Action": [%s]}}""".formatted(
+                Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(",")));
+        StackResource resource = resource(type, "Cache");
+        resource.setPhysicalId("app-cache");
+        resource.setDeletionPolicy(deletionPolicy);
+        new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
+                mock(CfnDynamicReferences.class), null, CfnResourceAccesses.enforcing(policy))
+                .delete(resource, "us-east-1");
+    }
+
+    private void createSnapshot(ElastiCacheService service, String type, String name) {
+        service.createSnapshot(name, GROUP.equals(type) ? "app-cache" : null, GROUP.equals(type) ? null : "app-cache");
+    }
+
+    private void deleteCache(ElastiCacheService service, String type) {
+        if (GROUP.equals(type)) {
+            service.deleteReplicationGroup("app-cache");
+        } else {
+            service.deleteCacheCluster("app-cache");
+        }
+    }
+
+    private static final String[] MAY_SNAPSHOT_AND_DELETE = {"elasticache:CreateSnapshot",
+            "elasticache:DeleteReplicationGroup", "elasticache:DeleteCacheCluster"};
+
+    @ParameterizedTest
+    @ValueSource(strings = {GROUP, CLUSTER})
+    void aStackDeleteUnderSnapshotSnapshotsTheCacheBeforeItIsDeleted(String type) {
+        holdCache(type, false);
+
+        deleteAs(type, "Snapshot", MAY_SNAPSHOT_AND_DELETE);
+
+        InOrder order = inOrder(cache);
+        createSnapshot(order.verify(cache), type, FINAL_SNAPSHOT);
+        deleteCache(order.verify(cache), type);
+        verify(cache, never()).deleteSnapshot(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {GROUP, CLUSTER})
+    void aStackDeleteKeepsACacheWhoseSnapshotCannotBeTakenAndTheEarlierOne(String type) {
+        holdCache(type, false, FINAL_SNAPSHOT);
+        when(cache.createSnapshot(any(), any(), any()))
+                .thenThrow(new AwsException("InvalidCacheClusterState", "no running backend", 400));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> deleteAs(type, "Snapshot", MAY_SNAPSHOT_AND_DELETE));
+
+        assertTrue(failure.getMessage().startsWith("Could not take the final snapshot " + FINAL_SNAPSHOT + "-2 of"),
+                failure.getMessage());
+        assertTrue(failure.getMessage().endsWith("so it was not deleted: no running backend"), failure.getMessage());
+        verify(cache, never()).deleteSnapshot(any());
+        deleteCache(verify(cache, never()), type);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {GROUP, CLUSTER})
+    void aRetriedStackDeleteTakesAFreshSnapshotAndOnlyThenRemovesTheEarlierOne(String type) {
+        holdCache(type, false, FINAL_SNAPSHOT, "app-cache-of-the-user");
+
+        deleteAs(type, "Snapshot", MAY_SNAPSHOT_AND_DELETE);
+
+        InOrder order = inOrder(cache);
+        createSnapshot(order.verify(cache), type, FINAL_SNAPSHOT + "-2");
+        order.verify(cache).deleteSnapshot(FINAL_SNAPSHOT);
+        deleteCache(order.verify(cache), type);
+        verify(cache, never()).deleteSnapshot("app-cache-of-the-user");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {GROUP, CLUSTER})
+    void aRetriedStackDeleteOfACacheBeingDeletedKeepsItsSnapshotAndTakesNoSecondOne(String type) {
+        holdCache(type, true, FINAL_SNAPSHOT);
+
+        deleteAs(type, "Snapshot", MAY_SNAPSHOT_AND_DELETE);
+
+        verify(cache, never()).createSnapshot(any(), any(), any());
+        verify(cache, never()).deleteSnapshot(any());
+        deleteCache(verify(cache), type);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {GROUP, CLUSTER})
+    void aStackDeleteIsRefusedBeforeTheSnapshotWhenTheCallerMayNotTakeIt(String type) {
+        holdCache(type, false);
+        String[] mayDelete = {"elasticache:DeleteReplicationGroup", "elasticache:DeleteCacheCluster"};
+
+        AwsException refused = assertThrows(AwsException.class, () -> deleteAs(type, "Snapshot", mayDelete));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("elasticache:CreateSnapshot"), refused.getMessage());
+        deleteCache(verify(cache, never()), type);
+
+        deleteAs(type, null, mayDelete);
+        deleteCache(verify(cache), type);
+        verify(cache, never()).createSnapshot(any(), any(), any());
     }
 }

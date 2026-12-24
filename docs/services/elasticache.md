@@ -130,7 +130,7 @@ without authentication relays these commands to the engine as sent.
 | `RemoveTagsFromResource` | - |
 | `ListTagsForResource` | Read stored tags for supported ElastiCache resource ARNs |
 | `DescribeCacheEngineVersions` | A static catalogue of redis, valkey and memcached versions with their parameter group families, filtered by `Engine`, `EngineVersion`, `CacheParameterGroupFamily` and `DefaultOnly` |
-| `CreateSnapshot` | Take a manual snapshot of a cluster-mode-disabled replication group, named by `ReplicationGroupId` or by one of its `CacheClusterId`s: the RDB file of its backend, `available` as soon as the call returns. See [Snapshots](#snapshots) |
+| `CreateSnapshot` | Take a manual snapshot of a cluster-mode-disabled replication group, named by `ReplicationGroupId` or by one of its `CacheClusterId`s, or of a standalone Redis or Valkey cache cluster, named by `CacheClusterId`: the RDB file of its backend, `available` as soon as the call returns. See [Snapshots](#snapshots) |
 | `DescribeSnapshots` | List manual snapshots matching every one of `SnapshotName`, `ReplicationGroupId`, `CacheClusterId` and `SnapshotSource`, paged by `MaxRecords` and `Marker` |
 | `DeleteSnapshot` | Delete a snapshot and its RDB archive |
 <!-- floci:actions:end -->
@@ -470,10 +470,12 @@ must be one of that group's members. `CreateSnapshot` keeps its `Tags`, which
 snapshot's ARN. `DescribeSnapshots` returns snapshots in name order, `MaxRecords` (20 to 50, default
 50) at a time, with a `Marker` for the next page.
 
-Snapshots outlive the group they were taken from, as on AWS. They are taken of
-cluster-mode-disabled replication groups only: a cluster-mode-enabled group, a standalone cache
-cluster or a group without a running backend is refused, as is seeding a cluster-mode-enabled
-group. Automatic snapshots, `CopySnapshot` and `FinalSnapshotIdentifier` are not modeled.
+Snapshots outlive the cache they were taken from, as on AWS. They are taken of cluster-mode-disabled
+replication groups and of standalone Redis and Valkey cache clusters. A cluster-mode-enabled group and
+a cache without a running backend are refused, as is seeding a cluster-mode-enabled group. A Memcached
+cluster is refused with `SnapshotFeatureNotSupportedFault`, as on AWS. Automatic snapshots,
+`CopySnapshot` and `FinalSnapshotIdentifier` are not modeled; a CloudFormation stack that deletes a
+cache under [`DeletionPolicy: Snapshot`](cloudformation.md#deletion-policies) takes a manual one first.
 
 A group created from a snapshot starts with the snapshot file already in its backend's data
 directory (the image's working directory, where a server started without `--dir` keeps its data),

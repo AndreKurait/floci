@@ -3403,7 +3403,8 @@ Deviations from AWS to be aware of:
 
 - `DeletionPolicy: Snapshot` takes a snapshot of an `AWS::RDS::DBInstance` that is neither a cluster member
   nor a read replica, or of an `AWS::RDS::DBCluster`, an `AWS::DocDB::DBCluster`, an `AWS::Neptune::DBCluster`,
-  an `AWS::Redshift::Cluster` or an `AWS::EC2::Volume`, before the resource is deleted: by `DeleteStack`, when an update drops the
+  an `AWS::Redshift::Cluster`, an `AWS::EC2::Volume`, an `AWS::ElastiCache::ReplicationGroup` or an
+  `AWS::ElastiCache::CacheCluster`, before the resource is deleted: by `DeleteStack`, when an update drops the
   resource from the template, and when the rollback of a create or of an update deletes it. Any other type is
   deleted without one. The resource is deleted only once its snapshot exists. A snapshot that cannot be taken
   (a cluster that is not available, a paused Redshift cluster, a Neptune cluster on the Neo4j backend, which
@@ -3426,6 +3427,13 @@ Deviations from AWS to be aware of:
   because Docker does not answer; in metadata mode a volume has no data and its snapshot needs none. A retry
   takes a fresh snapshot and then deletes the one of the earlier attempt, or keeps that one when the volume is
   already `deleting`. The stack's role needs `ec2:CreateSnapshot` as well as `ec2:DeleteVolume`.
+- `DeletionPolicy: Snapshot` on an `AWS::ElastiCache::ReplicationGroup` or `AWS::ElastiCache::CacheCluster` takes
+  a [manual snapshot](elasticache.md#snapshots) named after the cache and the time it was created. There is none
+  of a Memcached cluster, as on AWS, and Floci takes none of a cluster-mode-enabled group or of a cache without a
+  running backend: a stack delete keeps such a cache and says why. Delete the stack again with it in
+  `RetainResources`, or update the template to another policy first. A retry after a failed delete takes a fresh
+  snapshot under the next number and then deletes the earlier one. The stack's role needs
+  `elasticache:CreateSnapshot` as well as the action that deletes the cache.
 - `UpdateReplacePolicy: Snapshot` takes a snapshot only for an `AWS::RDS::DBInstance`, an
   `AWS::RDS::DBCluster`, an `AWS::Redshift::Cluster`, an `AWS::DocDB::DBCluster` or an
   `AWS::Neptune::DBCluster`. A cluster snapshot is taken before the displaced cluster is deleted, and a
