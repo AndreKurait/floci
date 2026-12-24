@@ -3,8 +3,14 @@ package io.floci.aws.services.eventbridge;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import java.time.Clock;
+import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -13,6 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class EventBridgeInputTransformerIntegrationTest {
+
+    @Inject
+    Clock clock;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -109,6 +118,31 @@ class EventBridgeInputTransformerIntegrationTest {
                 """);
 
         assertEquals("{\"ids\":[\"a\",\"b\"]}", receive(queueUrl).getString("Messages[0].Body"));
+    }
+
+    @Test
+    void theReservedVariablesNameTheRuleAndTheEvent() {
+        String queueUrl = createQueue("eb-it-reserved");
+        String ruleArn = routeEventsTo("eb-it-reserved", """
+                "InputTransformer":{"InputTemplate":"{\\"rule\\":<aws.events.rule-name>,\\"arn\\":\
+                <aws.events.rule-arn>,\\"received\\":<aws.events.event.ingestion-time>,\\"event\\":<aws.events.event>,\
+                \\"whole\\":<aws.events.event.json>}"}
+                """);
+
+        call("AWSEvents.PutEvents", """
+                {"Entries":[{"Source":"eb-it-reserved","DetailType":"t","Time":1577836800,
+                 "Detail":"{\\"n\\":1}"}]}
+                """);
+
+        JsonPath input = new JsonPath(receive(queueUrl).getString("Messages[0].Body"));
+        assertEquals("eb-it-reserved", input.getString("rule"));
+        assertEquals(ruleArn, input.getString("arn"));
+        assertEquals(clock.instant().truncatedTo(ChronoUnit.SECONDS).toString(), input.getString("received"));
+        assertEquals("2020-01-01T00:00:00Z", input.getString("whole.time"));
+        assertEquals(Map.of("n", 1), input.getMap("whole.detail"));
+        Map<String, Object> envelope = new HashMap<>(input.getMap("whole"));
+        envelope.remove("detail");
+        assertEquals(envelope, input.getMap("event"));
     }
 
     private static String createQueue(String name) {

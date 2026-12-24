@@ -338,7 +338,8 @@ class RuleSchedulerTest {
         EventBridgeInvoker invoker = new EventBridgeInvoker(null, null, null, allowing(RedshiftTargetAuthorizer.class),
                 JacksonConfig.jsonMapper(), testConfig()) {
             @Override
-            public void invokeTarget(Target target, String eventJson, String region, String ruleArn) {
+            public void invokeTarget(Target target, String eventJson, String region, String ruleArn,
+                                 Instant receivedAt) {
                 delivered.set(eventJson);
             }
         };
@@ -405,7 +406,8 @@ class RuleSchedulerTest {
         }
 
         @Override
-        public void invokeTarget(Target target, String eventJson, String region, String ruleArn) {
+        public void invokeTarget(Target target, String eventJson, String region, String ruleArn,
+                                 Instant receivedAt) {
             invocationCount.incrementAndGet();
             this.eventJson.set(eventJson);
             onDelivery.run();

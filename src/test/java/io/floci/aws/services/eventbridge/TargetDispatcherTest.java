@@ -120,7 +120,7 @@ class TargetDispatcherTest {
     void aManagedRulesDeliveryStaysManagedOnItsRetry() {
         EventBridgeInvoker managedInvoker = mock(EventBridgeInvoker.class);
         doThrow(unavailable()).doNothing().when(managedInvoker)
-                .invokeManagedTarget(any(), anyString(), anyString(), anyString());
+                .invokeManagedTarget(any(), anyString(), anyString(), anyString(), any());
         TargetDispatcher managed = new TargetDispatcher(managedInvoker, targetAccess, sqsService, BASE_URL, clock,
                 null);
         Target target = sqsTarget(null, DLQ_ARN);
@@ -129,8 +129,9 @@ class TargetDispatcherTest {
         time.advanceTo(T0.plusSeconds(1));
         managed.tick();
 
-        verify(managedInvoker, times(2)).invokeManagedTarget(refEq(target), eq(EVENT), eq(REGION), eq(RULE_ARN));
-        verify(managedInvoker, never()).invokeTarget(any(), any(), any(), any());
+        verify(managedInvoker, times(2))
+                .invokeManagedTarget(refEq(target), eq(EVENT), eq(REGION), eq(RULE_ARN), eq(T0));
+        verify(managedInvoker, never()).invokeTarget(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -341,7 +342,7 @@ class TargetDispatcherTest {
         invoker = mock(EventBridgeInvoker.class);
         dispatcher = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock, null);
         doThrow(unavailable()).doNothing().when(invoker)
-                .invokeTarget(any(Target.class), eq(EVENT), eq(REGION), eq(RULE_ARN));
+                .invokeTarget(any(Target.class), eq(EVENT), eq(REGION), eq(RULE_ARN), any());
         String endpoint = "arn:aws:appsync:us-east-1:000000000000:endpoints/graphql-api/orders";
         Target original = new Target("appsync", endpoint, null, null);
         original.setAppSyncParameters(new Target.AppSyncParameters("mutation { first }"));
@@ -354,7 +355,7 @@ class TargetDispatcherTest {
         tickAt(T0.plusSeconds(1));
 
         ArgumentCaptor<Target> delivered = ArgumentCaptor.forClass(Target.class);
-        verify(invoker, times(2)).invokeTarget(delivered.capture(), eq(EVENT), eq(REGION), eq(RULE_ARN));
+        verify(invoker, times(2)).invokeTarget(delivered.capture(), eq(EVENT), eq(REGION), eq(RULE_ARN), eq(T0));
         assertEquals(original.getAppSyncParameters(), delivered.getAllValues().get(0).getAppSyncParameters());
         assertEquals(updated.getAppSyncParameters(), delivered.getAllValues().get(1).getAppSyncParameters());
         verifyNoDeadLetter();
@@ -655,7 +656,7 @@ class TargetDispatcherTest {
     void aRoleNotAssumedIsDeadLetteredWithItsOwnCodeWithoutRetry() {
         EventBridgeInvoker refusing = mock(EventBridgeInvoker.class);
         doThrow(new AwsException("FAILED_TO_ASSUME_ROLE", "The role does not trust events.amazonaws.com.", 403))
-                .when(refusing).invokeTarget(any(), anyString(), anyString(), anyString());
+                .when(refusing).invokeTarget(any(), anyString(), anyString(), anyString(), any());
         TargetDispatcher refused = new TargetDispatcher(refusing, targetAccess, sqsService, BASE_URL, clock, null);
         Target target = sqsTarget(null, DLQ_ARN);
 
@@ -663,7 +664,7 @@ class TargetDispatcherTest {
         time.advanceTo(T0.plusSeconds(10));
         refused.tick();
 
-        verify(refusing, times(1)).invokeTarget(any(), anyString(), anyString(), anyString());
+        verify(refusing, times(1)).invokeTarget(any(), anyString(), anyString(), anyString(), any());
         Map<String, MessageAttributeValue> attributes = deadLetterAttributes();
         assertAttribute(attributes, "ERROR_CODE", "FAILED_TO_ASSUME_ROLE");
         assertAttribute(attributes, "ERROR_MESSAGE", "The role does not trust events.amazonaws.com.");

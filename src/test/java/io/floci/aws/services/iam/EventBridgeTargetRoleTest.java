@@ -216,7 +216,7 @@ class EventBridgeTargetRoleTest {
     @ParameterizedTest
     @ValueSource(strings = {BUS, V2_BUS})
     void aBusAManagedRuleSendsToNeedsNoRole(String target) {
-        invoker.invokeManagedTarget(target(target, null), EVENT, "us-east-1", RULE);
+        invoker.invokeManagedTarget(target(target, null), EVENT, "us-east-1", RULE, Instant.EPOCH);
 
         assertDelivered(target);
     }
@@ -226,7 +226,7 @@ class EventBridgeTargetRoleTest {
     @ValueSource(strings = {OTHER_BUS, STREAM, MACHINE})
     void aManagedRulesOtherTargetIsStillDeliveredToOnlyAsARoleThatMay(String target) {
         AwsException refusal = assertThrows(AwsException.class,
-                () -> invoker.invokeManagedTarget(target(target, null), EVENT, "us-east-1", RULE));
+                () -> invoker.invokeManagedTarget(target(target, null), EVENT, "us-east-1", RULE, Instant.EPOCH));
 
         assertEquals("FAILED_TO_ASSUME_ROLE", refusal.getErrorCode());
         assertEquals(List.of(), delivered());

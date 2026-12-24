@@ -37,6 +37,7 @@ import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -432,7 +433,7 @@ class EventBridgeInvokerTest {
         InputTransformer transformer = new InputTransformer();
         transformer.setInputPathsMap(Map.of("name", "$.detail.items[0].name"));
         transformer.setInputTemplate("{\"name\":<name>}");
-        assertEquals("{\"name\":\"first\"}", invoker.applyInputTransformer(transformer, event));
+        assertEquals("{\"name\":\"first\"}", render(transformer, event));
         assertTrue(invoker.extractNode("$.detail.items[2]", event).isMissingNode());
         assertEquals("value", invoker.extractNode("$[0][0]", "[[\"value\"]]").asString());
     }
@@ -448,7 +449,7 @@ class EventBridgeInvokerTest {
 
         InputTransformer transformer = new InputTransformer(
                 Map.of("sql", path), "{\"sql\":<sql>}");
-        assertEquals("{\"sql\":\"select 1\"}", invoker.applyInputTransformer(transformer, event));
+        assertEquals("{\"sql\":\"select 1\"}", render(transformer, event));
         assertEquals("select 2", invoker.extractJsonPath("$.detail.name~/query", event));
     }
 
@@ -484,7 +485,7 @@ class EventBridgeInvokerTest {
                 Map.of("bucket", "$.detail.bucket.name", "key", "$.detail.object.key"),
                 "{\"bucket\": \"<bucket>\", \"key\": \"<key>\"}"
         );
-        String result = invoker.applyInputTransformer(transformer, eventJson);
+        String result = render(transformer, eventJson);
         assertEquals("{\"bucket\": \"my-bucket\", \"key\": \"photos/cat.jpg\"}", result);
     }
 
@@ -495,7 +496,7 @@ class EventBridgeInvokerTest {
                 Map.of("who", "$.detail.who", "deep", "$.detail.user.name", "beyond", "$.detail.items[7]"),
                 "{\"who\": <who>, \"deep\": <deep>, \"beyond\": <beyond>, \"text\": \"by <who>\"}");
         assertEquals("{\"who\": \"\", \"deep\": \"\", \"beyond\": \"\", \"text\": \"by \"}",
-                invoker.applyInputTransformer(transformer, "{\"detail\":{\"items\":[1]}}"));
+                render(transformer, "{\"detail\":{\"items\":[1]}}"));
     }
 
     @Test
@@ -503,7 +504,7 @@ class EventBridgeInvokerTest {
         InputTransformer transformer = new InputTransformer(
                 Map.of("nul", "$.detail.nul"), "{\"nul\": <nul>, \"nulText\": \"<nul>\"}");
         assertEquals("{\"nul\": null, \"nulText\": \"null\"}",
-                invoker.applyInputTransformer(transformer, "{\"detail\":{\"nul\":null}}"));
+                render(transformer, "{\"detail\":{\"nul\":null}}"));
     }
 
     @ParameterizedTest
@@ -520,15 +521,35 @@ class EventBridgeInvokerTest {
                 {"detail":{"objs":[{"id":"o1","v":1,"tags":["a","b"]},{"id":"o2","tags":["c"]}],
                   "numbers":[10,20],"none":[]}}
                 """;
-        assertEquals("{\"v\":" + rendered + "}", invoker.applyInputTransformer(
+        assertEquals("{\"v\":" + rendered + "}", render(
                 new InputTransformer(Map.of("v", path), "{\"v\":<v>}"), event));
+    }
+
+    /** The reserved variables need no path, and a path of the same name does not replace them. */
+    @Test
+    void applyInputTransformer_reservedVariables() {
+        String event = "{\"id\":\"e1\",\"time\":\"2020-01-01T00:00:00Z\",\"detail\":{\"a\":1}}";
+        InputTransformer transformer = new InputTransformer(Map.of("aws.events.rule-name", "$.id"), """
+                {"rule":<aws.events.rule-name>,"arn":<aws.events.rule-arn>,"in":<aws.events.event.ingestion-time>,
+                "event":<aws.events.event>,"whole":<aws.events.event.json>,"text":"<aws.events.rule-name> fired"}""");
+        assertEquals("""
+                {"rule":"orders","arn":"arn:aws:events:us-east-1:000000000000:rule/shop/orders",\
+                "in":"2026-03-04T05:06:07Z",
+                "event":{"id":"e1","time":"2020-01-01T00:00:00Z"},"whole":%s,"text":"orders fired"}""".formatted(event),
+                invoker.applyInputTransformer(transformer, event,
+                        "arn:aws:events:us-east-1:000000000000:rule/shop/orders",
+                        Instant.parse("2026-03-04T05:06:07.890Z")));
+    }
+
+    private String render(InputTransformer transformer, String eventJson) {
+        return invoker.applyInputTransformer(transformer, eventJson, null, Instant.EPOCH);
     }
 
     @Test
     void applyInputTransformer_nullTemplate_returnsEventJson() {
         String eventJson = "{\"source\":\"aws.s3\"}";
         InputTransformer transformer = new InputTransformer(Map.of(), null);
-        assertEquals(eventJson, invoker.applyInputTransformer(transformer, eventJson));
+        assertEquals(eventJson, render(transformer, eventJson));
     }
 
     @Test
@@ -536,7 +557,7 @@ class EventBridgeInvokerTest {
         String event = "{\"detail\":{\"eventName\":\"site.created\"}}";
         InputTransformer t = new InputTransformer(
                 Map.of("e", "$.detail.eventName"), "{\"e\":<e>}");
-        assertEquals("{\"e\":\"site.created\"}", invoker.applyInputTransformer(t, event));
+        assertEquals("{\"e\":\"site.created\"}", render(t, event));
     }
 
     @Test
@@ -545,7 +566,7 @@ class EventBridgeInvokerTest {
         InputTransformer t = new InputTransformer(
                 Map.of("c", "$.detail.count", "o", "$.detail.ok", "p", "$.detail.payload"),
                 "{\"c\":<c>,\"o\":<o>,\"p\":<p>}");
-        assertEquals("{\"c\":42,\"o\":true,\"p\":{\"id\":\"abc\"}}", invoker.applyInputTransformer(t, event));
+        assertEquals("{\"c\":42,\"o\":true,\"p\":{\"id\":\"abc\"}}", render(t, event));
     }
 
     @Test
@@ -554,7 +575,7 @@ class EventBridgeInvokerTest {
         InputTransformer t = new InputTransformer(
                 Map.of("user", "$.detail.user", "e", "$.detail.eventName"),
                 "\"<user> did <e>\"");
-        assertEquals("\"alice did site.created\"", invoker.applyInputTransformer(t, event));
+        assertEquals("\"alice did site.created\"", render(t, event));
     }
 
     @Test
@@ -562,14 +583,14 @@ class EventBridgeInvokerTest {
         String event = "{\"detail\":{\"eventName\":\"site.created\"}}";
         InputTransformer t = new InputTransformer(
                 Map.of("e", "$.detail.eventName"), "{\"e\":\"<e>\"}");
-        assertEquals("{\"e\":\"site.created\"}", invoker.applyInputTransformer(t, event));
+        assertEquals("{\"e\":\"site.created\"}", render(t, event));
     }
 
     @Test
     void applyInputTransformer_unknownVarLeftLiteral() {
         String event = "{\"detail\":{}}";
         InputTransformer t = new InputTransformer(Map.of(), "{\"x\":<unknown>}");
-        assertEquals("{\"x\":<unknown>}", invoker.applyInputTransformer(t, event));
+        assertEquals("{\"x\":<unknown>}", render(t, event));
     }
 
     @SuppressWarnings("unchecked")

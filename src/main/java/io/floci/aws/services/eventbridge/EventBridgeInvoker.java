@@ -56,6 +56,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import javax.net.ssl.SSLContext;
 
@@ -71,6 +72,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -90,6 +92,7 @@ public class EventBridgeInvoker {
     private static final int MAX_BUS_TO_BUS_DEPTH = 1;
     private static final int MAX_IDLE_RATE_WINDOWS = 256;
     private static final String EVERY_ELEMENT = "[*]";
+    private static final String RESERVED_VARIABLES = "aws.events.";
     private static final int MAX_QUOTED_ANSWER = 1024;
     // "API destination error codes" in the EventBridge user guide, which names 429 and 5xx beside them
     private static final Set<Integer> RETRIED_CLIENT_ERRORS = Set.of(401, 407, 409);
@@ -307,8 +310,13 @@ public class EventBridgeInvoker {
 
     /** {@code ruleArn} is the rule that matched, which a role's trust policy may name in {@code aws:SourceArn}. */
     public void invokeTarget(Target target, String eventJson, String region, String ruleArn) {
+        invokeTarget(target, eventJson, region, ruleArn, Instant.now());
+    }
+
+    /** {@code receivedAt} is when the rule's bus received the event, which a retry does not change. */
+    public void invokeTarget(Target target, String eventJson, String region, String ruleArn, Instant receivedAt) {
         targetAccess.requireRole(ruleArn, ruleAccount(ruleArn), target.getArn(), target.getRoleArn(), region);
-        deliver(target, false, eventJson, region, ruleArn);
+        deliver(target, false, eventJson, region, ruleArn, receivedAt);
     }
 
     /**
@@ -316,11 +324,13 @@ public class EventBridgeInvoker {
      * the role in a target's RoleArn the account would set is not asked for. A delivery that is checked for what a
      * role may do, such as one to a stream, still is.
      */
-    public void invokeManagedTarget(Target target, String eventJson, String region, String ruleArn) {
-        deliver(target, true, eventJson, region, ruleArn);
+    public void invokeManagedTarget(Target target, String eventJson, String region, String ruleArn,
+                                    Instant receivedAt) {
+        deliver(target, true, eventJson, region, ruleArn, receivedAt);
     }
 
-    private void deliver(Target target, boolean managed, String eventJson, String region, String ruleArn) {
+    private void deliver(Target target, boolean managed, String eventJson, String region, String ruleArn,
+                         Instant receivedAt) {
         String arn = target.getArn();
         String payload;
         if (target.getInput() != null) {
@@ -328,7 +338,7 @@ public class EventBridgeInvoker {
         } else if (target.getInputPath() != null) {
             payload = applyInputPath(target.getInputPath(), eventJson);
         } else if (target.getInputTransformer() != null) {
-            payload = applyInputTransformer(target.getInputTransformer(), eventJson);
+            payload = applyInputTransformer(target.getInputTransformer(), eventJson, ruleArn, receivedAt);
         } else {
             payload = eventJson;
         }
@@ -757,7 +767,7 @@ public class EventBridgeInvoker {
         return extracted != null ? extracted : eventJson;
     }
 
-    String applyInputTransformer(InputTransformer transformer, String eventJson) {
+    String applyInputTransformer(InputTransformer transformer, String eventJson, String ruleArn, Instant receivedAt) {
         String template = transformer.getInputTemplate();
         if (template == null) {
             return eventJson;
@@ -765,6 +775,9 @@ public class EventBridgeInvoker {
         Map<String, JsonNode> resolved = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : transformer.getInputPathsMap().entrySet()) {
             resolved.put(e.getKey(), extractNode(e.getValue(), eventJson));
+        }
+        if (template.contains("<" + RESERVED_VARIABLES)) {
+            resolved.putAll(reservedVariables(eventJson, ruleArn, receivedAt));
         }
         StringBuilder out = new StringBuilder(template.length() + 32);
         boolean inString = false;
@@ -790,6 +803,26 @@ public class EventBridgeInvoker {
             out.append(c);
         }
         return out.toString();
+    }
+
+    /** "Predefined variables" in the EventBridge user guide: they need no path, and a path cannot replace them. */
+    private Map<String, JsonNode> reservedVariables(String eventJson, String ruleArn, Instant receivedAt) {
+        Map<String, JsonNode> variables = new LinkedHashMap<>();
+        if (AwsArnUtils.isArn(ruleArn)) {
+            variables.put(RESERVED_VARIABLES + "rule-arn", StringNode.valueOf(ruleArn));
+            variables.put(RESERVED_VARIABLES + "rule-name",
+                    StringNode.valueOf(AwsArnUtils.parse(ruleArn).resourceId()));
+        }
+        variables.put(RESERVED_VARIABLES + "event.ingestion-time",
+                StringNode.valueOf(receivedAt.truncatedTo(ChronoUnit.SECONDS).toString()));
+        JsonNode event = extractNode("$", eventJson);
+        variables.put(RESERVED_VARIABLES + "event.json", event);
+        JsonNode envelope = event.deepCopy();
+        if (envelope instanceof ObjectNode fields) {
+            fields.remove("detail");
+        }
+        variables.put(RESERVED_VARIABLES + "event", envelope);
+        return variables;
     }
 
     // JSON representation for a value-position placeholder: strings quoted+escaped, objects/arrays/

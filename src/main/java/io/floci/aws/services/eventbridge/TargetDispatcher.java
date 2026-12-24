@@ -253,9 +253,11 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
         }
         try {
             if (delivery.managed()) {
-                invoker.invokeManagedTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
+                invoker.invokeManagedTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn(),
+                        delivery.firstAttemptAt());
             } else {
-                invoker.invokeTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
+                invoker.invokeTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn(),
+                        delivery.firstAttemptAt());
             }
         } catch (Exception e) {
             handleFailure(delivery, target, now, e);

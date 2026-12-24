@@ -217,6 +217,9 @@ a string with its quotes, and a variable inside a quoted string as the string's 
 - A path the event does not have gives an empty string: `""` as a value, nothing inside a string.
 - `[*]` in a path gives the array of what each element has at the rest of the path: `$.detail.items[*].id` is the list of
   ids. An element without that member is left out, and a second `[*]` gives one flat list; both are Floci's choice.
+- `<aws.events.rule-arn>`, `<aws.events.rule-name>`, `<aws.events.event.ingestion-time>`, `<aws.events.event>` (the event
+  without `detail`) and `<aws.events.event.json>` (the whole event) need no path. The ingestion time is when the rule's
+  bus received the event, also in a retry; Floci gives it in seconds.
 - A JSON `null` stays `null` as a value, and is the text `null` inside a string.
 
 ## Default Event Bus

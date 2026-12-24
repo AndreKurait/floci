@@ -390,7 +390,8 @@ class EventBridgeMetricsTest {
         }
 
         @Override
-        public void invokeTarget(Target target, String eventJson, String region, String ruleArn) {
+        public void invokeTarget(Target target, String eventJson, String region, String ruleArn,
+                                 Instant receivedAt) {
             calls.incrementAndGet();
             RuntimeException failure = failures.poll();
             if (failure != null) {
