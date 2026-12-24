@@ -3726,14 +3726,6 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int maxConcurrentResources();
 
         /**
-         * How many resources all stacks together may create before a stack that creates one already starts no other
-         * beside it, so that many stacks at once do not crowd the machine. Each stack still creates one at a time.
-         * 0, the default, sets no such bound.
-         */
-        @WithDefault("0")
-        int maxConcurrentResourcesOverall();
-
-        /**
          * Whether an {@code AWS::Lambda::Function} whose template names code in S3 that cannot be
          * read should fall back to the built-in stub handler instead of failing the resource.
          *
