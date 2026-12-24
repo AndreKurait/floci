@@ -124,6 +124,9 @@ public class CognitoIdentityCredentials {
             CognitoIdentityService.requireGuest(pool, identity);
             verified = new CognitoIdentityTokens.Verified(CognitoIdentityTokens.issuer(region), pool.getIdentityPoolId(),
                     identityId, pool.getAccountId(), region, List.of("unauthenticated"));
+        } else if (identities.areUserPoolLogins(logins)) {
+            verified = new CognitoIdentityTokens.Verified(CognitoIdentityTokens.issuer(region), pool.getIdentityPoolId(),
+                    identityId, pool.getAccountId(), region, identities.signIn(identity, logins, region));
         } else {
             if (logins.size() != 1 || !identity.active() || !identity.authenticated()) {
                 throw unauthorized();

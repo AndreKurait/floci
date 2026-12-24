@@ -301,16 +301,18 @@ class CognitoCustomDomainOAuthContractIntegrationTest {
         }
     }
 
-    /** A prefix domain's hostname resolves to AWS, so Floci never routes by it. */
+    /** Not by the prefix alone, nor by the name it would have in another Region. */
     @Test
     @Order(14)
-    void prefixDomainHostIsNotRouted() throws Exception {
+    void aPrefixDomainIsRoutedByItsAwsName() throws Exception {
         String prefix = "routing-prefix-" + System.nanoTime();
         cognitoJson("CreateUserPoolDomain", """
                 {"Domain": "%s", "UserPoolId": "%s"}
                 """.formatted(prefix, poolA));
 
-        for (String host : List.of(prefix, prefix + ".auth.us-east-1.amazoncognito.com")) {
+        tokenRequest(prefix + ".auth.us-east-1.amazoncognito.com", clientA, secretA, "/oauth2/token")
+                .then().statusCode(200);
+        for (String host : List.of(prefix, prefix + ".auth.eu-west-1.amazoncognito.com")) {
             tokenRequest(host, clientA, secretA, "/oauth2/token")
             .then()
                     .statusCode(400)

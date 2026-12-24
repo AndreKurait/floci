@@ -24,7 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Routes Cognito custom-domain requests by Host. On AWS a custom domain serves
+ * Routes requests for a user pool's custom or prefix domain by Host. On AWS a domain serves
  * {@code https://<domain>/oauth2/token}, {@code /oauth2/revoke}, {@code /oauth2/userInfo},
  * {@code /oauth2/authorize}, {@code /oauth2/idpresponse}, a SAML provider's {@code /saml2/idpresponse},
  * managed login's {@code /login} and
@@ -42,7 +42,7 @@ import java.util.Optional;
 public class CognitoCustomDomainFilter implements ContainerRequestFilter {
 
     /**
-     * The id of the pool whose custom domain the request arrived on. A request property, not a
+     * The id of the pool whose domain the request arrived on. A request property, not a
      * header, so a caller cannot supply it, and resolved once here so the controllers never
      * fail open if the domain is deleted between the filter and the handler.
      */
@@ -53,7 +53,7 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
     private static final String CONFIRM_USER_PATH = "/confirmUser";
     private static final String TARGET_PREFIX = "/cognito-idp";
     private static final List<String> FORM_METHODS = List.of(HttpMethod.GET, HttpMethod.HEAD, HttpMethod.POST);
-    /** The paths the Cognito handlers serve on a custom domain, and their methods. */
+    /** The paths the Cognito handlers serve on a domain, and their methods. */
     private static final Map<String, List<String>> SERVED_ROUTES = servedRoutes();
 
     private static Map<String, List<String>> servedRoutes() {
@@ -99,7 +99,7 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
         if (host == null) {
             return;
         }
-        Optional<UserPoolDomain> domain = cognitoService.findCustomDomain(stripPort(host));
+        Optional<UserPoolDomain> domain = cognitoService.findServedDomain(stripPort(host));
         if (domain.isEmpty()) {
             return;
         }
@@ -130,7 +130,7 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
         URI newUri = UriBuilder.fromUri(originalUri)
                 .replacePath(TARGET_PREFIX + routePath)
                 .build();
-        LOG.debugv("Cognito custom domain routing: {0}{1} -> {2}", host, path, newUri.getPath());
+        LOG.debugv("Cognito domain routing: {0}{1} -> {2}", host, path, newUri.getPath());
         requestContext.setProperty(POOL_PROPERTY, domain.get().getUserPoolId());
         requestContext.setProperty(AccountContextFilter.PINNED_ACCOUNT_PROPERTY, domain.get().getAwsAccountId());
         RequestUriRewrite.apply(requestContext, newUri);
