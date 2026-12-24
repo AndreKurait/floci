@@ -28,6 +28,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -268,6 +269,112 @@ class ElbV2ZoneBatchTest {
         assertEquals(List.of(), balancer.getBackendNetworkInterfaceIds());
         assertTrue(frontends.addresses(balancer, null).isEmpty());
         assertThrows(IllegalStateException.class, () -> manager.backendProxy(BALANCER));
+    }
+
+    @Test
+    void aStartIsBackWithTheInterfacesAndAReleaseWaitsForTheirProcesses() throws Exception {
+        LoadBalancer balancer = balancer();
+        CountDownLatch creating = new CountDownLatch(3);
+        CountDownLatch proceed = new CountDownLatch(1);
+        onStep = (step, zone) -> {
+            if (step.equals("create")) {
+                creating.countDown();
+                await(proceed);
+            }
+        };
+        CompletableFuture<Optional<RuntimeException>> ended = new CompletableFuture<>();
+
+        manager.start(balancer, () -> { }, () -> true, failure -> ended.complete(Optional.ofNullable(failure)));
+
+        assertEquals(List.of("eni-a", "eni-b", "eni-c"), balancer.getBackendNetworkInterfaceIds());
+        await(creating);
+        CompletableFuture<Void> release = CompletableFuture.runAsync(
+                () -> manager.release(balancer, () -> { }), Thread::startVirtualThread);
+        assertThrows(TimeoutException.class, () -> release.get(200, TimeUnit.MILLISECONDS));
+
+        proceed.countDown();
+        assertEquals(Optional.empty(), ended.get(10, TimeUnit.SECONDS));
+        release.get(10, TimeUnit.SECONDS);
+        verify(firewall).unregisterAll(List.of("eni-a", "eni-b", "eni-c"));
+        assertEquals(List.of(), balancer.getBackendNetworkInterfaceIds());
+    }
+
+    @Test
+    void aStartThatFailsForTheMomentIsTriedAgain() throws Exception {
+        manager.startPause = Duration.ofMillis(1);
+        AtomicBoolean failed = new AtomicBoolean();
+        onStep = (step, zone) -> {
+            if (step.equals("protect") && zone.equals("b") && failed.compareAndSet(false, true)) {
+                throw new IllegalStateException("another namespace failed the pass");
+            }
+        };
+        when(ec2.describeNetworkInterfaces(anyString(), anyList(), anyMap())).thenAnswer(call -> new NetworkInterfaceListResult(
+                List.of(eni(last(call.<List<String>>getArgument(1).getFirst()))), null));
+        CompletableFuture<Optional<RuntimeException>> ended = new CompletableFuture<>();
+
+        manager.start(balancer(), () -> { }, () -> true, failure -> ended.complete(Optional.ofNullable(failure)));
+
+        assertEquals(Optional.empty(), ended.get(10, TimeUnit.SECONDS));
+        assertEquals(transport("a"), manager.backendProxy(BALANCER).host());
+    }
+
+    @Test
+    void aStartTellsWhyItFailedAndMakesNothingForALoadBalancerThatIsGone() throws Exception {
+        manager.startPause = Duration.ofMillis(1);
+        LoadBalancer balancer = balancer();
+        onStep = (step, zone) -> {
+            if (step.equals("attach") && zone.equals("b")) {
+                throw new IllegalStateException("no network");
+            }
+        };
+        when(ec2.describeNetworkInterfaces(anyString(), anyList(), anyMap())).thenAnswer(call -> new NetworkInterfaceListResult(
+                List.of(eni(last(call.<List<String>>getArgument(1).getFirst()))), null));
+        CompletableFuture<Optional<RuntimeException>> failed = new CompletableFuture<>();
+        manager.start(balancer, () -> { }, () -> true, failure -> failed.complete(Optional.ofNullable(failure)));
+        assertEquals("no network", failed.get(10, TimeUnit.SECONDS).orElseThrow().getMessage());
+        ZONES.forEach(zone -> verify(lifecycle, times(5)).removeIfExistsStrict("helper-" + zone));
+        assertEquals(List.of("eni-a", "eni-b", "eni-c"), balancer.getBackendNetworkInterfaceIds(),
+                "every interface stays recorded for the delete that cleans up");
+
+        steps.clear();
+        CompletableFuture<Optional<RuntimeException>> gone = new CompletableFuture<>();
+        manager.start(balancer(), () -> { }, () -> false, failure -> gone.complete(Optional.ofNullable(failure)));
+        assertEquals(Optional.empty(), gone.get(10, TimeUnit.SECONDS));
+        assertEquals(List.of(), steps);
+    }
+
+    @Test
+    void aSlowListenerHoldsUpNoOtherLoadBalancerAndNoFurtherListenerOfItsOwn() throws Exception {
+        manager.reconcile(balancer(), () -> { });
+        CountDownLatch listening = new CountDownLatch(1);
+        CountDownLatch proceed = new CountDownLatch(1);
+        onStep = (step, zone) -> {
+            if (step.equals("listen")) {
+                listening.countDown();
+                await(proceed);
+            }
+        };
+        assertTrue(manager.selectFrontend("slow", BALANCER, 8443));
+        CompletableFuture<Void> slow = CompletableFuture.runAsync(() -> manager.publishFrontend("slow", BALANCER, 8443,
+                this, new Backend(18443, false, () -> true)), Thread::startVirtualThread);
+        await(listening);
+
+        CompletableFuture<Boolean> others = CompletableFuture.supplyAsync(() -> {
+            boolean selected = manager.selectFrontend("other", BALANCER + "4", 443);
+            manager.publishFrontend("other", BALANCER + "4", 443, this, new Backend(10443, true, () -> true));
+            return selected && manager.selectFrontend("second", BALANCER, 9443);
+        }, Thread::startVirtualThread);
+        assertTrue(others.get(5, TimeUnit.SECONDS));
+        proceed.countDown();
+        slow.get(10, TimeUnit.SECONDS);
+        assertNull(sources.ticket(transport("a")), "it serves again only with every listener that is asked for");
+
+        manager.publishFrontend("second", BALANCER, 9443, this, new Backend(19443, false, () -> true));
+        assertNotNull(sources.ticket(transport("a")));
+        steps.clear();
+        manager.reconcileFrontends(BALANCER);
+        assertEquals(List.of(), steps, "nothing is left to do for what the turn before has found");
+        assertNotNull(sources.ticket(transport("a")));
     }
 
     @Test

@@ -584,7 +584,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      * retry after a lost response does not fail. A request that changes any of them gets
      * DuplicateLoadBalancerName with the message AWS gives for different settings. Internal callers keep {@link #createLoadBalancer}, which always
      * refuses a taken name, because CloudFormation tells a balancer it created from one it found
-     * by that error.
+     * by that error. They also wait until its nodes run in its VPC. A client doesn't: while many containers start, that
+     * takes longer than it may wait. As on AWS, the load balancer is {@code provisioning} until then.
      */
     public LoadBalancer createLoadBalancerRequest(String region, String name, String scheme,
                                                   String type, String ipAddressType,
@@ -631,11 +632,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 returnMatching, existed, enablePrefixForIpv6SourceNat));
         if (vpcNetworks != null) {
             synchronized (balancer) {
-                if (loadBalancers.getOrDefault(region, Map.of()).get(balancer.getLoadBalancerArn()) != balancer) {
+                if (!isStored(region, balancer)) {
                     throw new AwsException("LoadBalancerNotFound", "The load balancer was deleted.", 400);
                 }
                 if (!"active".equals(balancer.getState())) {
+                    boolean forClient = returnMatching && vpcNetworks.needsNetwork(balancer);
+                    if (forClient && existed.get() && "provisioning".equals(balancer.getState())) {
+                        return balancer;
+                    }
                     try {
+                        if (forClient) {
+                            startNetwork(region, balancer);
+                            return balancer;
+                        }
                         vpcNetworks.reconcile(balancer, () -> persistRegion(loadBalancers, region));
                         balancer.setState("active");
                         persistRegion(loadBalancers, region);
@@ -656,6 +665,51 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             serveNodes(region, balancer.getLoadBalancerArn(), Set.of());
         }
         return balancer;
+    }
+
+    private boolean isStored(String region, LoadBalancer balancer) {
+        return loadBalancers.getOrDefault(region, Map.of()).get(balancer.getLoadBalancerArn()) == balancer;
+    }
+
+    /** Makes the load balancer's network interfaces, and its nodes in a thread of its own, which no client waits for. */
+    private void startNetwork(String region, LoadBalancer balancer) {
+        String account = regionResolver.getAccountId();
+        balancer.setState("provisioning");
+        vpcNetworks.start(balancer, () -> persistRegion(loadBalancers, region), () -> isStored(region, balancer),
+                failure -> RequestScopes.runAs(account, region, () -> finishCreation(region, balancer, failure)));
+        persistRegion(loadBalancers, region);
+    }
+
+    /** The end of {@link #startNetwork}: the load balancer is {@code active}, or {@code failed} and can be deleted. */
+    private void finishCreation(String region, LoadBalancer balancer, RuntimeException networkFailure) {
+        String arn = balancer.getLoadBalancerArn();
+        RuntimeException failure = networkFailure;
+        if (failure == null) {
+            try {
+                serveNodes(region, arn, Set.of());
+            } catch (RuntimeException e) {
+                failure = e;
+            }
+        }
+        synchronized (balancer) {
+            if (isStored(region, balancer)) {
+                if ("provisioning".equals(balancer.getState())) {
+                    balancer.setState(failure == null ? "active" : "failed");
+                    persistRegion(loadBalancers, region);
+                }
+                if (failure != null) {
+                    LOG.errorv(failure, "Could not make the network of load balancer {0}; it has failed and can be deleted",
+                            arn);
+                }
+                return;
+            }
+        }
+        // It was deleted, its account was purged, or everything was reset, while its network was made.
+        try {
+            vpcNetworks.release(balancer, () -> { });
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "The network of {0}, which is gone, could not be released", arn);
+        }
     }
 
     private LoadBalancer createLoadBalancerWithSubnetsHeld(String region, String name, String scheme,
