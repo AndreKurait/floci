@@ -9,10 +9,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -26,6 +24,8 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -751,6 +751,15 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         }
         AutoPauseController controller = autoPauses.get(runtimeId);
         return controller != null ? controller.acquire(waitForResume) : Lease.NONE;
+    }
+
+    /** Returns a running backend for passive observation without acquiring a client lease or waking it. */
+    public RdsContainerHandle postgresTelemetryBackend(String runtimeId) {
+        AutoPauseController controller = autoPauses.get(runtimeId);
+        if (controller != null && controller.state() != AutoPauseController.State.RUNNING) {
+            return null;
+        }
+        return activeContainers.get(runtimeId);
     }
 
     /**
@@ -2060,11 +2069,13 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 #!/bin/sh
                 # usage: floci-mysql-dump.sh <client> <dump> <user> <dump flags> <account clause> <role filter>
                 # The password arrives in MYSQL_PWD. Names are read one per line, so the client
-                # escapes a newline in one as \\n (batch mode without -r) and unesc restores it.
+                # escapes a newline in one as \\n (batch mode without -r) and unesc restores it. A statement
+                # carries names the instance's users chose, so the client reads it in binary mode, with its
+                # client commands off, as the restore does.
                 set -ef
                 C="$1"; D="$2"; U="$3"; FLAGS="$4"; ACCOUNT_CLAUSE="$5"; ROLE_FILTER="$6"
-                SQL() { "$C" -h127.0.0.1 --protocol=TCP -u"$U" -N -B -r -e "$1"; }
-                NAMES() { "$C" -h127.0.0.1 --protocol=TCP -u"$U" -N -B -e "$1"; }
+                SQL() { "$C" --binary-mode -h127.0.0.1 --protocol=TCP -u"$U" -N -B -r -e "$1"; }
+                NAMES() { "$C" --binary-mode -h127.0.0.1 --protocol=TCP -u"$U" -N -B -e "$1"; }
                 # Sets R to the name in $1 with its escapes undone; the dot keeps a trailing newline.
                 unesc() { R=$(printf '%b.' "$1"); R=${R%.}; }
                 # Exit 2: the server does not accept the master user over TCP yet. Past this point a
@@ -2125,7 +2136,12 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 # Exit 2 means the server is not up: the caller retries, and needs the dump.
                 trap 'rc=$?; [ "$rc" = 2 ] || rm -f /tmp/dump.sql' EXIT
                 "$C" -h127.0.0.1 --protocol=TCP -u"$U" -e "SELECT 1" >/dev/null 2>&1 || exit 2
-                "$C" -h127.0.0.1 --protocol=TCP -u"$U" < /tmp/dump.sql || exit 1
+                # The replay runs in binary mode, which every MySQL (5.6.3) and MariaDB (10.0) client has:
+                # for input it reads from a file or a pipe, every client command but DELIMITER and \\C (and
+                # MariaDB's \\-, which turns its sandbox on) is off, so a line such as \\! is refused as an
+                # unknown command, or sent to the server as SQL, rather than run in the container. A client
+                # without the option fails the restore here.
+                "$C" --binary-mode -h127.0.0.1 --protocol=TCP -u"$U" < /tmp/dump.sql || exit 1
                 """;
     }
 

@@ -1,9 +1,11 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
 import io.floci.aws.services.dynamodb.model.ExportDescription;
@@ -69,6 +71,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -1937,6 +1940,42 @@ class DynamoDbServiceTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "S, S, true",
+            "N, N, true",
+            "B, B, true",
+            "S, N, false",
+            "N, S, false",
+            "S, B, false",
+            "B, S, false",
+            "N, B, false",
+            "BOOL, S, false",
+    })
+    void legacyScanFilterComparesOnlyValuesOfOneType(String storedType, String operandType, boolean holds) {
+        String region = "eu-west-1";
+        createUsersTable(region);
+        ObjectNode stored = item("userId", "u1");
+        stored.set("a", "BOOL".equals(storedType)
+                ? mapper.createObjectNode().put("BOOL", true) : attributeValue(storedType, "1234"));
+        service.putItem("Users", stored, region);
+
+        for (String operator : List.of("EQ", "LE", "GE", "IN", "BETWEEN", "BEGINS_WITH")) {
+            if ("N".equals(operandType) && "BEGINS_WITH".equals(operator)) {
+                continue;
+            }
+            ObjectNode condition = legacyCondition(operator, operandType, "1234");
+            if ("BETWEEN".equals(operator)) {
+                condition.withArray("AttributeValueList").add(attributeValue(operandType, "1234"));
+            }
+            ObjectNode scanFilter = mapper.createObjectNode();
+            scanFilter.set("a", condition);
+            DynamoDbService.ScanResult result = service.scan("Users", null, null, null,
+                    scanFilter, null, null, region);
+            assertEquals(holds ? 1 : 0, result.items().size(), operator);
+        }
+    }
+
     @Test
     void scanContainsOnBinarySet() {
         String region = "eu-west-1";
@@ -2300,7 +2339,7 @@ class DynamoDbServiceTest {
                 "Users",
                 key,
                 null,
-                "SET l[4294967294] = :v",
+                "SET l[2147483647] = :v",
                 null,
                 exprValues,
                 "ALL_NEW",
@@ -2336,7 +2375,7 @@ class DynamoDbServiceTest {
                         "Users",
                         key,
                         null,
-                        "SET l[4294967295] = :v",
+                        "SET l[2147483648] = :v",
                         null,
                         exprValues,
                         "ALL_NEW",
@@ -2345,7 +2384,7 @@ class DynamoDbServiceTest {
         assertEquals("ValidationException", exception.getErrorCode());
         assertEquals(400, exception.getHttpStatus());
         assertTrue(exception.getMessage().contains("List index is not within the allowable range"));
-        assertTrue(exception.getMessage().contains("4294967295"));
+        assertTrue(exception.getMessage().contains("2147483648"));
     }
     @Test
     void removeOfSeveralListIndexesAddressesTheOriginalList() {
@@ -2474,10 +2513,10 @@ class DynamoDbServiceTest {
     }
 
     /**
-     * Test REMOVE on a non-existent nested path does not fail.
+     * Test REMOVE on a non-existent nested path of an existing item is refused.
      */
     @Test
-    void testRemoveNonExistentNestedPath() {
+    void testRemoveNonExistentNestedPathIsRefused() {
         String region = "eu-west-1";
         createUsersTable(region);
 
@@ -2489,13 +2528,11 @@ class DynamoDbServiceTest {
         ObjectNode key = mapper.createObjectNode();
         key.set("userId", attributeValue("S", "user-3"));
 
-        // REMOVE on a path where the parent map doesn't exist - should not fail
-        DynamoDbService.UpdateResult result = service.updateItem("Users", key, null,
-                "REMOVE nonexistent.child", null, null, "ALL_NEW", region);
+        AwsException refusal = assertThrows(AwsException.class, () -> service.updateItem("Users", key, null,
+                "REMOVE nonexistent.child", null, null, "ALL_NEW", region));
 
-        JsonNode updated = result.newItem();
-        assertEquals("Alice", updated.get("name").get("S").asString(),
-                "existing attributes should be unchanged");
+        assertEquals("The document path provided in the update expression is invalid for update",
+                refusal.getMessage());
     }
 
     /**
@@ -6011,6 +6048,26 @@ class DynamoDbServiceTest {
 
         assertThrows(TransactionCanceledException.class,
                 () -> service.validateTransactMemberKeysAndSizes(List.of(check), region));
+    }
+
+    @Test
+    void constructor_readsTheTtlChangeIntervalFromConfig() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().dynamodb().ttlChangeIntervalMs()).thenReturn(Duration.ofHours(1).toMillis());
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.create(anyString(), anyString(), any(TypeReference.class))).thenAnswer(
+                invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
+        DynamoDbService configured = new DynamoDbService(storageFactory,
+                new RegionResolver("us-east-1", "000000000000"), null, null, null, mapper, config);
+        configured.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, "us-east-1");
+        configured.updateTimeToLive("Users", "ttl", true, "us-east-1");
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> configured.updateTimeToLive("Users", "ttl", false, "us-east-1"));
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("Time to live has been modified multiple times within a fixed interval", e.getMessage());
     }
 
     private static List<String> userIds(DynamoDbService.PointInTimeState state) {

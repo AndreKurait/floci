@@ -2,15 +2,17 @@ package io.floci.aws.services.cloudtrail;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -22,6 +24,7 @@ import io.floci.aws.services.cloudtrail.model.EventSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3ResourceArns;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -61,7 +64,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     /** What a trail's ARN resource starts with, its name following. */
     private static final String TRAIL_RESOURCE = "trail/";
     /** The global key a session's source identity is carried as ({@link IamService.CallerArns#carriedKeys}). */
-    private static final String SOURCE_IDENTITY_KEY = "aws:SourceIdentity";
+    private static final String SOURCE_IDENTITY_KEY = IamGlobalConditionKeys.key(ValueSource.SOURCE_IDENTITY);
     static final int MAX_PENDING_RECORDS_PER_TRAIL = 1024;
     static final long MAX_PENDING_BYTES_PER_TRAIL = 4L * 1024L * 1024L;
 
@@ -264,6 +267,15 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     }
 
     public List<Trail> describeTrails(String region, List<String> trailNameOrArnList) {
+        return describeTrails(region, trailNameOrArnList, true);
+    }
+
+    /**
+     * The trails {@code DescribeTrails} answers. With no names, the caller's Region's trails and,
+     * when {@code includeShadowTrails} holds, the shadows of multi-Region trails created in another
+     * Region; named trails are looked up as {@link #findTrail} reads them, whatever the flag.
+     */
+    public List<Trail> describeTrails(String region, List<String> trailNameOrArnList, boolean includeShadowTrails) {
         if (trailNameOrArnList == null || trailNameOrArnList.isEmpty()) {
             List<Trail> results = new ArrayList<>();
             for (String k : store.keys()) {
@@ -271,7 +283,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 CloudTrailEntry entry = store.get(k).orElse(null);
                 if (entry == null) continue;
                 Trail t = entry.trail();
-                if (trailRegion.equals(region) || t.isMultiRegionTrail()) {
+                if (trailRegion.equals(region) || (includeShadowTrails && t.isMultiRegionTrail())) {
                     results.add(t);
                 }
             }
@@ -1358,7 +1370,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             return null;
         }
         String issuerAccount = AwsArnUtils.accountOrDefault(origin.issuerArn(), regionResolver.getAccountId());
-        boolean root = "root".equals(AwsArnUtils.parse(origin.issuerArn()).resource());
+        AwsArnUtils.Arn issuerArn = AwsArnUtils.parse(origin.issuerArn());
+        boolean root = AwsArnShapes.isAccountRoot(issuerArn);
         ObjectNode issuer = mapper.createObjectNode();
         issuer.put("type", root ? "Root" : "IAMUser");
         if (origin.issuerId() != null) {
@@ -1369,7 +1382,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         if (root) {
             accountAlias(issuerAccount).ifPresent(alias -> issuer.put("userName", alias));
         } else {
-            issuer.put("userName", origin.issuerArn().substring(origin.issuerArn().lastIndexOf('/') + 1));
+            issuer.put("userName", issuerArn.resourceId());
         }
         return issuer;
     }

@@ -72,7 +72,7 @@ class ElbV2ReservedPortTest {
     private static ElbV2DataPlane dataPlaneWith(int flociPort, boolean tlsEnabled, int awsHttpsPort) {
         EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
         when(tls.enabled()).thenReturn(tlsEnabled);
-        when(tls.awsHttpsPort()).thenReturn(awsHttpsPort);
+        when(tls.httpsPort()).thenReturn(awsHttpsPort);
 
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.port()).thenReturn(flociPort);
@@ -113,7 +113,7 @@ class ElbV2ReservedPortTest {
     void leaves443ToLoadBalancersWhenTheAwsHttpsPortIsDisabled() {
         ElbV2DataPlane dataPlane = dataPlaneWith(4566, true, 0);
         assertFalse(dataPlane.isReservedByFloci(443),
-                "aws-https-port=0 is the documented escape hatch");
+                "https-port=0 is the documented escape hatch");
     }
 
     /**
@@ -127,7 +127,7 @@ class ElbV2ReservedPortTest {
     void aListenerStartsOnAPortTheProxyGaveUpBeforeItSubscribed() {
         EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
         when(tls.enabled()).thenReturn(true);
-        when(tls.awsHttpsPort()).thenReturn(443);
+        when(tls.httpsPort()).thenReturn(443);
         EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
         when(elbv2.mock()).thenReturn(false);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
@@ -183,7 +183,7 @@ class ElbV2ReservedPortTest {
         ProxiedPort() {
             EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
             when(tls.enabled()).thenReturn(true);
-            when(tls.awsHttpsPort()).thenReturn(443);
+            when(tls.httpsPort()).thenReturn(443);
             EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
             when(elbv2.mock()).thenReturn(false);
             EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
@@ -242,6 +242,36 @@ class ElbV2ReservedPortTest {
             ArgumentCaptor<IntPredicate> claims = ArgumentCaptor.forClass(IntPredicate.class);
             verify(proxy).routeServerNames(claims.capture(), any());
             return claims.getValue();
+        }
+    }
+
+    @Test
+    void changingDedicatedTlsToHttpsKeepsTheExistingProxySocketOpen() {
+        ProxiedPort fixture = new ProxiedPort();
+        try {
+            fixture.publish();
+            Listener node = new Listener();
+            node.setListenerArn(fixture.listener.getListenerArn().replace("/app/", "/net/"));
+            node.setLoadBalancerArn(fixture.listener.getLoadBalancerArn().replace("/app/", "/net/"));
+            node.setPort(443);
+            node.setProtocol("TLS");
+            node.setDefaultCertificate(fixture.listener.getDefaultCertificate());
+            ElbV2DataPlane plane = fixture.dataPlane;
+            when(plane.elbV2Service.hasNetworkNodes("us-west-2", node.getLoadBalancerArn())).thenReturn(true);
+            CertificateMaterial material = plane.certificateResolver.publishedMaterial(
+                    fixture.listener.getListenerArn(), "us-west-2", node.getDefaultCertificate());
+            when(plane.certificateResolver.publishedMaterial(node.getListenerArn(), "us-west-2",
+                    node.getDefaultCertificate())).thenReturn(material);
+            publishRuntime(plane, node, "us-west-2", null, List.of(fixedRule("node")));
+
+            node.setProtocol("HTTPS");
+            publishRuntime(plane, node, "us-west-2", 443, List.of(fixedRule("node")));
+
+            verify(fixture.local, never()).close();
+            assertEquals(new ServerNameTarget(50443, fixture.listener.getListenerArn()),
+                    fixture.route().resolve(443, "lb-1.elb.example.test", false));
+        } finally {
+            fixture.dataPlane.shutdown();
         }
     }
 

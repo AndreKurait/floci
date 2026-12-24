@@ -1,15 +1,15 @@
 package io.floci.aws.services.floci.duck;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -127,6 +127,7 @@ public class FlociDuckManager implements ContainerTeardown {
 
         ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                 .withName(containerName)
+                .withLabels(ContainerStorageHelper.resourceIdentityLabels("duck", CONTAINER_NAME, null, null))
                 .withInit()
                 .withEnv("FLOCI_DUCK_S3_ACCESS_KEY", "test")
                 .withEnv("FLOCI_DUCK_S3_SECRET_KEY", "test")
@@ -134,7 +135,7 @@ public class FlociDuckManager implements ContainerTeardown {
         token.ifPresent(value -> builder.withEnv("FLOCI_DUCK_TOKEN", value));
         ContainerSpec spec = builder
                 .withDynamicPort(DUCK_PORT)
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withEmbeddedDns()
                 .withHostDockerInternalOnLinux()
                 .withLogRotation()

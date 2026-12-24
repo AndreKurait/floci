@@ -4,12 +4,10 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -77,6 +75,8 @@ import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -273,6 +273,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private EcsCapacityProviderStore capacityProviders;
     // taskSetArn → TaskSet
     private final Map<String, TaskSet> taskSets = new ConcurrentHashMap<>();
+    /** Ids of the CodeDeploy task sets that run tasks of their own; task state is in memory only, so is this. */
+    private final Set<String> scheduledTaskSetIds = ConcurrentHashMap.newKeySet();
     // Serializes create/update/delete of one service key (region, cluster, name). A fixed set of
     // stripes, never cleared, so unknown or failed names retain nothing and a state reset cannot
     // hand a same-key call a different lock than one still held by an in-flight call.
@@ -583,6 +585,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         launchFailures.clear();
         publishedInsights.clear();
         taskSets.clear();
+        scheduledTaskSetIds.clear();
         serviceDeployments.clear();
         serviceRevisions.clear();
     }
@@ -2029,14 +2032,26 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                        String containerInstanceArn, String region) {
         // Read before the task definition: UpdateService sets it first, so a launch it overtakes is stamped stale.
         String deploymentId = deploymentId(svc);
-        TaskDefinition taskDef = resolveTaskDefinitionOrThrow(svc.getTaskDefinition(), region);
+        return launchDeploymentTask(cluster, svc, deploymentId, svc.getTaskDefinition(),
+                svc.getNetworkConfiguration(), svc.getPlatformVersion(), placement, containerInstanceArn, region);
+    }
+
+    /**
+     * Launches one task of a service's deployment, or of a CodeDeploy task set, which is a deployment
+     * of its own that the service adopts once CodeDeploy makes it the primary task set.
+     */
+    private EcsTask launchDeploymentTask(EcsCluster cluster, EcsServiceModel svc, String deploymentId,
+                                         String taskDefinition, NetworkConfiguration networkConfiguration,
+                                         String platformVersion, Placement placement,
+                                         String containerInstanceArn, String region) {
+        TaskDefinition taskDef = resolveTaskDefinitionOrThrow(taskDefinition, region);
         RunTaskRequest request = new RunTaskRequest();
         request.setCount(1);
         // AWS labels a service's tasks "service:<name>" and attributes them to the deployment.
         request.setGroup("service:" + svc.getServiceName());
         request.setStartedBy(deploymentId);
-        request.setNetworkConfiguration(svc.getNetworkConfiguration());
-        request.setPlatformVersion(svc.getPlatformVersion());
+        request.setNetworkConfiguration(networkConfiguration);
+        request.setPlatformVersion(platformVersion);
         request.setEnableExecuteCommand(svc.isEnableExecuteCommand());
         if (placement.capacityProviderName() != null) {
             request.setCapacityProviderStrategy(List.of(
@@ -2577,11 +2592,33 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /** Registers a freshly-started task's containers as ELBv2 targets if its service is load-balanced. */
     private void registerTaskWithLoadBalancers(EcsTask task, EcsCluster cluster, String region) {
         EcsServiceModel svc = owningService(task, cluster);
-        if (svc != null && !svc.getLoadBalancers().isEmpty()) {
+        if (svc == null) {
+            return;
+        }
+        List<EcsLoadBalancer> loadBalancers = loadBalancersOf(task, svc);
+        if (!loadBalancers.isEmpty()) {
             ContainerInstance instance = task.getContainerInstanceArn() == null ? null
                     : resolveContainerInstance(cluster.getClusterArn(), task.getContainerInstanceArn());
-            lbRegistrar.registerTask(task, svc, instance != null ? instance.getEc2InstanceId() : null, region);
+            lbRegistrar.registerTask(task, loadBalancers, instance != null ? instance.getEc2InstanceId() : null,
+                    region);
         }
+    }
+
+    /**
+     * The load balancers a task registers with: its service's, or its CodeDeploy task set's when it runs
+     * for one that is not the service's current deployment yet, which registers in the replacement
+     * target group while the service's own tasks stay in the production one.
+     */
+    private List<EcsLoadBalancer> loadBalancersOf(EcsTask task, EcsServiceModel svc) {
+        if (runsForPendingTaskSet(task, svc)) {
+            return taskSets.values().stream()
+                    .filter(ts -> task.getDeploymentId().equals(ts.getId())
+                            && svc.getServiceArn().equals(ts.getServiceArn()))
+                    .findFirst()
+                    .map(TaskSet::getLoadBalancers)
+                    .orElse(List.of());
+        }
+        return svc.getLoadBalancers();
     }
 
     /**
@@ -2770,7 +2807,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             return Duration.ZERO;
         }
         EcsServiceModel svc = owningService(task, cluster);
-        if (svc != null && !svc.getLoadBalancers().isEmpty()) {
+        if (svc != null) {
             return lbRegistrar.deregisterTask(task, svc, region);
         }
         return Duration.ZERO;
@@ -4937,6 +4974,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterException",
                     "Invalid scale unit: " + request.getScaleUnit(), 400);
         }
+        boolean placementUnset = request.getLaunchType() == null
+                && (request.getCapacityProviderStrategy() == null || request.getCapacityProviderStrategy().isEmpty());
+        if ("CODE_DEPLOY".equals(controller) && placementUnset) {
+            if (svc.getCapacityProviderStrategy() != null && !svc.getCapacityProviderStrategy().isEmpty()) {
+                request.setCapacityProviderStrategy(svc.getCapacityProviderStrategy());
+            } else {
+                request.setLaunchType(svc.getLaunchType());
+            }
+        }
 
         TaskSet ts = newTaskSet(newDeploymentId(), svc, cluster, taskDef.getTaskDefinitionArn(), region);
         ts.setStatus(STATUS_ACTIVE);
@@ -4965,6 +5011,78 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
         taskSets.put(ts.getTaskSetArn(), ts);
         return ts;
+    }
+
+    /**
+     * Starts the tasks of a task set that CodeDeploy created for a {@code CODE_DEPLOY} service, as the
+     * service scheduler starts a deployment's: a blue/green deployment shifts traffic to the task set
+     * only once its tasks run. Until CodeDeploy makes the task set primary, the service's own
+     * reconciliation leaves these tasks alone. A task set of any other service is left as created,
+     * with the simulated scheduling {@code CreateTaskSet} reports.
+     *
+     * @throws AwsException when fewer tasks run than the task set computed
+     */
+    public TaskSet startTaskSetTasks(String clusterRef, String serviceRef, String taskSetRef, String region) {
+        EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
+        EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region);
+        TaskSet ts = resolveTaskSetOrThrow(svc, taskSetRef);
+        if (!"CODE_DEPLOY".equals(svc.getDeploymentController())) {
+            return ts;
+        }
+        scheduledTaskSetIds.add(ts.getId());
+        int desired = ts.getComputedDesiredCount();
+        List<CapacityProviderStrategyItem> strategy = ts.getCapacityProviderStrategy();
+        List<Placement> placements = strategy != null && !strategy.isEmpty()
+                ? distribute(strategy, desired, region)
+                : Collections.nCopies(desired, new Placement(ts.getLaunchType(), null));
+        String failure = null;
+        for (Placement placement : placements) {
+            try {
+                EcsTask launched = launchDeploymentTask(cluster, svc, ts.getId(), ts.getTaskDefinition(),
+                        ts.getNetworkConfiguration(), ts.getPlatformVersion(), placement,
+                        containerInstanceFor(cluster, placement), region);
+                LOG.infov("Started task {0} for task set {1} of service {2}",
+                        launched.getTaskArn(), ts.getId(), svc.getServiceName());
+            } catch (Exception e) {
+                failure = String.valueOf(e.getMessage());
+                LOG.warnv("Could not start a task for task set {0} of service {1}: {2}",
+                        ts.getId(), svc.getServiceName(), failure);
+            }
+        }
+        refreshScheduledTaskSet(ts, svc);
+        if (ts.getRunningCount() < desired) {
+            throw new AwsException("ServerException", "Task set " + ts.getId() + " runs "
+                    + ts.getRunningCount() + " of " + desired + " tasks"
+                    + (failure != null ? ": " + failure : "."), 500);
+        }
+        return ts;
+    }
+
+    /**
+     * Whether a task set whose tasks {@link #startTaskSetTasks} started still runs all of them. The service
+     * does not replace a pending task set's tasks, so one that exits stays missing. A task set with simulated
+     * scheduling always does.
+     */
+    public boolean taskSetRunsItsTasks(String clusterRef, String serviceRef, String taskSetRef, String region) {
+        EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
+        EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region);
+        TaskSet ts = resolveTaskSetOrThrow(svc, taskSetRef);
+        return !scheduledTaskSetIds.contains(ts.getId()) || ts.getRunningCount() >= ts.getComputedDesiredCount();
+    }
+
+    /** Stops a deleted task set's tasks at once, not waiting for the service's own tasks to be healthy. */
+    private void stopTaskSetTasks(EcsCluster cluster, EcsServiceModel svc, String taskSetId, String region) {
+        List<EcsTask> ofTaskSet = tasks.values().stream()
+                .filter(task -> ownedBy(task, svc, cluster) && taskSetId.equals(task.getDeploymentId()))
+                .filter(task -> !TaskStatus.STOPPED.name().equals(task.getLastStatus()))
+                .toList();
+        for (EcsTask task : ofTaskSet) {
+            try {
+                stopServiceTaskIfUnprotected(task, "Task set " + taskSetId + " was deleted", region);
+            } catch (Exception e) {
+                LOG.warnv(e, "Could not stop task {0} of deleted task set {1}", task.getTaskArn(), taskSetId);
+            }
+        }
     }
 
     /**
@@ -5011,7 +5129,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private void refreshScheduledTaskSet(TaskSet ts, EcsServiceModel svc) {
-        if (!"CODE_DEPLOY".equals(svc.getDeploymentController()) || !ts.getId().equals(deploymentId(svc))) {
+        boolean schedulerOwned = ts.getId().equals(deploymentId(svc)) || scheduledTaskSetIds.contains(ts.getId());
+        if (!"CODE_DEPLOY".equals(svc.getDeploymentController()) || !schedulerOwned) {
             return;
         }
         int running = 0;
@@ -5107,6 +5226,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         ts.setStatus("DRAINING");
         ts.setUpdatedAt(Instant.now());
         taskSets.remove(ts.getTaskSetArn());
+        if (scheduledTaskSetIds.remove(ts.getId()) && !ts.getId().equals(deploymentId(svc))) {
+            stopTaskSetTasks(cluster, svc, ts.getId(), region);
+        }
         return ts;
     }
 
@@ -5172,7 +5294,24 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         ? "PRIMARY" : STATUS_ACTIVE));
 
         primary.setUpdatedAt(Instant.now());
+        if (scheduledTaskSetIds.contains(primary.getId()) && "CODE_DEPLOY".equals(svc.getDeploymentController())) {
+            adoptTaskSet(svc, primary);
+        }
         return primary;
+    }
+
+    /**
+     * Makes a CodeDeploy task set the service's current deployment, so the service's own scheduler
+     * keeps its tasks running and treats those of the primary task set it replaces as stale.
+     */
+    private void adoptTaskSet(EcsServiceModel svc, TaskSet primary) {
+        svc.setTaskDefinition(primary.getTaskDefinition());
+        svc.setDeploymentId(primary.getId());
+        svc.setLastDeploymentAt(Instant.now());
+        if (primary.getLoadBalancers() != null && !primary.getLoadBalancers().isEmpty()) {
+            svc.setLoadBalancers(primary.getLoadBalancers());
+        }
+        persistServiceModel(svc);
     }
 
     // ── Service Deployments & Revisions ───────────────────────────────────────
@@ -6342,6 +6481,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
         Set<String> covered = new HashSet<>();
         int running = 0;
+        int currentRunning = 0;
+        boolean launchedThisPass = false;
         for (EcsTask t : liveTasks) {
             String instanceArn = t.getContainerInstanceArn();
             boolean keep = instanceArn != null && activeArns.contains(instanceArn) && covered.add(instanceArn);
@@ -6366,6 +6507,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (keep) {
                 if (TaskStatus.RUNNING.name().equals(t.getLastStatus())) {
                     running++;
+                    currentRunning++;
                 }
                 continue;
             }
@@ -6394,8 +6536,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 // the next tick retries, and it must not count towards runningCount.
                 if (!TaskStatus.STOPPED.name().equals(launched.getLastStatus())) {
                     covered.add(ci.getContainerInstanceArn());
+                    launchedThisPass = true;
                     if (TaskStatus.RUNNING.name().equals(launched.getLastStatus())) {
                         running++;
+                        // A forced update landing mid-pass can tag this launch with a newer deployment.
+                        if (!isStaleForDeployment(launched, currentDeploymentId, currentTaskDefinitionArn)) {
+                            currentRunning++;
+                        }
                     }
                     LOG.infov("Service reconciler started daemon task {0} for service {1} on {2}",
                             launched.getTaskArn(), svc.getServiceName(), ci.getContainerInstanceArn());
@@ -6408,6 +6555,56 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         svc.setDesiredCount(activeInstances.size());
         svc.setRunningCount(running);
         services.put(key, svc);
+        // currentRunning counts only kept non-stale RUNNING tasks and fresh launches, at most one
+        // per active instance: equality means every instance runs the current deployment. A stale
+        // task still RUNNING (protected from stopping) is in runningCount but not here. No
+        // instances is vacuously converged, as REPLICA at desiredCount 0.
+        boolean converged = currentRunning == activeInstances.size() && !hasProtectedStaleTask(svc);
+        // Under UpdateService's locks: a forced update that landed mid-pass leaves a launch stamped
+        // with the deployment it replaced, which the count above takes for converged. Announce
+        // only while the evaluated deployment is still the service's current one.
+        synchronized (serviceLock(key)) {
+            synchronized (svc) {
+                if (currentDeploymentId.equals(deploymentId(svc))) {
+                    if (converged && launchedThisPass) {
+                        // The pass launched the deployment's tasks and converged in one go: AWS still
+                        // announces IN_PROGRESS before COMPLETED, as the REPLICA path does across its two ticks.
+                        emitDeploymentProgress(key, svc, currentDeploymentId, false, region);
+                    }
+                    emitDeploymentProgress(key, svc, currentDeploymentId, converged, region);
+                }
+            }
+        }
+        // Settle on every tick, as REPLICA does: the completion marker above stops a restart from
+        // rebuilding the record, so the converged revision must be retained now for rollback.
+        ServiceDeployment settled = deploymentRecordOf(svc);
+        if (settled != null) {
+            settleStatus(settled);
+        }
+    }
+
+    /**
+     * Emits SERVICE_DEPLOYMENT_IN_PROGRESS once per deployment while it has not converged, and
+     * SERVICE_DEPLOYMENT_COMPLETED once when it has. Shared by the REPLICA and DAEMON paths.
+     */
+    private void emitDeploymentProgress(String key, EcsServiceModel svc, String deploymentId,
+                                        boolean converged, String region) {
+        if (eventPublisher == null) {
+            return;
+        }
+        ServiceDeployment pendingFailure = latestServiceDeployment(svc.getServiceArn(), candidate ->
+                DEPLOYMENT_STATUS_ROLLBACK_IN_PROGRESS.equals(candidate.getStatus()));
+        if (converged && pendingFailure == null) {
+            if (!deploymentId.equals(svc.getLastCompletedDeploymentId())) {
+                svc.setLastCompletedDeploymentId(deploymentId);
+                services.put(key, svc);
+                eventPublisher.emitDeploymentStateChange(svc, deploymentId, "SERVICE_DEPLOYMENT_COMPLETED",
+                        "ECS deployment " + deploymentId + " completed.", region);
+            }
+        } else if (!deploymentId.equals(svc.getLastCompletedDeploymentId()) && inProgressEmitted.add(deploymentId)) {
+            eventPublisher.emitDeploymentStateChange(svc, deploymentId, "SERVICE_DEPLOYMENT_IN_PROGRESS",
+                    "ECS deployment " + deploymentId + " in progress.", region);
+        }
     }
 
     private static int daemonTaskRank(String lastStatus) {
@@ -6558,6 +6755,17 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 && !currentTaskDefinitionArn.equals(t.getTaskDefinitionArn());
     }
 
+    /**
+     * Whether the task belongs to a CodeDeploy task set that is not the service's current deployment yet.
+     * CodeDeploy decides when that task set replaces the primary one, so until then the service's own
+     * reconciliation neither counts the task nor stops it as stale.
+     */
+    private boolean runsForPendingTaskSet(EcsTask task, EcsServiceModel svc) {
+        String id = task.getDeploymentId();
+        return id != null && "CODE_DEPLOY".equals(svc.getDeploymentController())
+                && !id.equals(deploymentId(svc)) && scheduledTaskSetIds.contains(id);
+    }
+
     private static boolean ownedBy(EcsTask task, EcsServiceModel svc, EcsCluster cluster) {
         return svc.getServiceArn() != null
                 && svc.getServiceArn().equals(task.getOwningServiceArn())
@@ -6601,6 +6809,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsCluster cluster = resolveClusterOrDefault(clusterName, region);
         List<EcsTask> runningTasks = tasks.values().stream()
                 .filter(t -> ownedBy(t, svc, cluster))
+                .filter(t -> !runsForPendingTaskSet(t, svc))
                 .filter(t -> TaskStatus.RUNNING.name().equals(t.getLastStatus()))
                 .toList();
         long running = runningTasks.size();
@@ -6613,23 +6822,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
         svc.setRunningCount((int) running);
 
-        if (eventPublisher != null) {
-            String deploymentId = currentDeploymentId;
-            boolean converged = current >= svc.getDesiredCount() && !hasProtectedStaleTask(svc);
-            ServiceDeployment pendingFailure = latestServiceDeployment(svc.getServiceArn(), candidate ->
-                    DEPLOYMENT_STATUS_ROLLBACK_IN_PROGRESS.equals(candidate.getStatus()));
-            if (converged && pendingFailure == null) {
-                if (!deploymentId.equals(svc.getLastCompletedDeploymentId())) {
-                    svc.setLastCompletedDeploymentId(deploymentId);
-                    services.put(key, svc);
-                    eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_COMPLETED",
-                            "ECS deployment " + deploymentId + " completed.", region);
-                }
-            } else if (inProgressEmitted.add(deploymentId)) {
-                eventPublisher.emitDeploymentStateChange(svc, "SERVICE_DEPLOYMENT_IN_PROGRESS",
-                        "ECS deployment " + deploymentId + " in progress.", region);
-            }
-        }
+        emitDeploymentProgress(key, svc, currentDeploymentId,
+                current >= svc.getDesiredCount() && !hasProtectedStaleTask(svc), region);
 
         if (current < svc.getDesiredCount()) {
             if (!leftoverContainersCleared()) {

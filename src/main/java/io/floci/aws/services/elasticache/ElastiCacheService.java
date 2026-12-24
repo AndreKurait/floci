@@ -9,7 +9,6 @@ import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -46,6 +45,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
 import jakarta.annotation.PostConstruct;
@@ -641,7 +641,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     private LogDeliveryConfiguration settleLogDelivery(LogDeliveryConfiguration configuration, String region) {
         if ("cloudwatch-logs".equals(configuration.destinationType())
                 && !logsService.logGroupExists(configuration.logGroup(), region)) {
-            return configuration.failed("Destination log group " + configuration.logGroup() + " does not exist.");
+            return configuration.failed(CloudWatchLogsService.missingLogGroupReason(configuration.logGroup()));
         }
         return configuration;
     }

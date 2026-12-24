@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-17",
+    "retrieved": "2026-12-24",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -1996,6 +1996,8 @@
       "CreateConnector",
       "CreateConnectorV2",
       "CreateFindingAggregator",
+      "CreateProviderDeployment",
+      "CreateProviderTenant",
       "DescribeSecurityHubV2",
       "DisableSecurityHubV2",
       "EnableSecurityHubV2",
@@ -2011,8 +2013,11 @@
       "ListConnectorsV2",
       "ListExportJobsV2",
       "ListFindingAggregators",
+      "ListProviderDeployments",
+      "ListProviderTenants",
       "ListSecurityControlDefinitions",
       "ListStandardsControlAssociations",
+      "PutProviderParameters",
       "UpdateSecurityControl"
     ],
     "ses": [
@@ -2045,6 +2050,7 @@
       "GetDeliverabilityDashboardOptions",
       "GetDomainDeliverabilityCampaign",
       "GetEmailAddressInsights",
+      "GetHealth",
       "GetIdentityDkimAttributes",
       "GetIdentityMailFromDomainAttributes",
       "GetIdentityNotificationAttributes",
@@ -2322,7 +2328,13 @@
       "GetObjectAttributes": {
         "parameter": "versionId",
         "without": "s3:GetObject",
-        "with": "s3:GetObjectVersion"
+        "with": "s3:GetObjectVersion",
+        "alsoWith": [
+          "s3:GetObjectVersionAttributes"
+        ],
+        "alsoWithout": [
+          "s3:GetObjectAttributes"
+        ]
       },
       "GetObjectTagging": {
         "parameter": "versionId",
@@ -2387,7 +2399,355 @@
     }
   },
   "companions": {
+    "apigateway": {
+      "CreateDomainName": [
+        {
+          "action": "apigateway:AddCertificateToDomain",
+          "member": "mutualTlsAuthentication",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNamePolicy",
+          "member": "policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateDomainNameAccessAssociation": [
+        {
+          "action": "apigateway:CreateAccessAssociation",
+          "member": "domainNameArn",
+          "on": [
+            "domainNameArn"
+          ],
+          "types": [
+            "PrivateDomainName"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreatePortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "member": "includedPortalProductArns.*",
+          "on": [
+            "includedPortalProductArns.*"
+          ],
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteDomainName": [
+        {
+          "action": "apigateway:RemoveCertificateFromDomain",
+          "held": "mutualTlsAuthentication",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ImportRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "x-amazon-apigateway-policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PreviewPortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "held": "includedPortalProductArns",
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PublishPortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "held": "includedPortalProductArns",
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "x-amazon-apigateway-policy",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "TagResource": [
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource_arn",
+          "on": [
+            "/resource_arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource-arn",
+          "on": [
+            "/resource-arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UntagResource": [
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource_arn",
+          "on": [
+            "/resource_arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:PATCH",
+          "member": "/resource-arn",
+          "on": [
+            "/resource-arn"
+          ],
+          "types": [
+            "Account",
+            "Api",
+            "ApiKey",
+            "ApiMapping",
+            "Authorizer",
+            "BasePathMapping",
+            "ClientCertificate",
+            "Deployment",
+            "DocumentationPart",
+            "DocumentationVersion",
+            "DomainName",
+            "GatewayResponse",
+            "Integration",
+            "IntegrationResponse",
+            "Method",
+            "MethodResponse",
+            "Model",
+            "PrivateBasePathMapping",
+            "PrivateDomainName",
+            "RequestValidator",
+            "Resource",
+            "RestApi",
+            "Route",
+            "RouteRequestParameter",
+            "RouteResponse",
+            "Stage",
+            "Template",
+            "UsagePlan",
+            "UsagePlanKey",
+            "VpcLink"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateDomainName": [
+        {
+          "action": "apigateway:AddCertificateToDomain",
+          "member": "patchOperations[path=/mutualTlsAuthentication].op",
+          "values": [
+            "add"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:RemoveCertificateFromDomain",
+          "member": "patchOperations[path=/mutualTlsAuthentication].op",
+          "values": [
+            "remove"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNameManagementPolicy",
+          "member": "patchOperations[path=/managementPolicy].op",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apigateway:UpdateDomainNamePolicy",
+          "member": "patchOperations[path=/policy].op",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdatePortal": [
+        {
+          "action": "apigateway:GetPortalProduct",
+          "member": "includedPortalProductArns.*",
+          "on": [
+            "includedPortalProductArns.*"
+          ],
+          "types": [
+            "PortalProduct"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateRestApi": [
+        {
+          "action": "apigateway:UpdateRestApiPolicy",
+          "member": "patchOperations[path=/policy].op",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "bedrock": {
+      "Converse": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:ApplyGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ConverseStream": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:ApplyGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
+          "callerPolicyWhenChained": false
+        }
+      ],
       "DeleteOrganizationDataRetentionStorage": [
         {
           "action": "organizations:DescribeOrganization",
@@ -2468,6 +2828,54 @@
           "always": true,
           "anyResource": true,
           "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "InvokeModel": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:ApplyGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "InvokeModelWithResponseStream": [
+        {
+          "action": "bedrock:RenderPrompt",
+          "member": "/modelId",
+          "on": [
+            "/modelId"
+          ],
+          "types": [
+            "prompt",
+            "prompt-version"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:ApplyGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
           "callerPolicyWhenChained": false
         }
       ],
@@ -2684,6 +3092,34 @@
         }
       ]
     },
+    "cloudfront": {
+      "CopyDistribution": [
+        {
+          "action": "cloudfront:CreateDistribution",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudfront:GetDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateDistributionWithStagingConfig": [
+        {
+          "action": "cloudfront:GetDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudfront:UpdateDistribution",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "cloudwatch": {
       "QueryMetrics": [
         {
@@ -2707,6 +3143,595 @@
               "member": "?duration"
             }
           },
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "dsql": {
+      "CreateCluster": [
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "on": [
+            "multiRegionProperties.clusters.*"
+          ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutWitnessRegion",
+          "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateCluster": [
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:AddPeerCluster",
+          "member": "multiRegionProperties.clusters.*",
+          "on": [
+            "multiRegionProperties.clusters.*"
+          ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "dynamodb": {
+      "CreateTable": [
+        {
+          "action": "dynamodb:PutResourcePolicy",
+          "member": "ResourcePolicy",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "elasticache": {
+      "DeleteReplicationGroup": [
+        {
+          "action": "elasticache:CreateSnapshot",
+          "member": "FinalSnapshotIdentifier",
+          "types": [
+            "replicationgroup",
+            "snapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteServerlessCache": [
+        {
+          "action": "elasticache:CreateServerlessCacheSnapshot",
+          "member": "FinalSnapshotName",
+          "types": [
+            "serverlesscache",
+            "serverlesscachesnapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "emr-serverless": {
+      "GetDashboardForJobRun": [
+        {
+          "action": "emr-serverless:AccessSystemProfileLogs",
+          "member": "?accessSystemProfileLogs",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "jobRun"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "logs": {
+      "FilterLogEvents": [
+        {
+          "action": "logs:Unmask",
+          "member": "unmask",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "log-group"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetLogRecord": [
+        {
+          "action": "logs:Unmask",
+          "member": "unmask",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "log-group"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutAccountPolicy": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn",
+          "on": [
+            "policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "policyDocument#OtlpDestination.Authentication.BearerToken.SecretArn",
+          "on": [
+            "policyDocument#OtlpDestination.Authentication.BearerToken.SecretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "policyDocument#OtlpDestination.Authentication.HttpBasic.SecretArn",
+          "on": [
+            "policyDocument#OtlpDestination.Authentication.HttpBasic.SecretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutDeliverySource": [
+        {
+          "action": "bedrock:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "knowledge-base",
+            "project"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock-agentcore:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "memory",
+            "payment-manager"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudfront:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "distribution"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "config:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "ConfigurationRecorder"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ecs:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "events:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "event-bus",
+            "subscriber"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "bucket"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "securityhub:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "hub",
+            "hubv2"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ses:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "mailmanager-ingress-point",
+            "mailmanager-rule-set"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutSubscriptionFilter": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "otlpDestination.authentication.apiKey.secretArn",
+          "on": [
+            "otlpDestination.authentication.apiKey.secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "otlpDestination.authentication.bearerToken.secretArn",
+          "on": [
+            "otlpDestination.authentication.bearerToken.secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "otlpDestination.authentication.httpBasic.secretArn",
+          "on": [
+            "otlpDestination.authentication.httpBasic.secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "forwarded": {
+            "action": "kms:Decrypt",
+            "type": "key",
+            "viaService": "kms:ViaService",
+            "endpoint": "secretsmanager",
+            "held": "KmsKeyId",
+            "context": {
+              "member": "EncryptionContext",
+              "key": "SecretARN",
+              "arn": "resource"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "memorydb": {
+      "DeleteCluster": [
+        {
+          "action": "memorydb:CreateSnapshot",
+          "member": "FinalSnapshotName",
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "rds": {
+      "CreateDBCluster": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteDBCluster": [
+        {
+          "action": "rds:DeleteDBInstance",
+          "member": "DeleteDBInstances",
+          "values": [
+            "true"
+          ],
+          "held": "DBClusterMembers.DBInstanceIdentifier",
+          "types": [
+            "db"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ModifyDBCluster": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RestoreDBClusterFromSnapshot": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RestoreDBClusterToPointInTime": [
+        {
+          "action": "rds:EnableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:EnableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "StopDBInstance": [
+        {
+          "action": "rds:CreateDBSnapshot",
+          "member": "DBSnapshotIdentifier",
+          "types": [
+            "db",
+            "snapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "rds-data": {
+      "BatchExecuteStatement": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "secretArn",
+          "on": [
+            "secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "BeginTransaction": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "secretArn",
+          "on": [
+            "secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CommitTransaction": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "secretArn",
+          "on": [
+            "secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ExecuteStatement": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "secretArn",
+          "on": [
+            "secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "RollbackTransaction": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "member": "secretArn",
+          "on": [
+            "secretArn"
+          ],
+          "types": [
+            "Secret"
+          ],
           "callerPolicyWhenChained": false
         }
       ]
@@ -2851,6 +3876,135 @@
         {
           "action": "secretsmanager:ReplicateSecretToRegions",
           "member": "AddReplicaRegions",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "ses": {
+      "CreateEmailIdentity": [
+        {
+          "action": "ses:ReplicateEmailIdentityDkimSigningKey",
+          "member": "DkimSigningAttributes.DomainSigningAttributesOrigin",
+          "regions": {
+            "AWS_SES_AF_SOUTH_1": "af-south-1",
+            "AWS_SES_AP_NORTHEAST_1": "ap-northeast-1",
+            "AWS_SES_AP_NORTHEAST_2": "ap-northeast-2",
+            "AWS_SES_AP_NORTHEAST_3": "ap-northeast-3",
+            "AWS_SES_AP_SOUTHEAST_1": "ap-southeast-1",
+            "AWS_SES_AP_SOUTHEAST_2": "ap-southeast-2",
+            "AWS_SES_AP_SOUTHEAST_3": "ap-southeast-3",
+            "AWS_SES_AP_SOUTHEAST_5": "ap-southeast-5",
+            "AWS_SES_AP_SOUTH_1": "ap-south-1",
+            "AWS_SES_AP_SOUTH_2": "ap-south-2",
+            "AWS_SES_CA_CENTRAL_1": "ca-central-1",
+            "AWS_SES_CA_WEST_1": "ca-west-1",
+            "AWS_SES_EU_CENTRAL_1": "eu-central-1",
+            "AWS_SES_EU_CENTRAL_2": "eu-central-2",
+            "AWS_SES_EU_NORTH_1": "eu-north-1",
+            "AWS_SES_EU_SOUTH_1": "eu-south-1",
+            "AWS_SES_EU_WEST_1": "eu-west-1",
+            "AWS_SES_EU_WEST_2": "eu-west-2",
+            "AWS_SES_EU_WEST_3": "eu-west-3",
+            "AWS_SES_IL_CENTRAL_1": "il-central-1",
+            "AWS_SES_ME_CENTRAL_1": "me-central-1",
+            "AWS_SES_ME_SOUTH_1": "me-south-1",
+            "AWS_SES_SA_EAST_1": "sa-east-1",
+            "AWS_SES_US_EAST_1": "us-east-1",
+            "AWS_SES_US_EAST_2": "us-east-2",
+            "AWS_SES_US_GOV_EAST_1": "us-gov-east-1",
+            "AWS_SES_US_GOV_WEST_1": "us-gov-west-1",
+            "AWS_SES_US_WEST_1": "us-west-1",
+            "AWS_SES_US_WEST_2": "us-west-2"
+          },
+          "types": [
+            "identity"
+          ],
+          "keys": {
+            "ses:ReplicaRegion": {
+              "region": true
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "SendBulkEmail": [
+        {
+          "action": "ses:ApplyTrackingConfigurationOverrides",
+          "member": "ConfigurationOverrides.Tracking.*",
+          "anyResource": true,
+          "keys": {
+            "ses:OpenTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.OpenTrackingEnabled"
+            },
+            "ses:ClickTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.ClickTrackingEnabled"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "SendEmail": [
+        {
+          "action": "ses:ApplyTrackingConfigurationOverrides",
+          "member": "ConfigurationOverrides.Tracking.*",
+          "anyResource": true,
+          "keys": {
+            "ses:OpenTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.OpenTrackingEnabled"
+            },
+            "ses:ClickTrackingEnabled": {
+              "member": "ConfigurationOverrides.Tracking.ClickTrackingEnabled"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "states": {
+      "CreateStateMachine": [
+        {
+          "action": "states:PublishStateMachineVersion",
+          "member": "publish",
+          "values": [
+            "true"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "TestState": [
+        {
+          "action": "states:RevealSecrets",
+          "member": "revealSecrets",
+          "values": [
+            "true"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "UpdateStateMachine": [
+        {
+          "action": "states:PublishStateMachineVersion",
+          "member": "publish",
+          "values": [
+            "true"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "storagegateway": {
+      "AssignTapePool": [
+        {
+          "action": "storagegateway:BypassGovernanceRetention",
+          "member": "BypassGovernanceRetention",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "tapepool"
+          ],
           "callerPolicyWhenChained": false
         }
       ]
@@ -3073,6 +4227,176 @@
       ],
       "PutObjectRetention": [
         "s3:BypassGovernanceRetention"
+      ]
+    }
+  },
+  "governanceBypass": {
+    "s3": {
+      "DeleteObject": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      },
+      "DeleteObjects": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      },
+      "PutObjectRetention": {
+        "action": "s3:BypassGovernanceRetention",
+        "header": "x-amz-bypass-governance-retention"
+      }
+    }
+  },
+  "missingObject": {
+    "s3": {
+      "GetObject": "s3:ListBucket",
+      "GetObjectAttributes": "s3:ListBucket",
+      "HeadObject": "s3:ListBucket",
+      "SelectObjectContent": "s3:ListBucket"
+    }
+  },
+  "copySource": {
+    "s3": {
+      "CopyObject": {
+        "without": "s3:GetObject",
+        "with": "s3:GetObjectVersion"
+      },
+      "UploadPartCopy": {
+        "without": "s3:GetObject",
+        "with": "s3:GetObjectVersion"
+      }
+    }
+  },
+  "ownerAccount": {
+    "s3": {
+      "DeleteBucketPolicy": {
+        "action": "s3:DeleteBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      },
+      "GetBucketPolicy": {
+        "action": "s3:GetBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      },
+      "PutBucketPolicy": {
+        "action": "s3:PutBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      }
+    }
+  },
+  "anonymousRefused": {
+    "s3": [
+      "CreateBucket",
+      "SelectObjectContent"
+    ]
+  },
+  "defaultKmsKey": {
+    "s3": "alias/aws/s3"
+  },
+  "settingHeaders": {
+    "s3": {
+      "CopyObject": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
+      ],
+      "CreateBucket": [
+        {
+          "action": "s3:PutBucketAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write",
+            "x-amz-grant-write-acp"
+          ]
+        }
+      ],
+      "CreateMultipartUpload": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
+      ],
+      "PutObject": [
+        {
+          "action": "s3:PutObjectAcl",
+          "headers": [
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write-acp"
+          ]
+        },
+        {
+          "action": "s3:PutObjectLegalHold",
+          "headers": [
+            "x-amz-object-lock-legal-hold"
+          ]
+        },
+        {
+          "action": "s3:PutObjectRetention",
+          "headers": [
+            "x-amz-object-lock-event-hold",
+            "x-amz-object-lock-event-hold-duration-days",
+            "x-amz-object-lock-event-hold-duration-years",
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date"
+          ]
+        }
       ]
     }
   },
@@ -3468,7 +4792,1152 @@
           }
         }
       ]
+    },
+    "aps": {
+      "CreateWorkspace": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "aps"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "aps",
+          "request": {
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "GenerateDataKey",
+              "Decrypt",
+              "DescribeKey"
+            ],
+            "GranteePrincipal": "${ServicePrincipal}"
+          }
+        }
+      ]
+    },
+    "airflow": {
+      "CreateEnvironment": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-grant-for-env-mgmt-role-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "CreateGrant",
+              "DescribeKey",
+              "RetireGrant"
+            ]
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-grant-for-lambda-exec-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey",
+              "RetireGrant"
+            ]
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-grant-for-cfn-mgmt-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey"
+            ]
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "airflow",
+          "request": {
+            "Name": "mwaa-fargate-access-for-${Name}",
+            "GranteePrincipal": "${ServicePrincipal}",
+            "RetiringPrincipal": "${ServicePrincipal}",
+            "Operations": [
+              "Encrypt",
+              "Decrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "GenerateDataKey",
+              "GenerateDataKeyWithoutPlaintext",
+              "GenerateDataKeyPair",
+              "GenerateDataKeyPairWithoutPlaintext",
+              "DescribeKey",
+              "RetireGrant"
+            ]
+          }
+        }
+      ]
     }
+  },
+  "secretReferences": {
+    "ssm:GetParameter": {
+      "action": "secretsmanager:GetSecretValue",
+      "type": "Secret",
+      "path": "/aws/reference/secretsmanager/"
+    },
+    "ssm:GetParameters": {
+      "action": "secretsmanager:GetSecretValue",
+      "type": "Secret",
+      "path": "/aws/reference/secretsmanager/"
+    }
+  },
+  "withoutPermissions": {
+    "sts:GetCallerIdentity": "No permissions are required to perform this operation.",
+    "sts:GetSessionToken": "No permissions are required for users to perform this operation."
+  },
+  "neededOn": {
+    "secretsmanager": {
+      "RotateSecret": {
+        "RotationLambdaARN": [
+          "lambda:InvokeFunction"
+        ]
+      }
+    }
+  },
+  "postObject": [
+    "s3:PutObject"
+  ],
+  "postObjectFields": "s3:PutObject",
+  "postObjectTaggingField": "tagging",
+  "postObjectTaggingHeader": "x-amz-tagging",
+  "aclGrants": {
+    "permissions": {
+      "FULL_CONTROL": {
+        "bucket": [
+          "s3:GetBucketAcl",
+          "s3:ListBucket",
+          "s3:ListBucketMultipartUploads",
+          "s3:ListBucketVersions",
+          "s3:PutBucketAcl",
+          "s3:PutObject"
+        ],
+        "object": [
+          "s3:GetObject",
+          "s3:GetObjectAcl",
+          "s3:GetObjectVersion",
+          "s3:GetObjectVersionAcl",
+          "s3:PutObjectAcl",
+          "s3:PutObjectVersionAcl"
+        ]
+      },
+      "READ": {
+        "bucket": [
+          "s3:ListBucket",
+          "s3:ListBucketMultipartUploads",
+          "s3:ListBucketVersions"
+        ],
+        "object": [
+          "s3:GetObject",
+          "s3:GetObjectVersion"
+        ]
+      },
+      "READ_ACP": {
+        "bucket": [
+          "s3:GetBucketAcl"
+        ],
+        "object": [
+          "s3:GetObjectAcl",
+          "s3:GetObjectVersionAcl"
+        ]
+      },
+      "WRITE": {
+        "bucket": [
+          "s3:PutObject"
+        ],
+        "object": []
+      },
+      "WRITE_ACP": {
+        "bucket": [
+          "s3:PutBucketAcl"
+        ],
+        "object": [
+          "s3:PutObjectAcl",
+          "s3:PutObjectVersionAcl"
+        ]
+      }
+    },
+    "newObjectsOnly": [
+      "s3:PutObject"
+    ],
+    "ownersOnly": [
+      "s3:DeleteObject"
+    ]
+  },
+  "serviceGrants": {
+    "aps": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext"
+      ],
+      "secretsmanager": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "sns": [
+        "sns:GetTopicAttributes",
+        "sns:Publish"
+      ]
+    },
+    "cognito-idp": {
+      "ses": [
+        "ses:SendEmail",
+        "ses:SendRawEmail"
+      ]
+    },
+    "iam": {
+      "sns": [
+        "sns:Publish"
+      ]
+    },
+    "s3": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
+      ]
+    },
+    "scraper.aps": {
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "ses": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "s3": [
+        "s3:GetBucketLocation",
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:PutObject",
+        "s3:PutObjectAcl",
+        "s3:PutObjectTagging"
+      ],
+      "secretsmanager": [
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:GetSecretValue"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "sns": {
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
+      ]
+    }
+  },
+  "serviceShapeGrants": {
+    "ses": {
+      "LambdaAction": {
+        "kms": [
+          "kms:GenerateDataKey"
+        ],
+        "lambda": [
+          "lambda:InvokeFunction"
+        ],
+        "s3": [
+          "s3:PutObject"
+        ],
+        "sns": [
+          "sns:Publish"
+        ],
+        "sts": [
+          "sts:AssumeRole"
+        ]
+      },
+      "S3Action": {
+        "kms": [
+          "kms:GenerateDataKey"
+        ],
+        "lambda": [
+          "lambda:InvokeFunction"
+        ],
+        "s3": [
+          "s3:PutObject"
+        ],
+        "sns": [
+          "sns:Publish"
+        ],
+        "sts": [
+          "sts:AssumeRole"
+        ]
+      },
+      "SNSAction": {
+        "kms": [
+          "kms:GenerateDataKey"
+        ],
+        "lambda": [
+          "lambda:InvokeFunction"
+        ],
+        "s3": [
+          "s3:PutObject"
+        ],
+        "sns": [
+          "sns:Publish"
+        ],
+        "sts": [
+          "sts:AssumeRole"
+        ]
+      }
+    }
+  },
+  "serviceOperationGrants": {
+    "ses": {
+      "CreateImportJob": {
+        "kms": {
+          "actions": [
+            "kms:Decrypt"
+          ]
+        },
+        "s3": {
+          "actions": [
+            "s3:GetObject"
+          ],
+          "context": {
+            "aws:Referer": "account"
+          }
+        }
+      }
+    }
+  },
+  "topicKeyGrants": {
+    "cloudwatch": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "codecommit": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "dms": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "ds": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "dynamodb": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "events": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "events.rds": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "glacier": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "importexport": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "redshift": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "s3": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "ses": [
+      "kms:GenerateDataKey",
+      "kms:Decrypt"
+    ],
+    "ssm-contacts": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ],
+    "ssm-incidents": [
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyPair",
+      "kms:GenerateDataKeyPairWithoutPlaintext",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:Decrypt"
+    ]
+  },
+  "serviceRoleGrants": {
+    "ses": {
+      "configuration-set": {
+        "arnFormats": [
+          "arn:${Partition}:ses:${Region}:${Account}:configuration-set/${ConfigurationSetName}"
+        ],
+        "grants": {
+          "firehose": [
+            {
+              "type": "deliverystream",
+              "arnFormats": [
+                "arn:${Partition}:firehose:${Region}:${Account}:deliverystream/${DeliveryStreamName}"
+              ],
+              "actions": [
+                "firehose:PutRecordBatch"
+              ]
+            }
+          ]
+        }
+      },
+      "mailmanager-rule-set": {
+        "arnFormats": [
+          "arn:${Partition}:ses:${Region}:${Account}:mailmanager-rule-set/${RuleSetId}"
+        ],
+        "grants": {
+          "kms": [
+            {
+              "type": "key",
+              "arnFormats": [
+                "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"
+              ],
+              "actions": [
+                "kms:GenerateDataKey"
+              ]
+            }
+          ],
+          "lambda": [
+            {
+              "type": "function",
+              "arnFormats": [
+                "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"
+              ],
+              "actions": [
+                "lambda:InvokeFunction"
+              ]
+            }
+          ],
+          "s3": [
+            {
+              "type": "bucket",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}"
+              ],
+              "actions": [
+                "s3:ListBucket"
+              ]
+            },
+            {
+              "type": "object",
+              "arnFormats": [
+                "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+              ],
+              "actions": [
+                "s3:PutObject"
+              ]
+            }
+          ],
+          "ses": [
+            {
+              "type": "identity",
+              "arnFormats": [
+                "arn:${Partition}:ses:${Region}:${Account}:identity/${IdentityName}"
+              ],
+              "actions": [
+                "ses:SendBounce"
+              ]
+            }
+          ],
+          "sns": [
+            {
+              "type": "topic",
+              "arnFormats": [
+                "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"
+              ],
+              "actions": [
+                "sns:Publish"
+              ]
+            }
+          ],
+          "workmail": [
+            {
+              "type": "organization",
+              "arnFormats": [
+                "arn:${Partition}:workmail:${Region}:${Account}:organization/${ResourceId}"
+              ],
+              "actions": [
+                "workmail:DeliverToMailbox"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "resourceRequests": {
+    "aps": {
+      "scraper": {
+        "action": "sts:AssumeRole",
+        "keys": {
+          "sts:ExternalId": {
+            "namespace": "aps",
+            "type": "scraper"
+          }
+        }
+      }
+    }
+  },
+  "loadBalancerLogDelivery": {
+    "service": "logdelivery.elasticloadbalancing.amazonaws.com",
+    "action": "s3:PutObject",
+    "legacyAccounts": {
+      "af-south-1": "098369216593",
+      "ap-east-1": "754344448648",
+      "ap-northeast-1": "582318560864",
+      "ap-northeast-2": "600734575887",
+      "ap-northeast-3": "383597477331",
+      "ap-south-1": "718504428378",
+      "ap-southeast-1": "114774131450",
+      "ap-southeast-2": "783225319266",
+      "ap-southeast-3": "589379963580",
+      "ca-central-1": "985666609251",
+      "eu-central-1": "054676820928",
+      "eu-north-1": "897822967062",
+      "eu-south-1": "635631232127",
+      "eu-west-1": "156460612806",
+      "eu-west-2": "652711504416",
+      "eu-west-3": "009996457667",
+      "me-south-1": "076674570225",
+      "sa-east-1": "507241528517",
+      "us-east-1": "127311923021",
+      "us-east-2": "033677994240",
+      "us-gov-east-1": "190560391635",
+      "us-gov-west-1": "048591011584",
+      "us-west-1": "027434742980",
+      "us-west-2": "797873946194"
+    }
+  },
+  "cognitoSesSenders": {
+    "member": "EmailSendingAccount",
+    "value": "COGNITO_DEFAULT",
+    "configuration": "EmailConfiguration",
+    "sourceArn": "SourceArn",
+    "regions": {
+      "af-south-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "af-south-1"
+        ]
+      },
+      "ap-east-1": {
+        "principal": "cognito-idp.ap-east-1",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-1",
+          "ap-northeast-1"
+        ],
+        "anyRegion": "*"
+      },
+      "ap-northeast-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-northeast-1",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ap-northeast-2": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-northeast-2",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ap-northeast-3": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-northeast-3"
+        ]
+      },
+      "ap-south-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-south-1",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ap-south-2": {
+        "principal": "cognito-idp.ap-south-2",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-south-1",
+          "ap-southeast-1"
+        ],
+        "anyRegion": "*"
+      },
+      "ap-southeast-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-1",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ap-southeast-2": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-2",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ap-southeast-3": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-3"
+        ]
+      },
+      "ap-southeast-4": {
+        "principal": "cognito-idp.ap-southeast-4",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-2",
+          "ap-southeast-1"
+        ],
+        "anyRegion": "*"
+      },
+      "ap-southeast-5": {
+        "principal": "cognito-idp.ap-southeast-5",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-2",
+          "ap-southeast-1"
+        ],
+        "anyRegion": "*"
+      },
+      "ap-southeast-7": {
+        "principal": "cognito-idp.ap-southeast-7",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ap-southeast-1",
+          "ap-south-1"
+        ],
+        "anyRegion": "*"
+      },
+      "ca-central-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ca-central-1",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "ca-west-1": {
+        "principal": "cognito-idp.ca-west-1",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "ca-central-1",
+          "us-west-1"
+        ],
+        "anyRegion": "*"
+      },
+      "eu-central-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-central-1",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "eu-central-2": {
+        "principal": "cognito-idp.eu-central-2",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-central-1",
+          "eu-west-2"
+        ],
+        "anyRegion": "*"
+      },
+      "eu-north-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-north-1"
+        ]
+      },
+      "eu-south-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-south-1"
+        ]
+      },
+      "eu-south-2": {
+        "principal": "cognito-idp.eu-south-2",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-west-3",
+          "eu-north-1"
+        ],
+        "anyRegion": "*"
+      },
+      "eu-west-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "eu-west-2": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-west-2",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "eu-west-3": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-west-3"
+        ]
+      },
+      "il-central-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "il-central-1"
+        ]
+      },
+      "me-central-1": {
+        "principal": "cognito-idp.me-central-1",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "eu-central-1",
+          "eu-west-2"
+        ],
+        "anyRegion": "*"
+      },
+      "me-south-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "me-south-1"
+        ]
+      },
+      "mx-central-1": {
+        "principal": "cognito-idp.mx-central-1",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-east-1",
+          "us-west-2"
+        ],
+        "anyRegion": "*"
+      },
+      "sa-east-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "sa-east-1"
+        ]
+      },
+      "us-east-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "us-east-2": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-east-2",
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      },
+      "us-west-1": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-west-1"
+        ]
+      },
+      "us-west-2": {
+        "principal": "email.cognito-idp",
+        "actions": [
+          "ses:SendEmail",
+          "ses:SendRawEmail"
+        ],
+        "ses": [
+          "us-east-1",
+          "us-west-2",
+          "eu-west-1"
+        ]
+      }
+    },
+    "other": {
+      "value": "DEVELOPER",
+      "regions": {
+        "ap-east-1": {
+          "principal": "cognito-idp.ap-east-1",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ap-southeast-1"
+          ]
+        },
+        "ap-south-2": {
+          "principal": "cognito-idp.ap-south-2",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ap-south-1"
+          ]
+        },
+        "ap-southeast-4": {
+          "principal": "cognito-idp.ap-southeast-4",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ap-southeast-2"
+          ]
+        },
+        "ap-southeast-5": {
+          "principal": "cognito-idp.ap-southeast-5",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ap-southeast-2"
+          ]
+        },
+        "ap-southeast-7": {
+          "principal": "cognito-idp.ap-southeast-7",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ap-southeast-1"
+          ]
+        },
+        "ca-west-1": {
+          "principal": "cognito-idp.ca-west-1",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "ca-central-1"
+          ]
+        },
+        "eu-central-2": {
+          "principal": "cognito-idp.eu-central-2",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "eu-central-1"
+          ]
+        },
+        "eu-south-2": {
+          "principal": "cognito-idp.eu-south-2",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "eu-west-3"
+          ]
+        },
+        "me-central-1": {
+          "principal": "cognito-idp.me-central-1",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "eu-central-1"
+          ]
+        },
+        "mx-central-1": {
+          "principal": "cognito-idp.mx-central-1",
+          "actions": [
+            "ses:SendEmail",
+            "ses:SendRawEmail"
+          ],
+          "ses": [
+            "us-east-1"
+          ]
+        }
+      }
+    }
+  },
+  "subscriberDelivery": {
+    "targets": {
+      "firehose": "firehose:PutRecordBatch",
+      "kinesis": "kinesis:PutRecords",
+      "lambda": "lambda:Invoke",
+      "sns": "sns:PublishBatch",
+      "sqs": "sqs:SendMessageBatch"
+    },
+    "deadLetter": "sqs:SendMessage"
+  },
+  "ruleTargets": {
+    "principal": "events.amazonaws.com",
+    "resourcePolicies": {
+      "execute-api": [
+        "execute-api:Invoke"
+      ],
+      "lambda": [
+        "lambda:InvokeFunction"
+      ],
+      "logs": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "sns": [
+        "sns:Publish"
+      ],
+      "sqs": [
+        "sqs:SendMessage"
+      ]
+    },
+    "roleNotAssumed": "FAILED_TO_ASSUME_ROLE"
   },
   "executionRole": {
     "states": {
@@ -3541,6 +6010,415 @@
             "key": "aws:states:stateMachineArn",
             "arn": "resource"
           }
+        }
+      ]
+    }
+  },
+  "stepFunctionsTasks": {
+    "calls": {
+      "elasticmapreduce:addStep": [
+        "elasticmapreduce:AddJobFlowSteps"
+      ],
+      "elasticmapreduce:cancelStep": [
+        "elasticmapreduce:CancelSteps"
+      ],
+      "elasticmapreduce:createCluster": [
+        "elasticmapreduce:RunJobFlow"
+      ],
+      "elasticmapreduce:modifyInstanceFleetByName": [
+        "elasticmapreduce:ListInstanceFleets",
+        "elasticmapreduce:ModifyInstanceFleet"
+      ],
+      "elasticmapreduce:modifyInstanceGroupByName": [
+        "elasticmapreduce:ListInstanceGroups",
+        "elasticmapreduce:ModifyInstanceGroups"
+      ],
+      "elasticmapreduce:setClusterTerminationProtection": [
+        "elasticmapreduce:SetTerminationProtection"
+      ],
+      "elasticmapreduce:terminateCluster": [
+        "elasticmapreduce:TerminateJobFlows"
+      ],
+      "emr-serverless:cancelJobRun": [
+        "emr-serverless:CancelJobRun"
+      ],
+      "emr-serverless:createApplication": [
+        "emr-serverless:CreateApplication"
+      ],
+      "emr-serverless:deleteApplication": [
+        "emr-serverless:DeleteApplication"
+      ],
+      "emr-serverless:startApplication": [
+        "emr-serverless:StartApplication"
+      ],
+      "emr-serverless:startJobRun": [
+        "emr-serverless:StartJobRun"
+      ],
+      "emr-serverless:stopApplication": [
+        "emr-serverless:StopApplication"
+      ]
+    },
+    "http": {
+      "resource": "http:invoke",
+      "checks": [
+        {
+          "action": "states:InvokeHTTPEndpoint",
+          "type": "statemachine",
+          "keys": {
+            "states:HTTPEndpoint": "ApiEndpoint",
+            "states:HTTPMethod": "Method"
+          }
+        },
+        {
+          "action": "events:RetrieveConnectionCredentials",
+          "type": "connection"
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "type": "Secret"
+        },
+        {
+          "action": "secretsmanager:DescribeSecret",
+          "type": "Secret"
+        }
+      ]
+    },
+    "assumedRole": {
+      "action": "sts:AssumeRole",
+      "keys": {
+        "sts:ExternalId": {
+          "namespace": "states",
+          "type": "statemachine"
+        }
+      }
+    },
+    "sync": {
+      "athena:StartQueryExecution": {
+        "poll": [
+          "athena:BatchGetQueryExecution",
+          "athena:GetQueryExecution",
+          "athena:GetQueryResults",
+          "athena:GetWorkGroup"
+        ],
+        "cancel": [
+          "athena:StopQueryExecution"
+        ],
+        "events": []
+      },
+      "batch:SubmitJob": {
+        "poll": [
+          "batch:DescribeJobs"
+        ],
+        "cancel": [
+          "batch:TerminateJob"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "bedrock:CreateModelCustomizationJob": {
+        "poll": [
+          "bedrock:GetModelCustomizationJob"
+        ],
+        "cancel": [
+          "bedrock:StopModelCustomizationJob"
+        ],
+        "events": []
+      },
+      "codebuild:RetryBuildBatch": {
+        "poll": [
+          "codebuild:BatchGetBuildBatches"
+        ],
+        "cancel": [
+          "codebuild:StopBuildBatch"
+        ],
+        "events": []
+      },
+      "codebuild:StartBuild": {
+        "poll": [
+          "codebuild:BatchGetBuilds"
+        ],
+        "cancel": [
+          "codebuild:StopBuild"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "codebuild:StartBuildBatch": {
+        "poll": [
+          "codebuild:BatchGetBuildBatches"
+        ],
+        "cancel": [
+          "codebuild:StopBuildBatch"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "databrew:StartJobRun": {
+        "poll": [],
+        "cancel": [
+          "databrew:StopJobRun"
+        ],
+        "events": []
+      },
+      "ecs:RunTask": {
+        "poll": [
+          "ecs:DescribeTasks"
+        ],
+        "cancel": [
+          "ecs:StopTask"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "eks:CreateCluster": {
+        "poll": [
+          "eks:DescribeCluster"
+        ],
+        "cancel": [
+          "eks:DeleteCluster"
+        ],
+        "events": []
+      },
+      "eks:CreateNodegroup": {
+        "poll": [
+          "eks:DescribeNodegroup"
+        ],
+        "cancel": [
+          "eks:DeleteNodegroup"
+        ],
+        "events": []
+      },
+      "eks:DeleteCluster": {
+        "poll": [
+          "eks:DescribeCluster"
+        ],
+        "cancel": [],
+        "events": []
+      },
+      "eks:DeleteNodegroup": {
+        "poll": [
+          "eks:DescribeNodegroup"
+        ],
+        "cancel": [],
+        "events": []
+      },
+      "elasticmapreduce:AddJobFlowSteps": {
+        "poll": [
+          "elasticmapreduce:DescribeStep"
+        ],
+        "cancel": [
+          "elasticmapreduce:CancelSteps"
+        ],
+        "events": []
+      },
+      "elasticmapreduce:RunJobFlow": {
+        "poll": [
+          "elasticmapreduce:DescribeCluster"
+        ],
+        "cancel": [
+          "elasticmapreduce:TerminateJobFlows"
+        ],
+        "events": []
+      },
+      "elasticmapreduce:TerminateJobFlows": {
+        "poll": [
+          "elasticmapreduce:DescribeCluster"
+        ],
+        "cancel": [],
+        "events": []
+      },
+      "emr-serverless:CancelJobRun": {
+        "poll": [
+          "emr-serverless:GetJobRun"
+        ],
+        "cancel": [],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "emr-serverless:CreateApplication": {
+        "poll": [
+          "emr-serverless:GetApplication"
+        ],
+        "cancel": [
+          "emr-serverless:DeleteApplication"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "emr-serverless:DeleteApplication": {
+        "poll": [
+          "emr-serverless:GetApplication"
+        ],
+        "cancel": [],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "emr-serverless:StartApplication": {
+        "poll": [
+          "emr-serverless:GetApplication"
+        ],
+        "cancel": [
+          "emr-serverless:StopApplication"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "emr-serverless:StartJobRun": {
+        "poll": [
+          "emr-serverless:GetJobRun"
+        ],
+        "cancel": [
+          "emr-serverless:CancelJobRun"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "emr-serverless:StopApplication": {
+        "poll": [
+          "emr-serverless:GetApplication"
+        ],
+        "cancel": [],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "glue:StartJobRun": {
+        "poll": [
+          "glue:GetJobRun",
+          "glue:GetJobRuns"
+        ],
+        "cancel": [
+          "glue:BatchStopJobRun"
+        ],
+        "events": []
+      },
+      "mediaconvert:CreateJob": {
+        "poll": [
+          "mediaconvert:GetJob"
+        ],
+        "cancel": [
+          "mediaconvert:CancelJob"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "sagemaker:CreateTrainingJob": {
+        "poll": [
+          "sagemaker:DescribeTrainingJob"
+        ],
+        "cancel": [
+          "sagemaker:StopTrainingJob"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "sagemaker:CreateTransformJob": {
+        "poll": [
+          "sagemaker:DescribeTransformJob"
+        ],
+        "cancel": [
+          "sagemaker:StopTransformJob"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      },
+      "states:StartExecution": {
+        "poll": [
+          "states:DescribeExecution"
+        ],
+        "cancel": [
+          "states:StopExecution"
+        ],
+        "events": [
+          "events:DescribeRule",
+          "events:PutRule",
+          "events:PutTargets"
+        ]
+      }
+    },
+    "distributedMap": {
+      "redriving": [
+        {
+          "action": "states:RedriveExecution",
+          "type": "execution"
+        }
+      ],
+      "running": [
+        {
+          "action": "states:StartExecution",
+          "type": "statemachine"
+        },
+        {
+          "action": "states:DescribeExecution",
+          "type": "execution"
+        }
+      ],
+      "writing": [
+        {
+          "action": "s3:PutObject",
+          "type": "object"
+        },
+        {
+          "action": "s3:GetObject",
+          "type": "object"
+        },
+        {
+          "action": "s3:ListMultipartUploadParts",
+          "type": "object"
+        },
+        {
+          "action": "s3:AbortMultipartUpload",
+          "type": "object"
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key"
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key"
         }
       ]
     }
@@ -3618,6 +6496,64 @@
             "value": "true"
           }
         }
+      }
+    ]
+  },
+  "executeApiInvocation": {
+    "action": "execute-api:Invoke",
+    "webSocketRoute": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${StageName}/${RouteKey}",
+    "connections": {
+      "action": "execute-api:ManageConnections",
+      "resource": "arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/${ApiSpecificResourcePath}"
+    },
+    "authorizerPolicy": "execute-api:Invoke"
+  },
+  "eventSourceMappingRoleActions": {
+    "sqs": [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes"
+    ]
+  },
+  "onFailureDestinationRoleActions": {
+    "kafka-cluster": [
+      {
+        "action": "kafka-cluster:WriteData",
+        "arnFormats": [
+          "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}"
+        ]
+      }
+    ],
+    "s3": [
+      {
+        "action": "s3:PutObject",
+        "arnFormats": [
+          "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+          "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+        ]
+      },
+      {
+        "action": "s3:ListBucket",
+        "arnFormats": [
+          "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+          "arn:${Partition}:s3:::${BucketName}"
+        ]
+      }
+    ],
+    "sns": [
+      {
+        "action": "sns:Publish",
+        "arnFormats": [
+          "arn:${Partition}:sns:${Region}:${Account}:${TopicName}"
+        ]
+      }
+    ],
+    "sqs": [
+      {
+        "action": "sqs:SendMessage",
+        "arnFormats": [
+          "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"
+        ]
       }
     ]
   },

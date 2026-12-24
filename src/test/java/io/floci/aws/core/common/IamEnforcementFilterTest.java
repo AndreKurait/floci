@@ -34,7 +34,11 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.S3TablesController;
 import io.floci.aws.services.scheduler.SchedulerController;
 import io.floci.aws.services.ssooidc.SsoOidcController;
+import io.floci.aws.testutil.LogCapture;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.net.SocketAddress;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
@@ -58,11 +62,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -135,6 +141,8 @@ class IamEnforcementFilterTest {
         when(conditionContextResolver.withResourceContext(any(), anyString(), anyString())).thenCallRealMethod();
         // No service says what these requests make, so each resource keeps its contexts, as the real resolver does.
         when(conditionContextResolver.withMadeResources(any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> call.getArgument(6));
+        lenient().when(conditionContextResolver.withMade(any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(call -> call.getArgument(6));
         catalog = mock(ResolvedServiceCatalog.class);
         sessionAccountLookup = mock(SessionAccountLookup.class);
@@ -402,6 +410,33 @@ class IamEnforcementFilterTest {
                 + "authorized to perform: dynamodb:PutItem on resource: "), entityString(denied.getValue()));
         assertTrue(entityString(denied.getValue())
                 .contains("because no identity-based policy allows the dynamodb:PutItem action"));
+    }
+
+    @Test
+    void aRefusalIsLoggedWithTheCallersArnBesideItsKey() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=ASIAAPP/20260629/us-east-1/dynamodb/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String session = "arn:aws:sts::000000000000:assumed-role/app-role/app-session";
+        requestContext.setAccountId("000000000000");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("ASIAAPP");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(containerRequest.getMediaType()).thenReturn(MediaType.APPLICATION_JSON_TYPE);
+        when(containerRequest.getHeaderString("Content-Type")).thenReturn("application/json");
+        stubClaim(containerRequest, WireProtocol.AWS_JSON_1_0, dynamoDbDescriptor());
+        when(iamService.resolveCallerContext(eq("ASIAAPP"), any()))
+                .thenReturn(new CallerContext(List.of(), null, null, null, session));
+        lenient().when(actionRegistry.resolve("dynamodb", containerRequest)).thenReturn("dynamodb:PutItem");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("dynamodb:PutItem"), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        List<String> logged = LogCapture.formattedFromThisThread(IamEnforcementFilter.class,
+                () -> newFilter().filter(containerRequest)).stream()
+                .filter(line -> line.startsWith("IAM enforcement DENY")).toList();
+
+        assertEquals(1, logged.size(), logged.toString());
+        assertTrue(logged.get(0).startsWith("IAM enforcement DENY: akid=ASIAAPP caller=" + session
+                + " action=dynamodb:PutItem resource="), logged.get(0));
     }
 
     @Test
@@ -708,11 +743,84 @@ class IamEnforcementFilterTest {
                 any(), any());
     }
 
+    /**
+     * The Bedrock user guide gives "bedrock:RenderPrompt – Required to invoke a prompt from Prompt management", for
+     * "model invocation (InvokeModel(WithResponseStream) and Converse(Stream))", and the API reference's modelId takes
+     * its ARN ("If you use a prompt created through Prompt management, specify the ARN of the prompt version."): a
+     * Converse naming a prompt version whose caller is refused bedrock:RenderPrompt on it is refused, as that action.
+     */
+    @Test
+    void aConverseNamingAPromptIsRefusedWhenItsCallerMayNotRenderIt() {
+        ContainerRequestContext containerRequest = bedrockRuntimeRequest(
+                "/model/" + URLEncoder.encode(PROMPT_VERSION, StandardCharsets.UTF_8) + "/converse",
+                "bedrock:InvokeModel", "bedrock:Converse");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:RenderPrompt"),
+                eq(PROMPT_VERSION), any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
+        verify(containerRequest).abortWith(refusal.capture());
+        assertEquals(403, refusal.getValue().getStatus());
+        assertTrue(String.valueOf(refusal.getValue().getEntity()).contains("bedrock:RenderPrompt"),
+                String.valueOf(refusal.getValue().getEntity()));
+    }
+
+    @Test
+    void anInvokeModelNamingAPromptIsCheckedForRenderingThatPrompt() {
+        String prompt = "arn:aws:bedrock:us-east-1:000000000000:prompt/PROMPT12345";
+        ContainerRequestContext containerRequest = bedrockRuntimeRequest(
+                "/model/" + URLEncoder.encode(prompt, StandardCharsets.UTF_8) + "/invoke", "bedrock:InvokeModel",
+                "bedrock:InvokeModel");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:RenderPrompt"), eq(prompt),
+                any());
+    }
+
+    /** A Converse naming a foundation model invokes no prompt, and needs no bedrock:RenderPrompt. */
+    @Test
+    void aConverseNamingAModelIsNotCheckedForRenderingAPrompt() {
+        ContainerRequestContext containerRequest = bedrockRuntimeRequest("/model/amazon.nova-pro-v1:0/converse",
+                "bedrock:InvokeModel", "bedrock:Converse");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:RenderPrompt"),
+                any(), any());
+    }
+
     private static final String PROJECT = "arn:aws:bedrock:us-east-1:000000000000:project/proj-1";
+    private static final String PROMPT_VERSION = "arn:aws:bedrock:us-east-1:000000000000:prompt/PROMPT12345:1";
 
     /** A signed REST JSON request of the Bedrock control plane sent with {@code method} to {@code path}. */
     private ContainerRequestContext bedrockRequest(String method, String path, String operation) {
-        ContainerRequestContext containerRequest = signedBedrockRequest(BedrockController.class, operation);
+        return bedrockRequest(BedrockController.class, method, path, operation);
+    }
+
+    /**
+     * A signed REST JSON request of Bedrock Runtime sent with POST to {@code path}, its route checked as
+     * {@code action} for {@code operation}.
+     */
+    private ContainerRequestContext bedrockRuntimeRequest(String path, String action, String operation) {
+        ContainerRequestContext containerRequest = bedrockRequest(BedrockRuntimeController.class, "POST", path,
+                action);
+        when(actionRegistry.operationForRoute("bedrock", action, containerRequest)).thenReturn(operation);
+        return containerRequest;
+    }
+
+    /** A signed REST JSON request to {@code controller} sent with {@code method} to {@code path}. */
+    private ContainerRequestContext bedrockRequest(Class<?> controller, String method, String path, String operation) {
+        ContainerRequestContext containerRequest = signedBedrockRequest(controller, operation);
         UriInfo uriInfo = mock(UriInfo.class);
         when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(uriInfo.getPath()).thenReturn(path);
@@ -765,11 +873,13 @@ class IamEnforcementFilterTest {
     }
 
     /**
-     * A signed REST JSON request of the Agents for Amazon Bedrock Runtime, which Floci does not serve, its route naming
-     * {@code operation}, sending {@code body}.
+     * A signed REST JSON request of the Agents for Amazon Bedrock Runtime, which Floci does not serve, sent with POST to
+     * the route botocore gives {@code operation} ({@code /rerank}, {@code /retrieveAndGenerate}), sending {@code body}.
      */
     private ContainerRequestContext agentRuntimeRequest(String operation, String body) throws Exception {
-        ContainerRequestContext containerRequest = signedBedrockRequest(BedrockRuntimeController.class, operation);
+        String name = operation.substring(operation.indexOf(':') + 1);
+        ContainerRequestContext containerRequest = bedrockRequest(BedrockRuntimeController.class, "POST",
+                "/" + Character.toLowerCase(name.charAt(0)) + name.substring(1), operation);
         when(containerRequest.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY))
                 .thenReturn(new ObjectMapper().readTree(body));
         return containerRequest;
@@ -1751,10 +1861,19 @@ class IamEnforcementFilterTest {
                 entityString(denied.getValue()));
     }
 
-    /** A request to Bedrock Runtime's InvokeModel, which takes a Bedrock API key as its bearer token. */
+    /**
+     * A request to Bedrock Runtime's InvokeModel, which takes a Bedrock API key as its bearer token, sent as one is,
+     * with POST to the path naming its model.
+     */
     private ContainerRequestContext apiKeyRequest(String authorization) {
         ContainerRequestContext containerRequest = restRequest(authorization, "bedrock", ServiceProtocol.REST_JSON,
                 BedrockRuntimeController.class, "bedrock:InvokeModel");
+        UriInfo uriInfo = containerRequest.getUriInfo();
+        when(uriInfo.getPath()).thenReturn("/model/amazon.nova-pro-v1:0/invoke");
+        when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost/model/amazon.nova-pro-v1:0/invoke"));
+        when(uriInfo.getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        when(containerRequest.getMethod()).thenReturn("POST");
+        when(containerRequest.getHeaders()).thenReturn(new MultivaluedHashMap<>());
         when(actionRegistry.routeModelOperation("bedrock", containerRequest))
                 .thenReturn(Optional.of(new ModelOperation("bedrock-runtime", "InvokeModel")));
         requestContext.setAccountId("000000000000");
@@ -2187,6 +2306,84 @@ class IamEnforcementFilterTest {
                 eq("*"),
                 sameContext(globalContext(conditions, "*", "222233334444")));
         verify(containerRequest).abortWith(any(Response.class));
+    }
+
+    /**
+     * Launches of one fleet config that use a resource making alike are checked on it once: what each makes is its own
+     * object, and two holding the same keys give one check, as two taking the same resource do.
+     */
+    @Test
+    void launchesMakingResourcesHoldingTheSameKeysAreCheckedOnThemOnce() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAFLEET/20261219/us-east-1/ec2/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String volumes = "arn:aws:ec2:us-east-1:000000000000:volume/*";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAFLEET");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(actionRegistry.resolve("ec2", containerRequest)).thenReturn("ec2:CreateFleet");
+        when(iamService.resolveCallerContext(eq("AKIAFLEET"), any())).thenReturn(CallerContext.of(List.of()));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        RequestResources.Inheritance template = new RequestResources.Inheritance(
+                "arn:aws:ec2:us-east-1:000000000000:launch-template/lt-0abc", Set.of(), Set.of());
+        when(arnBuilder.launches(any(), any(), any(), any(), any(), any())).thenReturn(List.of(
+                new RequestResources.Launch("ec2:RunInstances", template, List.of(volumes),
+                        Map.of("volume", List.of(new Object()))),
+                new RequestResources.Launch("ec2:RunInstances", template, List.of(volumes),
+                        Map.of("volume", List.of(new Object())))));
+
+        newFilter().filter(containerRequest);
+
+        verify(evaluator, times(1)).evaluateResolvedResourcePolicy(any(), any(), any(), eq("ec2:RunInstances"),
+                eq(volumes), any());
+        verify(containerRequest, never()).abortWith(any());
+    }
+
+    /**
+     * Of the resources a caller needs only one of, those their policies refuse are left out and the handler is given
+     * the values of the ones they allow; with every one refused the request is.
+     */
+    @Test
+    void oneAllowedResourceOfThoseARequestNeedsOneOfIsEnough() {
+        String roles = "arn:aws:airflow:us-east-1:000000000000:role/etl/";
+        when(arnBuilder.buildResources(any(), any(), any(), any(), any(), any()))
+                .thenReturn(List.of(roles + "Admin", roles + "Op", roles + "Viewer"));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), eq(roles + "Viewer"), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        ContainerRequestContext allowed = webLogin();
+
+        newFilter().filter(allowed);
+
+        verify(allowed, never()).abortWith(any());
+        assertEquals(new AuthorizedValues(List.of("Viewer"), List.of("Admin", "Op", "Viewer")),
+                requestContext.getAuthorizedValues());
+
+        requestContext.setAuthorizedValues(null);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), eq(roles + "Viewer"), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        ContainerRequestContext refused = webLogin();
+
+        newFilter().filter(refused);
+
+        verify(refused).abortWith(any(Response.class));
+        assertNull(requestContext.getAuthorizedValues());
+    }
+
+    private ContainerRequestContext webLogin() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAMWAA/20261223/us-east-1/airflow/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAMWAA");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(actionRegistry.resolve("airflow", containerRequest)).thenReturn("airflow:CreateWebLoginToken");
+        when(iamService.resolveCallerContext(eq("AKIAMWAA"), any())).thenReturn(CallerContext.of(List.of()));
+        return containerRequest;
     }
 
     @Test
@@ -3331,7 +3528,7 @@ class IamEnforcementFilterTest {
                 .thenReturn(List.of("arn:aws:s3:::bucket/object"));
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
-        when(conditionContextResolver.s3OverridesGovernanceRetention(any(), any())).thenReturn(overrides);
+        when(conditionContextResolver.s3OverridesGovernanceRetention(any())).thenReturn(overrides);
 
         newFilter(mock(CurrentVertxRequest.class), mock(CloudTrailService.class)).filter(containerRequest);
 
@@ -3373,7 +3570,7 @@ class IamEnforcementFilterTest {
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq(deniedAction), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.DENY);
         // A bypass header counts only on a request that overrides a governance lock.
-        when(conditionContextResolver.s3OverridesGovernanceRetention(any(), any())).thenReturn(true);
+        when(conditionContextResolver.s3OverridesGovernanceRetention(any())).thenReturn(true);
         CloudTrailService cloudTrail = mock(CloudTrailService.class);
 
         newFilter(mock(CurrentVertxRequest.class), cloudTrail).filter(containerRequest);
@@ -3490,6 +3687,43 @@ class IamEnforcementFilterTest {
         verify(evaluator, never()).evaluateResourcePolicyFor(any(), any(), any(), any(), any());
     }
 
+    /** A policy denying an address has to hold for a write made after the request from that address was answered. */
+    @Test
+    void aCheckAskedAfterTheRequestIsMadeInTheContextOfItsConnection() {
+        signedForExecuteApi("ASIAROLEB");
+        requestContext.setAccessKeyId("ASIAROLEB");
+        requestContext.setAccountId("111122223333");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3:PutObject"), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        HttpServerRequest request = mock(HttpServerRequest.class);
+        when(request.remoteAddress()).thenReturn(SocketAddress.inetSocketAddress(4000, "203.0.113.9"));
+        when(request.getHeader("User-Agent")).thenReturn("agent/1");
+        RoutingContext routing = mock(RoutingContext.class);
+        when(routing.request()).thenReturn(request);
+        CurrentVertxRequest current = mock(CurrentVertxRequest.class);
+        when(current.getCurrent()).thenReturn(routing);
+        IamEnforcementFilter filter = newFilter(current);
+
+        Optional<String> during = filter.serviceRequestRefusal("s3:PutObject", "arn:aws:s3:::data/t/f");
+        BiFunction<String, String, Optional<String>> check = filter.serviceRequestCheck();
+        when(current.getCurrent()).thenReturn(null);
+        Optional<String> after = check.apply("s3:PutObject", "arn:aws:s3:::data/t/f");
+
+        assertTrue(during.isPresent());
+        assertEquals(during, after);
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator, times(2)).evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(),
+                context.capture());
+        assertTrue(context.getValue().toString().contains("agent/1"), context.getValue().toString());
+        Map<String, List<String>> asked = new HashMap<>(context.getAllValues().getFirst());
+        Map<String, List<String>> askedAfter = new HashMap<>(context.getValue());
+        for (String clock : List.of("aws:CurrentTime", "aws:EpochTime")) {
+            asked.remove(clock);
+            askedAfter.remove(clock);
+        }
+        assertEquals(asked, askedAfter);
+    }
+
     @Test
     void aSignedCallerAPolicyRefusesIsReturnedAsTheCallerAndThePolicyTypeThatRefusedIt() {
         String auth = signedForExecuteApi("ASIAROLEB");
@@ -3521,6 +3755,26 @@ class IamEnforcementFilterTest {
         // The message names the session, and a policy's aws:PrincipalArn is the role it assumed
         assertEquals(List.of(roleArn), context.getValue().get("aws:PrincipalArn"));
         assertFalse(context.getValue().containsKey("aws:SecureTransport"));
+    }
+
+    @Test
+    void anOperationAwsDoesNotModelIsCheckedAsTheActionAndWithTheKeysTheTableGivesIt() {
+        String arn = "arn:aws:airflow:us-east-1:111122223333:environment/env";
+        String auth = signedForExecuteApi("ASIAROLEC").replace("/execute-api/", "/airflow/");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("airflow:AccessAirflowResource"),
+                eq(arn), any())).thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        assertTrue(filterWithPolicy(METHOD_POLICY, "111122223333").signedCallerOperationRefusal(auth,
+                "airflow:CheckAuthorization", arn, Map.of("ResourceType", List.of("asset_alias"),
+                        "ResourceAction", List.of("GET"), "TeamNames", List.of("data", "ops"))).isEmpty());
+
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), context.capture());
+        assertEquals(List.of("AssetAlias"), context.getValue().get("airflow:ResourceType"));
+        assertEquals(List.of("GET"), context.getValue().get("airflow:ResourceAction"));
+        assertEquals(List.of("data", "ops"), context.getValue().get("airflow:TeamNames"));
+        // What the request leaves out is absent, so a policy naming a DAG does not match the DAG list.
+        assertFalse(context.getValue().containsKey("airflow:ResourceId"));
     }
 
     @Test
@@ -3613,5 +3867,24 @@ class IamEnforcementFilterTest {
                 ? new DecisionRecord(Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY, null,
                         new Refusal(Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY, null))
                 : new DecisionRecord(Outcome.ALLOW, PolicyLayer.IDENTITY, null);
+    }
+
+    /**
+     * A completion's If-Match read, checked as s3:GetObject, is offered none of the encryption its upload recorded,
+     * which the request condition key table gives the completion for s3:PutObject only; the completion's own check
+     * keeps it, and a PutObject's encryption, sent in its own headers, is kept for its read as well.
+     */
+    @Test
+    void aPreconditionReadIsOfferedNoneOfWhatTheUploadRecordedForTheActionAlone() {
+        Map<String, List<String>> completion = Map.of(
+                "s3:x-amz-server-side-encryption", List.of("aws:kms"),
+                "s3:x-amz-server-side-encryption-aws-kms-key-id", List.of("arn:aws:kms:us-east-1:000000000000:key/k"),
+                "s3:if-match", List.of("\"etag\""));
+        assertEquals(List.of(Map.of("s3:if-match", List.of("\"etag\""))), IamEnforcementFilter.withoutUploadKeys(
+                List.of(completion), "s3:CompleteMultipartUpload", "s3:PutObject", "s3:GetObject"));
+        assertEquals(List.of(completion), IamEnforcementFilter.withoutUploadKeys(
+                List.of(completion), "s3:CompleteMultipartUpload", "s3:PutObject", "s3:PutObject"));
+        assertEquals(List.of(completion), IamEnforcementFilter.withoutUploadKeys(
+                List.of(completion), "s3:PutObject", "s3:PutObject", "s3:GetObject"));
     }
 }

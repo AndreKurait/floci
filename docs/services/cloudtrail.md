@@ -106,6 +106,10 @@ IMDSv2. A long-term key carries no `sessionContext`.
 
 A request IAM enforcement refuses names the same caller in its `errorMessage`.
 
+## Multi-Region trails
+
+`DescribeTrails` with no `trailNameList` returns the trails of the caller's Region and, as shadow trails, the multi-Region trails created in another Region. With `includeShadowTrails` set to false it returns only the trails whose home Region is the caller's, as on AWS, so a walk over every Region sees each trail once. A trail named by ARN is returned whatever the flag. Floci does not replicate organization trails into member accounts, so there are no organization shadow trails.
+
 ## Encryption and CloudWatch Logs settings
 
 `CreateTrail` and `UpdateTrail` record `KmsKeyId`, `CloudWatchLogsLogGroupArn` and `CloudWatchLogsRoleArn`, and `DescribeTrails` returns them, so a Terraform `aws_cloudtrail` with encryption or log delivery reads back what it declared. `UpdateTrail` with an empty value clears one, as on AWS. A log group without a role is refused with `InvalidCloudWatchLogsRoleArnException`, and a role without a log group with `InvalidCloudWatchLogsLogGroupArnException`. The settings are recorded only: log files are not encrypted, events are not delivered to the log group, and `KmsKeyId` is stored as sent (an alias is not resolved to the key ARN, and an unknown key is not refused).
@@ -148,10 +152,12 @@ named the same way, as AWS's sample events and EventBridge schema for S3's Cloud
   `{"x-amz-version-id": "<that version's>"}`. A retention or legal hold set on a version the request names carries that
   version as `x-amz-version-id`. `responseElements` is `null` for a read, a failed call, and a write that answered none
   of those headers, such as a delete in an unversioned bucket.
-- **Management events**, matched by management event selectors: `ListBuckets`, `CreateBucket`, `DeleteBucket` and
-  the bucket configuration operations the guide lists (versioning, lifecycle, Object Lock, policy, tagging, ACL,
-  CORS, encryption, public access block, ownership controls, logging, notification, replication, website, request
-  payment, accelerate, and the analytics, inventory, metrics and Intelligent-Tiering configurations).
+- **Management events**, matched by management event selectors: `ListBuckets`, `CreateBucket`, `DeleteBucket`,
+  `ListMultipartUploads` (which the guide does not list, but S3 "logs all control plane operations as management
+  events" and records it so) and the bucket configuration operations the guide lists (versioning, lifecycle, Object
+  Lock, policy, tagging, ACL, CORS, encryption, public access block, ownership controls, logging, notification,
+  replication, website, request payment, accelerate, and the analytics, inventory, metrics and Intelligent-Tiering
+  configurations).
   `requestParameters` carries `bucketName`, `Host`, the request's query parameters (a sub-resource with an empty
   value, `"versioning": ""`), an XML configuration body as the guide's `PutBucketAcl` record writes one
   (`"VersioningConfiguration": {"Status": "Suspended", "xmlns": "..."}`, booleans and numbers such as `Days` typed;
@@ -160,12 +166,12 @@ named the same way, as AWS's sample events and EventBridge schema for S3's Cloud
   `x-amz-acl`, `x-amz-object-ownership` and the `x-amz-grant-full-control`, `x-amz-grant-read` and `x-amz-grant-write`
   grants under `accessControlList`, `x-amz-acl` for `PutBucketAcl`, and `x-amz-request-payer` for `GetBucketAcl`,
   `GetBucketCors`, `GetBucketLocation`, `GetBucketLogging`, `GetBucketRequestPayment`, `GetBucketVersioning`,
-  `GetBucketWebsite`, `PutBucketRequestPayment` and `PutBucketTagging`. The record carries the bucket in `resources`
-  (except for `CreateBucket`) and `additionalEventData`, and `responseElements` is `null`.
+  `GetBucketWebsite`, `ListMultipartUploads`, `PutBucketRequestPayment` and `PutBucketTagging`. The record carries the
+  bucket in `resources` (except for `CreateBucket`) and `additionalEventData`, and `responseElements` is `null`.
 
-A request the guide lists no event for, such as `ListMultipartUploads`, is not recorded. Both success and error paths
-emit; an error populates `errorCode` and `errorMessage` (`NoSuchKey`, `NoSuchBucketPolicy`, etc.), and a failure
-whose response carries no error code, such as a failed `HEAD`, is not recorded.
+Another request the guide lists no event for, such as a listing of analytics configurations, is not recorded. Both
+success and error paths emit; an error populates `errorCode` and `errorMessage` (`NoSuchKey`, `NoSuchBucketPolicy`,
+etc.), and a failure whose response carries no error code, such as a failed `HEAD`, is not recorded.
 
 If `floci.services.iam.enforcement-enabled` is set, IAM-deny responses also
 emit records with `errorCode: "AccessDenied"` and an `errorMessage` in the format S3's

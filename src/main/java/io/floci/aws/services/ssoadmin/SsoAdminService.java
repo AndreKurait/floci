@@ -8,7 +8,6 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.UuidShapes;
@@ -39,6 +38,7 @@ import io.floci.aws.services.ssoadmin.model.RegionMetadata;
 import io.floci.aws.services.ssoadmin.model.SsoApplication;
 import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.aws.services.ssoadmin.model.TrustedTokenIssuer;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -293,7 +293,12 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
 
     /** The account whose IAM Identity Center instance holds the identity store; empty for a store no instance holds. */
     public Optional<String> identityStoreOwner(String identityStoreId) {
-        return instanceHoldingIdentityStore(identityStoreId, defaultAccountId).map(SsoInstance::ownerAccountId);
+        return instanceOfIdentityStore(identityStoreId).map(SsoInstance::ownerAccountId);
+    }
+
+    /** The IAM Identity Center instance that holds the identity store, whichever account it is in. */
+    public Optional<SsoInstance> instanceOfIdentityStore(String identityStoreId) {
+        return instanceHoldingIdentityStore(identityStoreId, defaultAccountId);
     }
 
     /**
@@ -2068,6 +2073,24 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     }
 
     /**
+     * The application {@code arn} names, as GetApplication's handler finds it for the caller, read in place in the
+     * caller's account: the application as created, with its last update where one was made. Empty for any other ARN
+     * or an application the caller's account does not hold.
+     */
+    @Override
+    public Optional<Object> heldRecord(String arn) {
+        if (arn == null || !APPLICATION_ARN.matcher(arn).matches()) {
+            return Optional.empty();
+        }
+        String caller = applications instanceof AccountAwareStorageBackend<SsoApplication> aware
+                ? aware.accountId() : null;
+        return AccountAwareStorageBackend.readInAccount(applications, caller, arn)
+                .map(created -> AccountAwareStorageBackend.readInAccount(applicationUpdateOverrides, caller, arn)
+                        .orElse(created))
+                .<Object>map(application -> application);
+    }
+
+    /**
      * The tags held on the instance, permission set, application or trusted token issuer {@code arn} names, as
      * ListTagsForResource reads them: the tags a tagging call left on it, else the resource's own; read in place where
      * the handlers find these resources, by their whole ARN. Empty for an ARN naming nothing stored.
@@ -2747,7 +2770,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     }
 
     private static String globalArn(String service, String region, String accountId, String resource) {
-        return new AwsArnUtils.Arn(AwsRegions.partitionFor(region), service, "", accountId, resource).toString();
+        return AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), service, accountId, resource).toString();
     }
 
     private static String shortId() { return UUID.randomUUID().toString().replace("-", "").substring(0, 16); }
