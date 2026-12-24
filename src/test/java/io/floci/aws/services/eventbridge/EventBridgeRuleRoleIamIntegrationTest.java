@@ -18,6 +18,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridge.model.DescribeRuleResponse;
+import software.amazon.awssdk.services.iam.IamClient;
 
 import java.net.URI;
 import java.util.List;
@@ -129,6 +130,28 @@ class EventBridgeRuleRoleIamIntegrationTest {
         }
     }
 
+    /** CloudFormation makes no call for a rule whose properties stay as they are. */
+    @Test
+    void aStackUpdateChecksTheRoleOnlyOfARuleItChanges() {
+        String role = role(EVENTS);
+        String stack = uniqueName("rule-role");
+        String template = ruleTemplate(OLD_PATTERN, role);
+        String withMetadata = template.replace("\"Properties\"", "\"Metadata\": {\"Note\": \"new\"}, \"Properties\"");
+        try (CloudFormationClient cloudFormation = cloudFormation()) {
+            CfnStackWaits.createStack(cloudFormation, stack, template, "CREATE_COMPLETE");
+            try {
+                changeTrust(role, EC2);
+                CfnStackWaits.updateStack(cloudFormation, stack, withMetadata, "UPDATE_COMPLETE");
+                CfnStackWaits.updateStack(cloudFormation, stack, ruleTemplate(NEW_PATTERN, role),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertReason(role, stack);
+                assertEquals(OLD_PATTERN, rule("rule").eventPattern());
+            } finally {
+                CfnStackWaits.deleteStack(cloudFormation, stack);
+            }
+        }
+    }
+
     private String ruleTemplate(String pattern, String role) {
         return """
                 {"Resources": {"Rule": {"Type": "AWS::Events::Rule", "Properties": {"Name": "rule",
@@ -151,6 +174,13 @@ class EventBridgeRuleRoleIamIntegrationTest {
     private String roleWithTrust(String trustPolicy) {
         return EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", uniqueName("rule-role"),
                 trustPolicy, EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "events:*", "*")));
+    }
+
+    private void changeTrust(String role, String principal) {
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), ACCOUNT, Region.AWS_GLOBAL, endpoint)) {
+            iam.updateAssumeRolePolicy(r -> r.roleName(role.substring(role.lastIndexOf('/') + 1))
+                    .policyDocument(trust(principal, "")));
+        }
     }
 
     private static String trust(String principal, String condition) {

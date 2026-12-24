@@ -257,8 +257,15 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         boolean replaced = ctx.isUpdate() && !sameRuleBackend(physicalId, priorPhysicalId);
         boolean replacementPreexisting = replaced && eventBridgeService.ruleExists(ruleName, busName, ctx.region());
-        Rule rule = eventBridgeService.putRule(ruleName, busName, eventPattern, scheduleExpression,
-                state, description, roleArn, Map.of(), ctx.region());
+        boolean settled = !replaced && !ctx.writes(r.getResourceType(), props)
+                && eventBridgeService.ruleExists(ruleName, busName, ctx.region());
+        Rule rule = settled ? eventBridgeService.describeRule(ruleName, busName, ctx.region()) : null;
+        // CloudFormation makes no call for a rule the update leaves as it is, so its role is not checked again.
+        // A value the template reads from another resource can change with the template unchanged.
+        if (rule == null || !holds(rule, eventPattern, scheduleExpression, state, description, roleArn)) {
+            rule = eventBridgeService.putRule(ruleName, busName, eventPattern, scheduleExpression,
+                    state, description, roleArn, Map.of(), ctx.region());
+        }
         r.setPhysicalId(physicalId);
         r.getAttributes().put("Arn", rule.getArn());
         r.getAttributes().put("RuleName", ruleName);
@@ -313,6 +320,15 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return digest;
+    }
+
+    private static boolean holds(Rule rule, String eventPattern, String scheduleExpression, RuleState state,
+                                 String description, String roleArn) {
+        return Objects.equals(rule.getEventPattern(), eventPattern)
+                && Objects.equals(rule.getScheduleExpression(), scheduleExpression)
+                && rule.getState() == state
+                && Objects.equals(rule.getDescription(), description)
+                && Objects.equals(rule.getRoleArn(), roleArn);
     }
 
     /**

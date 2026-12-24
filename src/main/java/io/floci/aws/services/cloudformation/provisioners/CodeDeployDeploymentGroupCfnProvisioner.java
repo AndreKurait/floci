@@ -204,6 +204,12 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
             inPlace = false;
         }
         if (inPlace) {
+            // CloudFormation makes no call for a group the update leaves as it is, so its role is not checked again.
+            // The role can also change with the template unchanged, as the ARN of a role the update replaces.
+            if (ctx.writes(TYPE, props) || !serviceRole.equals(
+                    codeDeployService.getDeploymentGroup(ctx.region(), application, name).getServiceRoleArn())) {
+                codeDeployService.requireAssumableRole(ctx.region(), application, name, serviceRole);
+            }
             updateInPlace(resource, ctx, application, name, configName, serviceRole, fields, tags);
         } else {
             codeDeployService.createDeploymentGroup(ctx.region(), application, name, configName, serviceRole,
@@ -229,7 +235,6 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
     private void updateInPlace(StackResource resource, ProvisionContext ctx, String application, String name,
                                String configName, String serviceRole, Map<String, Object> fields,
                                Map<String, String> tags) {
-        codeDeployService.requireAssumableRole(ctx.region(), application, name, serviceRole);
         String arn = codeDeployService.deploymentGroupArn(ctx.region(), application, name);
         Map<String, String> current = new HashMap<>();
         codeDeployService.listTagsForResource(arn).forEach(t -> current.put(t.get("Key"), t.get("Value")));

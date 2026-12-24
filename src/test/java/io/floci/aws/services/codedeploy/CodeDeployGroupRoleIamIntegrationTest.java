@@ -171,6 +171,27 @@ class CodeDeployGroupRoleIamIntegrationTest {
         assertEquals(role, group("group").serviceRoleArn());
     }
 
+    /** CloudFormation makes no call for a group whose properties stay as they are. */
+    @Test
+    void aStackUpdateChecksTheRoleOnlyOfAGroupItChanges() {
+        String role = role(CODEDEPLOY);
+        String stack = uniqueName("codedeploy-role");
+        String template = groupTemplate(role);
+        String withMetadata = template.replace("\"Properties\"", "\"Metadata\": {\"Note\": \"new\"}, \"Properties\"");
+        String withConfig = template.replace("\"DeploymentGroupName\"",
+                "\"DeploymentConfigName\": \"" + ALL_AT_ONCE + "\", \"DeploymentGroupName\"");
+        try (CloudFormationClient cloudFormation = cloudFormation()) {
+            cleanUpStack(stack);
+            CfnStackWaits.createStack(cloudFormation, stack, template, "CREATE_COMPLETE");
+            changeTrust(role, EC2);
+            CfnStackWaits.updateStack(cloudFormation, stack, withMetadata, "UPDATE_COMPLETE");
+            CfnStackWaits.updateStack(cloudFormation, stack, withConfig, "UPDATE_ROLLBACK_COMPLETE");
+        }
+
+        assertReason(role, stack);
+        assertEquals(ONE_AT_A_TIME, group("group").deploymentConfigName());
+    }
+
     private String groupTemplate(String role) {
         return groupTemplate(role, "");
     }

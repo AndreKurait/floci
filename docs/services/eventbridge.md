@@ -495,6 +495,7 @@ creates or updates the rule, refuse a role EventBridge cannot assume with `Valid
 `Provided role '<arn>' cannot be assumed by principal 'events.amazonaws.com'.`, and a stored rule stays as it
 was. The role has to exist in the rule's account and trust `events.amazonaws.com`, and its trust policy sees
 [the rule's ARN as `aws:SourceArn`](https://docs.aws.amazon.com/eventbridge/latest/userguide/cross-service-confused-deputy-prevention.html).
+A stack update that leaves the rule's properties as they are does not check the role.
 
 ## API Destination Targets
 
