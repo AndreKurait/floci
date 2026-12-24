@@ -406,6 +406,16 @@ public class ContainerLogStreamer {
         };
     }
 
+    /**
+     * Runs {@code action} once the log handles closed before this call have forwarded their last lines, which is at
+     * the latest when their drain period is over.
+     */
+    public void afterLastLines(Runnable action) {
+        // Twice the period, for what a reader closed at its end still flushes.
+        CompletableFuture.delayedExecutor(2 * LogReassemblyCallback.DEFAULT_CLOSE_GRACE_MILLIS, TimeUnit.MILLISECONDS)
+                .execute(action);
+    }
+
     // Logs a line of a container's output, prefixed, without its trailing whitespace; returns what it logged,
     // or null for a blank line, which it drops.
     private static String logToConsole(String logPrefix, String line) {

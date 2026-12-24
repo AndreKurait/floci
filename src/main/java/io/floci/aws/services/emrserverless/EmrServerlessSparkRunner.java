@@ -891,7 +891,17 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 // Floci's teardown claimed the driver, but the log stream is still this run's to close.
                 lifecycleManager.closeLogStreamAfterContainerStop(logHandle);
             }
-            credentials.ifPresent(session -> roleCredentials.unregister(job.accountId(), session.accessKeyId()));
+            credentials.ifPresent(session -> endSession(job, session));
+        }
+    }
+
+    // The driver's last lines can still be on their way to the run's log streams, which are written with its session.
+    private void endSession(Job job, SessionCreds session) {
+        Runnable end = () -> roleCredentials.unregister(job.accountId(), session.accessKeyId());
+        if (job.cloudWatchLogs() == null) {
+            end.run();
+        } else {
+            logStreamer.afterLastLines(end);
         }
     }
 
