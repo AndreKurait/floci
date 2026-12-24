@@ -236,7 +236,15 @@ cannot give it the router's bridge address. A container with
 and the `awslogs-region` region (the task's region when it is not set). The log stream is
 `<awslogs-stream-prefix>/<container-name>/<task-id>`, or the Docker container ID when no prefix is
 set, as on AWS. Floci creates the log group when it does not exist, even without
-`awslogs-create-group`. A container with no `logConfiguration`, or with another log driver, sends
+`awslogs-create-group`. With IAM enforcement on, the stream is created and the lines are written as the
+task execution role, or, for a task without one on a container instance, as the instance's role, which need
+`logs:CreateLogStream` and `logs:PutLogEvents`, and `logs:CreateLogGroup` where the group does not exist
+([AWS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/using_awslogs.html)). A task whose role may not
+create the group or the stream stops before that container starts, with `ResourceInitializationError: failed to
+initialize logging driver` and the refusal as its `stoppedReason`; a line the role may not write is left out of
+CloudWatch Logs. A task without an execution role that Floci runs on no EC2 instance it has, where AWS would leave the
+task unplaced, has no role to ask: it starts, and its output is in Floci's own log alone. A container with no
+`logConfiguration`, or with another log driver, sends
 nothing to CloudWatch Logs; its output still appears in Floci's own log.
 An `[OUTPUT]` for an AWS destination whose plugin reads a URL from `endpoint` (`s3`,
 `cloudwatch`, `firehose`) also gets `Endpoint` set to Floci's container-reachable base URL. The

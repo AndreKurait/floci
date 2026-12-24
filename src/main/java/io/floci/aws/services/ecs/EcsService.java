@@ -32,6 +32,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
+import io.floci.aws.services.ecs.container.EcsImagePullService;
 import io.floci.aws.services.ecs.container.EcsLinuxParameters;
 import io.floci.aws.services.ecs.container.EcsTaskHandle;
 import io.floci.aws.services.ecs.container.EcsTaskLaunchException;
@@ -2213,14 +2214,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                               List<ContainerOverride> overrides, String region) {
         ContainerInstance host = task.getContainerInstanceArn() == null ? null
                 : resolveContainerInstance(task.getClusterArn(), task.getContainerInstanceArn());
-        boolean needsInstanceCredentials = task.getLaunchType() == LaunchType.EC2
-                && task.getContainerInstanceArn() != null
-                && definition.getContainerDefinitions().stream()
-                        .anyMatch(def -> EcrRegistryManager.ecrImage(def.getImage(), config).isPresent())
+        boolean onInstance = task.getLaunchType() == LaunchType.EC2 && task.getContainerInstanceArn() != null
                 && config.services().iam().enforcementEnabled();
-        if (needsInstanceCredentials && (host == null || host.getEc2InstanceId() == null)) {
+        boolean pullsAsInstance = onInstance && definition.getContainerDefinitions().stream()
+                .anyMatch(def -> EcrRegistryManager.ecrImage(def.getImage(), config).isPresent());
+        if (pullsAsInstance && (host == null || host.getEc2InstanceId() == null)) {
             throw new AwsException("ResourceInitializationError", "The container instance is unavailable.", 400);
         }
+        boolean needsInstanceCredentials = pullsAsInstance || onInstance && host != null
+                && host.getEc2InstanceId() != null && EcsImagePullService.writesLogsAsInstance(task, definition);
         ClientVpc origin = null;
         if (definition.getNetworkMode() != NetworkMode.awsvpc && definition.getNetworkMode() != NetworkMode.none
                 && host != null) {

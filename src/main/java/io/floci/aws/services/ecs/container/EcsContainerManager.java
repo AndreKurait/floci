@@ -26,6 +26,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -601,6 +602,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         // The execution role pulls the image, writes the logs and reads the secrets, so a task whose execution
         // role cannot be assumed is stopped before anything of it is issued.
         requireRoleAssumable(task, EcsImagePullService.executionRoleArn(task, taskDef), "task execution role");
+        ContainerLogStreamer taskLogs = taskLogs(task, taskDef, containerInstanceId);
         // Resolved before any environment is built: whether the task gets role credentials decides
         // whether its containers may also carry Floci's baseline static credentials, which would
         // otherwise win over the role in the SDK credential chain.
@@ -1003,13 +1005,14 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     containerIds.put(def.getName(), dockerId);
                     registerPendingInstanceMetadata(task, region, dockerId);
                     AdditionalDockerNetworks.attach(lifecycleManager.getDockerClient(), dockerId, joinNetworks);
+                    openLogStream(taskLogs, task, def, taskId, dockerId, region);
                     copyFirelensConfig(dockerId, firelensConfig, isFluentdRouter(firelensRouter),
                             firelensExternalConfig, firelensBackoffMillis);
                     lifecycleManager.startCreated(dockerId, spec);
                     // The ECS agent's FLUENT_HOST for awsvpc, where every container shares the task's
                     // namespace; a router joined to a helper has no address of its own to inspect.
                     fluentHost = namespace != null ? FLUENT_AWSVPC_HOST : inspectContainerIp(dockerId);
-                } else if (joinNetworks.isEmpty() && !servesInstanceMetadata(task)) {
+                } else if (joinNetworks.isEmpty() && !servesInstanceMetadata(task) && taskLogs == logStreamer) {
                     ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec, platform);
                     dockerId = info.containerId();
                     containerIds.put(def.getName(), dockerId);
@@ -1018,6 +1021,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec, platform, created -> {
                         registerPendingInstanceMetadata(task, region, created);
                         AdditionalDockerNetworks.attach(lifecycleManager.getDockerClient(), created, joinNetworks);
+                        openLogStream(taskLogs, task, def, taskId, created, region);
                     });
                     dockerId = info.containerId();
                 }
@@ -1038,7 +1042,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                         proxyPorts);
                             }
                         },
-                        since -> followLog(task, taskDef, def, taskId, dockerId, region, since));
+                        since -> followLog(taskLogs, task, taskDef, def, taskId, dockerId, region, since));
                 start.registerAddresses().run();
 
                 LOG.infov("Created ECS container {0} for task {1} container {2}", dockerId, taskId, def.getName());
@@ -1129,9 +1133,55 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return handle;
     }
 
+    /**
+     * The streamer of the task's {@code awslogs} logs: with IAM enforcement on, one that writes them as the role the
+     * driver writes them with ({@link EcsImagePullService#logWriter}), or null when there is none to ask; otherwise the
+     * shared one.
+     */
+    private ContainerLogStreamer taskLogs(EcsTask task, TaskDefinition taskDef, String containerInstanceId) {
+        if (!config.services().iam().enforcementEnabled()
+                || taskDef.getContainerDefinitions().stream().noneMatch(EcsContainerManager::writesAwsLogs)) {
+            return logStreamer;
+        }
+        if (imagePulls == null) {
+            throw EcsImagePullService.logsDenied("The log-writing authorizer is unavailable.");
+        }
+        Optional<ContainerLogSink.Writer> writer = imagePulls.logWriter(task, taskDef, containerInstanceId);
+        if (writer.isEmpty()) {
+            LOG.warnv("ECS task {0} has no execution role and no EC2 instance whose role could write its logs, so they "
+                    + "are not in CloudWatch Logs", task.getTaskArn());
+            return null;
+        }
+        return logStreamer.writingAs(writer.get());
+    }
+
+    static boolean writesAwsLogs(ContainerDefinition def) {
+        return def.getLogConfiguration() != null && "awslogs".equals(def.getLogConfiguration().logDriver());
+    }
+
+    /**
+     * Opens the log stream of a created container before it starts: Docker's {@code awslogs} driver creates it as the
+     * container starts, and a container whose driver may not does not start. Only asked of a task's role; the shared
+     * streamer creates the stream as it attaches.
+     */
+    private void openLogStream(ContainerLogStreamer taskLogs, EcsTask task, ContainerDefinition def, String taskId,
+                               String dockerId, String region) {
+        AwsLogsDestination awsLogs = awsLogsDestination(def, taskId, dockerId, region);
+        if (awsLogs == null || taskLogs == null || taskLogs == logStreamer) {
+            return;
+        }
+        try {
+            taskLogs.openLogStreamForAccount(AwsArnUtils.accountOrDefault(task.getTaskArn(),
+                    regionResolver.getAccountId()), awsLogs.group(), awsLogs.stream(), awsLogs.region());
+        } catch (AwsException e) {
+            throw EcsImagePullService.logsDenied(e.getErrorCode() + ": " + e.getMessage());
+        }
+    }
+
     /** Follows a container's log from {@code since} on, null for all of it, to where its definition sends it. */
-    private Closeable followLog(EcsTask task, TaskDefinition taskDef, ContainerDefinition def, String taskId,
-                                String dockerId, String region, Instant since) {
+    private Closeable followLog(ContainerLogStreamer taskLogs, EcsTask task, TaskDefinition taskDef,
+                                ContainerDefinition def, String taskId, String dockerId, String region,
+                                Instant since) {
         // awsfirelens containers are shipped to Fluent Bit by Docker; don't also scrape json-file.
         // Only awslogs containers go to CloudWatch Logs; the others stay on the console.
         if (isAwsFirelens(def)) {
@@ -1139,7 +1189,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         }
         String logPrefix = "ecs:" + taskDef.getFamily() + ":" + def.getName();
         AwsLogsDestination awsLogs = awsLogsDestination(def, taskId, dockerId, region);
-        if (awsLogs == null) {
+        if (awsLogs == null || taskLogs == null) {
             return since == null ? logStreamer.attachConsoleOnly(dockerId, logPrefix)
                     : logStreamer.attachConsoleOnly(dockerId, logPrefix, since);
         }
@@ -1147,9 +1197,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
         // so name the task's account explicitly, as the other container-backed services do.
         String account = AwsArnUtils.accountOrDefault(task.getTaskArn(), regionResolver.getAccountId());
         return since == null
-                ? logStreamer.attachForAccount(account, dockerId, awsLogs.group(), awsLogs.stream(),
+                ? taskLogs.attachForAccount(account, dockerId, awsLogs.group(), awsLogs.stream(),
                         awsLogs.region(), logPrefix)
-                : logStreamer.attachForAccount(account, dockerId, awsLogs.group(), awsLogs.stream(),
+                : taskLogs.attachForAccount(account, dockerId, awsLogs.group(), awsLogs.stream(),
                         awsLogs.region(), logPrefix, since);
     }
 
@@ -2699,7 +2749,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private static AwsLogsDestination awsLogsDestination(
             ContainerDefinition def, String taskId, String dockerId, String taskRegion) {
         LogConfiguration log = def.getLogConfiguration();
-        if (log == null || !"awslogs".equals(log.logDriver())) {
+        if (!writesAwsLogs(def)) {
             return null;
         }
         Map<String, String> options = log.options() == null ? Map.of() : log.options();

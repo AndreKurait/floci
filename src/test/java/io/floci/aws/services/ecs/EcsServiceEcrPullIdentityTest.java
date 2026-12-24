@@ -11,6 +11,7 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerInstance;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.LogConfiguration;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
@@ -33,6 +34,9 @@ class EcsServiceEcrPullIdentityTest {
     private static final String ACCOUNT = "111111111111";
     private static final String REGION = "us-east-1";
     private static final String NATIVE_IMAGE = "111111111111.dkr.ecr.us-east-1.amazonaws.com/image:latest";
+    private static final LogConfiguration AWSLOGS = new LogConfiguration("awslogs",
+            Map.of("awslogs-group", "app"), null);
+
     private final List<EcsService> services = new ArrayList<>();
     private EcsContainerManager manager;
     private ContainerInstance instance;
@@ -97,7 +101,30 @@ class EcsServiceEcrPullIdentityTest {
         verify(manager, never()).startTask(any(), any(), any(), anyString(), anyString());
     }
 
+    /** Its instance's role writes the logs of a task without an execution role, wherever its image is from. */
+    @Test
+    void enforcedLaunchThatWritesAwslogsPassesTheRegisteredEc2InstanceToTheManager() {
+        EcsService service = service(true, "example.invalid/image:1", AWSLOGS);
+        createAndReconcile(service);
+
+        verify(manager).startTask(any(), any(), any(), eq(REGION), eq("i-owned"));
+        verify(manager, never()).startTask(any(), any(), any(), anyString());
+    }
+
+    @Test
+    void aLaunchThatWritesAwslogsStartsWithoutAContainerInstanceIdentity() {
+        EcsService service = service(true, "example.invalid/image:1", AWSLOGS);
+        instance.setEc2InstanceId(null);
+        createAndReconcile(service);
+
+        verify(manager).startTask(any(), any(), any(), eq(REGION));
+    }
+
     private EcsService service(boolean enforced, String image) {
+        return service(enforced, image, null);
+    }
+
+    private EcsService service(boolean enforced, String image, LogConfiguration logs) {
         manager = mock(EcsContainerManager.class);
         when(manager.getExitCodeIfStopped(anyString())).thenReturn(null);
         when(manager.startTask(any(), any(), any(), anyString())).thenAnswer(invocation ->
@@ -125,6 +152,7 @@ class EcsServiceEcrPullIdentityTest {
         ContainerDefinition app = new ContainerDefinition();
         app.setName("app");
         app.setImage(image);
+        app.setLogConfiguration(logs);
         service.registerTaskDefinition("family", List.of(app), null, null, null, null, null, List.of(), REGION);
         return service;
     }

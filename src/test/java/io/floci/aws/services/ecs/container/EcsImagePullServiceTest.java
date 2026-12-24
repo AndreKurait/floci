@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -13,8 +14,10 @@ import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.registry.EcrRegistryAuthorization;
 import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
+import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.LogConfiguration;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskOverride;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -38,6 +41,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -250,6 +254,51 @@ class EcsImagePullServiceTest {
         definition.setExecutionRoleArn(null);
         assertEquals("external-image", service.pull(task, definition, null, IMAGE, cache));
         verifyNoInteractions(iam, ec2);
+    }
+
+    @Test
+    void anAssignedExecutionRoleWritesTheLogsOnEveryLaunchType() {
+        for (LaunchType launchType : LaunchType.values()) {
+            task.setLaunchType(launchType);
+            assertEquals(Optional.of(new ContainerLogSink.Writer(ACCOUNT, ROLE, "ecs-tasks.amazonaws.com", TASK)),
+                    service.logWriter(task, definition, "i-owned"));
+        }
+        TaskOverride override = new TaskOverride();
+        override.setExecutionRoleArn(ROLE + "-override");
+        task.setOverrides(override);
+        assertEquals(ROLE + "-override", service.logWriter(task, definition, "i-owned").orElseThrow().roleArn());
+    }
+
+    @Test
+    void theInstancesRoleWritesTheLogsOfATaskWithoutAnExecutionRole() {
+        definition.setContainerDefinitions(List.of(awslogsContainer()));
+        IamRole hostRole = instanceProfile();
+        definition.setExecutionRoleArn(null);
+        task.setLaunchType(LaunchType.EC2);
+        assertEquals(Optional.of(new ContainerLogSink.Writer(ACCOUNT, hostRole.getArn(), "ec2.amazonaws.com",
+                "arn:aws:ec2:us-east-1:111111111111:instance/i-owned")),
+                service.logWriter(task, definition, "i-owned"));
+
+        task.setLaunchType(LaunchType.FARGATE);
+        assertNull(service.logWriter(task, definition, null).orElseThrow().roleArn());
+    }
+
+    private static ContainerDefinition awslogsContainer() {
+        ContainerDefinition container = new ContainerDefinition();
+        container.setName("app");
+        container.setLogConfiguration(new LogConfiguration("awslogs", Map.of("awslogs-group", "app"), null));
+        return container;
+    }
+
+    /** A task on no instance Floci has runs without its logs in CloudWatch Logs: nobody may write them. */
+    @Test
+    void aTaskOnNoKnownInstanceHasNobodyWriteItsLogs() {
+        definition.setContainerDefinitions(List.of(awslogsContainer()));
+        definition.setExecutionRoleArn(null);
+        task.setLaunchType(LaunchType.EC2);
+
+        assertEquals(Optional.empty(), service.logWriter(task, definition, null));
+        assertEquals(Optional.empty(), service.logWriter(task, definition, "i-unknown"));
     }
 
     private IamRole instanceProfile() {

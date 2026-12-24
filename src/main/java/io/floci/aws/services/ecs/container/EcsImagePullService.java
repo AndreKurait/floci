@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
@@ -27,7 +28,7 @@ import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-/** Selects the agent's image-pull identity independently of the task's application credentials. */
+/** Selects the agent's image-pull and log-writing identities independently of the task's application credentials. */
 @ApplicationScoped
 public class EcsImagePullService {
     private record PullRole(String arn, String servicePrincipal, String sourceArn) {}
@@ -61,7 +62,7 @@ public class EcsImagePullService {
             throw denied("The task identity is unavailable.");
         }
         PullRole role = switch (task.getLaunchType()) {
-            case EC2 -> instanceRole(source, containerInstanceId);
+            case EC2 -> instanceRole(source, containerInstanceId, EcsImagePullService::denied);
             case FARGATE, EXTERNAL, MANAGED_INSTANCES -> new PullRole(executionRole(task, definition),
                     ServicePrincipals.of("ecs-tasks"), task.getTaskArn());
             case null, default -> throw denied("The image-pull identity for this launch type is unavailable.");
@@ -88,36 +89,73 @@ public class EcsImagePullService {
         return override != null ? override : definition.getExecutionRoleArn();
     }
 
-    private PullRole instanceRole(AwsArnUtils.Arn task, String instanceId) {
+    /**
+     * Whose permissions the {@code awslogs} driver writes the task's logs with: "The ecsTaskExecutionRole is used when
+     * it's assigned to the task", and a task without one on a container instance has the instance's role write them.
+     * Empty for a task Floci runs on no EC2 instance it has, where AWS would leave it unplaced: nothing says whose
+     * permissions its logs need, so none may be written.
+     *
+     * @param containerInstanceId the EC2 instance the task's container instance is, null when it has none
+     * @throws AwsException when the instance has no role
+     */
+    Optional<ContainerLogSink.Writer> logWriter(EcsTask task, TaskDefinition definition, String containerInstanceId) {
+        AwsArnUtils.Arn source = AwsArnUtils.parse(task.getTaskArn());
+        if (!writesLogsAsInstance(task, definition)) {
+            return Optional.of(new ContainerLogSink.Writer(source.accountId(), executionRoleArn(task, definition),
+                    ServicePrincipals.of("ecs-tasks"), task.getTaskArn()));
+        }
+        if (containerInstanceId == null
+                || ec2.findInstanceForAccount(source.accountId(), source.region(), containerInstanceId).isEmpty()) {
+            return Optional.empty();
+        }
+        PullRole instance = instanceRole(source, containerInstanceId, EcsImagePullService::logsDenied);
+        return Optional.of(new ContainerLogSink.Writer(source.accountId(), instance.arn(),
+                instance.servicePrincipal(), instance.sourceArn()));
+    }
+
+    /** Whether the role of the task's container instance writes its {@code awslogs} logs. */
+    public static boolean writesLogsAsInstance(EcsTask task, TaskDefinition definition) {
+        String executionRole = executionRoleArn(task, definition);
+        return task.getLaunchType() == LaunchType.EC2 && (executionRole == null || executionRole.isBlank())
+                && definition.getContainerDefinitions().stream().anyMatch(EcsContainerManager::writesAwsLogs);
+    }
+
+    private PullRole instanceRole(AwsArnUtils.Arn task, String instanceId, Function<String, AwsException> denied) {
         if (instanceId == null || instanceId.isBlank()) {
-            throw denied("The container instance is unavailable.");
+            throw denied.apply("The container instance is unavailable.");
         }
         Instance instance = ec2.findInstanceForAccount(task.accountId(), task.region(), instanceId)
-                .orElseThrow(() -> denied("The container instance is unavailable."));
+                .orElseThrow(() -> denied.apply("The container instance is unavailable."));
         String profileArn = instance.getIamInstanceProfileArn();
         if (!AwsArnUtils.isArnFor(profileArn, "iam")) {
-            throw denied("The container instance profile is unavailable.");
+            throw denied.apply("The container instance profile is unavailable.");
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(profileArn);
         if (!parsed.resource().startsWith(IamResourceType.INSTANCE_PROFILE.prefix()) || !parsed.accountId().equals(task.accountId())
                 || !parsed.partition().equals(task.partition())) {
-            throw denied("The container instance profile is unavailable.");
+            throw denied.apply("The container instance profile is unavailable.");
         }
         String name = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
         InstanceProfile profile = iam.findInstanceProfile(task.accountId(), name)
                 .filter(found -> profileArn.equals(found.getArn()))
-                .orElseThrow(() -> denied("The container instance profile is unavailable."));
+                .orElseThrow(() -> denied.apply("The container instance profile is unavailable."));
         if (profile.getRoleNames().size() != 1 || instance.getIamInstanceProfileId() != null
                 && !instance.getIamInstanceProfileId().equals(profile.getInstanceProfileId())) {
-            throw denied("The container instance profile is unavailable.");
+            throw denied.apply("The container instance profile is unavailable.");
         }
         IamRole role = iam.findRole(task.accountId(), profile.getRoleNames().getFirst())
-                .orElseThrow(() -> denied("The container instance role is unavailable."));
+                .orElseThrow(() -> denied.apply("The container instance role is unavailable."));
         String source = AwsArnUtils.Arn.of("ec2", task.region(), task.accountId(), Ec2ResourceType.INSTANCE.prefix() + instanceId).toString();
         return new PullRole(role.getArn(), ServicePrincipals.of("ec2"), source);
     }
 
     private static AwsException denied(String reason) {
         return new AwsException("ResourceInitializationError", "Unable to pull container image: " + reason, 400);
+    }
+
+    /** What a task stops with when a container cannot open its log stream: ECS's "failed to initialize logging driver". */
+    static AwsException logsDenied(String reason) {
+        return new AwsException("ResourceInitializationError", "ResourceInitializationError: failed to initialize "
+                + "logging driver: failed to create Cloudwatch log stream: " + reason, 400);
     }
 }

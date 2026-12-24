@@ -536,6 +536,15 @@ public class ContainerLogStreamer {
     }
 
     /**
+     * Like {@link #ensureLogGroupAndStreamForAccount}, for a workload that does not start without its log stream:
+     * throws what the store throws when it does not let the group or the stream be created.
+     */
+    public void openLogStreamForAccount(String accountId, String logGroup, String logStream, String region) {
+        logSink.ensureGroup(accountId, logGroup, region);
+        logSink.ensureStream(accountId, logGroup, logStream, region);
+    }
+
+    /**
      * Generates a date-prefixed log stream name in the standard AWS format.
      *
      * @param suffix the suffix to append (e.g., "[$LATEST]abc123" or "containerId")
