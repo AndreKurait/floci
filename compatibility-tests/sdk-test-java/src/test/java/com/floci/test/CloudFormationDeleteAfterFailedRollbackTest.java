@@ -13,7 +13,6 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.cloudformation.model.StackResource;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
-import software.amazon.awssdk.services.cloudwatchlogs.model.LogGroup;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
@@ -33,7 +32,7 @@ class CloudFormationDeleteAfterFailedRollbackTest {
     private String stackName;
     private String roleName;
     private String logGroup;
-    private String outsideGroup;
+    private String policyArn;
 
     @BeforeAll
     static void clients() {
@@ -47,7 +46,10 @@ class CloudFormationDeleteAfterFailedRollbackTest {
         stackName = TestFixtures.uniqueName("compat-cfn-delete-rollback-failed");
         roleName = stackName + "-role";
         logGroup = "/test/" + stackName + "/lg";
-        outsideGroup = "/test/" + stackName + "/outside";
+        policyArn = iam.createPolicy(r -> r.policyName(stackName + "-policy").policyDocument("""
+                {"Version": "2012-10-17",
+                 "Statement": [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]}
+                """)).policy().arn();
     }
 
     @AfterEach
@@ -62,12 +64,15 @@ class CloudFormationDeleteAfterFailedRollbackTest {
         } catch (NoSuchEntityException ignored) {
             // Deleted by DeleteStack, which is what the test asserts.
         }
-        for (String group : List.of(logGroup, outsideGroup)) {
-            try {
-                logs.deleteLogGroup(r -> r.logGroupName(group));
-            } catch (ResourceNotFoundException ignored) {
-                // Deleted by DeleteStack, which is what the test asserts.
-            }
+        try {
+            logs.deleteLogGroup(r -> r.logGroupName(logGroup));
+        } catch (ResourceNotFoundException ignored) {
+            // Deleted by DeleteStack, which is what the test asserts.
+        }
+        try {
+            iam.deletePolicy(r -> r.policyArn(policyArn));
+        } catch (NoSuchEntityException ignored) {
+            // Deleted by the test.
         }
     }
 
@@ -81,8 +86,6 @@ class CloudFormationDeleteAfterFailedRollbackTest {
     @Test
     @DisplayName("deletes resources a failed update rollback left UPDATE_FAILED")
     void deletesUpdateFailedResources() throws InterruptedException {
-        logs.createLogGroup(r -> r.logGroupName(outsideGroup));
-
         String stackId = cfn.createStack(r -> r.stackName(stackName)
                 .templateBody(template(false))
                 .capabilities(Capability.CAPABILITY_NAMED_IAM)).stackId();
@@ -91,22 +94,21 @@ class CloudFormationDeleteAfterFailedRollbackTest {
         cfn.updateStack(r -> r.stackName(stackName)
                 .templateBody(template(true))
                 .capabilities(Capability.CAPABILITY_NAMED_IAM));
+        // The update has taken the policy off the role and waits for a signal that never comes. Without the policy
+        // the rollback cannot restore the role.
+        await(() -> "UPDATE_COMPLETE".equals(statusOf("Role")) ? "updated" : null, "the update of the role");
+        iam.deletePolicy(r -> r.policyArn(policyArn));
         assertThat(awaitStable()).isEqualTo("UPDATE_ROLLBACK_FAILED");
-        assertThat(cfn.describeStackResources(r -> r.stackName(stackName)).stackResources())
-                .filteredOn(resource -> List.of("Role", "LogGroup").contains(resource.logicalResourceId()))
-                .extracting(StackResource::resourceStatusAsString)
+        assertThat(statusOf("Role"))
                 .as("precondition: the rollback left a resource that it could not restore")
-                .contains("UPDATE_FAILED");
+                .isEqualTo("UPDATE_FAILED");
 
         cfn.deleteStack(r -> r.stackName(stackName));
         awaitDeleted();
 
         assertThatThrownBy(() -> iam.getRole(r -> r.roleName(roleName)))
                 .isInstanceOf(NoSuchEntityException.class);
-        assertThat(logGroupNames(logGroup)).isEmpty();
-        assertThat(logGroupNames(outsideGroup))
-                .as("the group the update collided with was never the stack's")
-                .containsExactly(outsideGroup);
+        assertThat(logs.describeLogGroupsPaginator(r -> r.logGroupNamePrefix(logGroup)).logGroups()).isEmpty();
 
         List<StackEvent> events = cfn.describeStackEventsPaginator(r -> r.stackName(stackId))
                 .stackEvents().stream().toList();
@@ -116,22 +118,24 @@ class CloudFormationDeleteAfterFailedRollbackTest {
                 .contains("Role", "LogGroup");
     }
 
-    private List<String> logGroupNames(String prefix) {
-        return logs.describeLogGroupsPaginator(r -> r.logGroupNamePrefix(prefix)).logGroups().stream()
-                .map(LogGroup::logGroupName).toList();
+    private String statusOf(String logicalId) {
+        return cfn.describeStackResources(r -> r.stackName(stackName)).stackResources().stream()
+                .filter(resource -> logicalId.equals(resource.logicalResourceId()))
+                .map(StackResource::resourceStatusAsString).findFirst().orElse(null);
     }
 
-    /** The role and log group; the update changes both and adds a group that collides with outsideGroup. */
+    /** The role and log group; the update changes both and then waits for a signal that nobody sends. */
     private String template(boolean failingUpdate) {
-        String rolePrincipal = !failingUpdate ? "lambda.amazonaws.com" : "events.amazonaws.com";
+        String policies = !failingUpdate ? ", \"ManagedPolicyArns\": [\"%s\"]".formatted(policyArn) : "";
         String groupExtra = failingUpdate ? ", \"RetentionInDays\": 7" : "";
-        String dup = failingUpdate ? """
+        String wait = failingUpdate ? """
                 ,
-                "Dup": {
-                  "Type": "AWS::Logs::LogGroup",
+                "Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"},
+                "Wait": {
+                  "Type": "AWS::CloudFormation::WaitCondition",
                   "DependsOn": ["Role", "LogGroup"],
-                  "Properties": {"LogGroupName": "%s"}
-                }""".formatted(outsideGroup) : "";
+                  "Properties": {"Handle": {"Ref": "Handle"}, "Timeout": "15"}
+                }""" : "";
         return """
                 {
                   "Resources": {
@@ -143,10 +147,10 @@ class CloudFormationDeleteAfterFailedRollbackTest {
                           "Version": "2012-10-17",
                           "Statement": [{
                             "Effect": "Allow",
-                            "Principal": {"Service": "%s"},
+                            "Principal": {"Service": "lambda.amazonaws.com"},
                             "Action": "sts:AssumeRole"
                           }]
-                        }
+                        }%s
                       }
                     },
                     "LogGroup": {
@@ -155,7 +159,7 @@ class CloudFormationDeleteAfterFailedRollbackTest {
                     }%s
                   }
                 }
-                """.formatted(roleName, rolePrincipal, logGroup, groupExtra, dup);
+                """.formatted(roleName, policies, logGroup, groupExtra, wait);
     }
 
     private String awaitStable() throws InterruptedException {
