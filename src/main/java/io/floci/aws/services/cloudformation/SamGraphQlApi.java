@@ -112,9 +112,14 @@ final class SamGraphQlApi {
         for (int i = 0; i < additional.size(); i++) {
             ObjectNode provider = providers.addObject();
             addAuthorizer("Auth.Additional." + i, additional.get(i), List.of(), provider, functions);
-            // Only the first type of authorization has a default action.
+            // Only the first type of authorization has a default action. SAM drops it from the others, which
+            // lets in a request that a DENY meant to refuse, so only the ALLOW that drop leaves is accepted.
             if (provider.path("UserPoolConfig") instanceof ObjectNode pool) {
-                pool.remove("DefaultAction");
+                JsonNode action = pool.remove("DefaultAction");
+                if (action != null && !action.isNull() && !"ALLOW".equals(JsonNodes.asText(action))) {
+                    throw invalid("'Auth.Additional." + i + ".UserPool.DefaultAction' must be 'ALLOW' or left out: "
+                            + "only the first type of authorization has a default action.");
+                }
             }
         }
         return functions;

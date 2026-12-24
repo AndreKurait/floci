@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -82,6 +83,20 @@ class SamGraphQlApiTest {
             assertTrue(permission.path("SourceArn").toString().contains("[\"Api\",\"ApiId\"]"),
                     permission.toString());
         }
+    }
+
+    @Test
+    void onlyTheFirstUserPoolKeepsItsDefaultAction() throws Exception {
+        // Catches: a DENY given to the first user pool going missing, or an additional pool getting a default action.
+        JsonNode api = expand("'SchemaInline':'s','Auth':{'Type':'AMAZON_COGNITO_USER_POOLS','UserPool':{"
+                + "'UserPoolId':'p','DefaultAction':'DENY'},'Additional':[{'Type':'AMAZON_COGNITO_USER_POOLS',"
+                + "'UserPool':{'UserPoolId':'q','DefaultAction':'ALLOW'}},{'Type':'AMAZON_COGNITO_USER_POOLS',"
+                + "'UserPool':{'UserPoolId':'r'}}]}").at("/Api/Properties");
+
+        assertEquals(json("{'UserPoolId':'p','DefaultAction':'DENY'}"), api.path("UserPoolConfig"));
+        assertEquals(json("[{'AuthenticationType':'AMAZON_COGNITO_USER_POOLS','UserPoolConfig':{'UserPoolId':'q'}},"
+                + "{'AuthenticationType':'AMAZON_COGNITO_USER_POOLS','UserPoolConfig':{'UserPoolId':'r'}}]"),
+                api.path("AdditionalAuthenticationProviders"));
     }
 
     @Test
@@ -200,6 +215,21 @@ class SamGraphQlApiTest {
 
         assertEquals("ValidationError", refused.getErrorCode());
         assertTrue(refused.getMessage().contains(reason), refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DENY", "deny", "Allow"})
+    void anAdditionalUserPoolWhoseDefaultActionIsNotAllowFailsTheTemplate(String action) {
+        // Catches: SAM dropping a DENY so that the API lets in what the template meant to refuse, without a word.
+        String pool = "{'Type':'AMAZON_COGNITO_USER_POOLS','UserPool':{'UserPoolId':'p','DefaultAction':'" + action
+                + "'}}";
+
+        AwsException refused = assertThrows(AwsException.class, () -> expand(
+                "'SchemaInline':'s','Auth':{'Type':'API_KEY','Additional':[{'Type':'AWS_IAM'}," + pool + "]}"));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("'Auth.Additional.1.UserPool.DefaultAction' must be 'ALLOW'"),
+                refused.getMessage());
     }
 
     private JsonNode expand(String properties) throws Exception {
