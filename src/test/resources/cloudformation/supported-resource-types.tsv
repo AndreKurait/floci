@@ -478,8 +478,12 @@ AWS::SSM::Document	SsmDocumentCfnProvisioner
 AWS::SSM::Parameter	SsmCfnProvisioner
 AWS::SSM::PatchBaseline	SsmPatchBaselineCfnProvisioner
 AWS::SSM::ResourceDataSync	SsmResourceDataSyncCfnProvisioner
+AWS::SSM::ResourcePolicy	SsmResourcePolicyCfnProvisioner
+AWS::SSO::Application	SsoApplicationCfnProvisioner
+AWS::SSO::ApplicationAssignment	SsoApplicationCfnProvisioner
 AWS::SSO::Assignment	SsoAssignmentCfnProvisioner
 AWS::SSO::Instance	SsoInstanceCfnProvisioner
+AWS::SSO::InstanceAccessControlAttributeConfiguration	SsoApplicationCfnProvisioner
 AWS::SSO::PermissionSet	SsoPermissionSetCfnProvisioner
 AWS::SageMaker::Domain	SageMakerDomainCfnProvisioner
 AWS::SageMaker::Endpoint	SageMakerCfnProvisioner

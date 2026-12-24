@@ -278,7 +278,7 @@ public class CloudControlService {
             "AWS::LakeFormation::PrincipalPermissions", "AWS::LakeFormation::Tag",
             "AWS::LakeFormation::TagAssociation",
             "AWS::Logs::AccountPolicy", "AWS::RAM::PrincipalAssociation", "AWS::RAM::ResourceAssociation",
-            "AWS::S3Tables::Namespace", "AWS::SageMaker::UserProfile");
+            "AWS::S3Tables::Namespace", "AWS::SSO::ApplicationAssignment", "AWS::SageMaker::UserProfile");
 
     /** The properties whose values an identifier has in front of the physical id, by type. */
     private static final Map<String, List<String>> PARENTS_IN_IDENTIFIER = Map.of(
@@ -629,7 +629,8 @@ public class CloudControlService {
                 case "AWS::ElasticBeanstalk::ApplicationVersion", "AWS::ElasticBeanstalk::ConfigurationTemplate" ->
                         physicalId.substring(physicalId.lastIndexOf('|') + 1);
                 case "AWS::Budgets::BudgetsAction", "AWS::IdentityStore::Group",
-                        "AWS::IdentityStore::GroupMembership" -> physicalId.split("\\|", 2)[0];
+                        "AWS::IdentityStore::GroupMembership", "AWS::SSM::ResourcePolicy" ->
+                        physicalId.split("\\|", 2)[0];
                 default -> physicalId;
             });
         }
@@ -844,6 +845,9 @@ public class CloudControlService {
             case "AWS::SES::CustomVerificationEmailTemplate" -> "TemplateName";
             case "AWS::SES::Tenant" -> "TenantName";
             case "AWS::SES::VdmAttributes" -> "VdmAttributesResourceId";
+            case "AWS::SSO::Application" -> "ApplicationArn";
+            case "AWS::SSO::InstanceAccessControlAttributeConfiguration" -> "InstanceArn";
+            case "AWS::SSM::ResourcePolicy" -> "PolicyId";
             default -> "Id";
         };
     }

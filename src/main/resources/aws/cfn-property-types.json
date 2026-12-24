@@ -211,6 +211,10 @@
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
     "AWS::SSM::PatchBaseline": "AWS::SSM::PatchBaseline",
     "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync",
+    "AWS::SSM::ResourcePolicy": "AWS::SSM::ResourcePolicy",
+    "AWS::SSO::Application": "AWS::SSO::Application",
+    "AWS::SSO::ApplicationAssignment": "AWS::SSO::ApplicationAssignment",
+    "AWS::SSO::InstanceAccessControlAttributeConfiguration": "AWS::SSO::InstanceAccessControlAttributeConfiguration",
     "AWS::SageMaker::Domain": "AWS::SageMaker::Domain",
     "AWS::SageMaker::Endpoint": "AWS::SageMaker::Endpoint",
     "AWS::SageMaker::EndpointConfig": "AWS::SageMaker::EndpointConfig",
@@ -22177,6 +22181,218 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 64
+    },
+    "AWS::SSM::ResourcePolicy": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "String",
+        "Policy": "Json",
+        "PolicyId": "String",
+        "PolicyHash": "String"
+      },
+      "required": [
+        "ResourceArn",
+        "Policy"
+      ]
+    },
+    "AWS::SSO::Application": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::SSO::Application.Name",
+        "Description": "AWS::SSO::Application.Description",
+        "InstanceArn": "AWS::SSO::Application.InstanceArn",
+        "ApplicationArn": "AWS::SSO::Application.ApplicationArn",
+        "ApplicationProviderArn": "AWS::SSO::Application.ApplicationProviderArn",
+        "Status": "String",
+        "PortalOptions": "AWS::SSO::Application/PortalOptionsConfiguration",
+        "IdentityStoreArn": "AWS::SSO::Application.IdentityStoreArn",
+        "Tags": "AWS::SSO::Application.Tags"
+      },
+      "required": [
+        "Name",
+        "InstanceArn",
+        "ApplicationProviderArn"
+      ]
+    },
+    "AWS::SSO::Application.ApplicationArn": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 1224,
+      "pattern": "^arn:aws(-[a-z]{1,5}){0,3}:sso::\\d{12}:application/(sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}$"
+    },
+    "AWS::SSO::Application.ApplicationProviderArn": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 1224,
+      "pattern": "^arn:aws(-[a-z]{1,5}){0,3}:sso::aws:applicationProvider/[a-zA-Z0-9-/]+$"
+    },
+    "AWS::SSO::Application.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SSO::Application.IdentityStoreArn": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 1224,
+      "pattern": "^arn:aws(-[a-z]{1,5}){0,3}:identitystore::\\d{12}:identitystore/d-[0-9a-f]{10}$"
+    },
+    "AWS::SSO::Application.InstanceArn": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 1224,
+      "pattern": "^arn:aws(-[a-z]{1,5}){0,3}:sso:::instance/(sso)?ins-[a-zA-Z0-9-.]{16}$"
+    },
+    "AWS::SSO::Application.Name": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255,
+      "pattern": "^[\\w+=,.@-]+$"
+    },
+    "AWS::SSO::Application.Tags": {
+      "type": "list",
+      "member": "AWS::SSO::Application/Tag",
+      "maxItems": 75,
+      "uniqueItems": false
+    },
+    "AWS::SSO::Application/PortalOptionsConfiguration": {
+      "type": "structure",
+      "members": {
+        "Visibility": "String",
+        "SignInOptions": "AWS::SSO::Application/SignInOptions"
+      }
+    },
+    "AWS::SSO::Application/SignInOptions": {
+      "type": "structure",
+      "members": {
+        "Origin": "String",
+        "ApplicationUrl": "AWS::SSO::Application/SignInOptions.ApplicationUrl"
+      },
+      "required": [
+        "Origin"
+      ]
+    },
+    "AWS::SSO::Application/SignInOptions.ApplicationUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^http(s)?:\\/\\/[-a-zA-Z0-9+&@#\\/%?=~_|!:,.;]*[-a-zA-Z0-9+&bb@#\\/%?=~_|]$"
+    },
+    "AWS::SSO::Application/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::SSO::Application/Tag.Key",
+        "Value": "AWS::SSO::Application/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SSO::Application/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[\\w+=,.@-]+$"
+    },
+    "AWS::SSO::Application/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[\\w+=,.@-]+$"
+    },
+    "AWS::SSO::ApplicationAssignment": {
+      "type": "structure",
+      "members": {
+        "ApplicationArn": "AWS::SSO::ApplicationAssignment.ApplicationArn",
+        "PrincipalType": "String",
+        "PrincipalId": "AWS::SSO::ApplicationAssignment.PrincipalId"
+      },
+      "required": [
+        "ApplicationArn",
+        "PrincipalType",
+        "PrincipalId"
+      ]
+    },
+    "AWS::SSO::ApplicationAssignment.ApplicationArn": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 1224,
+      "pattern": "arn:aws(-[a-z]{1,5}){0,3}:sso::\\d{12}:application/(sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}"
+    },
+    "AWS::SSO::ApplicationAssignment.PrincipalId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 47,
+      "pattern": "^([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$"
+    },
+    "AWS::SSO::InstanceAccessControlAttributeConfiguration": {
+      "type": "structure",
+      "members": {
+        "InstanceArn": "AWS::SSO::InstanceAccessControlAttributeConfiguration.InstanceArn",
+        "InstanceAccessControlAttributeConfiguration": "AWS::SSO::InstanceAccessControlAttributeConfiguration.InstanceAccessControlAttributeConfiguration",
+        "AccessControlAttributes": "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttributeList"
+      },
+      "required": [
+        "InstanceArn"
+      ]
+    },
+    "AWS::SSO::InstanceAccessControlAttributeConfiguration.InstanceAccessControlAttributeConfiguration": {
+      "type": "structure",
+      "members": {
+        "AccessControlAttributes": "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttributeList"
+      },
+      "required": [
+        "AccessControlAttributes"
+      ]
+    },
+    "AWS::SSO::InstanceAccessControlAttributeConfiguration.InstanceArn": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 1224,
+      "pattern": "arn:aws(-[a-z]{1,5}){0,3}:sso:::instance/(sso)?ins-[a-zA-Z0-9-.]{16}"
+    },
+    "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttribute": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttribute.Key",
+        "Value": "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttributeValue"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttribute.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "[\\p{L}\\p{Z}\\p{N}_.:\\/=+\\-@]+"
+    },
+    "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttributeList": {
+      "type": "list",
+      "member": "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttribute",
+      "maxItems": 50
+    },
+    "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttributeValue": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttributeValueSourceList"
+      },
+      "required": [
+        "Source"
+      ]
+    },
+    "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttributeValueSource": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "[\\p{L}\\p{Z}\\p{N}_.:\\/=+\\-@\\[\\]\\{\\}\\$\\\\\"]*"
+    },
+    "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttributeValueSourceList": {
+      "type": "list",
+      "member": "AWS::SSO::InstanceAccessControlAttributeConfiguration/AccessControlAttributeValueSource",
+      "maxItems": 1
     },
     "AWS::SageMaker::Domain": {
       "type": "structure",

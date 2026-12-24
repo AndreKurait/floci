@@ -1726,6 +1726,13 @@
     "a": {"ResourceAssociations": [{"ResourceArn": {"Fn::Sub": ["arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Name}", {"Name": {"Ref": "C1"}}]}}, {"ResourceArn": {"Fn::Sub": ["arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Name}", {"Name": {"Ref": "C2"}}]}}], "SuppressionAttributes": {"SuppressedReasons": ["BOUNCE"], "SuppressionScope": "TENANT"}, "ReputationEntity": {"Policy": {"ReputationEntityPolicy": {"Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:aws:reputation-policy/strict"}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"ResourceAssociations": [{"ResourceArn": {"Fn::Sub": ["arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Name}", {"Name": {"Ref": "C2"}}]}}, {"ResourceArn": {"Fn::Sub": ["arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Name}", {"Name": {"Ref": "C3"}}]}}], "SuppressionAttributes": {"SuppressedReasons": ["COMPLAINT"], "SuppressionScope": "ACCOUNT"}, "ReputationEntity": {"Policy": {"ReputationEntityPolicy": {"Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:aws:reputation-policy/none"}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "SsmResourcePolicy": {
+    "type": "AWS::SSM::ResourcePolicy",
+    "extra": {"P": {"Type": "AWS::SSM::Parameter", "Properties": {"Name": "/{S}/shared", "Type": "String", "Tier": "Advanced", "Value": "v"}}},
+    "fixed": {"ResourceArn": {"Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${P}"}},
+    "a": {"Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": {"Fn::Sub": "arn:${AWS::Partition}:iam::111122223333:root"}}, "Action": ["ssm:GetParameter"], "Resource": "*"}]}},
+    "b": {"Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": {"Fn::Sub": "arn:${AWS::Partition}:iam::111122223333:root"}}, "Action": ["ssm:GetParameter", "ssm:GetParameters"], "Resource": "*"}]}}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

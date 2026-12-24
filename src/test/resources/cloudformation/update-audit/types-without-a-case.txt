@@ -207,8 +207,11 @@ AWS::SSM::Association
 AWS::SSM::Document
 AWS::SSM::PatchBaseline
 AWS::SSM::ResourceDataSync
+AWS::SSO::Application
+AWS::SSO::ApplicationAssignment
 AWS::SSO::Assignment
 AWS::SSO::Instance
+AWS::SSO::InstanceAccessControlAttributeConfiguration
 AWS::SageMaker::Endpoint
 AWS::SecretsManager::RotationSchedule
 AWS::SecretsManager::SecretTargetAttachment

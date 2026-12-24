@@ -477,8 +477,12 @@ AWS::SSM::Document		Attachments,Content,DocumentFormat,DocumentType,Name,Require
 AWS::SSM::Parameter	Arn	AllowedPattern,DataType,Description,Name,Policies,Tags,Tier,Type,Value
 AWS::SSM::PatchBaseline	Id	ApprovalRules,ApprovedPatches,ApprovedPatchesComplianceLevel,ApprovedPatchesEnableNonSecurity,AvailableSecurityUpdatesComplianceStatus,DefaultBaseline,Description,GlobalFilters,Name,OperatingSystem,PatchGroups,RejectedPatches,RejectedPatchesAction,Sources,Tags
 AWS::SSM::ResourceDataSync		BucketName,BucketPrefix,BucketRegion,KMSKeyArn,S3Destination,SyncFormat,SyncName,SyncSource,SyncType
+AWS::SSM::ResourcePolicy	PolicyHash,PolicyId	Policy,ResourceArn
+AWS::SSO::Application	ApplicationArn,IdentityStoreArn	ApplicationProviderArn,Description,InstanceArn,Name,PortalOptions,Status,Tags
+AWS::SSO::ApplicationAssignment		ApplicationArn,PrincipalId,PrincipalType
 AWS::SSO::Assignment		InstanceArn,PermissionSetArn,PrincipalId,PrincipalType,TargetId,TargetType
 AWS::SSO::Instance	IdentityStoreId,InstanceArn,OwnerAccountId,Status	Name,Tags
+AWS::SSO::InstanceAccessControlAttributeConfiguration		AccessControlAttributes,InstanceArn
 AWS::SSO::PermissionSet	PermissionSetArn	CustomerManagedPolicyReferences,Description,InlinePolicy,InstanceArn,ManagedPolicies,Name,PermissionsBoundary,RelayStateType,SessionDuration,Tags
 AWS::SageMaker::Domain	DomainArn,DomainId,HomeEfsFileSystemId,SecurityGroupIdForDomainBoundary,SingleSignOnApplicationArn,SingleSignOnManagedApplicationInstanceId,Url	AppNetworkAccessType,AppSecurityGroupManagement,AuthMode,DefaultSpaceSettings,DefaultUserSettings,DomainName,DomainSettings,HomeEfsFileSystemCreation,KmsKeyId,SubnetIds,TagPropagation,Tags,VpcId	iam:PassRole
 AWS::SageMaker::Endpoint	EndpointArn	DeploymentConfig,EndpointConfigName,EndpointName,ExcludeRetainedVariantProperties,RetainAllVariantProperties,RetainDeploymentConfig,Tags

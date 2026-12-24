@@ -478,8 +478,12 @@ AWS::SSM::Document	own
 AWS::SSM::Parameter	own
 AWS::SSM::PatchBaseline	own
 AWS::SSM::ResourceDataSync	own
+AWS::SSM::ResourcePolicy	own
+AWS::SSO::Application	own
+AWS::SSO::ApplicationAssignment	own
 AWS::SSO::Assignment	none:no property is updated in place
 AWS::SSO::Instance	replay
+AWS::SSO::InstanceAccessControlAttributeConfiguration	own
 AWS::SSO::PermissionSet	own
 AWS::SageMaker::Domain	own
 AWS::SageMaker::Endpoint	own

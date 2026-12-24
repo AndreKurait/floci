@@ -161,7 +161,21 @@ assigns a user or group to an account with a permission set. Every property requ
 is there already fails the create. `Ref` returns the properties in the order `InstanceArn`, `TargetId`, `TargetType`,
 `PermissionSetArn`, `PrincipalType` and `PrincipalId`, joined by `|`.
 
-Both make their requests with the permissions of the stack's service role or caller; see
+[`AWS::SSO::Application`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sso-application.html)
+makes a customer managed application. `Ref` and `Fn::GetAtt ApplicationArn` return its ARN. `Name`, `Description`,
+`Status`, the sign-in options and the tags change in place; a dropped setting stays as it is, and so does the portal's
+`Visibility`, which
+[`UpdateApplication`](https://docs.aws.amazon.com/singlesignon/latest/APIReference/API_UpdateApplication.html) doesn't
+take. [`AWS::SSO::ApplicationAssignment`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sso-applicationassignment.html)
+gives a user or group access to it; every property requires replacement, and `Ref` returns the `ApplicationArn`,
+`PrincipalType` and `PrincipalId`, joined by `|`.
+
+[`AWS::SSO::InstanceAccessControlAttributeConfiguration`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sso-instanceaccesscontrolattributeconfiguration.html)
+sets the attributes an instance controls access by. An instance that has a configuration already fails the create. The
+list may also be given in the older `InstanceAccessControlAttributeConfiguration` structure, and an update that drops
+it leaves it. The page doesn't say what `Ref` returns; it's the instance's ARN, the type's identifier.
+
+They make their requests with the permissions of the stack's service role or caller; see
 [IAM enforcement](cloudformation.md#iam-enforcement).
 
 ## AWS-compatible failures and state

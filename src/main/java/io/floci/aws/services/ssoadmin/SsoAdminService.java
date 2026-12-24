@@ -1648,6 +1648,12 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         return updated;
     }
 
+    /** Gives an application that is there the settings {@code before} has, as it was read. */
+    public synchronized void restoreApplication(SsoApplication before) {
+        getApplication(before.applicationArn());
+        applicationUpdateOverrides.put(before.applicationArn(), before);
+    }
+
     public RegionMetadata describeRegion(JsonNode request) {
         SsoInstance instance = requireInstance(required(request, "InstanceArn"));
         String regionName = validateRegionName(required(request, "RegionName"));

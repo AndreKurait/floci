@@ -28661,6 +28661,122 @@
         ]
       }
     },
+    "AWS::SSM::ResourcePolicy": {
+      "identifier": [
+        "PolicyId",
+        "ResourceArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ssm:PutResourcePolicy",
+            "call": "ssm:PutResourcePolicy",
+            "members": {
+              "ResourceArn": "ResourceArn"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ssm:PutResourcePolicy",
+            "call": "ssm:PutResourcePolicy",
+            "members": {
+              "ResourceArn": "ResourceArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ssm:DeleteResourcePolicy",
+            "call": "ssm:DeleteResourcePolicy",
+            "members": {
+              "ResourceArn": "ResourceArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::SSO::Application": {
+      "identifier": [
+        "ApplicationArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sso:CreateApplication",
+            "call": "sso:CreateApplication",
+            "members": {
+              "ApplicationProviderArn": "ApplicationProviderArn",
+              "InstanceArn": "InstanceArn"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "sso:UpdateApplication",
+            "call": "sso:UpdateApplication",
+            "members": {
+              "ApplicationArn": "ApplicationArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sso:DeleteApplication",
+            "call": "sso:DeleteApplication",
+            "members": {
+              "ApplicationArn": "ApplicationArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "sso:TagResource",
+            "call": "sso:TagResource",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "sso:UntagResource",
+            "call": "sso:UntagResource",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::SSO::ApplicationAssignment": {
+      "identifier": [
+        "ApplicationArn",
+        "PrincipalType",
+        "PrincipalId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sso:CreateApplicationAssignment",
+            "call": "sso:CreateApplicationAssignment",
+            "members": {
+              "ApplicationArn": "ApplicationArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sso:DeleteApplicationAssignment",
+            "call": "sso:DeleteApplicationAssignment",
+            "members": {
+              "ApplicationArn": "ApplicationArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::SSO::Assignment": {
       "identifier": [
         "InstanceArn",
@@ -28741,6 +28857,40 @@
           {
             "action": "sso:UntagResource",
             "call": "sso:UntagResource",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::SSO::InstanceAccessControlAttributeConfiguration": {
+      "identifier": [
+        "InstanceArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sso:CreateInstanceAccessControlAttributeConfiguration",
+            "call": "sso:CreateInstanceAccessControlAttributeConfiguration",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "sso:UpdateInstanceAccessControlAttributeConfiguration",
+            "call": "sso:UpdateInstanceAccessControlAttributeConfiguration",
+            "members": {
+              "InstanceArn": "InstanceArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sso:DeleteInstanceAccessControlAttributeConfiguration",
+            "call": "sso:DeleteInstanceAccessControlAttributeConfiguration",
             "members": {
               "InstanceArn": "InstanceArn"
             }

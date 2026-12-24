@@ -2192,6 +2192,18 @@
     "S3Destination",
     "SyncType"
   ],
+  "AWS::SSM::ResourcePolicy": [
+    "ResourceArn"
+  ],
+  "AWS::SSO::Application": [
+    "ApplicationProviderArn",
+    "InstanceArn"
+  ],
+  "AWS::SSO::ApplicationAssignment": [
+    "ApplicationArn",
+    "PrincipalId",
+    "PrincipalType"
+  ],
   "AWS::SSO::Assignment": [
     "InstanceArn",
     "TargetId",
@@ -2201,6 +2213,9 @@
     "PrincipalId"
   ],
   "AWS::SSO::Instance": [],
+  "AWS::SSO::InstanceAccessControlAttributeConfiguration": [
+    "InstanceArn"
+  ],
   "AWS::SSO::PermissionSet": [
     "InstanceArn",
     "Name"

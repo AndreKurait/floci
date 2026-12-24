@@ -906,6 +906,11 @@ They also take the Region's OpsItem group, `arn:aws:ssm:<region>:<account>:opsit
 [lets other accounts work with OpsItems](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutResourcePolicy.html).
 Floci has no OpsItems, so that policy is stored only.
 
+[`AWS::SSM::ResourcePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ssm-resourcepolicy.html)
+gives one of them its policy. A resource that has one already fails the create. An update changes the document under the
+same `PolicyId`, a failed one puts the earlier document back, and a delete leaves a policy that someone else attached
+later. `Ref` returns `<policy ID>|<resource ARN>`, the type's identifier, since the page doesn't say what it returns.
+
 ## Parameter Types
 
 All AWS parameter types are accepted: `String`, `StringList`, `SecureString`.

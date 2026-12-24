@@ -478,8 +478,12 @@ AWS::SSM::Document	provisioner
 AWS::SSM::Parameter	provisioner
 AWS::SSM::PatchBaseline	provisioner
 AWS::SSM::ResourceDataSync	provisioner
+AWS::SSM::ResourcePolicy	engine
+AWS::SSO::Application	engine
+AWS::SSO::ApplicationAssignment	engine
 AWS::SSO::Assignment	engine
 AWS::SSO::Instance	engine
+AWS::SSO::InstanceAccessControlAttributeConfiguration	engine
 AWS::SSO::PermissionSet	engine
 AWS::SageMaker::Domain	engine
 AWS::SageMaker::Endpoint	engine
