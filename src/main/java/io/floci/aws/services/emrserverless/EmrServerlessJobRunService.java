@@ -1048,7 +1048,7 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
                 ? onPlatform.asInterruptible() : onPlatform;
         executing.add(run.getJobRunId());
         long launchedIn = generation;
-        runExecutor.execute(() -> execute(launched.withImagePullSourceArn(app.getArn()), launchedIn));
+        runExecutor.execute(() -> execute(launched.withSourceArn(app.getArn()), launchedIn));
     }
 
     /** The runner of the docker runner mode, or null in the immediate one. */
@@ -1127,7 +1127,7 @@ public class EmrServerlessJobRunService implements Resettable, AccountPurgeable,
                 withItsOwnCredentials(sparkDefaults, sparkDefaults, session.getReleaseLabel()),
                 sparkConnectServer(session.getReleaseLabel()), null, limit, null, null,
                 driverEnvironment(sparkDefaults), archives(sparkDefaults), null, Map.of(), Map.of(), Map.of(),
-                Map.of(), Map.of(), executors(app, executorContainers));
+                Map.of(), Map.of(), executors(app, executorContainers)).withSourceArn(app.getArn());
         SparkJobRunner.Job listening = job.withPlatform(
                 honourArchitectures ? DockerPlatforms.forArchitecture(app.getArchitecture()) : null).listeningOn(port);
         return servesDriverUis() && writesEventLogs(sparkDefaults) ? listening.keepingEventLogs() : listening;

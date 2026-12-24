@@ -120,6 +120,7 @@ class EmrServerlessSessionServerTest {
         // "spark.connect.grpc.binding.address is reserved by EMR Serverless and cannot be overridden by users."
         assertFalse(job.sparkDefaults().containsKey("spark.connect.grpc.binding.address"));
         assertEquals(ROLE, job.executionRole());
+        assertEquals(started.getArn().replaceFirst("/sessions/.*", ""), job.sourceArn());
         // The session's 24 hours count from when its server answers, so the runner keeps no clock of its own.
         assertEquals(Duration.ZERO, job.timeout());
     }

@@ -461,7 +461,12 @@ worker of its own on EMR Serverless (see **Executors** below).
   Floci, so the job's own SDK clients reach Floci too. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an
   execution role of another account gets no session: the run fails without starting, as a role can be passed only
   to a service of its own account. So does one IAM does not hold in the application's account, which gets no
-  placeholder credentials then. A run's `executionIamPolicy`, its `policy` and its `policyArns`, scopes that
+  placeholder credentials then, and one whose trust policy does not let `emr-serverless.amazonaws.com` assume it for
+  the application (`aws:SourceArn` is the application's ARN, `aws:SourceAccount` its account): the run ends `FAILED`,
+  its `stateDetails` with AWS's `Could not assume execution role <role name> because it does not exist or is not set
+  up with the required trust relationship.` ("Troubleshooting errors in EMR Serverless"). It is read for each attempt,
+  and for a session as for a run; `StartJobRun` and `StartSession` themselves do not refuse. A run's
+  `executionIamPolicy`, its `policy` and its `policyArns`, scopes that
   session as an assumed role's session policies do, so with IAM enforcement on "The resulting job IAM role
   permissions will be an intersection of this policy and the policy associated with your job execution role".
   `StartJobRun` refuses an inline policy outside 1 to 2,048 characters, more than 10 policy ARNs, or

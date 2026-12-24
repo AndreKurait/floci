@@ -21,7 +21,11 @@ import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
+import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
@@ -29,6 +33,7 @@ import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -38,6 +43,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
@@ -730,6 +736,100 @@ class EmrServerlessSparkRunnerTest {
         verify(lifecycle, never()).create(any());
         verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
                 any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            lambda.amazonaws.com        | {}
+            emr-serverless.amazonaws.com | {"ArnLike":{"aws:SourceArn":"arn:aws:emr-serverless:*:*:/applications/b"}}
+            emr-serverless.amazonaws.com | {"StringEquals":{"aws:SourceAccount":"444455556666"}}
+            """, delimiter = '|')
+    void aRunWhoseRoleDoesNotTrustEmrServerlessStartsNoDriverUnderEnforcement(String service, String condition) {
+        IamService iam = trusting(service, condition);
+
+        SparkJobRunner.Outcome outcome = enforcing(iam).run(roleJob("emr-serverless"), progress);
+
+        assertEquals(SparkJobRunner.Outcome.couldNotStart("Could not assume execution role job because it does not"
+                + " exist or is not set up with the required trust relationship."), outcome);
+        verify(lifecycle, never()).create(any());
+        verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{}",
+        "{\"StringEquals\":{\"aws:SourceAccount\":\"123456789012\"}}",
+        "{\"ArnLike\":{\"aws:SourceArn\":\"arn:aws:emr-serverless:*:123456789012:/applications/*\"}}",
+        "{\"ArnEquals\":{\"aws:SourceArn\":\"" + APPLICATION + "\"}}"})
+    void aRunWhoseRoleTrustsEmrServerlessRunsWithItsSessionUnderEnforcement(String condition) {
+        IamService iam = trusting("emr-serverless.amazonaws.com", condition);
+
+        SparkJobRunner.Outcome outcome = enforcing(iam).run(roleJob("emr-serverless"), progress);
+
+        assertEquals(SparkJobRunner.Outcome.exitedWith(0), outcome);
+        verify(iam).registerLambdaExecutionRoleSession(eq("123456789012"), any(), any(), any(), eq(ROLE), any(), any(),
+                any(), any());
+    }
+
+    // Each attempt of a run asks again, as each makes a session of its own.
+    @Test
+    void aTrustTakenBackRefusesTheNextAttempt() {
+        IamService iam = trusting("emr-serverless.amazonaws.com", "{}");
+        EmrServerlessSparkRunner runner = enforcing(iam);
+        assertEquals(SparkJobRunner.Outcome.exitedWith(0), runner.run(roleJob("emr-serverless"), progress));
+        iam.findRole("123456789012", "job").orElseThrow().setAssumeRolePolicyDocument(
+                trust("glue.amazonaws.com", "{}"));
+
+        assertTrue(runner.run(roleJob("emr-serverless"), progress).failure().startsWith(
+                "Could not assume execution role job "));
+        verify(iam, times(1)).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any(), any());
+    }
+
+    @Test
+    void anUntrustingRoleRunsWithEnforcementOff() {
+        IamService iam = trusting("lambda.amazonaws.com", "{}");
+        EmrServerlessSparkRunner runner = enforcing(iam);
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+
+        assertEquals(SparkJobRunner.Outcome.exitedWith(0), runner.run(roleJob("emr-serverless"), progress));
+        verify(iam).registerLambdaExecutionRoleSession(eq("123456789012"), any(), any(), any(), eq(ROLE), any(), any(),
+                any(), any());
+    }
+
+    private static final String ROLE = "arn:aws:iam::123456789012:role/job";
+    private static final String APPLICATION = "arn:aws:emr-serverless:eu-west-1:123456789012:/applications/app";
+
+    // Without its Condition where that is empty, which is no valid one.
+    private static String trust(String service, String condition) {
+        return "{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"" + service
+                + "\"},\"Action\":\"sts:AssumeRole\""
+                + ("{}".equals(condition) ? "" : ",\"Condition\":" + condition) + "}]}";
+    }
+
+    private static IamService trusting(String service, String condition) {
+        IamService iam = mock(IamService.class);
+        when(iam.findRole("123456789012", "job")).thenReturn(Optional.of(
+                new IamRole("AROAJOB", "job", "/", ROLE, trust(service, condition))));
+        return iam;
+    }
+
+    // A runner that reads the roles' own trust policies.
+    private EmrServerlessSparkRunner enforcing(IamService iam) {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        return runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS), null,
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config),
+                new ServiceRoleAuthorizer(config, iam, new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(),
+                        new IamPolicyEvaluator(JacksonConfig.jsonMapper())),
+                        mock(RoleResourceAccessAuthorizer.class)));
+    }
+
+    private static SparkJobRunner.Job roleJob(String service) {
+        return new SparkJobRunner.Job(service, "run-1", "123456789012", "eu-west-1", "emr-7.5.0", SPARK, null, null,
+                "floci-network", ROLE, Map.of(), List.of("s3://bucket/jobs/app.jar"), null, Duration.ZERO, null, null,
+                Map.of(), List.of(), null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), null)
+                .withSourceArn(APPLICATION);
     }
 
     @Test
@@ -2769,7 +2869,7 @@ class EmrServerlessSparkRunnerTest {
         when(lifecycle.resolveImageForLaunchWithCredentials(image, ImagePullPolicy.DEFAULT, null, credentialSource))
                 .thenReturn(new LaunchImage("sha256:pulled", "sha256:manifest"));
 
-        runner(builder, pulls).run(customImageJob(custom).withImagePullSourceArn(application), progress);
+        runner(builder, pulls).run(customImageJob(custom).withSourceArn(application), progress);
 
         verify(pulls).withEmrServerlessPull(eq(image), eq(application), any());
         verify(lifecycle).resolveImageForLaunchWithCredentials(image, ImagePullPolicy.DEFAULT, null, credentialSource);
@@ -2791,7 +2891,7 @@ class EmrServerlessSparkRunnerTest {
                 .thenThrow(new AwsException("DENIED", "Image access denied", 403));
 
         SparkJobRunner.Outcome outcome = runner(builder, pulls).run(
-                customImageJob(custom).withImagePullSourceArn(application), progress);
+                customImageJob(custom).withSourceArn(application), progress);
 
         assertEquals("Image access denied", outcome.failure());
         verify(lifecycle, never()).resolveImageForLaunch(anyString(), any(), any());
@@ -2814,7 +2914,7 @@ class EmrServerlessSparkRunnerTest {
                 "arn:aws:emr-serverless:eu-west-1:222222222222:/applications/app",
                 "arn:aws:emr-serverless:us-east-1:123456789012:/applications/app")) {
             assertEquals("The application's image-pull identity is unavailable",
-                    runner.run(customImageJob(custom).withImagePullSourceArn(source), progress).failure());
+                    runner.run(customImageJob(custom).withSourceArn(source), progress).failure());
         }
         verify(pulls, never()).withEmrServerlessPull(anyString(), anyString(), any());
         verify(lifecycle, never()).resolveImageForLaunch(anyString(), any(), any());
@@ -2840,6 +2940,11 @@ class EmrServerlessSparkRunnerTest {
 
     private EmrServerlessSparkRunner runner(ContainerBuilder builder, EcrWorkloadImagePull pulls,
                                             LambdaExecutionRoleCredentials credentials) {
+        return runner(builder, pulls, credentials, AllowingAuthorizers.allowServiceRoles());
+    }
+
+    private EmrServerlessSparkRunner runner(ContainerBuilder builder, EcrWorkloadImagePull pulls,
+                                            LambdaExecutionRoleCredentials credentials, ServiceRoleAuthorizer roles) {
         when(lifecycle.getDockerClient()).thenReturn(docker);
         when(lifecycle.create(any())).thenReturn("driver");
         when(lifecycle.startCreated(eq("driver"), any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
@@ -2851,8 +2956,8 @@ class EmrServerlessSparkRunnerTest {
         // An image pulled only when missing is there, by its own name.
         when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.PREFER_CACHED), isNull()))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
-        return new EmrServerlessSparkRunner(builder, lifecycle, logStreamer, awsEnv, credentials, s3, ecr, config,
-                new MutableClock(), Duration.ZERO, pulls);
+        return new EmrServerlessSparkRunner(builder, lifecycle, logStreamer, awsEnv, credentials, roles, s3, ecr,
+                config, new MutableClock(), Duration.ZERO, pulls);
     }
 
     // What the driver wrote, as Docker gives it once asked for an ended container's output.
@@ -2920,18 +3025,18 @@ class EmrServerlessSparkRunnerTest {
     @Test
     void jobCopiesKeepImagePullOwnershipAndGracefulCancellationTogether() {
         String sourceArn = "arn:aws:emr-serverless:eu-west-1:123456789012:/applications/app-one";
-        SparkJobRunner.Job base = job(Duration.ZERO).withImagePullSourceArn(sourceArn).asInterruptible();
+        SparkJobRunner.Job base = job(Duration.ZERO).withSourceArn(sourceArn).asInterruptible();
         List<SparkJobRunner.Job> copies = List.of(base.onStorage(new SparkJobRunner.Storage("home", "mnt")),
                 base.inImage("custom:latest"), base.withExecutors(null), base.listeningOn(1234),
                 base.onNetwork("owned-network"), base.keepingEventLogs(), base.withPlatform("linux/arm64"),
-                base.asInterruptible(), job(Duration.ZERO).asInterruptible().withImagePullSourceArn(sourceArn));
+                base.asInterruptible(), job(Duration.ZERO).asInterruptible().withSourceArn(sourceArn));
         for (SparkJobRunner.Job copy : copies) {
-            assertEquals(sourceArn, copy.imagePullSourceArn());
+            assertEquals(sourceArn, copy.sourceArn());
             assertTrue(copy.interruptible());
         }
-        assertEquals(sourceArn, job(Duration.ZERO).withImagePullSourceArn(sourceArn)
-                .keepingEventLogs().imagePullSourceArn());
-        assertFalse(job(Duration.ZERO).withImagePullSourceArn(sourceArn).keepingEventLogs().interruptible());
+        assertEquals(sourceArn, job(Duration.ZERO).withSourceArn(sourceArn)
+                .keepingEventLogs().sourceArn());
+        assertFalse(job(Duration.ZERO).withSourceArn(sourceArn).keepingEventLogs().interruptible());
     }
 
     private static SparkJobRunner.Job job(Duration timeout) {

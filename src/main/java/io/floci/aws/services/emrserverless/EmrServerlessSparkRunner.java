@@ -9,10 +9,12 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -30,6 +32,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
@@ -61,6 +64,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -572,6 +576,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // How often a running driver is looked at, as Batch's runner looks at its jobs.
     private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
     private static final String GZIP = "application/x-gzip";
+    private static final String EMR_SERVERLESS = "emr-serverless";
     // How long reading an ended driver's output may take; Docker's log rotation bounds its size.
     private static final Duration LOG_READ_TIMEOUT = Duration.ofSeconds(60);
 
@@ -595,6 +600,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private final ContainerLogStreamer logStreamer;
     private final LaunchedContainerAwsEnv awsEnv;
     private final LambdaExecutionRoleCredentials roleCredentials;
+    private final ServiceRoleAuthorizer roles;
     private final S3Service s3Service;
     private final EcrRegistryManager ecrRegistryManager;
     private final EcrWorkloadImagePull imagePulls;
@@ -605,40 +611,42 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     @Inject
     public EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                     ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
-                                    LambdaExecutionRoleCredentials roleCredentials, S3Service s3Service,
-                                    EcrRegistryManager ecrRegistryManager, EmulatorConfig config, Clock clock,
-                                    EcrWorkloadImagePull imagePulls) {
-        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, s3Service, ecrRegistryManager,
-                config, clock, POLL_INTERVAL, imagePulls);
+                                    LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
+                                    S3Service s3Service, EcrRegistryManager ecrRegistryManager, EmulatorConfig config,
+                                    Clock clock, EcrWorkloadImagePull imagePulls) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Service,
+                ecrRegistryManager, config, clock, POLL_INTERVAL, imagePulls);
     }
 
     public EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                     ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
-                                    LambdaExecutionRoleCredentials roleCredentials, S3Service s3Service,
-                                    EcrRegistryManager ecrRegistryManager, EmulatorConfig config, Clock clock) {
-        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, s3Service, ecrRegistryManager,
-                config, clock, POLL_INTERVAL, null);
+                                    LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
+                                    S3Service s3Service, EcrRegistryManager ecrRegistryManager, EmulatorConfig config,
+                                    Clock clock) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Service,
+                ecrRegistryManager, config, clock, POLL_INTERVAL, null);
     }
 
     EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                              ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
-                             LambdaExecutionRoleCredentials roleCredentials, S3Service s3Service,
-                             EcrRegistryManager ecrRegistryManager, EmulatorConfig config, Clock clock,
-                             Duration pollInterval) {
-        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, s3Service, ecrRegistryManager,
-                config, clock, pollInterval, null);
+                             LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
+                             S3Service s3Service, EcrRegistryManager ecrRegistryManager, EmulatorConfig config,
+                             Clock clock, Duration pollInterval) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Service,
+                ecrRegistryManager, config, clock, pollInterval, null);
     }
 
     EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                              ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
-                             LambdaExecutionRoleCredentials roleCredentials, S3Service s3Service,
-                             EcrRegistryManager ecrRegistryManager, EmulatorConfig config, Clock clock,
-                             Duration pollInterval, EcrWorkloadImagePull imagePulls) {
+                             LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
+                             S3Service s3Service, EcrRegistryManager ecrRegistryManager, EmulatorConfig config,
+                             Clock clock, Duration pollInterval, EcrWorkloadImagePull imagePulls) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.awsEnv = awsEnv;
         this.roleCredentials = roleCredentials;
+        this.roles = Objects.requireNonNull(roles, "roles");
         this.s3Service = s3Service;
         this.ecrRegistryManager = ecrRegistryManager;
         this.imagePulls = imagePulls;
@@ -665,6 +673,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             accountServices.computeIfAbsent(job.accountId(), account -> ConcurrentHashMap.newKeySet())
                     .add(job.service());
+            requireAssumable(job);
             credentials = roleCredentials.forRole(job.executionRole(), job.accountId(), job.runId(),
                     progress.sessionPolicy(), progress.sessionPolicyArns());
             Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
@@ -882,6 +891,34 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             credentials.ifPresent(session -> roleCredentials.unregister(job.accountId(), session.accessKeyId()));
         }
+    }
+
+    /**
+     * Refuses an EMR Serverless run or session whose execution role EMR Serverless may not assume for its application,
+     * under IAM enforcement, before a session of the role is made, in the words of the user guide's "Troubleshooting
+     * errors in EMR Serverless": "This error indicates that the job runtime role that you specified for the job doesn't
+     * exist, or that the role doesn't have a trust relationship for EMR Serverless permissions"
+     * (https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/jobs-troubleshoot.html). The other services
+     * whose jobs run here do not assume a job's role themselves: an EMR cluster's instances do, and an EMR on EKS job's
+     * pods.
+     */
+    private void requireAssumable(Job job) {
+        if (!EMR_SERVERLESS.equals(job.service())) {
+            return;
+        }
+        Optional<String> refusal = roles.refusal(job.executionRole(), job.accountId(),
+                ServicePrincipals.of(EMR_SERVERLESS), job.sourceArn(), List.of());
+        if (refusal.isPresent()) {
+            LOG.infov("{0} may not run as its execution role: {1}", job.runId(), refusal.get());
+            throw new IllegalArgumentException("Could not assume execution role " + roleName(job.executionRole())
+                    + " because it does not exist or is not set up with the required trust relationship.");
+        }
+    }
+
+    // The name of the role an ARN names, or the value itself where it names none.
+    private static String roleName(String role) {
+        return Optional.ofNullable(role).filter(AwsArnUtils::isArn).map(AwsArnUtils::parse)
+                .flatMap(AwsArnShapes::roleName).orElse(role);
     }
 
     @Override
@@ -1326,16 +1363,16 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private String customImageForLaunch(Job job, WorkerType workerType, String customImage, Progress progress) {
         String image = containerBuilder.resolveImage(ecrRegistryManager.rewriteImageUri(customImage));
         LaunchImage launched;
-        if (config.services().iam().enforcementEnabled() && "emr-serverless".equals(job.service())
+        if (config.services().iam().enforcementEnabled() && EMR_SERVERLESS.equals(job.service())
                 && EcrRegistryManager.ecrImage(image, config).isPresent()) {
-            if (imagePulls == null || !AwsArnUtils.isArnFor(job.imagePullSourceArn(), "emr-serverless")) {
+            if (imagePulls == null || !AwsArnUtils.isArnFor(job.sourceArn(), EMR_SERVERLESS)) {
                 throw new AwsException("AccessDeniedException", "The application's image-pull identity is unavailable", 403);
             }
-            AwsArnUtils.Arn source = AwsArnUtils.parse(job.imagePullSourceArn());
+            AwsArnUtils.Arn source = AwsArnUtils.parse(job.sourceArn());
             if (!source.accountId().equals(job.accountId()) || !source.region().equals(job.region())) {
                 throw new AwsException("AccessDeniedException", "The application's image-pull identity is unavailable", 403);
             }
-            launched = imagePulls.withEmrServerlessPull(image, job.imagePullSourceArn(),
+            launched = imagePulls.withEmrServerlessPull(image, job.sourceArn(),
                     credentials -> lifecycleManager.resolveImageForLaunchWithCredentials(
                             image, ImagePullPolicy.DEFAULT, job.platform(), credentials));
         } else {

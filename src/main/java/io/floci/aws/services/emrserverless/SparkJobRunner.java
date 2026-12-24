@@ -172,7 +172,8 @@ public interface SparkJobRunner {
      * container that something there listens on for Floci, which Floci reaches through the Docker host's loopback
      * interface only, as {@link Progress#listening} tells (0 for none); and whether an EMR Serverless Spark run's or
      * session's driver keeps its Spark event logs, in a Docker volume of its own, for its Spark History Server once it
-     * has ended ({@link EmrServerlessHistories}).
+     * has ended ({@link EmrServerlessHistories}); and the ARN of the resource the service asks for its role and its
+     * custom image for, {@code aws:SourceArn}, an EMR Serverless application's (null for a job of another service).
      */
     record Job(String service, String runId, String accountId, String region, String releaseLabel, Engine engine,
                String imageTemplate, String customImage, String dockerNetwork, String executionRole,
@@ -181,7 +182,7 @@ public interface SparkJobRunner {
                List<String> archives, Storage storage, Map<String, String> coreSite,
                Map<String, String> sparkLog4j2, Map<String, String> mapredSite, Map<String, String> hadoopLog4j,
                Map<String, String> hadoopEnvironment, Executors executors, String platform, int listenPort,
-               boolean keepsEventLogs, boolean interruptible, String imagePullSourceArn) {
+               boolean keepsEventLogs, boolean interruptible, String sourceArn) {
 
         /** A job whose driver listens on no port for Floci. */
         public Job(String service, String runId, String accountId, String region, String releaseLabel, Engine engine,
@@ -217,7 +218,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible, imagePullSourceArn);
+                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible, sourceArn);
         }
 
         /** This job, run in {@code image}. */
@@ -225,7 +226,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, image, customImage, dockerNetwork,
                     executionRole, sparkDefaults, application, command, timeout, logFolder, cloudWatchLogs, environment,
                     archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j, hadoopEnvironment, executors,
-                    platform, listenPort, keepsEventLogs, interruptible, imagePullSourceArn);
+                    platform, listenPort, keepsEventLogs, interruptible, sourceArn);
         }
 
         /** This job, its executors where {@code executors} has them. */
@@ -233,7 +234,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible, imagePullSourceArn);
+                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible, sourceArn);
         }
 
         /** This job, its driver listening on {@code port} for Floci (0 for none). */
@@ -241,7 +242,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, port, keepsEventLogs, interruptible, imagePullSourceArn);
+                    hadoopEnvironment, executors, platform, port, keepsEventLogs, interruptible, sourceArn);
         }
 
         /** This job, its containers on {@code network} (null for the global default). */
@@ -249,7 +250,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     network, executionRole, sparkDefaults, application, command, timeout, logFolder, cloudWatchLogs,
                     environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j, hadoopEnvironment,
-                    executors, platform, listenPort, keepsEventLogs, interruptible, imagePullSourceArn);
+                    executors, platform, listenPort, keepsEventLogs, interruptible, sourceArn);
         }
 
         /** This job, its Spark event logs kept for its Spark History Server once it ends. */
@@ -257,7 +258,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, listenPort, true, interruptible, imagePullSourceArn);
+                    hadoopEnvironment, executors, platform, listenPort, true, interruptible, sourceArn);
         }
 
         /**
@@ -269,7 +270,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, true, imagePullSourceArn);
+                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, true, sourceArn);
         }
 
         /** This job, its containers run for {@code platform} (null for the Docker host's own). */
@@ -277,11 +278,14 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible, imagePullSourceArn);
+                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible, sourceArn);
         }
 
-        /** The owning application's identity for pulling its custom image. */
-        public Job withImagePullSourceArn(String sourceArn) {
+        /**
+         * This job, the service asking for its role and its custom image for the resource {@code sourceArn} names, the
+         * application an EMR Serverless run or session is on.
+         */
+        public Job withSourceArn(String sourceArn) {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
