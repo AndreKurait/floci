@@ -26,6 +26,7 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -336,6 +337,12 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("InstanceId", instance.getInstanceId());
         r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         ec2Service.applyInstanceLaunchSettings(region, instance.getInstanceId(), launchSettings);
+        if (Boolean.FALSE.equals(sourceDestCheck)) {
+            // RunInstances has no such member, so it takes a request of its own.
+            ctx.requireCall(r, "ec2:ModifyInstanceAttribute", JsonNodeFactory.instance.objectNode()
+                    .put("InstanceId", instance.getInstanceId())
+                    .set("SourceDestCheck", JsonNodeFactory.instance.objectNode().put("Value", false)));
+        }
         reconcileInstanceSettings(region, instance, monitoring, sourceDestCheck, ebsOptimized, null, Set.of());
         ec2Service.awaitContainerLaunch(instance);
         assignIpv6Addresses(region, instance, ipv6Addresses, ipv6AddressCount);

@@ -638,6 +638,7 @@ are all it may need, more than one request takes, so Floci asks for less:
   [`ec2:ModifyInstanceAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceAttribute.html),
   and one of the first two of an `AWS::EC2::NetworkInterface`
   [`ec2:ModifyNetworkInterfaceAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyNetworkInterfaceAttribute.html).
+  A create that turns the check off needs the same action.
   `MapPublicIpOnLaunch` of an `AWS::EC2::Subnet` needs
   [`ec2:ModifySubnetAttribute`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifySubnetAttribute.html),
   also on a create that turns it on.

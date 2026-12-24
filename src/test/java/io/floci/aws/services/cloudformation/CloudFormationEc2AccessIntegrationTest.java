@@ -9,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
@@ -189,6 +190,29 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         assertUpdateRefused(opened, change, allow("ec2:CreateTags", "ec2:AssignPrivateIpAddresses"));
         assertUpdateRefused(opened, change, allow(change), statement("Deny", change, arn("security-group/" + group)));
         deploy("UpdateStack", caller(STACKS_ONLY, allow(change)), opened, "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    /** What makes one has no member for the source/destination check, so a request of its own turns it off. */
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', textBlock = """
+            NetworkInterface, CreateNetworkInterface, DeleteNetworkInterface, network-interface/, ``
+            Instance, RunInstances, TerminateInstances, instance/, `,"ImageId":"ami-12345678","InstanceType":"t3.micro"`
+            """)
+    void oneThatForwardsTrafficIsMadeOnlyByWhoMayModifyIt(String type, String create, String delete, String resource,
+                                                          String properties) {
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.5.0.0/16")).vpc().vpcId();
+        String made = resource("AWS::EC2::" + type, "\"SubnetId\":\"" + subnet(vpc, "10.5.1.0/24", "us-east-1a")
+                + "\",\"SourceDestCheck\":%s" + properties);
+        String modify = "ec2:Modify" + type + "Attribute";
+        String make = allow("ec2:" + create, "ec2:" + delete);
+
+        assertCreateRefused(caller(STACKS_ONLY, make), made.formatted(false), modify, resource);
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, make, allow(modify), statement("Deny", modify, arn(resource + "*"))),
+                made.formatted(false), modify, resource);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, make), made.formatted(true), "CREATE_COMPLETE");
         deleteStack(root);
     }
 

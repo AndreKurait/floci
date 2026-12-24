@@ -14,6 +14,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetAddress;
@@ -104,8 +105,13 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         publish(r, made);
         if (Boolean.FALSE.equals(ctx.resolveOptionalBoolean(props, "SourceDestCheck"))) {
-            CfnRollback.guarded(r, ctx, true, () -> ec2.deleteNetworkInterface(region, id), () -> { },
-                    () -> modify(region, id, List.of(), null, false));
+            CfnRollback.guarded(r, ctx, true, () -> ec2.deleteNetworkInterface(region, id), () -> { }, () -> {
+                // CreateNetworkInterface has no such member, so it takes a request of its own.
+                ctx.requireCall(r, "ec2:ModifyNetworkInterfaceAttribute", JsonNodeFactory.instance.objectNode()
+                        .put("NetworkInterfaceId", id)
+                        .set("SourceDestCheck", JsonNodeFactory.instance.objectNode().put("Value", false)));
+                modify(region, id, List.of(), null, false);
+            });
         }
     }
 
