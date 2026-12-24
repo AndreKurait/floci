@@ -180,7 +180,7 @@ class CfnHandlerAccessTest {
             AWS::RDS::DBCluster; SourceDBClusterIdentifier; rds:RestoreDBClusterToPointInTime; rds:CreateDBCluster
             AWS::RDS::DBInstance; DBSnapshotIdentifier; rds:RestoreDBInstanceFromDBSnapshot; rds:CreateDBInstance
             AWS::RDS::DBInstance; SourceDBInstanceIdentifier; rds:CreateDBInstanceReadReplica; rds:CreateDBInstance
-            AWS::RDS::DBInstance; SourceDBInstanceIdentifier; rds:RestoreDBInstanceToPointInTime; rds:CreateDBInstance
+            AWS::RDS::DBInstance; SourceDbiResourceId; rds:RestoreDBInstanceToPointInTime; rds:CreateDBInstance
             AWS::RDS::DBInstance; Engine; rds:CreateDBInstance; rds:RestoreDBInstanceFromDBSnapshot
             AWS::Redshift::Cluster; SnapshotIdentifier; redshift:RestoreFromClusterSnapshot; redshift:CreateCluster
             AWS::EC2::KeyPair; PublicKeyMaterial; ec2:ImportKeyPair; ec2:CreateKeyPair
@@ -194,6 +194,24 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(statement("Allow", needed), type, template));
         AwsException refused = assertRefused(() -> create(statement("Allow", other), type, template));
         assertTrue(refused.getMessage().contains(needed), refused.getMessage());
+    }
+
+    /** The source of a read replica is that of a restore where the template gives the time to restore. */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', textBlock = """
+            "RestoreTime": "2026-01-01T00:00:00Z"; true
+            "UseLatestRestorableTime": true; true
+            "UseLatestRestorableTime": "false"; false
+            "UseLatestRestorableTime": false; false
+            """)
+    void aTimeToRestoreMakesTheSourceNoneOfAReadReplica(String property, boolean restores) {
+        String type = "AWS::RDS::DBInstance";
+        String template = "{\"SourceDBInstanceIdentifier\": \"one\", " + property + "}";
+        String replica = statement("Allow", "rds:CreateDBInstanceReadReplica");
+        String restore = statement("Allow", "rds:RestoreDBInstanceToPointInTime");
+
+        assertDoesNotThrow(() -> create(restores ? restore : replica, type, template));
+        assertRefused(() -> create(restores ? replica : restore, type, template));
     }
 
     /** Of what detaches a gateway, the action for the other kind does nothing to the one the template named. */

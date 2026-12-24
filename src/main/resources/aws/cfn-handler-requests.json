@@ -22919,6 +22919,10 @@
               "SourceDBInstanceIdentifier",
               "SourceDBClusterIdentifier"
             ],
+            "without": [
+              "RestoreTime",
+              "UseLatestRestorableTime"
+            ],
             "requestTags": true
           },
           {
@@ -22961,7 +22965,8 @@
               "PubliclyAccessible": "PubliclyAccessible"
             },
             "with": [
-              "SourceDBInstanceIdentifier",
+              "RestoreTime",
+              "UseLatestRestorableTime",
               "SourceDbiResourceId",
               "SourceDBInstanceAutomatedBackupsArn"
             ],

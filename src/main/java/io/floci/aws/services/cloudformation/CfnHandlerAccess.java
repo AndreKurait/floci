@@ -145,15 +145,20 @@ public final class CfnHandlerAccess {
                         open), bodies(create, given), region)));
     }
 
-    /** Whether a property has a value: {@code AWS::NoValue} resolves to nothing, and an empty list is none. */
-    /** Of the requests that make a resource, those for what {@code given} makes it from, as a snapshot is. */
+    /**
+     * Of the requests that make a resource, those for what {@code given} makes it from, as a snapshot is. A switch that
+     * is off is no such thing.
+     */
     private static List<Need> making(List<Need> needs, Function<String, JsonNode> given) {
-        Map<Boolean, List<Need>> from = needs.stream().filter(need -> need.with().isEmpty()
-                        || need.with().stream().anyMatch(property -> gives(given.apply(property))))
+        Predicate<String> set = property -> gives(given.apply(property))
+                && !"false".equals(given.apply(property).asString(""));
+        Map<Boolean, List<Need>> from = needs.stream().filter(need -> need.without().stream().noneMatch(set)
+                        && (need.with().isEmpty() || need.with().stream().anyMatch(set)))
                 .collect(Collectors.partitioningBy(need -> !need.with().isEmpty()));
         return from.get(true).isEmpty() ? from.get(false) : from.get(true);
     }
 
+    /** Whether a property has a value: {@code AWS::NoValue} resolves to nothing, and an empty list is none. */
     private static boolean gives(JsonNode value) {
         return value != null && !value.isNull() && !value.isMissingNode()
                 && !(value.isString() && value.stringValue().isEmpty()) && !(value.isArray() && value.isEmpty());

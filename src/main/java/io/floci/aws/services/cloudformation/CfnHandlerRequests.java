@@ -84,10 +84,11 @@ public final class CfnHandlerRequests {
      * @param unless       the value of the property it is for that a create gives without it, or null
      * @param apart        whether it is needed on another resource than the one of the type
      * @param with         the properties of which a create has one when it makes this request and no other, or none
+     * @param without      the properties of which a create has none when it makes this request
      */
     public record Need(String action, String call, Map<String, String> members, Map<String, String> conditions,
                        boolean requestTags, boolean tagsIncluded, String on, String unless, boolean apart,
-                       List<String> with) {
+                       List<String> with, List<String> without) {
     }
 
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
@@ -422,9 +423,13 @@ public final class CfnHandlerRequests {
                     need.has("on") ? text(resourceType, need.path("on")) : null,
                     need.has("unless") ? text(resourceType, need.path("unless")) : null,
                     flag(resourceType, need, "apart"),
-                    need.path("with").valueStream().map(property -> text(resourceType, property)).toList()));
+                    texts(resourceType, need.path("with")), texts(resourceType, need.path("without"))));
         }
         return List.copyOf(needs);
+    }
+
+    private static List<String> texts(String resourceType, JsonNode listed) {
+        return listed.valueStream().map(each -> text(resourceType, each)).toList();
     }
 
     private static boolean flag(String resourceType, JsonNode need, String name) {

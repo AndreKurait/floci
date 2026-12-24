@@ -70,9 +70,14 @@ public class ConfigServiceCfnProvisioner extends ApiCfnLifecycle {
         ObjectNode settings = lowerCamel(take(values, "Name", "RoleARN", "RecordingGroup", "RecordingMode"));
         if (creates) {
             String name = values.hasNonNull("Name") ? text(values, "Name") : "default";
+            boolean starts = !Boolean.FALSE.equals(flag(values, "StartedOnCreate"));
+            if (starts) {
+                ctx.requireUpdateCall(r, "config:StartConfigurationRecorder",
+                        MAPPER.createObjectNode().put("ConfigurationRecorderName", name));
+            }
             createOnly(RECORDER, name, settings.put("name", name), region);
             r.setPhysicalId(name);
-            if (!Boolean.FALSE.equals(flag(values, "StartedOnCreate"))) {
+            if (starts) {
                 config.startConfigurationRecorderWithChannel(region, name);
             }
         } else {

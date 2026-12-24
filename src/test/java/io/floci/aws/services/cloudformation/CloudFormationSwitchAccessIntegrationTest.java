@@ -10,6 +10,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.FunctionStage;
 import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
+import software.amazon.awssdk.services.config.ConfigClient;
 
 import java.util.List;
 
@@ -55,6 +56,24 @@ class CloudFormationSwitchAccessIntegrationTest extends CloudFormationEnforcemen
     }
 
     @Test
+    void aConfigurationRecorderStartsOnlyAsTheCallerMay() {
+        String start = "config:StartConfigurationRecorder";
+        String arn = "arn:aws:config:us-east-1:" + account + ":configuration-recorder/";
+        String put = allow("config:PutConfigurationRecorder", "iam:PassRole");
+        try (ConfigClient config = AwsTestClients.create(ConfigClient.builder(), account, Region.US_EAST_1, baseUri)) {
+            assertCreateRefused(caller(STACKS_ONLY, put, statement("Allow", start, arn + "other/*")), recorder(true),
+                    start, arn + "main/");
+            assertEquals(List.of(), config.describeConfigurationRecorders().configurationRecorders());
+            deleteStack(root);
+            deploy("CreateStack", caller(STACKS_ONLY, put, statement("Allow", start, arn + "main/*")), recorder(true),
+                    "CREATE_COMPLETE");
+            deleteStack(root);
+            deploy("CreateStack", caller(STACKS_ONLY, put), recorder(false), "CREATE_COMPLETE");
+        }
+        deleteStack(root);
+    }
+
+    @Test
     void aFunctionIsPublishedOnlyByWhoMayPublishIt() {
         String publish = "cloudfront:PublishFunction";
         String name = "function-" + suffix;
@@ -94,6 +113,11 @@ class CloudFormationSwitchAccessIntegrationTest extends CloudFormationEnforcemen
     private static String trail(String name, String bucket, boolean logs) {
         return resource("AWS::CloudTrail::Trail", "\"TrailName\":\"" + name + "\",\"S3BucketName\":\"" + bucket
                 + "\",\"IsLogging\":" + logs);
+    }
+
+    private String recorder(boolean starts) {
+        return resource("AWS::Config::ConfigurationRecorder", "\"Name\":\"main\",\"RoleARN\":\"arn:aws:iam::" + account
+                + ":role/recorder\",\"StartedOnCreate\":" + starts);
     }
 
     private static String function(String name, String code, boolean publishes) {

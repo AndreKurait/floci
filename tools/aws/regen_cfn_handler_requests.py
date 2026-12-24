@@ -31,6 +31,7 @@ The table answers two questions, each from what its sources can say:
                                                             "conditions": {"<request member>": "<property>"},
                                                             "requestTags": true, "tagsIncluded": true,
                                                             "with": ["<property>", ...],
+                                                            "without": ["<property>", ...],
                                                             "on": "<property>"}, ...]},
       "writes": {"<service>:<Action>": ["<property>", ...]},
       "missing": {"<property>": <what a template without it says>},
@@ -217,9 +218,9 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",)}
 # takes a property away too. `names`: the action a listed name that is none stands for. `covers`: the properties it
 # gives with no action of their own. `own`: the actions of a property that says who may use the resource, where the two
 # are named apart, and `unless` the value of one that a create gives without it. `with`: the properties of which a
-# create has one when it makes this request. `elsewhere`: those of them that are of another resource than the type's,
-# with the members that name it. `writes`: the actions of an update of which any one writes a property where no request
-# says so, none where a part of it decides.
+# create has one when it makes this request, and `without` those of which it has none then. `elsewhere`: the
+# properties whose action is needed on another resource than the type's, with the members that name it. `writes`: the
+# actions of an update of which any one writes a property where no request says so, none where a part of it decides.
 CACHE_CLUSTER = {
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
             "aws-resource-elasticache-cachecluster.html",
@@ -246,6 +247,7 @@ TEMPLATE = "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReferen
 # "Point-in-time recovery": "include the SourceDBClusterIdentifier property or SourceDbClusterResourceId property".
 RESTORED_CLUSTER = {"with": {"rds:RestoreDBClusterFromSnapshot": ("SnapshotIdentifier",),
                              "rds:RestoreDBClusterToPointInTime": ("SourceDBClusterIdentifier",)}}
+POINT_IN_TIME = ("RestoreTime", "UseLatestRestorableTime")
 ADDRESS = {"page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-eip.html"}
 GATEWAY = {
     # "Attaches an internet gateway, or a virtual private gateway to a VPC, enabling connectivity between the internet
@@ -693,13 +695,15 @@ PAGES = {
     ("AWS::ServiceDiscovery::Service", UPDATE): ATTRIBUTES,
     ("AWS::SES::EmailIdentity", CREATE): IDENTITY,
     # "To restore a DB instance from a snapshot, specify the DBSnapshotIdentifier property",
-    # "DBClusterSnapshotIdentifier": "The identifier for the Multi-AZ DB cluster snapshot to restore from", "To restore
-    # a DB instance to a specified time, include any of" the three. The source instance is that of a read replica too.
+    # "DBClusterSnapshotIdentifier": "The identifier for the Multi-AZ DB cluster snapshot to restore from", "If you
+    # specify the UseLatestRestorableTime or RestoreTime properties in conjunction with the SourceDBInstanceIdentifier
+    # property, RDS restores the DB instance to the requested point in time", and otherwise it is a read replica's.
     ("AWS::RDS::DBInstance", CREATE): reference("rds", **INSTANCE_ROLES) | {"with": {
         "rds:RestoreDBInstanceFromDBSnapshot": ("DBSnapshotIdentifier", "DBClusterSnapshotIdentifier"),
         "rds:CreateDBInstanceReadReplica": ("SourceDBInstanceIdentifier", "SourceDBClusterIdentifier"),
-        "rds:RestoreDBInstanceToPointInTime": (
-            "SourceDBInstanceIdentifier", "SourceDbiResourceId", "SourceDBInstanceAutomatedBackupsArn")}},
+        "rds:RestoreDBInstanceToPointInTime": (*POINT_IN_TIME, "SourceDbiResourceId",
+                                               "SourceDBInstanceAutomatedBackupsArn")},
+        "without": {"rds:CreateDBInstanceReadReplica": POINT_IN_TIME}},
     ("AWS::RDS::DBCluster", CREATE): {"page": TEMPLATE.format("rds-dbcluster"), "with": {
         **RESTORED_CLUSTER["with"],
         "rds:RestoreDBClusterToPointInTime": ("SourceDBClusterIdentifier", "SourceDbClusterResourceId")}},
@@ -1268,7 +1272,7 @@ class Needs:
         through = [each for each in tagged.get("taggedThrough", ()) if api is None or api.version in each["apis"]]
         return {"action": action, "call": call, **({"members": members} if members else {}),
                 **({"conditions": read} if read else {}),
-                **({"with": [*page["with"][action]]} if action in page.get("with", {}) else {}),
+                **{given: [*page[given][action]] for given in ("with", "without") if action in page.get(given, {})},
                 **({"requestTags": True} if tagged.get("requestTags") else {}),
                 **({"tagsIncluded": True} if tagged and not tagged["tagging"] and not through else {})}
 
