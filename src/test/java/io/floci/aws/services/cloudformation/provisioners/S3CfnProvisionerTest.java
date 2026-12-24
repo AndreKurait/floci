@@ -23,6 +23,7 @@ import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -1456,10 +1457,7 @@ class S3CfnProvisionerTest {
 
     private Map<String, String> bucketPolicyStore() {
         Map<String, String> held = new HashMap<>();
-        doAnswer(i -> {
-            held.put(i.getArgument(0), i.getArgument(1));
-            return null;
-        }).when(s3).putBucketPolicy(anyString(), anyString());
+        storeBucketPolicies(held);
         doAnswer(i -> {
             held.remove(i.<String>getArgument(0));
             return null;
@@ -1472,6 +1470,14 @@ class S3CfnProvisionerTest {
             return stored;
         });
         return held;
+    }
+
+    /** PutBucketPolicy stores the policy it is given in {@code held}, whatever stub it had before. */
+    private void storeBucketPolicies(Map<String, String> held) {
+        doAnswer(i -> {
+            held.put(i.getArgument(0), i.getArgument(1));
+            return null;
+        }).when(s3).putBucketPolicy(anyString(), anyString());
     }
 
     private StackResource provisionBucketPolicy(String logicalId, String version) {
@@ -1549,6 +1555,97 @@ class S3CfnProvisionerTest {
 
         assertFalse(held.containsKey("b"));
         verify(s3).deleteBucketPolicy("b");
+    }
+
+    /** The policy resource the stack creates while {@code peers}, its other policy resources, are in the stack. */
+    private StackResource provisionBucketPolicyBesides(String logicalId, String version, StackResource... peers) {
+        when(ctx.engine().attributesOfOtherResources(anyString()))
+                .thenReturn(Arrays.stream(peers).map(StackResource::getAttributes).toList());
+        try {
+            return provisionBucketPolicy(logicalId, version);
+        } finally {
+            when(ctx.engine().attributesOfOtherResources(anyString())).thenReturn(List.of());
+        }
+    }
+
+    /**
+     * An update moves a bucket's policy to a new resource, which writes over the old resource's policy, and then
+     * fails. The old resource was not touched by the update, so the bucket has to hold its policy again.
+     */
+    @Test
+    void anUndoneBucketPolicyCreatePutsBackThePolicyAnotherResourceHadWrittenToTheBucket() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+
+        UndoneCreates.undo(provisioner, moved, old);
+
+        // Catches: a rollback of the new resource's create that takes the policy off the bucket altogether, as the
+        // bucket holds what the new resource wrote, so the old resource, which the update never touched, has lost
+        // the policy it wrote, a Deny in it too.
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get("b"));
+    }
+
+    @Test
+    void anUndoneBucketPolicyCreateLeavesAPolicyAnotherResourceWroteAfterIt() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+        StackResource later = provisionBucketPolicy("LaterPolicy", "2015-01-01");
+
+        UndoneCreates.undo(provisioner, moved, old, later);
+
+        // Catches: an undo that puts the old policy back over the one a third resource of the stack wrote to the
+        // bucket after the create, as the create is no longer what the bucket holds.
+        assertEquals("{\"Version\":\"2015-01-01\"}", held.get("b"));
+    }
+
+    @Test
+    void anUndoneBucketPolicyCreateThatCannotPutAPolicyBackKeepsItForARetry() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+        doThrow(new AwsException("AccessDenied", "nope", 403))
+                .when(s3).putBucketPolicy("b", "{\"Version\":\"2008-10-17\"}");
+
+        AwsException failure = assertThrows(AwsException.class, () -> UndoneCreates.undo(provisioner, moved, old));
+        storeBucketPolicies(held);
+        UndoneCreates.undo(provisioner, moved, old);
+
+        // Catches: an undo that forgot what the create had overwritten once one restore failed, so the retry took
+        // the policy off instead.
+        assertEquals("AccessDenied", failure.getErrorCode());
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get("b"));
+    }
+
+    @Test
+    void anUndoneBucketPolicyCreateOfABucketThatIsGoneLeavesTheDeleteToTolerateIt() {
+        bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+        when(s3.getBucketPolicy("b")).thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist.", 404));
+
+        assertDoesNotThrow(() -> UndoneCreates.undo(provisioner, moved, old));
+
+        verify(s3, never()).deleteBucketPolicy("b");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFinishedUpdateDoesNotKeepWhatABucketPolicyCreateOverwrote(boolean committed) {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+        if (committed) {
+            provisioner.completeUpdate(moved, List.of(old));
+        } else {
+            provisioner.clearUpdate(moved);
+        }
+
+        // Catches: a resource that keeps the old policy of a finished update, which a later undo would put back over
+        // the policy the stack has now.
+        assertFalse(provisioner.undoTakeover(moved, REGION));
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
     }
 
     /** A resource stored before claims were kept, and a peer stored like it, have nothing to compare: clear as always. */

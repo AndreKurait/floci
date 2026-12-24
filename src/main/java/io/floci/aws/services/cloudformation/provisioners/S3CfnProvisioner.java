@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
@@ -22,6 +23,7 @@ import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -85,9 +87,15 @@ import java.util.regex.Pattern;
 public class S3CfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(S3CfnProvisioner.class);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final String BUCKET = "AWS::S3::Bucket";
     private static final String BUCKET_POLICY = "AWS::S3::BucketPolicy";
+    /**
+     * What a create overwrote: the policy another resource of the stack had written to the bucket and the digest of
+     * the policy this create wrote over it. The rollback of the create puts the first back.
+     */
+    private static final String POLICY_TAKEOVER_ATTR = "__FlociBucketPolicyTakeover";
     private static final String RETENTION_POINTER = "#/ObjectLockConfiguration/Rule/DefaultRetention";
     private static final String BUCKET_OWNER_ENFORCED_CONTROLS = new XmlBuilder()
             .start("OwnershipControls", AwsNamespaces.S3).start("Rule")
@@ -938,6 +946,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     /** The bucket a policy resource left keeps the policy of a peer that took it over in the same update. */
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
+        resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
         return BUCKET_POLICY.equals(resource.getResourceType())
                 ? ReplacementCleanup.complete(resource, (type, bucketName, region) -> clearBucketPolicy(bucketName, peers))
                 : completeUpdate(resource);
@@ -954,6 +963,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -1256,6 +1266,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * has no {@code readOnlyProperties}, so it has no {@code Fn::GetAtt} and none is invented here.
      */
     private void provisionBucketPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(POLICY_TAKEOVER_ATTR);
         String bucketName = ctx.resolveOptional(props, "Bucket");
         JsonNode document = declared(props, "PolicyDocument");
         if (bucketName == null || bucketName.isBlank()) {
@@ -1270,8 +1281,60 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         }
         String policy = ctx.engine().resolveJsonAttribute(document);
         s3Service.requireBucketOwnedByRequestAccount(bucketName, "PutBucketPolicy");
+        String peerPolicy = ctx.isUpdate() ? null
+                : policyAnotherResourceWrote(bucketName, CfnWrittenPolicy.peersOf(ctx, r));
         s3Service.putBucketPolicy(bucketName, policy);
+        if (peerPolicy != null) {
+            r.getAttributes().put(POLICY_TAKEOVER_ATTR, MAPPER.createObjectNode()
+                    .put("previous", peerPolicy).put("wrote", CfnWrittenPolicy.digest(policy)).toString());
+        }
         CfnWrittenPolicy.claim(r.getAttributes(), List.of(bucketKey(bucketName)), policy);
+    }
+
+    /** The policy the bucket holds when another resource of the stack ({@code peers}) wrote it, otherwise null. */
+    private String policyAnotherResourceWrote(String bucketName, Collection<Map<String, String>> peers) {
+        Set<String> claimed = CfnWrittenPolicy.claimed(peers, bucketKey(bucketName));
+        if (claimed.isEmpty()) {
+            return null;
+        }
+        String held = currentBucketPolicy(bucketName);
+        return held != null && CfnWrittenPolicy.holdsClaimed(claimed, held) ? held : null;
+    }
+
+    /**
+     * Puts back the policy another resource of the stack had written to the bucket, when this resource's create
+     * overwrote it and is now rolled back, so the delete that follows does not take that resource's policy off. A
+     * bucket that holds something other than what the create wrote is left to that delete, as is one that is gone.
+     * A restore that fails stays recorded for the retry. True: the policy is back and there is nothing to delete.
+     * False: the resource is deleted.
+     */
+    @Override
+    public boolean undoTakeover(StackResource resource, String region) {
+        JsonNode taken = CfnRollback.updateSnapshot(resource, POLICY_TAKEOVER_ATTR);
+        if (taken == null) {
+            return false;
+        }
+        String bucketName = resource.getPhysicalId();
+        s3Service.requireBucketOwnedByRequestAccount(bucketName, "PutBucketPolicy");
+        boolean restore = holdsPolicyOfTheCreate(bucketName, CfnRollback.snapshotText(taken, "wrote"));
+        if (restore) {
+            s3Service.putBucketPolicy(bucketName, CfnRollback.snapshotText(taken, "previous"));
+        }
+        resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
+        return restore;
+    }
+
+    /** Whether the bucket still holds the policy with the digest {@code wrote}. A bucket that is gone holds none. */
+    private boolean holdsPolicyOfTheCreate(String bucketName, String wrote) {
+        try {
+            String held = currentBucketPolicy(bucketName);
+            return held != null && CfnWrittenPolicy.digest(held).equals(wrote);
+        } catch (AwsException e) {
+            if (!"NoSuchBucket".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return false;
+        }
     }
 
     /** The key a bucket policy resource claims a bucket by. */
