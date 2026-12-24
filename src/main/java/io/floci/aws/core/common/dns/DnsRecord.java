@@ -49,6 +49,18 @@ public sealed interface DnsRecord {
         }
     }
 
+    record Ptr(String target) implements DnsRecord {
+        @Override
+        public int type() {
+            return 12;
+        }
+
+        @Override
+        public byte[] data() {
+            return encodeName(target);
+        }
+    }
+
     /** Route 53 TXT values use DNS presentation syntax, including multiple quoted strings. */
     record Txt(String value) implements DnsRecord {
         @Override

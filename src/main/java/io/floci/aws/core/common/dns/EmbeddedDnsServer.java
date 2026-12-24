@@ -122,6 +122,9 @@ public class EmbeddedDnsServer {
     private volatile boolean guardsListeners = true;
     static final int DNS_PORT = 53;
     static final String LOOPBACK = "127.0.0.1";
+    static final String INSTANCE_METADATA_ADDRESS = "169.254.169.254";
+    /** The first label of that address's private DNS name. */
+    static final String INSTANCE_METADATA_NAME = "instance-data";
     /** How long startup waits for the listener containers are given, before any of them can be launched. */
     static final long CONTAINER_LISTENER_WAIT_SECONDS = 5;
     private static final String FALLBACK_UPSTREAM = "127.0.0.11";
@@ -145,6 +148,8 @@ public class EmbeddedDnsServer {
     private static final Pattern EC2_PRIVATE_DNS_NAME =
             Pattern.compile("^ip-(\\d{1,3})-(\\d{1,3})-(\\d{1,3})-(\\d{1,3})\\.(?:ec2|((?:[a-z0-9]+-)+\\d+)\\.compute)\\.internal$",
                     Pattern.CASE_INSENSITIVE);
+    private static final Pattern INSTANCE_METADATA_DNS_NAME = Pattern.compile("^" + INSTANCE_METADATA_NAME
+            + "\\.(?:ec2|((?:[a-z0-9]+-)+\\d+)\\.compute)\\.internal$", Pattern.CASE_INSENSITIVE);
 
     // Well-known emulator wildcard DNS domains that always resolve to Floci's IP.
     // The suffix "localhost.X" covers "localhost.X" itself and "*.localhost.X"; it does
@@ -158,6 +163,8 @@ public class EmbeddedDnsServer {
     private final SequencedSet<String> suffixes = new LinkedHashSet<>();
     private List<String> authoritativeSuffixes = List.of();
     private volatile List<String> upstreamDnsServers = List.of();
+    /** The Region whose private DNS names a client in no VPC is given. */
+    private volatile String defaultRegion;
     /** Whether the listeners handed to containers forward names Floci does not own (floci.dns.forward-enabled). */
     private volatile boolean containerListenersForward = true;
     private volatile WorkerExecutor forwardPool;
@@ -396,6 +403,7 @@ public class EmbeddedDnsServer {
 
     private void prepare(EmulatorConfig config) {
         upstreamDnsServers = composeUpstreams(readResolvConfNameservers(), config.dns().containerFallbackServers());
+        defaultRegion = config.defaultRegion();
 
         suffixes.addAll(emulatorSuffixes(config, suffixSources));
         if (config.dns().spoofAwsEndpoints()) {
@@ -1132,6 +1140,9 @@ public class EmbeddedDnsServer {
      * at a name under an AWS suffix that is no AWS endpoint's, where the zone answers. The
      * zone keeps the answer to other query types, and to a packet with a shape it refuses on its
      * own: more than one question, a class other than IN, or a non-standard opcode or flag.
+     *
+     * <p>The reverse lookup of a private or local address goes to no upstream resolver ({@link ReverseLookups}). A
+     * rule or a zone for its range, or for a part of it, still comes first.
      */
     QueryPlan planQuery(String name, String clientAddress, String myIp, int type) {
         return planQuery(name, clientAddress, myIp, type, true);
@@ -1183,7 +1194,8 @@ public class EmbeddedDnsServer {
         }
         // A rule steers the name whatever the query asks about it, so this is deliberately not
         // gated on the record type: the raw query is relayed to the rule's resolvers as it stands.
-        Optional<DnsForwardingRule> rule = matchingRule(name, origin);
+        Optional<DnsForwardingRule> rule = matchingRule(name, origin)
+                .filter(found -> !ReverseLookups.precede(found, name));
         if (rule.isPresent() && rule.orElseThrow().forwards()) {
             return QueryPlan.forwardingTo(rule.orElseThrow().targets());
         }
@@ -1203,6 +1215,9 @@ public class EmbeddedDnsServer {
                         ? Optional.of(type == 1 ? DnsAnswer.records(
                                 List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
                                 DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData())
+                        : Optional.empty())
+                .or(() -> standardQuery
+                        ? ReverseLookups.answer(name, type, origin == null ? defaultRegion : origin.region())
                         : Optional.empty())
                 .map(answer -> answer.upstream() ? upstream : QueryPlan.answering(answer))
                 .orElse(upstream);
@@ -1481,6 +1496,11 @@ public class EmbeddedDnsServer {
     }
 
     Optional<String> resolveEc2PrivateDnsName(String name) {
+        Matcher metadata = INSTANCE_METADATA_DNS_NAME.matcher(name == null ? "" : name);
+        if (metadata.matches()) {
+            return metadata.group(1) == null || RegionResolver.isKnownRegion(metadata.group(1))
+                    ? Optional.of(INSTANCE_METADATA_ADDRESS) : Optional.empty();
+        }
         return addressOf(EC2_PRIVATE_DNS_NAME, name);
     }
 

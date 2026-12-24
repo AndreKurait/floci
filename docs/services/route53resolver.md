@@ -184,6 +184,18 @@ querying VPC, still resolves from the zone.
 addresses resolve locally whatever the rules say, the way AWS autodefines system rules for its own
 internal domains so a rule for `.` cannot break the platform.
 
+**Reverse lookups of private addresses stay with Floci**, as AWS autodefines rules for them too. An
+address in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or `127.0.0.0/8` has its private DNS name in
+the Region of the querying VPC (`FLOCI_DEFAULT_REGION` for a client in no VPC), whether or not a network
+interface holds it: `23.1.0.10.in-addr.arpa` is `ip-10-0-1-23.ec2.internal` in `us-east-1` and
+`ip-10-0-1-23.eu-west-1.compute.internal` in `eu-west-1`. `127.0.0.1` and `::1` are `localhost`, and
+`169.254.169.254` is `instance-data.ec2.internal` or `instance-data.<region>.compute.internal`, which
+resolves to it. A rule or a private hosted zone with `PTR` records goes first where it is for the same
+range or for a part of it; one for a broader domain, such as `.`, does not. The other ranges in nobody's
+public use, such as link-local, shared and documentation addresses, have no names (NXDOMAIN) and are
+looked up nowhere else either. The reverse lookup of a public address goes to the upstream resolvers.
+AWS makes its rules in a VPC with `enableDnsHostnames`; Floci answers so in every VPC.
+
 **A rule whose targets are all unreachable fails that query with SERVFAIL** rather than falling back
 to the upstream resolvers, which would answer with the wrong address for a name the rule placed
 elsewhere. Every other name resolves as usual. This needs no switch of its own: it applies wherever

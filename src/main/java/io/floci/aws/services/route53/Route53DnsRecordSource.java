@@ -255,14 +255,16 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         return resolve(name, type, null);
     }
 
-    private Optional<DnsAnswer> resolveSrv(String name, ClientVpc origin) {
+    /** The simple records of {@code recordType} a private zone holds for {@code name}, each value as a record. */
+    private Optional<DnsAnswer> resolvePrivateValues(String name, String recordType,
+                                                     Function<String, DnsRecord> recordFactory, ClientVpc origin) {
         if (name == null || name.isBlank() || !route53Service.isCoveredByPrivateZone(name, origin)) {
             return Optional.empty();
         }
         List<ResourceRecordSet> sets = route53Service.findPrivateRecordsForName(name, origin);
         DnsAnswer answer = buildRecords(name, sets.stream()
-                .filter(set -> "SRV".equalsIgnoreCase(set.getType())).toList(),
-                Route53DnsRecordSource::srvRecord, Route53DnsRecordSource::ttlOf);
+                .filter(set -> recordType.equalsIgnoreCase(set.getType())).toList(),
+                recordFactory, Route53DnsRecordSource::ttlOf);
         if (answer.responseCode() != 0 || !answer.isEmpty()) {
             return Optional.of(answer);
         }
@@ -343,7 +345,10 @@ public class Route53DnsRecordSource implements DnsRecordSource {
     @Override
     public Optional<DnsAnswer> resolve(String name, int type, ClientVpc origin, String clientAddress) {
         if (type == 33) {
-            return resolveSrv(name, origin);
+            return resolvePrivateValues(name, "SRV", Route53DnsRecordSource::srvRecord, origin);
+        }
+        if (type == 12) {
+            return resolvePrivateValues(name, "PTR", value -> new DnsRecord.Ptr(value.trim()), origin);
         }
         return resolveIpv4(name, origin, clientAddress).map(answer -> type == 1 ? answer
                 : answer.nameExists() ? DnsAnswer.noData() : DnsAnswer.nxDomain());
