@@ -59,6 +59,11 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         String existingRoleName = r.getPhysicalId();
         String roleName = ctx.resolveOptional(props, "RoleName");

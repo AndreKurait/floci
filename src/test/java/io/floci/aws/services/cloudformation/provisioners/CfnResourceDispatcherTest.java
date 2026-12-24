@@ -137,8 +137,9 @@ class CfnResourceDispatcherTest {
         CfnResourceDispatcher enforcing = new CfnResourceDispatcher(mapper,
                 new CloudFormationResourceRegistry(List.of(pipes)), dynamicReferences, null,
                 CfnResourceAccesses.enforcing("""
-                        {"Statement":{"Effect":"Allow","Action":"iam:PassRole","Resource":"%s","Condition":{
-                         "StringEquals":{"iam:PassedToService":"pipes.amazonaws.com"}}}}""".formatted(allowed)));
+                        {"Statement":[{"Effect":"Allow","Action":"pipes:CreatePipe","Resource":"*"},
+                         {"Effect":"Allow","Action":"iam:PassRole","Resource":"%s","Condition":{
+                         "StringEquals":{"iam:PassedToService":"pipes.amazonaws.com"}}}]}""".formatted(allowed)));
         List<String> parameter = new ArrayList<>(List.of(allowed, "arn:aws:iam::000000000000:role/other"));
         CloudFormationTemplateEngine changing = CloudFormationTemplateEngine.standalone("000000000000", "us-east-1",
                 "stack", mapper, value -> parameter.size() > 1 ? parameter.removeFirst() : parameter.getFirst());

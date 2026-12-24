@@ -42,6 +42,11 @@ public class IamAccessKeyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         String userName = ctx.resolveOptional(props, "UserName");
         if (userName == null || userName.isBlank()) {

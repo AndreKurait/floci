@@ -21,12 +21,15 @@ import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.SubscriptionFilter;
+import software.amazon.awssdk.services.codeartifact.CodeartifactClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
+import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.route53.Route53Client;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.sns.SnsClient;
 
@@ -172,6 +175,32 @@ class CloudFormationDataStoreAccessIntegrationTest {
                         authorities.deleteCertificateAuthority(request -> request.certificateAuthorityArn(id));
                     }
                 }),
+        PACKAGES("AWS::CodeArtifact::Domain", "\"DomainName\": \"store-access\"", """
+                "DomainName": "store-access", "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [
+                    {"Effect": "Allow", "Principal": "*", "Action": "codeartifact:ReadFromRepository", "Resource": "*"}
+                ]}""", "codeartifact:CreateDomain", "codeartifact:PutDomainPermissionsPolicy",
+                "codeartifact:DeleteDomain", id -> {
+                    try (CodeartifactClient packages = AwsTestClients.create(CodeartifactClient.builder(), "test",
+                            Region.US_EAST_1)) {
+                        packages.deleteDomain(request -> request.domain("store-access"));
+                    }
+                }),
+        CATALOG("AWS::Glue::Database", database("a"), database("b"), "glue:CreateDatabase", "glue:UpdateDatabase",
+                "glue:DeleteDatabase", id -> {
+                    try (GlueClient glue = AwsTestClients.create(GlueClient.builder(), "test", Region.US_EAST_1)) {
+                        glue.deleteDatabase(request -> request.name(id));
+                    }
+                }),
+        ZONE("AWS::Route53::HostedZone", "\"Name\": \"store-access.example.com\"", """
+                "Name": "store-access.example.com", "HostedZoneConfig": {"Comment": "b"}""",
+                "route53:CreateHostedZone", "route53:UpdateHostedZoneComment", "route53:DeleteHostedZone", id -> {
+                    try (Route53Client route53 = AwsTestClients.create(Route53Client.builder(), "test",
+                            Region.US_EAST_1)) {
+                        route53.deleteHostedZone(request -> request.id(id));
+                    }
+                }),
+        SHARE("AWS::RAM::ResourceShare", "\"Name\": \"store-access\"", "\"Name\": \"store-access-renamed\"",
+                "ram:CreateResourceShare", "ram:UpdateResourceShare", "ram:DeleteResourceShare", null),
         STACK_SET("AWS::CloudFormation::StackSet", stackSet("a"), stackSet("b"), "cloudformation:CreateStackSet",
                 "cloudformation:UpdateStackSet", "cloudformation:DeleteStackSet", null),
         USER_POOL("AWS::Cognito::UserPool", "\"DeletionProtection\": \"INACTIVE\"", """
@@ -210,6 +239,12 @@ class CloudFormationDataStoreAccessIntegrationTest {
             return """
                     "Type": "ROOT", "KeyAlgorithm": "RSA_2048", "SigningAlgorithm": "SHA256WITHRSA",
                     "Subject": {"CommonName": "store-access"}%s""".formatted(more);
+        }
+
+        private static String database(String description) {
+            return """
+                    "CatalogId": {"Ref": "AWS::AccountId"},
+                    "DatabaseInput": {"Name": "store_access", "Description": "%s"}""".formatted(description);
         }
 
         private static String stackSet(String description) {
@@ -271,7 +306,7 @@ class CloudFormationDataStoreAccessIntegrationTest {
 
     @ParameterizedTest
     @EnumSource(value = Store.class, mode = EnumSource.Mode.EXCLUDE,
-            names = {"HTTP_API", "GRAPHQL_API", "STACK_SET", "USER_POOL"})
+            names = {"HTTP_API", "GRAPHQL_API", "SHARE", "STACK_SET", "USER_POOL"})
     void isMadeAgainOnlyByWhoMayCreateIt(Store store) {
         CfnStackWaits.createStack(root, stack, store.before, "CREATE_COMPLETE");
         store.remove.accept(root.describeStackResource(request -> request.stackName(stack).logicalResourceId("Store"))

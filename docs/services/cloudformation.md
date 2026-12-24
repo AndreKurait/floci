@@ -633,13 +633,9 @@ A role the template gives to a resource of another service needs
 - `AWS::Cognito::UserPoolUser` needs none, though its schema lists the permission: neither the type nor
   `AdminCreateUser` names a role.
 
-The types of these services need what their handlers cannot do without: `ACMPCA`, `ApiGateway`, `ApiGatewayV2`,
-`AppSync`, `Backup`, `CloudFormation` (`StackSet`), `Cognito`, `Config`, `DSQL`, `DocDB`, `DynamoDB`, `EC2`, `ECR`,
-`EFS`, `EKS`, `ElastiCache`, `Events`, `EventsV2`, `IoT`, `KMS`, `Kinesis`, `Lambda`, `Logs`, `Neptune`,
-`OpenSearchService`, `Organizations`, `RDS`, `Redshift`, `RedshiftServerless`, `S3`, `S3Tables`, `S3Vectors`, `SNS`,
-`SQS`, `SSM`, `SSO`, `SecretsManager` and `WAFv2`. The [resource policy
-types](#resource-policy-types), `AWS::SNS::TopicPolicy` and `AWS::SNS::Subscription` need what each of their requests
-does instead. The permissions a [resource
+To create, change or delete a resource, the stack operation needs what the handler of its type cannot do without. The
+types of IAM, the [resource policy types](#resource-policy-types), `AWS::SNS::TopicPolicy` and `AWS::SNS::Subscription`
+need what each of their requests does instead. The permissions a [resource
 schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists for a handler
 are all it may need, more than one request takes, so Floci asks for less:
 
@@ -717,9 +713,13 @@ are all it may need, more than one request takes, so Floci asks for less:
 - A replaced or removed resource that may not be deleted stays too, with a `DELETE_FAILED` event, and the update ends in
   `UPDATE_COMPLETE`.
 
-Not checked yet: the actions of every other type, so `cloudformation:CreateStack` alone is still enough to create a
-queue through a stack; `iam:PassRole` for the `Ec2InstanceProfileArn` of Batch managed instances, which no AWS page
-or Service Reference entry says the caller must pass, and the roles in the task `Overrides` of a pipe; the key of a
+Not checked yet: the actions on a nested `AWS::CloudFormation::Stack` itself, whose resources are checked as any other;
+the types AWS publishes no permissions of, `AWS::CloudFormation::CustomResource`,
+`AWS::CloudFormation::WaitCondition` and its handle, `AWS::ElasticLoadBalancingV2::ListenerCertificate`,
+`AWS::Redshift::ClusterSecurityGroup`, `AWS::Route53::RecordSetGroup` and `Custom::DynamoDBReplica`; the operations
+whose handler lists no action that changes something, such as the delete of an `AWS::EMR::Step` (`unasked` in the
+generated table names each); `iam:PassRole` for the `Ec2InstanceProfileArn` of Batch managed instances, which no AWS
+page or Service Reference entry says the caller must pass, and the roles in the task `Overrides` of a pipe; the key of a
 delivery stream's `DeliveryStreamEncryptionConfigurationInput`, which
 Floci's `StartDeliveryStreamEncryption` does not check either; and the reads of IAM itself, such as whether a role
 the template names exists. The reads, passwords and code under

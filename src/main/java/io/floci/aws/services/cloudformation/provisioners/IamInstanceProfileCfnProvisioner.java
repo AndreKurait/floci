@@ -46,6 +46,11 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String explicitName = ctx.resolveOptional(props, "InstanceProfileName");

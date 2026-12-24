@@ -46,6 +46,11 @@ public class VerifiedPermissionsIdentitySourceCfnProvisioner implements CfnResou
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public Map<String, Set<String>> listAttributes() {
         return Map.of(TYPE, Set.of("Details.ClientIds"));
     }

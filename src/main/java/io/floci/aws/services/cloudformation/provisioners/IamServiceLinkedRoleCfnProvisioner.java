@@ -31,6 +31,11 @@ public class IamServiceLinkedRoleCfnProvisioner implements CfnResourceProvisione
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         String description = ctx.resolveOptional(props, "Description");
         resource.getAttributes().remove(PRIOR_DESCRIPTION);

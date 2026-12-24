@@ -40,7 +40,8 @@ them only for some requests, so it is left out, and `leftOut` says why for each 
 
 `needs`: the action without which the handler cannot do its work, for every provisioned type. A schema lists every
 permission a handler may need, more than a request takes, so only an action it cannot do without is given: the writing
-actions the schema lists for the handler are narrowed
+actions the schema lists for the handler, but for those that only let a request hand something on (`PassRole`), are
+narrowed
 
 1. to those of the type's own service, as a key, a log group or a role of another service is a part of some requests
    only: the namespace named as the service is, else those holding an action named after one of the service's types,
@@ -125,11 +126,6 @@ SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE, AUTH
 CREATE, UPDATE, DELETE = "create", "update", "delete"
 OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 ASSUMES = "sts:AssumeRole"
-# The services whose types' needs are given so far; the others follow.
-SERVICES = ("ACMPCA", "ApiGateway", "ApiGatewayV2", "AppSync", "Backup", "CloudFormation", "Cognito", "Config", "DSQL",
-            "DocDB", "DynamoDB", "EC2", "ECR", "EFS", "EKS", "ElastiCache", "Events", "EventsV2", "IoT", "KMS",
-            "Kinesis", "Lambda", "Logs", "Neptune", "OpenSearchService", "Organizations", "RDS", "Redshift",
-            "RedshiftServerless", "S3", "S3Tables", "S3Vectors", "SNS", "SQS", "SSM", "SSO", "SecretsManager", "WAFv2")
 
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
 VERBS = {
@@ -239,6 +235,17 @@ TRANSIT_GATEWAY_ATTACHMENT = {
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
             "aws-resource-ec2-transitgatewayvpcattachment.html",
     "members": {"TransitGatewayAttachmentId": "Id"}}
+RUNTIME = "https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_{}AgentRuntime.html"
+DOMAIN_POLICY = {
+    # "Sets a resource policy on a domain that specifies permissions to access it."
+    "page": "https://docs.aws.amazon.com/codeartifact/latest/APIReference/API_PutDomainPermissionsPolicy.html",
+    "own": {"PermissionsPolicyDocument": ("codeartifact:PutDomainPermissionsPolicy",
+                                          "codeartifact:DeleteDomainPermissionsPolicy")}}
+REPOSITORY_POLICY = {
+    # "Sets the resource policy on a repository that specifies permissions to access it."
+    "page": "https://docs.aws.amazon.com/codeartifact/latest/APIReference/API_PutRepositoryPermissionsPolicy.html",
+    "own": {"PermissionsPolicyDocument": ("codeartifact:PutRepositoryPermissionsPolicy",
+                                          "codeartifact:DeleteRepositoryPermissionsPolicy")}}
 PAGES = {
     # "Required permissions: kms:CreateKey (IAM policy)", of a request whose Policy is the key policy.
     ("AWS::KMS::Key", CREATE): {
@@ -308,6 +315,26 @@ PAGES = {
         "page": ORGANIZATION_POLICY,
         "own": {"Content": ("organizations:UpdatePolicy",),
                 "TargetIds": ("organizations:AttachPolicy", "organizations:DetachPolicy")}},
+    # "Creates an Amazon Bedrock AgentCore Runtime.", "Updates an existing Amazon Secure Agent." and "Deletes an Amazon
+    # Bedrock AgentCore Runtime": the handlers list actions on its endpoints and its workload identity beside them.
+    ("AWS::BedrockAgentCore::Runtime", CREATE): {
+        "page": RUNTIME.format("Create"), "needs": "bedrock-agentcore:CreateAgentRuntime"},
+    ("AWS::BedrockAgentCore::Runtime", UPDATE): {
+        "page": RUNTIME.format("Update"), "needs": "bedrock-agentcore:UpdateAgentRuntime"},
+    ("AWS::BedrockAgentCore::Runtime", DELETE): {
+        "page": RUNTIME.format("Delete"), "needs": "bedrock-agentcore:DeleteAgentRuntime"},
+    ("AWS::CodeArtifact::Domain", CREATE): DOMAIN_POLICY,
+    ("AWS::CodeArtifact::Domain", UPDATE): DOMAIN_POLICY,
+    ("AWS::CodeArtifact::Repository", CREATE): REPOSITORY_POLICY,
+    ("AWS::CodeArtifact::Repository", UPDATE): REPOSITORY_POLICY,
+    # "Enables Security Hub CSPM for your account in the current Region".
+    ("AWS::SecurityHub::Hub", CREATE): {
+        "page": "https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_EnableSecurityHub.html",
+        "needs": "securityhub:EnableSecurityHub"},
+    # "Enables the standards specified by the provided StandardsArn."
+    ("AWS::SecurityHub::Standard", CREATE): {
+        "page": "https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_BatchEnableStandards.html",
+        "needs": "securityhub:BatchEnableStandards"},
     ("AWS::Lambda::Url", CREATE): FUNCTION_URL,
     ("AWS::Lambda::Url", UPDATE): FUNCTION_URL,
     # "Permissions for AssociateWebACL": the Resource of wafv2:AssociateWebACL is the web ACL, whatever it protects.
@@ -448,7 +475,7 @@ class Needs:
         meant = PAGES.get((resource_type, operation), {}).get("names", {})
         return list(dict.fromkeys(meant.get(action) or self.writes[action.lower()]
                                   for action in self.listed(resource_type, operation)
-                                  if action in meant or action.lower() in self.writes))
+                                  if action in meant or action.lower() in self.writes and not passes(action)))
 
     def listed(self, resource_type: str, operation: str) -> list[str]:
         return self.permissions.get(resource_type, {}).get("handlers", {}).get(operation, [])
@@ -671,6 +698,11 @@ class Needs:
         return found | {kind: needs for kind, needs in self.tagging(resource_type).items() if needs}, unasked
 
 
+def passes(action: str) -> bool:
+    """Whether the action is there for what a request hands on, as iam:PassRole is, and changes nothing itself."""
+    return action.split(":")[1].startswith("Pass")
+
+
 def stem(name: str) -> str:
     """What a property is named after, without the form it has."""
     name = name.lower()
@@ -719,8 +751,7 @@ def joins(action: str, type_name: str, operation: str) -> bool:
 
 
 def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, levels: dict, tag_on_create: dict,
-          authorized: dict, routes: dict, properties: dict[str, list[str]],
-          services: tuple[str, ...] = SERVICES) -> dict:
+          authorized: dict, routes: dict, properties: dict[str, list[str]]) -> dict:
     types, left_out = {}, {f"provider {name}": "names its resource type by no constant" for name in calls["unread"]}
     for resource_type, entry in calls["types"].items():
         handlers = permissions["types"][resource_type]["handlers"]
@@ -743,8 +774,6 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
     needs = Needs(permissions, levels, requests, condition_keys, tag_on_create, authorized, routes, properties)
     unasked: dict[str, str] = {}
     for resource_type in properties:
-        if service_of(resource_type) not in services:
-            continue
         found, none = needs.of(resource_type)
         unasked |= none
         if found:

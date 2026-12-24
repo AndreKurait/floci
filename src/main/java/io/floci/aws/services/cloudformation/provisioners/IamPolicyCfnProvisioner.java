@@ -87,6 +87,11 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
         String previousPolicyName = r.getPhysicalId();

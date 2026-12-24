@@ -46,6 +46,11 @@ public class IamUserToGroupAdditionCfnProvisioner implements CfnResourceProvisio
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(SNAPSHOT_ATTR);
         String groupName = ctx.resolveOptional(props, "GroupName");

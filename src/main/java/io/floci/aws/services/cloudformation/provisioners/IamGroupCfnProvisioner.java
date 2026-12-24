@@ -64,6 +64,11 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         ReplacementCleanup.endRollbackRetry(r);
         r.getAttributes().remove(SNAPSHOT_ATTR);

@@ -46,6 +46,11 @@ public class IamInlinePolicyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
             case ROLE_POLICY_TYPE -> provisionPolicy(r, props, "RoleName", ctx);

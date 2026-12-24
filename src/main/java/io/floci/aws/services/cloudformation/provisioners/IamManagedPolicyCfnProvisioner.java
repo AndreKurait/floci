@@ -90,6 +90,11 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext update) {
         if (update.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(r);

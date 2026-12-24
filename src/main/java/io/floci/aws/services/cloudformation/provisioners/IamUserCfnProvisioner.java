@@ -103,6 +103,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         String userName = ctx.stablePhysicalName(ctx.resolveOptional(props, "UserName"),
                 r.getLogicalId(), 64, false);

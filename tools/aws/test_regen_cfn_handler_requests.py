@@ -4,6 +4,8 @@ Run with: pytest tools/aws -q  (or: make aws-data-test)
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import regen_cfn_handler_requests as r
@@ -113,7 +115,7 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
                     {"writes": writes, "tagging": tags, "permissions": {name: list(grants) for name in writes},
                      "unknown": {"test": [action.split(":")[1].lower() for action in unknown]}},
                     {"operations": tagged or {}}, *(methods or NO_METHODS),
-                    {resource_type: list(properties)}, services=(resource_type.split("::")[1],))
+                    {resource_type: list(properties)})
     return built["types"].get(resource_type, {}).get(part, {}), built["unasked"]
 
 
@@ -309,15 +311,6 @@ def test_an_action_listed_by_a_name_iam_has_none_of_is_not_replaced_by_the_other
         "update": ["test:UpdateThingConfig", "test:UpgradeThing"]}
 
 
-def test_a_type_of_a_service_that_is_not_given_yet_is_in_neither():
-    built = r.build({"types": {}, "unread": []}, {"types": {THING: {"handlers": {}, "identifier": ["Id"]}}},
-                    {"operations": {}}, {"members": {}},
-                    {"writes": {}, "tagging": {}, "permissions": {}, "unknown": {}}, {"operations": {}}, *NO_METHODS,
-                    {THING: []}, services=("Other",))
-
-    assert (built["types"], built["unasked"]) == ({}, {})
-
-
 def test_a_need_has_the_request_members_its_properties_give():
     operations = {"test:CreateThing": [{"type": "thing", "fill": {"ThingName": "Name", "ThingId": "Id"}}],
                   "test:DeleteThing": [{"types": ["thing"], "arn": "Configuration.ThingArn"}]}
@@ -386,7 +379,7 @@ def test_ids_listed_whatever_they_are_of_are_the_resources():
 
     built = r.build({"types": {}, "unread": []}, {"types": {THING: entry}}, {"operations": {"test:TagThings": listing}},
                     {"members": {}}, {"writes": {}, "tagging": {"test": ["TagThings"]}, "permissions": {},
-                                      "unknown": {}}, {"operations": {}}, *NO_METHODS, {THING: []}, services=("Test",))
+                                      "unknown": {}}, {"operations": {}}, *NO_METHODS, {THING: []})
 
     assert built["types"][THING]["needs"]["tag"] == [
         {"action": "test:TagThings", "call": "test:TagThings", "members": {"Resources[]": "Id"}}]
@@ -478,6 +471,13 @@ def test_a_delete_is_named_by_the_properties_named_as_its_members_too():
     assert needed["delete"][0]["members"] == {"thingName": "ThingName", "size": "Size"}
 
 
+def test_an_action_that_only_hands_something_on_changes_nothing():
+    needed, unasked = needs({"create": ["test:CreateThing", "test:PassRole"], "update": ["test:PassRole"]})
+
+    assert actions(needed) == {"create": ["test:CreateThing"]}
+    assert unasked == {f"{THING} update": "its handler lists no action that changes something"}
+
+
 def test_check_fails_on_a_changed_table(tmp_path):
     output = tmp_path / "requests.json"
     assert r.main(["--output", str(output)]) == 0
@@ -491,3 +491,13 @@ def test_check_fails_on_a_changed_table(tmp_path):
 
 def test_the_vendored_table_is_what_its_sources_give():
     assert r.main(["--check"]) == 0
+
+
+def test_every_type_that_can_be_made_or_deleted_needs_something_or_says_why_not():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+
+    silent = [f"{name} {operation}" for name in r.provisioned_properties() for operation in ("create", "delete")
+              if operation not in table["types"].get(name, {}).get("needs", {})
+              and not {name, f"{name} {operation}"} & set(table["unasked"])]
+
+    assert silent == []
