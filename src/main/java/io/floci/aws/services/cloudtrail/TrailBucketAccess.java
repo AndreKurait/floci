@@ -77,11 +77,12 @@ public class TrailBucketAccess {
     }
 
     /**
-     * Asks AWS KMS for what CloudTrail needs of the key of {@code trail}: its description, and a data key as S3 asks
-     * for it with each log file, which CloudTrail asks for "to verify that the KMS key exists and that CloudTrail has
-     * permission to use it for encryption" (CloudTrail user guide, "How AWS CloudTrail uses AWS KMS"). "If you are
-     * using an existing S3 bucket with an S3 Bucket Key, kms:Decrypt permissions are required to create or update a
-     * trail" ("Configure AWS KMS key policies for CloudTrail").
+     * Asks AWS KMS for what CloudTrail needs of the key of {@code trail}: a data key as S3 asks for it with each log
+     * file, which CloudTrail asks for "to verify that the KMS key exists and that CloudTrail has permission to use it
+     * for encryption" (CloudTrail user guide, "How AWS CloudTrail uses AWS KMS"). "If you are using an existing S3
+     * bucket with an S3 Bucket Key, kms:Decrypt permissions are required to create or update a trail" ("Configure AWS
+     * KMS key policies for CloudTrail"). That page also has a statement for kms:DescribeKey, but a trail whose key's
+     * policy lacks it is created.
      */
     private void requireKey(Trail trail) {
         String bucket = trail.s3BucketName();
@@ -91,9 +92,8 @@ public class TrailBucketAccess {
                     "KMS key " + key + " does not exist in the Region of S3 bucket " + bucket, 400);
         }
         PutObjectOptions options = options(trail);
-        if (mayUse(trail, "kms:DescribeKey", key, Map.of())
-                && (!s3.usesBucketKey(bucket, options) || mayUse(trail, "kms:Decrypt", key,
-                        Map.of("kms:EncryptionContext:" + TRAIL_CONTEXT, List.of(trail.trailArn()))))) {
+        if (!s3.usesBucketKey(bucket, options) || mayUse(trail, "kms:Decrypt", key,
+                Map.of("kms:EncryptionContext:" + TRAIL_CONTEXT, List.of(trail.trailArn())))) {
             try {
                 s3.requireDataKey(bucket, folder(trail, accountId(trail)), options);
                 return;
