@@ -1,19 +1,25 @@
 package io.floci.aws.services.lambda;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.Method;
 import io.restassured.path.json.JsonPath;
 import io.restassured.path.json.config.JsonPathConfig;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -37,6 +43,8 @@ class EsmIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String QUEUE_ARN =
             "arn:aws:sqs:" + REGION + ":" + ACCOUNT_ID + ":" + QUEUE_NAME;
+    /** For a mapping beside one of {@link #QUEUE_ARN}: a function has one mapping of a queue. */
+    private static final String OTHER_QUEUE_ARN = QUEUE_ARN + "-2";
     private static final String FUNCTION_ARN =
             "arn:aws:lambda:" + REGION + ":" + ACCOUNT_ID + ":function:" + FUNCTION_NAME;
     private static final String STREAM_ARN =
@@ -57,15 +65,17 @@ class EsmIntegrationTest {
     @Test
     @Order(1)
     void setupSqsQueue() {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateQueue")
-            .formParam("QueueName", QUEUE_NAME)
-            .formParam("Version", "2012-11-05")
-        .when()
-            .post(SQS_BASE)
-        .then()
-            .statusCode(200);
+        for (String queueArn : List.of(QUEUE_ARN, OTHER_QUEUE_ARN)) {
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "CreateQueue")
+                .formParam("QueueName", queueArn.substring(queueArn.lastIndexOf(':') + 1))
+                .formParam("Version", "2012-11-05")
+            .when()
+                .post(SQS_BASE)
+            .then()
+                .statusCode(200);
+        }
     }
 
     @Test
@@ -99,14 +109,14 @@ class EsmIntegrationTest {
                     "EventSourceArn": "%s",
                     "BatchSize": 5
                 }
-                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+                """.formatted(FUNCTION_NAME, OTHER_QUEUE_ARN))
         .when()
             .post(LAMBDA_BASE + "/event-source-mappings")
         .then()
             .statusCode(202)
             .body("UUID", notNullValue())
             .body("FunctionArn", equalTo(FUNCTION_ARN))
-            .body("EventSourceArn", equalTo(QUEUE_ARN))
+            .body("EventSourceArn", equalTo(OTHER_QUEUE_ARN))
             .body("BatchSize", equalTo(5))
             .body("State", equalTo("Enabled"))
         .extract()
@@ -408,6 +418,95 @@ class EsmIntegrationTest {
     }
 
     @Test
+    void tumblingWindowPersistsAcrossCreateGetAndUpdate() {
+        String uuid = given()
+                .contentType("application/json")
+                .body("""
+                        {
+                          "FunctionName": "%s",
+                          "EventSourceArn": "arn:aws:kinesis:us-east-1:000000000000:stream/esm-tumbling",
+                          "StartingPosition": "TRIM_HORIZON",
+                          "TumblingWindowInSeconds": 900,
+                          "Enabled": false
+                        }
+                        """.formatted(FUNCTION_NAME))
+                .when()
+                .post(LAMBDA_BASE + "/event-source-mappings/")
+                .then()
+                .statusCode(202)
+                .body("TumblingWindowInSeconds", equalTo(900))
+                .extract()
+                .path("UUID");
+
+        try {
+            updateTumblingWindow(uuid, "null").statusCode(202).body("TumblingWindowInSeconds", equalTo(900));
+            updateTumblingWindow(uuid, "901").statusCode(400).body("__type", equalTo("InvalidParameterValueException"));
+            updateTumblingWindow(uuid, "0").statusCode(202).body("TumblingWindowInSeconds", equalTo(0));
+            given()
+                    .when()
+                    .get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+                    .then()
+                    .statusCode(200)
+                    .body("TumblingWindowInSeconds", equalTo(0));
+        } finally {
+            given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid).then().statusCode(202);
+        }
+    }
+
+    private static ValidatableResponse updateTumblingWindow(String uuid, String seconds) {
+        return updateMapping(uuid, "{ \"TumblingWindowInSeconds\": " + seconds + " }");
+    }
+
+    @Test
+    void createEventSourceMappingRejectsAQueueThatDoesNotExist() {
+        given()
+                .contentType("application/json")
+                .body("""
+                        {"FunctionName": "%s", "EventSourceArn": "%s-absent", "Enabled": false}
+                        """.formatted(FUNCTION_NAME, QUEUE_ARN))
+                .when()
+                .post(LAMBDA_BASE + "/event-source-mappings/")
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"))
+                .body("message", equalTo("Error occurred while ReceiveMessage. SQS Error Code: "
+                        + "AWS.SimpleQueueService.NonExistentQueue. SQS Error Message: The specified queue does not "
+                        + "exist."));
+        given()
+                .when()
+                .get(LAMBDA_BASE + "/event-source-mappings/?EventSourceArn=" + QUEUE_ARN + "-absent")
+                .then()
+                .statusCode(200)
+                .body("EventSourceMappings", empty());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "arn:aws:kinesis:us-east-1:000000000000:stream/esm-tumbling, -1",
+        "arn:aws:kinesis:us-east-1:000000000000:stream/esm-tumbling, 901",
+        "arn:aws:kinesis:us-east-1:000000000000:stream/esm-tumbling, 1.5",
+        "arn:aws:sqs:us-east-1:000000000000:esm-tumbling, 60",
+    })
+    void createEventSourceMappingRejectsATumblingWindowOutOfRangeOrOnAQueue(String sourceArn, String seconds) {
+        given()
+                .contentType("application/json")
+                .body("""
+                        {
+                          "FunctionName": "%s",
+                          "EventSourceArn": "%s",
+                          "TumblingWindowInSeconds": %s,
+                          "Enabled": false
+                        }
+                        """.formatted(FUNCTION_NAME, sourceArn, seconds))
+                .when()
+                .post(LAMBDA_BASE + "/event-source-mappings/")
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"))
+                .body("message", containsString("TumblingWindowInSeconds"));
+    }
+
+    @Test
     void parallelizationFactorDefaultsToOneOnStreamMappingsOnly() {
         String kinesisUuid = given()
                 .contentType("application/json")
@@ -639,21 +738,60 @@ class EsmIntegrationTest {
             .statusCode(404);
     }
 
-    @Test
+    @ParameterizedTest
     @Order(6)
-    void createEventSourceMappingUnsupportedArn() {
+    @ValueSource(strings = {"arn:aws:s3:::a-bucket", "arn:aws:sns:us-east-1:000000000000:my-topic"})
+    void createEventSourceMappingUnsupportedArn(String sourceArn) {
         given()
             .contentType("application/json")
             .body("""
                 {
                     "FunctionName": "%s",
-                    "EventSourceArn": "arn:aws:sns:us-east-1:000000000000:my-topic"
+                    "EventSourceArn": "%s"
                 }
-                """.formatted(FUNCTION_NAME))
+                """.formatted(FUNCTION_NAME, sourceArn))
         .when()
             .post(LAMBDA_BASE + "/event-source-mappings")
         .then()
-            .statusCode(400);
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo("Unrecognized event source. Unsupported source arn : " + sourceArn));
+    }
+
+    @ParameterizedTest
+    @Order(6)
+    @ValueSource(strings = {"table/orders", "table/orders/label/2026-01-01T00:00:00.000"})
+    void createEventSourceMappingOfATableInPlaceOfItsStream(String resource) {
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "arn:aws:dynamodb:%s:%s:%s",
+                    "StartingPosition": "LATEST"
+                }
+                """.formatted(FUNCTION_NAME, REGION, ACCOUNT_ID, resource))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo("Unrecognized event source. Expected arn of format "
+                    + "arn:aws:dynamodb:us-east-1:123456789012:table/TableName/stream/StreamId"));
+    }
+
+    @Test
+    @Order(6)
+    void createEventSourceMappingWithoutASource() {
+        given()
+            .contentType("application/json")
+            .body("{\"FunctionName\": \"" + FUNCTION_NAME + "\"}")
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo("Unrecognized event source."));
     }
 
     @Test
@@ -726,9 +864,28 @@ class EsmIntegrationTest {
     void getEventSourceMappingNotFound() {
         given()
         .when()
-            .get(LAMBDA_BASE + "/event-source-mappings/non-existent-uuid")
+            .get(LAMBDA_BASE + "/event-source-mappings/00000000-0000-4000-8000-000000000000")
         .then()
             .statusCode(404);
+    }
+
+    @ParameterizedTest
+    @Order(12)
+    @CsvSource({"orders, greater", "00000000-0000-4000-8000-00000000000, greater",
+            "00000000-0000-4000-8000-0000000000000, less"})
+    void eventSourceMappingUuidOfAnotherLength(String uuid, String bound) {
+        for (Method method : List.of(Method.GET, Method.PUT, Method.DELETE)) {
+            given()
+                .contentType("application/json")
+                .body("{\"Enabled\": false}")
+            .when()
+                .request(method, LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value '" + uuid + "' at 'uUID' failed to "
+                        + "satisfy constraint: Member must have length " + bound + " than or equal to 36"));
+        }
     }
 
     @Test
@@ -990,6 +1147,56 @@ class EsmIntegrationTest {
     }
 
     @Test
+    void provisionedModeIsStoredAndTakesThePlaceOfMaximumConcurrency() {
+        String uuid = given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "%s",
+                    "ProvisionedPollerConfig": { "MinimumPollers": 5 },
+                    "Enabled": false
+                }
+                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(202)
+            .body("ProvisionedPollerConfig", equalTo(Map.of("MinimumPollers", 5, "MaximumPollers", 200)))
+        .extract()
+            .path("UUID");
+
+        try {
+            updateMapping(uuid, "{ \"ScalingConfig\": { \"MaximumConcurrency\": 5 } }")
+                .statusCode(400)
+                .body("message", containsString("cannot be used at the same time"));
+            updateMapping(uuid, "{ \"BatchSize\": 5, \"ProvisionedPollerConfig\": null }")
+                .statusCode(202)
+                .body("ProvisionedPollerConfig.MinimumPollers", equalTo(5));
+            updateMapping(uuid, "{ \"ScalingConfig\": { \"MaximumConcurrency\": 5 }, \"ProvisionedPollerConfig\": {} }")
+                .statusCode(202)
+                .body("ScalingConfig.MaximumConcurrency", equalTo(5))
+                .body("$", not(hasKey("ProvisionedPollerConfig")));
+            given()
+                .get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(200)
+                .body("$", not(hasKey("ProvisionedPollerConfig")));
+        } finally {
+            given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid).then().statusCode(202);
+        }
+    }
+
+    private static ValidatableResponse updateMapping(String uuid, String body) {
+        return given()
+            .contentType("application/json")
+            .body(body)
+        .when()
+            .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+        .then();
+    }
+
+    @Test
     @Order(50)
     void listEventSourceMappingsWithMixedScalingConfig() {
         // Create one ESM with ScalingConfig and one without.
@@ -1018,7 +1225,7 @@ class EsmIntegrationTest {
                     "EventSourceArn": "%s",
                     "BatchSize": 4
                 }
-                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+                """.formatted(FUNCTION_NAME, OTHER_QUEUE_ARN))
         .when()
             .post(LAMBDA_BASE + "/event-source-mappings")
         .then()
@@ -1274,7 +1481,7 @@ class EsmIntegrationTest {
             .post(LAMBDA_BASE + "/event-source-mappings")
         .then()
             .statusCode(400)
-            .body("message", containsString("StartingPositionTimestamp is required"));
+            .body("message", equalTo("Need to specify a timestamp"));
     }
 
     @Test
@@ -1318,7 +1525,8 @@ class EsmIntegrationTest {
                         }
                     },
                     "Topics": ["orders"],
-                    "StartingPosition": "TRIM_HORIZON"
+                    "StartingPosition": "TRIM_HORIZON",
+                    "LoggingConfig": { "SystemLogLevel": "DEBUG" }
                 }
                 """.formatted(FUNCTION_NAME))
         .when()
@@ -1332,8 +1540,16 @@ class EsmIntegrationTest {
                     hasItems("b-1.example.com:9092", "b-2.example.com:9092"))
             .body("Topics", hasItems("orders"))
             .body("StartingPosition", equalTo("TRIM_HORIZON"))
+            .body("LoggingConfig.SystemLogLevel", equalTo("DEBUG"))
         .extract()
             .path("UUID");
+
+        updateMapping(uuid, "{ \"BatchSize\": 5 }")
+            .statusCode(202)
+            .body("LoggingConfig.SystemLogLevel", equalTo("DEBUG"));
+        updateMapping(uuid, "{ \"LoggingConfig\": {} }")
+            .statusCode(202)
+            .body("$", not(hasKey("LoggingConfig")));
 
         // Verify GET by UUID
         given()
@@ -1435,22 +1651,16 @@ class EsmIntegrationTest {
             // 5. Wait for the poller to claim the message. Poll interval is 1000ms;
             //    a claimed message becomes in-flight (NotVisible > 0), proving the
             //    poller resolved the queue under account 000000000001 and received it.
-            long deadline = System.currentTimeMillis() + 8_000;
-            int notVisible = 0;
-            String lastBody = "";
-            while (System.currentTimeMillis() < deadline) {
-                lastBody = getQueueAttributesBody(MULTI_ACCOUNT_QUEUE_URL, sqsAuth);
-                notVisible = parseNotVisible(lastBody);
-                if (notVisible > 0) {
-                    break;
-                }
-                Thread.sleep(250);
-            }
-            assertTrue(notVisible > 0,
-                    "ESM poller never claimed the message under account " + NON_DEFAULT_ACCOUNT
-                            + " (ApproximateNumberOfMessagesNotVisible stayed 0) — "
-                            + "account-aware queue lookup in doReceiveMessage is broken. "
-                            + "Last GetQueueAttributes body: " + lastBody);
+            Awaitility.await().atMost(Duration.ofSeconds(8))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25))
+                    .untilAsserted(() -> {
+                        String lastBody = getQueueAttributesBody(MULTI_ACCOUNT_QUEUE_URL, sqsAuth);
+                        assertTrue(parseNotVisible(lastBody) > 0,
+                                "ESM poller never claimed the message under account " + NON_DEFAULT_ACCOUNT
+                                        + " (ApproximateNumberOfMessagesNotVisible stayed 0): "
+                                        + "account-aware queue lookup in doReceiveMessage is broken. "
+                                        + "Last GetQueueAttributes body: " + lastBody);
+                    });
 
         } finally {
             // Best-effort cleanup so the test is re-runnable and leaks no state.
@@ -1699,7 +1909,7 @@ class EsmIntegrationTest {
             .contentType("application/json")
             .body("""
                 { "FunctionName": "%s", "EventSourceArn": "%s", "BatchSize": 4 }
-                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+                """.formatted(FUNCTION_NAME, OTHER_QUEUE_ARN))
         .when().post(LAMBDA_BASE + "/event-source-mappings")
         .then().statusCode(202).extract().path("UUID");
 
@@ -2060,6 +2270,28 @@ class EsmIntegrationTest {
             .body("__type", equalTo("ValidationException"));
     }
 
+    @ParameterizedTest
+    @Order(92)
+    @CsvSource({
+            "arn:aws:sns:us-east-1:000000000000:orders,"
+                    + " Unsupported source arn : arn:aws:sns:us-east-1:000000000000:orders",
+            "arn:aws:lambda:us-east-1:000000000000:function:orders,"
+                    + " Unsupported source arn : arn:aws:lambda:us-east-1:000000000000:function:orders",
+            "arn:aws:dynamodb:us-east-1:000000000000:table/orders,"
+                    + " Expected arn of format arn:aws:dynamodb:us-east-1:123456789012:table/TableName/stream/StreamId",
+            "arn:aws:mq:us-east-1:000000000000:broker:orders,"
+                    + " Expected arn of format arn:aws:mq:us-east-1:123456789012:broker:brokerName:brokerId"})
+    void listEventSourceMappings_rejectsAnArnThatIsNoSource(String sourceArn, String reason) {
+        given()
+            .queryParam("EventSourceArn", sourceArn)
+        .when()
+            .get(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo("Unrecognized event source. " + reason));
+    }
+
     @Test
     @Order(93)
     void listEventSourceMappings_filtersByEventSourceArn() {
@@ -2116,5 +2348,76 @@ class EsmIntegrationTest {
             .path("UUID");
 
         given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid).then().statusCode(202);
+    }
+
+    @Test
+    @Order(95)
+    void metricsConfigRoundTripsAndAnUpdateReplacesOrClearsIt() {
+        String uuid = given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "%s",
+                    "MetricsConfig": { "Metrics": ["EventCount"] }
+                }
+                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(202)
+            .body("MetricsConfig.Metrics", contains("EventCount"))
+        .extract()
+            .path("UUID");
+        try {
+            given().get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(200)
+                .body("MetricsConfig.Metrics", contains("EventCount"));
+
+            given()
+                .contentType("application/json")
+                .body("{\"BatchSize\": 4}")
+            .when()
+                .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(202)
+                .body("MetricsConfig.Metrics", contains("EventCount"));
+
+            given()
+                .contentType("application/json")
+                .body("{\"MetricsConfig\": {\"Metrics\": []}}")
+            .when()
+                .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(202)
+                .body("$", not(hasKey("MetricsConfig")));
+
+            given().get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(200)
+                .body("$", not(hasKey("MetricsConfig")));
+        } finally {
+            given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid);
+        }
+    }
+
+    @Test
+    @Order(96)
+    void metricsConfigOnlyAcceptsEventCount() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "%s",
+                    "MetricsConfig": { "Metrics": ["ErrorCount"] }
+                }
+                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(400)
+            .body("message", containsString("enum value set: [EventCount]"));
     }
 }

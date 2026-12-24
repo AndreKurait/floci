@@ -29,7 +29,6 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.ACCOUNT;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.REGION;
@@ -39,6 +38,7 @@ import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.caller;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.createLambdaRestApi;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.executeAs;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.signed;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -166,6 +166,27 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     }
 
     @Test
+    void integrationWithCredentialsIsNotDecidedByTheFunctionPolicy() {
+        String functionArn = createFunction("role-invoked-" + suffix());
+        String roleName = "apigateway-invoke-" + suffix();
+        String trust = """
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow",
+                "Principal":{"Service":"apigateway.amazonaws.com"},"Action":"sts:AssumeRole"}}""";
+        iam("CreateRole", Map.of("RoleName", roleName, "AssumeRolePolicyDocument", trust));
+        cleanup.push(() -> iam("DeleteRole", Map.of("RoleName", roleName)));
+        String policy = """
+                {"Statement":{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"%s"}}"""
+                .formatted(functionArn);
+        iam("PutRolePolicy", Map.of("RoleName", roleName, "PolicyName", "invoke", "PolicyDocument", policy));
+        cleanup.push(() -> iam("DeleteRolePolicy", Map.of("RoleName", roleName, "PolicyName", "invoke")));
+        String apiId = createApi("AWS_PROXY", functionArn, "arn:aws:iam::" + ACCOUNT + ":role/" + roleName);
+
+        execute(apiId).statusCode(200);
+
+        verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
     void roleAllowedToInvokeInvokesWithoutAFunctionPolicy() {
         String functionArn = createFunction("role-" + suffix());
         String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null, rolePolicy("lambda:InvokeFunction", functionArn));
@@ -174,6 +195,11 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         execute(apiId).statusCode(200);
 
         verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+    }
+
+    private static void iam(String action, Map<String, String> parameters) {
+        signed("iam").contentType("application/x-www-form-urlencoded").formParam("Action", action)
+                .formParams(parameters).post("/").then().statusCode(200);
     }
 
     @Test
@@ -227,17 +253,20 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
     }
 
+    /** Nobody can pass a role of another account, so the integration never gets it. */
     @Test
     void roleOfAnotherAccountIsRefused() {
         String functionArn = createFunction("role-" + suffix());
         String role = createRole("111111111111", "apigateway.amazonaws.com", null, rolePolicy("lambda:InvokeFunction", functionArn));
-        String apiId = createApi("AWS_PROXY", functionArn, role);
+        String apiId = createApi("AWS_PROXY", functionArn, null);
+        String resourceId = apiGateway().get("/restapis/" + apiId + "/resources").then().statusCode(200)
+                .extract().path("item.find { it.path == '/items' }.id");
 
-        execute(apiId)
-                .statusCode(500)
-                .body("message", equalTo("Internal server error"));
-
-        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+        apiGateway().body(Map.of("type", "AWS_PROXY", "httpMethod", "POST", "credentials", role,
+                        "uri", "arn:aws:apigateway:" + REGION + ":lambda:path/2015-03-31/functions/" + functionArn
+                                + "/invocations"))
+                .put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET/integration")
+                .then().statusCode(403);
     }
 
     @Test
@@ -496,10 +525,6 @@ class ApiGatewayLambdaPermissionIntegrationTest {
                 + EnforcementFixtures.statement("Allow", action, resource) + "]}";
     }
 
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
-    }
-
     /** A statement on invoking any function, for calls made in {@code region}. */
     private static String invokeCalledIn(String effect, String region) {
         return "{\"Effect\":\"" + effect + "\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\",\"Condition\":"
@@ -544,7 +569,7 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         lambda(account, region)
                 .body("""
                         {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                         "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, account))
+                         "Role":"%s"}""".formatted(name, EnforcementFixtures.createLambdaRole(roleCleanup, RestAssured.port, account)))
         .when()
                 .post("/2015-03-31/functions")
         .then()

@@ -148,6 +148,11 @@ As on AWS, `ApiKey.id` is the key value itself (`da2-` followed by 26 lowercase 
 
 An API's `enhancedMetricsConfig` is kept with it by `CreateGraphqlApi` and `UpdateGraphqlApi`.
 
+With IAM enforcement on, each action is checked on the resources the AWS Service Authorization Reference lists
+for it, read from the request: an API key call (`CreateApiKey`, `ListApiKeys`, `UpdateApiKey`, `DeleteApiKey`)
+on the API whose key it is, `AssociateMergedGraphqlApi` on the source API and `AssociateSourceGraphqlApi` on
+the merged API, each the one in the request's path, as `arn:aws:appsync:<region>:<account>:apis/<api id>`.
+
 ## Schema Registry
 
 Schema parsing and query execution run in the **GraphQL sidecar** (issue #2917), not in Floci's
@@ -162,6 +167,17 @@ the sidecar container on first use and checks the contract version it reports on
 sidecar speaking another contract major is refused immediately with an `InternalServerException`
 naming the image and the variable to change. `floci.services.appsync.graphql-url` points at an
 already-running instance instead (Docker Compose setups) and is checked the same way.
+
+The managed sidecar joins `floci-aws-backend-appsync`, a Docker network only it and Floci are on, never
+the network Lambda functions, ECS tasks or EC2 instances share; see
+[Backend networks](../configuration/docker.md#backend-networks). Natively, it is published on the host's
+loopback address alone and calls Floci back as every container Floci launches reaches it. With Floci in a
+container, it is reached on that network and calls Floci back at Floci's own address there, which Floci's
+API answers on only when it listens on every address, as Floci's images do; on host networking, where Floci
+does not join the network, it calls Floci back as natively. When Floci joins the network but listens on one
+address only, the sidecar's start fails with an error naming the two ways out:
+`floci.services.appsync.graphql-docker-network`, which puts the sidecar on a network Floci's API answers
+on, or `floci.services.appsync.graphql-url`.
 
 The sidecar itself carries no AppSync-specific knowledge: no `@aws_auth`, no IAM, no directive
 semantics, and no AWS scalar vocabulary either. `StartSchemaCreation` sends the SDL (with
@@ -289,7 +305,7 @@ Configured modes are the API default `authenticationType` plus `additionalAuthen
 | API_KEY | Lookup by `ApiKey.id`, which is the key value (`da2-…`). Identity is absent (not `{}`). Default key expiry is 7 days when `expires` is omitted; stored `expires` is rounded down to the nearest hour. Create/UpdateApiKey require `expires` between 1 and 365 days from now (`ApiKeyValidityOutOfBoundsException`, 400). `deletes` is `expires` plus 60 days. |
 | AWS_IAM | Verifies a real header-signed SigV4 request (`appsync` service, fixed `/v1/apis/{apiId}/graphql` canonical path, 5-minute clock skew): the `Credential=` access key must resolve to a secret via `IamService`, and the signature must match. The legacy `test`/`test` pair is still emulator ALLOW, but it must be signed with secret `test` like any other key, and it is not a bypass. A temporary (`ASIA...`) credential must also present the `X-Amz-Security-Token` header issued with it, and a long-term key must present none, as on AWS. The `test` key takes any token. An unknown key is 403 and an unsigned one 401, and neither becomes the account-root identity. The checks run in AppSync's order. The scope's region is not checked: the query runs in its API's Region, whatever Region it is signed for. Known keys additionally evaluate `appsync:GraphQL`. |
 | Cognito / OIDC | JWT signature is verified, not just decoded. Cognito checks the token against the issuing user pool's own RS256 signing key (`alg`, `kid`, issuer, audience/`clientId`, expiry); OIDC checks it against the configured issuer's published JWKS (via OIDC discovery), the same way the HTTP API JWT authorizer does. Both fail closed: an unreachable issuer, unsupported algorithm (including `none`), missing or unmatched `kid`, or bad signature is 401, and a JWKS key declared for another purpose is never used (see [JWT signing keys](api-gateway.md#jwt-signing-keys)). OIDC as the sole mode still skips the token's own `iss` claim check, but the signature is always verified against the configured issuer's keys. OIDC identity is `{sub, issuer, claims}` (no `sourceIp`). |
-| Lambda | AppSync `isAuthorized` contract via `LambdaService.invoke` (not an API Gateway policy document). |
+| Lambda | AppSync `isAuthorized` contract via `LambdaService.invoke` (not an API Gateway policy document). With [IAM enforcement](iam.md) on, the function's policy has to let `appsync.amazonaws.com` invoke it, where a condition may name the API in `aws:SourceArn`, as [AWS documents](https://docs.aws.amazon.com/appsync/latest/devguide/security-authz.html#aws-lambda-authorization). Without that the function is not invoked and the request is a 401. An answer cached for `authorizerResultTtlInSeconds` is used until it expires. |
 
 SDL field auth: unmarked fields require the API **default** mode. Additional modes unlock fields tagged `@aws_api_key` / `@aws_iam` / `@aws_oidc` / `@aws_cognito_user_pools` / `@aws_lambda`. Multiple directives on a field are OR. Field-level directives override type-level. `@aws_auth` is allowed on `OBJECT \| FIELD_DEFINITION` and is ignored when additional modes exist.
 
@@ -335,17 +351,25 @@ data source is called, and the field gets the value the code returned. Floci als
 For a `NONE` data source, no IAM service role is needed. When
 `floci.services.iam.enforcement-enabled` is off (the default), existing DynamoDB, Lambda,
 and RDS resolvers are not blocked by local IAM role checks. When it is on, Floci checks the
-configured `serviceRoleArn` before invoking a backing resource. A valid same-account role ARN
-not present in Floci's IAM store remains permissive, as with STS AssumeRole. A known role must
-belong to the data source's account and partition, trust
-the AppSync service principal (`appsync.amazonaws.com`, the same in every partition), and have identity-policy permission for the requested operation and
-resource. An indexed DynamoDB Query or Scan checks the index ARN. RDS execution checks both
-`rds-data:ExecuteStatement` on the cluster and `secretsmanager:GetSecretValue` on the secret.
+configured `serviceRoleArn` before invoking a backing resource. The role must exist in Floci's
+IAM store and belong to the data source's account and partition; a role that is not there is
+denied, because a role Floci cannot find cannot be checked. The role must trust
+the AppSync service principal (`appsync.amazonaws.com`, the same in every partition), and have permission for the requested operation and resource under the
+same rules a direct request meets: its identity policies, the resource's own policy and tags, and
+any Deny in them refuses the call. A DynamoDB resolver is checked on the request DynamoDB gets, made from the
+resolver's: on the table `tableName` names, by name or ARN, or the index of an indexed Query or Scan, with the
+condition keys the request carries, such as `dynamodb:LeadingKeys` and `dynamodb:Attributes`. RDS execution checks
+`rds-data:ExecuteStatement` on the cluster, and the Data API then checks the role for `secretsmanager:GetSecretValue`
+on the secret and for [its KMS key](secrets-manager.md#the-secrets-kms-key), answering `SecretsErrorException`.
 Missing roles, missing trust, and insufficient permissions fail the field instead of calling
-the underlying service. IAM condition support here is limited to what Floci's trust and policy
+the underlying service. A role that Lambda or DynamoDB refuses fails the field under that service's
+error type, `Lambda:IllegalArgument` or `DynamoDB:DynamoDbException`, with a message that names the
+role's `APPSYNC_ASSUME_ROLE` session, the action it lacks and the kind of policy that does not allow it.
+A missing role, missing trust and an RDS refusal answer `AccessDeniedException`; AWS answers
+`Unauthorized` when a DynamoDB data source's role does not trust AppSync. IAM condition support here is limited to what Floci's trust and policy
 evaluators implement. `aws:SourceArn` and `aws:SourceAccount` trust conditions are checked for
 the calling API; identity-policy checks include `aws:RequestedRegion` for the resolver invocation.
-Unsupported trust conditions and unmapped DynamoDB operations fail closed. This is not a complete
+Unsupported trust conditions fail closed, and a DynamoDB operation Floci does not implement sends nothing. This is not a complete
 emulation of AWS STS AssumeRole credentials.
 
 The GraphQL engine runs in the `floci-sidecar-graphql` container, so the sidecar walks the query and
@@ -464,7 +488,7 @@ EventBridge, OpenSearch, and Bedrock data sources are not implemented.
 | `floci.services.appsync.js-runtime.enabled` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_ENABLED` | `true` |
 | `floci.services.appsync.js-runtime.enforce-appsync-subset` | … `_ENFORCE_APPSYNC_SUBSET` | `true` |
 | `floci.services.appsync.js-runtime.url` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_URL` | unset |
-| `floci.services.appsync.js-runtime.image` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_IMAGE` | `node:22-alpine` |
+| `floci.services.appsync.js-runtime.image` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_IMAGE` | `node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400` |
 | `floci.services.appsync.js-runtime.container-name` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_CONTAINER_NAME` | `appsync-js-runtime` |
 | `floci.services.appsync.js-runtime.port` | `FLOCI_SERVICES_APPSYNC_JS_RUNTIME_PORT` | `0` (Docker picks) |
 | `floci.services.appsync.js-runtime.start-timeout-seconds` | … `_START_TIMEOUT_SECONDS` | `60` |
@@ -517,7 +541,7 @@ service mutations without an HTTP request see an empty header map.
 |---|---|
 | `NONE` | The request is the result; a `payload` member is unwrapped, as on AWS. Supports APPSYNC_JS plus both VTL versions on UNIT resolvers and `2018-05-29` on pipeline functions. |
 | `AWS_LAMBDA` | `Invoke` and `BatchInvoke` for APPSYNC_JS, and `Invoke` for both VTL versions on UNIT resolvers and `2018-05-29` on pipeline functions. Both runtimes send only the resolved `payload` to the function; `BatchInvoke` sends the payload list. On a function error, `ctx.error.type` is `Lambda:` followed by the invoke's `FunctionError` (`Lambda:Unhandled` for a thrown error), and `ctx.error.message` is the function's `errorMessage`, or the raw error payload when it has none. |
-| `RELATIONAL_DATABASE` | Statements run over the RDS Data API against `rdsHttpEndpointConfig`. Accepts `{statements, variableMap}`, the `{statement, parameters}` the `/rds` helpers build, a list of either, or a bare SQL string. `variableTypeHintMap` is honoured, without it a bound date binds as text and PostgreSQL refuses the comparison (`operator does not exist: timestamp with time zone >= character varying`), so a resolver's date filters need it. The result is wrapped as `{sqlStatementResults: […]}`, which is what `toJsonObject()` reads. Supports APPSYNC_JS plus `2018-05-29` VTL UNIT resolvers and pipeline functions. |
+| `RELATIONAL_DATABASE` | Statements run over the RDS Data API against `rdsHttpEndpointConfig`. Its `dbClusterIdentifier` is an ARN or an identifier; an identifier with capitals names the cluster RDS stores in lower case, or the one an older build stored under exactly these letters. Accepts `{statements, variableMap}`, the `{statement, parameters}` the `/rds` helpers build, a list of either, or a bare SQL string. `variableTypeHintMap` is honoured, without it a bound date binds as text and PostgreSQL refuses the comparison (`operator does not exist: timestamp with time zone >= character varying`), so a resolver's date filters need it. The result is wrapped as `{sqlStatementResults: […]}`, which is what `toJsonObject()` reads. Supports APPSYNC_JS plus `2018-05-29` VTL UNIT resolvers and pipeline functions. |
 | `AMAZON_DYNAMODB` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `Scan`, through the native DynamoDB path so expressions, conditions and indexes all apply. Items come back as **plain JSON**, not attribute values, as AppSync returns them. `nextToken` is an opaque encoding of `LastEvaluatedKey`. `BatchGetItem`, `TransactWriteItems` and `Sync` are not implemented and say so. Supports APPSYNC_JS plus both VTL versions on UNIT resolvers and `2018-05-29` on pipeline functions. |
 | `HTTP` | HTTP requests from APPSYNC_JS and `2018-05-29` VTL UNIT resolvers and pipeline functions. Returns `{statusCode, headers, body}`, including non-success responses. See [HTTP requests](#http-requests) for endpoint and signing limits. |
 | `AMAZON_EVENTBRIDGE`, `AMAZON_OPENSEARCH_SERVICE`, `AMAZON_BEDROCK_RUNTIME` | Not implemented; a resolver using one fails its field naming the type. |
@@ -658,6 +682,8 @@ Floci provisions these AppSync resource types:
 | `AWS::AppSync::FunctionConfiguration` | the function ARN | `FunctionArn`, `FunctionId`, `Name`, `DataSourceName` |
 | `AWS::AppSync::Resolver` | the resolver ARN | `ResolverArn`, `TypeName`, `FieldName` |
 | `AWS::AppSync::ApiKey` | the key id, `da2-...` (AWS: the key ARN) | `ApiKey`, `ApiKeyId`, `Arn` |
+| `AWS::AppSync::DomainName` | the domain name | `DomainName`, `DomainNameArn`, `AppSyncDomainName`, `HostedZoneId` |
+| `AWS::AppSync::DomainNameApiAssociation` | the domain name | `ApiAssociationIdentifier` |
 
 `GraphQLEndpointArn` returns
 `arn:<partition>:appsync:<region>:<account>:endpoints/graphql-api/<apiId>`. Use it to
@@ -669,7 +695,7 @@ continues to identify `apis/<apiId>` for IAM permissions.
 `Fn::GetAtt ApiKey` is the `da2-` value a client sends. Stacks created before Floci returned the ARN
 move to it on their next update.
 
-One template with all six types (an API with `API_KEY` plus `AWS_IAM` auth, `LogConfig`,
+One template with the first six types (an API with `API_KEY` plus `AWS_IAM` auth, `LogConfig`,
 `XrayEnabled`, an inline schema, an `AWS_LAMBDA` data source, a direct Lambda resolver, an
 `APPSYNC_JS` resolver, a function and an API key) was deployed to AWS and to Floci, and so was a
 `GraphQLApi` with `AMAZON_COGNITO_USER_POOLS` default auth and a `UserPoolConfig`. Every resource
@@ -690,12 +716,23 @@ An `UpdateStack` that changes the API `Name` and one resolver's `Code` updates b
 AWS and on Floci: every id and ARN stays the same and no other resource is touched. Deleting the
 stack removes every resource.
 
-A `GraphQLSchema` with `DefinitionS3Location` and no inline `Definition`, and `CodeS3Location` on
-a `Resolver` or `FunctionConfiguration`, fail the resource with `ValidationError`. Give the schema
-inline in `Definition` and the code inline in `Code`.
+A `GraphQLSchema` reads its schema from `DefinitionS3Location`, and a `Resolver` or
+`FunctionConfiguration` its code and mapping templates from `CodeS3Location`,
+`RequestMappingTemplateS3Location` and `ResponseMappingTemplateS3Location`, each written as
+`s3://bucket/key`. The object is read when the resource is created or updated, so a new text under
+the same key is not a change of the template. If a template gives a text both inline and by location,
+Floci takes the inline one; the AWS pages do not say which one wins there. With
+IAM enforcement on, the caller of the stack operation
+[needs permission to read the object](cloudformation.md#permissions-for-a-stacks-resources).
 
-`AWS::AppSync::Api`, `ApiCache`, `ChannelNamespace`, `DomainName`, `DomainNameApiAssociation`,
-`SourceApiAssociation` and `Type` are not provisioned. By default such a resource is stubbed: it
+A [`DomainName`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-appsync-domainname.html)
+takes a new `Description` and new `Tags` in place, keeping tags added outside the stack. A changed `CertificateArn`
+replaces it, which fails while `DomainName` stays the same, as the name is taken. A
+[`DomainNameApiAssociation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-appsync-domainnameapiassociation.html)
+moves the domain name to another `ApiId` in place. A failed update puts both back. AWS's page does not say what the
+association's `ApiAssociationIdentifier` looks like; Floci's is the domain name.
+
+`AWS::AppSync::Api`, `ApiCache`, `ChannelNamespace`, `SourceApiAssociation` and `Type` are not provisioned. By default such a resource is stubbed: it
 reaches `CREATE_COMPLETE` and nothing is created for it. Set
 `allow-stub-unsupported-resource-types` to `false` to fail it instead, see
 [CloudFormation](cloudformation.md#supported-resource-types).
@@ -720,6 +757,8 @@ These AWS AppSync capabilities are not yet implemented and are tracked in future
 | `FLOCI_SERVICES_APPSYNC_VTL_MAX_LOOPS` | `10000` | Maximum `#foreach` iterations a VTL resolver template may execute |
 | `FLOCI_SERVICES_APPSYNC_VTL_MAX_OUTPUT_CHARS` | `1048576` | Maximum characters a VTL resolver template may render |
 | `FLOCI_SERVICES_APPSYNC_VTL_TIMEOUT_MILLIS` | `5000` | Maximum wall-clock time a VTL resolver template may spend evaluating |
+| `FLOCI_SERVICES_APPSYNC_GRAPHQL_URL` | _(unset)_ | An already-running GraphQL sidecar; Floci then starts none |
+| `FLOCI_SERVICES_APPSYNC_GRAPHQL_DOCKER_NETWORK` | `floci-aws-backend-appsync`, made for it | Docker network for the managed GraphQL sidecar; see [Schema Registry](#schema-registry) |
 
 Request/response mapping templates render inside the same VTL reflection sandbox described for
 API Gateway in [api-gateway.md](api-gateway.md#configuration) (`SecureUberspector`, with `Class`,
