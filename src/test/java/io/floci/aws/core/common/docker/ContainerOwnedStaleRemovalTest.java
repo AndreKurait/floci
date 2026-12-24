@@ -248,6 +248,18 @@ class ContainerOwnedStaleRemovalTest {
         }
 
         @Test
+        void anotherFlocisContainerIsNamedAsItsWithTheWayToShareTheDaemon() {
+            doReturn(labelled(CURRENT_ID, Map.of(FlociLabels.SERVICE, "eks", FlociLabels.OWNER, "4567")))
+                    .when(unscopedCurrentProbe).exec();
+
+            IllegalStateException error = assertThrows(IllegalStateException.class,
+                    () -> ContainerStorageHelper.removeStaleExactNameStrict(config, manager, UNSCOPED_CURRENT, true));
+
+            assertEquals("Stale container " + UNSCOPED_CURRENT + ": " + REFUSAL + "; it carries the owner label 4567."
+                    + " Set floci.docker.resource-namespace so this Floci uses its own names", error.getMessage());
+        }
+
+        @Test
         void aUsersContainerIsNotDescribedAsAnOldFlociOne() {
             doReturn(labelled(CURRENT_ID, Map.of("com.example.team", "payments"))).when(unscopedCurrentProbe).exec();
 
@@ -303,7 +315,8 @@ class ContainerOwnedStaleRemovalTest {
         /** What a delete or a reset removes by name: an unlabelled or another Floci's container is passed over. */
         @Test
         void aRemovalPassesOverAnothersContainerButNotOneDockerSaysNothingOf() {
-            doReturn(labelled(CURRENT_ID, Map.of())).when(unscopedCurrentProbe).exec();
+            // From before owner labels, so it may be another Floci's.
+            doReturn(labelled(CURRENT_ID, Map.of(FlociLabels.SERVICE, "eks"))).when(unscopedCurrentProbe).exec();
             doReturn(labelled(LEGACY_ID, Map.of(FlociLabels.SERVICE, "eks", FlociLabels.OWNER, "4567")))
                     .when(unscopedLegacyProbe).exec();
             assertEquals(List.of(), ownContainerIds());
@@ -320,7 +333,7 @@ class ContainerOwnedStaleRemovalTest {
         }
 
         private List<String> ownContainerIds() {
-            return ContainerStorageHelper.ownContainerIds(config, manager, UNSCOPED_CURRENT, "eks");
+            return ContainerStorageHelper.ownContainerIds(config, manager, UNSCOPED_CURRENT);
         }
 
         @Test

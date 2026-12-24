@@ -97,6 +97,7 @@ class FlinkContainerManagerTest {
             "AWS_ENDPOINT_URL=http://localhost.floci.io:4566");
 
     private ContainerLifecycleManager lifecycleManager;
+    private EmulatorConfig config;
     private EmulatorConfig.StorageConfig storage;
     private EmulatorConfig.DockerConfig dockerConfig;
     private LaunchedContainerAwsEnv awsEnv;
@@ -127,7 +128,7 @@ class FlinkContainerManagerTest {
         EmulatorConfig.StorageConfig storageConfig = storageWithInitImage("busybox:stable");
         storage = storageConfig;
 
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         when(config.docker()).thenReturn(dockerConfig);
         when(config.services()).thenReturn(servicesConfig);
         when(config.dns()).thenReturn(dnsConfig);
@@ -545,12 +546,13 @@ class FlinkContainerManagerTest {
         order.verify(lifecycleManager).stopAndRemoveStrict("left-tm", null);
         order.verify(lifecycleManager).stopAndRemoveStrict("legacy-tm", null);
         order.verify(lifecycleManager).stopAndRemoveStrict("left-jm", null);
-        Map<String, String> fromBefore = ContainerStorageHelper.resourceIdentityLabels("kinesisanalytics", "ready",
-                "000000000000", "us-west-2");
-        Map<String, String> another = new LinkedHashMap<>(fromBefore);
-        another.put(ContainerStorageHelper.OWNER_LABEL, "another-floci");
-        assertTrue(labels.getValue().test(fromBefore));
-        assertFalse(labels.getValue().test(another));
+        Map<String, String> own = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels("kinesisanalytics",
+                "ready", "000000000000", "us-west-2"));
+        assertFalse(labels.getValue().test(own), "one from before owner labels may be another Floci's");
+        own.put(ContainerStorageHelper.OWNER_LABEL, "another-floci");
+        assertFalse(labels.getValue().test(own));
+        own.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        assertTrue(labels.getValue().test(own));
         assertFalse(labels.getValue().test(Map.of()));
     }
 

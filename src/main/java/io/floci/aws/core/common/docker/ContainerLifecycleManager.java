@@ -2484,13 +2484,17 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     static String notCreatedByFlociMessage(String name, Map<String, String> labels) {
         String message = "Stale container " + name + ": name held by a container Floci did not create";
         String service = labels == null ? null : labels.get(ContainerStorageHelper.SERVICE_LABEL);
-        if (service != null && !service.isBlank()
-                && ContainerStorageHelper.labelValue(labels, ContainerStorageHelper.OWNER_LABEL) == null) {
-            message += "; it carries Floci's service label but predates owner labels, so Floci cannot tell whether"
-                    + " this deployment created it. Remove it (docker rm " + name + ") if it is a leftover of this"
-                    + " deployment, or set floci.docker.resource-namespace so this Floci uses its own names";
+        if (service == null || service.isBlank()) {
+            return message;
         }
-        return message;
+        String owner = ContainerStorageHelper.labelValue(labels, ContainerStorageHelper.OWNER_LABEL);
+        if (owner == null) {
+            return message + "; it carries Floci's service label but predates owner labels, so Floci cannot tell"
+                    + " whether this deployment created it. Remove it (docker rm " + name + ") if it is a leftover of"
+                    + " this deployment, or set floci.docker.resource-namespace so this Floci uses its own names";
+        }
+        return message + "; it carries the owner label " + owner + ". Set floci.docker.resource-namespace so this"
+                + " Floci uses its own names";
     }
 
     /**
@@ -2525,7 +2529,8 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      */
     public Optional<String> ownContainerId(String name, Predicate<Map<String, String>> createdByFloci) {
         return Optional.ofNullable(inspectHolderId(name, createdByFloci,
-                labels -> LOG.infov("Left the container {0} alone: this Floci did not create it", name)));
+                labels -> LOG.infov("Left the container {0} alone. {1}", name,
+                        notCreatedByFlociMessage(name, labels))));
     }
 
     private void removeInspectedStrict(String name, boolean removeAnonymousVolumes,

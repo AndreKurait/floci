@@ -350,11 +350,13 @@ class OpenSearchDomainManagerTest {
         verify(builder, times(3)).withName(names.capture());
         assertEquals(expectedNames, names.getAllValues());
         ArgumentCaptor<String> cleanup = ArgumentCaptor.forClass(String.class);
-        verify(lifecycleManager, times(6)).removeIfExists(cleanup.capture());
-        String legacyPrefix = namespace.isEmpty() ? "floci-opensearch-" : "floci-team-a-opensearch-";
-        assertEquals(List.of(expectedNames.get(0), legacyPrefix + "000000000000-us-east-1-my-domain",
-                expectedNames.get(1), legacyPrefix + "111111111111-us-east-1-my-domain",
-                expectedNames.get(2), legacyPrefix + "000000000000-eu-west-1-my-domain"), cleanup.getAllValues());
+        if (namespace.isEmpty()) {
+            verify(lifecycleManager, times(3)).removeIfFlociCreatedExistsStrict(cleanup.capture(), eq(true), any());
+        } else {
+            verify(lifecycleManager, times(3)).removeIfOwnedExistsStrict(cleanup.capture(), eq(true), eq(namespace));
+        }
+        assertEquals(expectedNames, cleanup.getAllValues());
+        verify(lifecycleManager, never()).removeIfExists(anyString());
     }
 
     @Test
@@ -1137,12 +1139,13 @@ class OpenSearchDomainManagerTest {
         order.verify(lifecycleManager).stopAndRemoveStrict("recorded", null);
         order.verify(lifecycleManager).stopAndRemoveStrict("unrecorded", null);
         order.verify(lifecycleManager).stopAndRemoveStrict("legacy", null);
-        Map<String, String> fromBefore = ContainerStorageHelper.resourceIdentityLabels("opensearch", "my-domain",
-                "000000000000", "us-east-1");
-        Map<String, String> another = new HashMap<>(fromBefore);
-        another.put(ContainerStorageHelper.OWNER_LABEL, "another-floci");
-        assertTrue(labels.getValue().test(fromBefore));
-        assertFalse(labels.getValue().test(another));
+        Map<String, String> own = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels("opensearch", "my-domain",
+                "000000000000", "us-east-1"));
+        assertFalse(labels.getValue().test(own), "one from before owner labels may be another Floci's");
+        own.put(ContainerStorageHelper.OWNER_LABEL, "another-floci");
+        assertFalse(labels.getValue().test(own));
+        own.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        assertTrue(labels.getValue().test(own));
         assertFalse(labels.getValue().test(Map.of()));
 
         domain.setArn("unreadable");
@@ -1156,29 +1159,88 @@ class OpenSearchDomainManagerTest {
     @Test
     void anotherFlocisContainerUnderTheOlderNameStaysAndHoldsNothingUp() {
         String older = "floci-opensearch-000000000000-us-east-1-my-domain";
-        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
-        when(docker.inspectContainerCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
-        when(docker.inspectVolumeCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
-        InspectContainerCmd olderProbe = mock(InspectContainerCmd.class);
-        InspectContainerResponse anothers = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
-        when(anothers.getConfig().getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "opensearch",
+        DockerClient docker = daemonWith(older, Map.of(ContainerStorageHelper.SERVICE_LABEL, "opensearch",
                 ContainerStorageHelper.OWNER_LABEL, "another-floci"));
-        when(docker.inspectContainerCmd(older)).thenReturn(olderProbe);
-        when(olderProbe.exec()).thenReturn(anothers);
-        OpenSearchDomainManager onSharedDaemon = new OpenSearchDomainManager(mock(ContainerBuilder.class),
-                new ContainerLifecycleManager(docker, docker, mock(ImageCacheService.class), containerDetector, config),
-                containerDetector, portAllocator, securityFronts, config);
+        OpenSearchDomainManager onSharedDaemon = managerOf(docker);
         Domain domain = domain("000000000000", "us-east-1");
 
-        String left = "Left the container " + older + " alone: this Floci did not create it";
         for (Consumer<Domain> removal : List.<Consumer<Domain>>of(onSharedDaemon::removeDomainContainers,
                 onSharedDaemon::removeDomain, onSharedDaemon::removeDomainForReset)) {
-            assertEquals(List.of(left), LogCapture.formattedFromThisThread(ContainerLifecycleManager.class,
-                    () -> removal.accept(domain)).stream().filter(line -> line.contains("container")).toList());
+            List<String> left = LogCapture.formattedFromThisThread(ContainerLifecycleManager.class,
+                    () -> removal.accept(domain)).stream().filter(line -> line.contains("container")).toList();
+            assertEquals(1, left.size(), left::toString);
+            assertTrue(left.getFirst().startsWith("Left the container " + older + " alone."), left.getFirst());
         }
 
         verify(docker, never()).stopContainerCmd(anyString());
         verify(docker, never()).removeContainerCmd(anyString());
+    }
+
+    // Catches: a start, or the rollback of a create whose start failed, that removes a container this Floci did not
+    // make: another Floci's, one from before owner labels, which a Floci of an older version still makes, or a user's.
+    @Test
+    void aStartFailsOnAnothersContainerUnderItsNameAndNothingRemovesIt() {
+        String name = "floci-aws-opensearch-000000000000-us-east-1-my-domain";
+        Map<String, String> fromBefore = ContainerStorageHelper.resourceIdentityLabels("opensearch", "my-domain",
+                "000000000000", "us-east-1");
+        Map<String, String> another = new HashMap<>(fromBefore);
+        another.put(ContainerStorageHelper.OWNER_LABEL, "another-floci");
+        for (Map<String, String> labels : List.of(another, fromBefore, Map.of("com.example.team", "search"))) {
+            DockerClient docker = daemonWith(name, labels);
+            OpenSearchDomainManager onSharedDaemon = managerOf(docker);
+            Domain domain = domain("000000000000", "us-east-1");
+            domain.setHostPort(9405);
+
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                    () -> onSharedDaemon.tryStartDomain(domain));
+            onSharedDaemon.removeDomainContainers(domain);
+
+            assertTrue(refused.getMessage().contains(name + ": name held by a container Floci did not create"),
+                    refused.getMessage());
+            verify(docker, never()).stopContainerCmd(anyString());
+            verify(docker, never()).removeContainerCmd(anyString());
+        }
+        // Once by each start, which finds the old container gone, and not again by the rollback.
+        verify(portAllocator, times(3)).release(9405);
+        verify(portAllocator, never()).allocate(9400, 9499);
+    }
+
+    @Test
+    void aStartRemovesTheLeftoverThisFlociMadeUnderItsNameByItsId() {
+        Map<String, String> own = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels("opensearch", "my-domain",
+                "000000000000", "us-east-1"));
+        own.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        DockerClient docker = daemonWith("floci-aws-opensearch-000000000000-us-east-1-my-domain", own);
+        // Past the leftover, the start ends at its port.
+        when(portAllocator.allocate(9400, 9499)).thenThrow(new IllegalStateException("no port left"));
+
+        IllegalStateException ended = assertThrows(IllegalStateException.class,
+                () -> managerOf(docker).startDomain(domain("000000000000", "us-east-1")));
+
+        assertEquals("no port left", ended.getMessage());
+        verify(docker).removeContainerCmd("held-id");
+    }
+
+    /** A Docker daemon that knows one container, "held-id", under {@code name}. */
+    private static DockerClient daemonWith(String name, Map<String, String> labels) {
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(docker.inspectContainerCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
+        when(docker.inspectVolumeCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
+        InspectContainerCmd probe = mock(InspectContainerCmd.class);
+        InspectContainerResponse held = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(held.getId()).thenReturn("held-id");
+        when(held.getConfig().getLabels()).thenReturn(labels);
+        when(docker.inspectContainerCmd(name)).thenReturn(probe);
+        when(probe.exec()).thenReturn(held);
+        return docker;
+    }
+
+    private OpenSearchDomainManager managerOf(DockerClient docker) {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        return new OpenSearchDomainManager(containerBuilder,
+                new ContainerLifecycleManager(docker, docker, mock(ImageCacheService.class), containerDetector, config),
+                containerDetector, portAllocator, securityFronts, config);
     }
 
     // Catches: storage the operator named removed by a reset.

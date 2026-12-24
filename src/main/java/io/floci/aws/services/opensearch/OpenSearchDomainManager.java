@@ -158,14 +158,15 @@ public class OpenSearchDomainManager {
         if (domain.getContainerId() != null && !domain.getContainerId().isBlank()) {
             lifecycleManager.removeIfExists(domain.getContainerId());
         }
-        ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, containerName);
-
         // A restart of an existing domain has just removed the old container, so its
         // reservation is stale; hand the port back before allocating a fresh one.
         if (domain.getHostPort() != null) {
             portAllocator.release(domain.getHostPort());
             domain.setHostPort(null);
         }
+        // A leftover under the name goes only if this Floci created it. Another's, such as a domain of a second Floci
+        // on the same Docker daemon, is kept and fails the start.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName, true);
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
@@ -355,7 +356,7 @@ public class OpenSearchDomainManager {
             lifecycleManager.removeIfExistsStrict(domain.getContainerId());
             running.remove(domain.getContainerId());
         }
-        ContainerStorageHelper.ownContainerIds(config, lifecycleManager, containerName(domain), "opensearch")
+        ContainerStorageHelper.ownContainerIds(config, lifecycleManager, containerName(domain))
                 .forEach(lifecycleManager::removeIfExistsStrict);
         domain.setContainerId(null);
         if (domain.getHostPort() != null) {
@@ -384,7 +385,7 @@ public class OpenSearchDomainManager {
         }
         // A record without a readable ARN gives no name to look under.
         if (AwsArnUtils.isArn(domain.getArn())) {
-            ContainerStorageHelper.ownContainerIds(config, lifecycleManager, containerName(domain), "opensearch")
+            ContainerStorageHelper.ownContainerIds(config, lifecycleManager, containerName(domain))
                     .forEach(unrecorded -> lifecycleManager.stopAndRemoveStrict(unrecorded, null));
         }
         if (!keepsOperatorStorage(domain)) {

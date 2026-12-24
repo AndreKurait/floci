@@ -790,7 +790,7 @@ public class FlinkContainerManager implements ShutdownHook {
         if (recorded != null && !recorded.equals(tracked)) {
             lifecycleManager.stopAndRemoveStrict(recorded, null);
         }
-        ContainerStorageHelper.ownContainerIds(config, lifecycleManager, name, "kinesisanalytics")
+        ContainerStorageHelper.ownContainerIds(config, lifecycleManager, name)
                 .forEach(unrecorded -> lifecycleManager.stopAndRemoveStrict(unrecorded, null));
     }
 
