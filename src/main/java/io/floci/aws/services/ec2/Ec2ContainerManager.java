@@ -1370,7 +1370,7 @@ public class Ec2ContainerManager {
                                     .collect(Collectors.toSet()), groups, nativePeerDependencies.connections(), true,
                             vpcAddress == null ? Set.of() : Set.of(vpcAddress),
                             List.of(), nativePeerDependencies.dependencies()),
-                            helperId, prefixLists);
+                            helperId, prefixLists, false);
                 }
                 if (vpcAddress != null) {
                     configureGuestIpv6(helperId, instance, region, vpcNetwork.get(), vpcAddress);
@@ -1382,9 +1382,13 @@ public class Ec2ContainerManager {
                 configureLinkLocalMetadataEndpoint(helperId, instance, control.map(Ec2ControlNetwork.Placement::gateway)
                         .orElseGet(() -> metadataHost(vpcNetwork.orElse(null), flociHost)), imdsPort, true);
                 preparePublicAddressRouting(helperId, instance);
+                if (namespace != null) {
+                    // They have learned the instance meanwhile.
+                    firewallManager.awaitPeers(eniId);
+                }
                 String publishedPublicAddress = null;
                 if (instance.getPublicIpAddress() != null || AutomaticPublicAddress.isDue(instance, false)) {
-                    publishedPublicAddress = exposeReachablePublicAddress(instance);
+                    publishedPublicAddress = exposeReachablePublicAddress(instance, true);
                 }
                 if (vpcAddress != null) {
                     // Once the helper is on all its networks: Docker writes a line for each one that it joins.
@@ -4128,14 +4132,29 @@ public class Ec2ContainerManager {
      * @return the published address, or null when none is reachable
      */
     String exposeReachablePublicAddress(Instance instance) {
+        return exposeReachablePublicAddress(instance, false);
+    }
+
+    /** With {@code starting}, for a guest that has not started: it does not wait until every other namespace knows it. */
+    private String exposeReachablePublicAddress(Instance instance, boolean starting) {
         String publicAddress = reachablePublicAddress(instance);
         if (publicAddress == null) {
             return null;
         }
         instance.setPublicIpAddress(publicAddress);
         instance.setPublicDnsName(publicDnsName(publicAddress, instance.getRegion()));
-        refreshPublicRouting(instance, publicAddress);
+        if (starting && protectedByFirewall(instance)) {
+            firewallManager.publishStartingAddress(
+                    instance.getNetworkInterfaces().getFirst().getNetworkInterfaceId(), publicAddress);
+        } else {
+            refreshPublicRouting(instance, publicAddress);
+        }
         return publicAddress;
+    }
+
+    private boolean protectedByFirewall(Instance instance) {
+        return firewallManager != null && firewallManager.enabled()
+                && instance.getNetworkInterfaces() != null && !instance.getNetworkInterfaces().isEmpty();
     }
 
     /**
@@ -4154,8 +4173,7 @@ public class Ec2ContainerManager {
     }
 
     void refreshPublicRouting(Instance instance, String address) {
-        if (firewallManager != null && firewallManager.enabled()
-                && instance.getNetworkInterfaces() != null && !instance.getNetworkInterfaces().isEmpty()) {
+        if (protectedByFirewall(instance)) {
             firewallManager.publishPublicAddress(instance.getNetworkInterfaces().getFirst().getNetworkInterfaceId(),
                     address);
         }

@@ -41,6 +41,7 @@ import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Answers;
+import org.mockito.InOrder;
 import org.mockito.invocation.Invocation;
 
 import java.time.Duration;
@@ -61,6 +62,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.verify;
@@ -134,6 +136,19 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
         verifyNoInteractions(launch.connect());
     }
 
+    @Test
+    void aProtectedGuestStartsOnceItsPeersAdmitItAndItsOwnNamespaceHasItsPublicAddress() throws Exception {
+        Launch launch = launch(true, false, true);
+
+        InOrder order = inOrder(launch.firewall(), launch.lifecycle());
+        order.verify(launch.firewall()).register(any(), eq(HELPER), any(), eq(false));
+        order.verify(launch.firewall()).awaitPeers("eni-dual-stack");
+        order.verify(launch.firewall()).publishStartingAddress(eq("eni-dual-stack"), anyString());
+        order.verify(launch.lifecycle()).startCreated(eq(WORKLOAD), any());
+        assertTrue(calls(launch.firewall(), "publishPublicAddress").isEmpty(),
+                "no launch waits until every other namespace knows its address");
+    }
+
     private record Exec(String containerId, List<String> command) {
         boolean tagged(String tag) {
             return command.size() > 3 && tag.equals(command.get(3));
@@ -141,9 +156,14 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
     }
 
     private record Launch(SecurityGroupFirewallManager firewall, VpcNetworkManager networks,
-                          ConnectToNetworkCmd connect, List<Exec> execs, List<Exec> beforeStart) {}
+                          ContainerLifecycleManager lifecycle, ConnectToNetworkCmd connect, List<Exec> execs,
+                          List<Exec> beforeStart) {}
 
     private static Launch launch(boolean isolated, boolean dualStack) throws Exception {
+        return launch(isolated, dualStack, false);
+    }
+
+    private static Launch launch(boolean isolated, boolean dualStack, boolean publicAddress) throws Exception {
         EmulatorConfig mapped = new SmallRyeConfigBuilder()
                 .withSources(new EnvConfigSource(Map.of("FLOCI_SERVICES_EC2_GUEST_IPV6", "true"), 300))
                 .withDefaultValue("floci.services.ec2.metadata-helper-image", "example/network-helper:test")
@@ -263,6 +283,7 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
             eni.setVpcIpv6CidrBlocks(List.of(VPC_IPV6));
         }
         instance.setNetworkInterfaces(List.of(eni));
+        instance.setAssociatePublicIp(publicAddress);
         try {
             manager.launch(instance, ResolvedAmiImage.minimal("ubuntu:24.04"), null, "us-west-2");
             await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(5)).until(() -> started.get()
@@ -274,7 +295,7 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
                 + (instance.getState() == null ? null : instance.getState().getName())
                 + ", reason " + instance.getStateReasonMessage() + ", execs " + summary(execs));
         verify(lifecycle).resolveImageForLaunch("ubuntu:24.04", ImagePullPolicy.PREFER_CACHED, null);
-        return new Launch(firewall, networks, connect, execs, beforeStart);
+        return new Launch(firewall, networks, lifecycle, connect, execs, beforeStart);
     }
 
     private static void stubExecs(DockerClient dockerClient, String containerId, List<Exec> execs) {

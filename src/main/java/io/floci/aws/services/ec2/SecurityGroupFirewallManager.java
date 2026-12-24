@@ -147,7 +147,8 @@ public class SecurityGroupFirewallManager
     /** Retirements queued for ownership capture or namespace quarantine. */
     private final AtomicInteger retiring = new AtomicInteger();
     private RetirementRefresh retirementRefresh;
-    private boolean peerRefreshScheduled;
+    /** Cleared when a refresh begins to read, so a change made before it asks for one is always in one. */
+    private final AtomicBoolean peerRefreshScheduled = new AtomicBoolean();
     private long peerRefreshFailures;
     private RuntimeException lastPeerRefreshFailure;
     /** What all policy passes took so far, so that a registration can tell them from its waiting. */
@@ -1312,6 +1313,18 @@ public class SecurityGroupFirewallManager
         awaitPeers(List.of(target));
     }
 
+    /**
+     * Waits until the endpoint, which {@link #register(SecurityGroupNftCompiler.Endpoint, String, Map, boolean)} left to
+     * its peers' refresh, and its peers enforce their complete policies. Its workload starts after that.
+     */
+    public synchronized void awaitPeers(String eniId) {
+        ProtectedEndpoint target = endpoints.get(eniId);
+        if (target == null) {
+            throw new IllegalStateException("Protected endpoint " + eniId + " was retired before admission");
+        }
+        awaitPeers(List.of(target));
+    }
+
     /** Waits, with the monitor held, until each of {@code targets} and its peers enforce their complete policies. */
     private void awaitPeers(List<ProtectedEndpoint> targets) {
         long failures = peerRefreshFailures;
@@ -1352,12 +1365,11 @@ public class SecurityGroupFirewallManager
     }
 
     private void schedulePeerRefresh() {
-        if (!peerRefreshScheduled) {
-            peerRefreshScheduled = true;
+        if (peerRefreshScheduled.compareAndSet(false, true)) {
             try {
                 peerRefresh.execute(this::refreshPeers);
             } catch (RuntimeException e) {
-                peerRefreshScheduled = false;
+                peerRefreshScheduled.set(false);
                 throw e;
             }
         }
@@ -1374,7 +1386,7 @@ public class SecurityGroupFirewallManager
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        peerRefreshScheduled = false;
+        peerRefreshScheduled.set(false);
         try {
             policyPass(false);
         } catch (RuntimeException e) {
@@ -1901,6 +1913,26 @@ public class SecurityGroupFirewallManager
             routing.attachPublicInstance(current.endpoint(), current.helperId(), address);
             if (!previous.equals(routing.publicInstanceAddresses())) {
                 settling(() -> converge(false));
+            }
+        }
+    }
+
+    /**
+     * {@link #publishPublicAddress} for an instance whose guest has not started. Returns once the instance's own
+     * namespace routes by the address. The other namespaces learn it afterwards, and refuse it until then. Without the
+     * monitor, so that other endpoints are admitted meanwhile.
+     */
+    public void publishStartingAddress(String eniId, String address) {
+        ProtectedEndpoint current = endpoints.get(eniId);
+        if (current == null) {
+            throw new IllegalStateException("Public address has no admitted security-group endpoint");
+        }
+        if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+            VpcRoutingManager routing = vpcRouting.get();
+            Set<String> previous = routing.publicInstanceAddresses();
+            routing.attachStartingInstance(current.endpoint(), current.helperId(), address);
+            if (!previous.equals(routing.publicInstanceAddresses())) {
+                schedulePeerRefresh();
             }
         }
     }

@@ -43,11 +43,13 @@ import tools.jackson.databind.ObjectMapper;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -70,6 +72,7 @@ class VpcPublicPeerRoutingTest {
     private final ContainerBuilder containers = mock(ContainerBuilder.class);
     private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
     private final ContainerReachableEndpoint endpoint = mock(ContainerReachableEndpoint.class);
+    private final Queue<Runnable> queued = new ArrayDeque<>();
     private VpcRoutingManager manager = new VpcRoutingManager(
             config, ec2, vpcs, docker, containers, lifecycle, JSON, endpoint);
     private final Map<String, List<String>> scripts = new LinkedHashMap<>();
@@ -115,6 +118,14 @@ class VpcPublicPeerRoutingTest {
         when(docker.inspectNetworkCmd().withNetworkId(name).exec()).thenReturn(publicNetwork);
         when(docker.inspectNetworkCmd().withNetworkId("public-network").exec()).thenReturn(publicNetwork);
         when(publicNetwork.getContainers()).thenReturn(Map.of());
+        manager.others = queued::add;
+    }
+
+    /** Runs the passes that a registration has left to the background. */
+    private void routeOthers() {
+        for (Runnable pass = queued.poll(); pass != null; pass = queued.poll()) {
+            pass.run();
+        }
     }
 
     @Test
@@ -1169,6 +1180,9 @@ class VpcPublicPeerRoutingTest {
         assertNull(failure.get());
         assertEquals("198.51.100.2", attached.get(5, TimeUnit.SECONDS));
         manager.register(identity("frontend", 2), "frontend", List.of());
+        assertTrue(latest("frontend").contains("accept"));
+        assertFalse(latest("peer").contains("198.51.100.2 via"), "the frontend does not wait for the others");
+        routeOthers();
         assertTrue(latest("peer").contains("\n198.51.100.2 via 240.0.0.2 "));
     }
 
@@ -1180,6 +1194,7 @@ class VpcPublicPeerRoutingTest {
         prepareNamespace(helper, host, true);
         String address = manager.attachPublicFrontend(ACCOUNT, REGION, interfaceFor(helper, host), helper);
         manager.register(identity(helper, host), helper, List.of());
+        routeOthers();
         return address;
     }
 
@@ -1419,6 +1434,94 @@ class VpcPublicPeerRoutingTest {
     }
 
     @Test
+    void aStartingInstanceIsRoutedBeforeTheOthersLearnItsAddress() {
+        admit("first", 2, true);
+        prepareNamespace("second", 3, true);
+        SecurityGroupNftCompiler.Endpoint second = identity("second", 3);
+        manager.register(second, "second", List.of());
+        int written = scripts.get("first").size();
+
+        manager.attachStartingInstance(second, "second", "172.18.0.3");
+
+        assertTrue(latest("second").contains("via 240.0.0.2"), "It reaches the first one from the start");
+        assertEquals(Set.of("172.18.0.2", "172.18.0.3"), manager.publicInstanceAddresses());
+        assertEquals(written, scripts.get("first").size(), "The first one is left to a pass that nobody waits for");
+        assertEquals(1, queued.size());
+        routeOthers();
+        assertTrue(latest("first").contains("via 240.0.0.3"));
+    }
+
+    @Test
+    void aNamespaceThatComesLeavesThePassForTheOthersQueued() {
+        admit("first", 2, true);
+        prepareNamespace("second", 3, true);
+        manager.register(identity("second", 3), "second", List.of());
+        manager.attachStartingInstance(identity("second", 3), "second", "172.18.0.3");
+        int written = scripts.get("first").size();
+        prepareNamespace("third", 4, true);
+
+        manager.register(identity("third", 4), "third", List.of());
+        manager.attachStartingInstance(identity("third", 4), "third", "172.18.0.4");
+
+        assertTrue(latest("third").contains("via 240.0.0.2"));
+        assertTrue(latest("third").contains("via 240.0.0.3"));
+        assertEquals(written, scripts.get("first").size());
+        assertEquals(1, queued.size(), "One pass brings the others all that has come");
+        routeOthers();
+        assertEquals(written + 1, scripts.get("first").size());
+        assertTrue(latest("first").contains("via 240.0.0.3"));
+        assertTrue(latest("first").contains("via 240.0.0.4"));
+        assertTrue(latest("second").contains("via 240.0.0.4"));
+    }
+
+    @Test
+    void aNamespaceThatCannotBeRoutedLeavesTheOthersTheirRoutes() {
+        admit("first", 2, true);
+        int written = scripts.get("first").size();
+        prepareNamespace("second", 3, true);
+        // Its guard can be installed, its routes cannot.
+        when(docker.inspectExecCmd("second-exec").exec().getExitCodeLong()).thenReturn(0L, 1L);
+
+        assertThrows(IllegalStateException.class,
+                () -> manager.register(identity("second", 3), "second", List.of()));
+
+        assertEquals(written, scripts.get("first").size(), "A pass that did not write to it does not close it");
+        assertTrue(latest("first").contains("accept"));
+    }
+
+    @Test
+    void aFailedPassForTheOthersIsRepeated() {
+        admit("first", 2, true);
+        prepareNamespace("second", 3, true);
+        manager.register(identity("second", 3), "second", List.of());
+        manager.attachStartingInstance(identity("second", 3), "second", "172.18.0.3");
+        when(docker.inspectExecCmd("first-exec").exec().getExitCodeLong()).thenReturn(1L, 0L);
+
+        routeOthers();
+
+        assertTrue(latest("first").contains("via 240.0.0.3"), "The second attempt opens what the first has closed");
+        assertTrue(latest("second").contains("via 240.0.0.2"));
+    }
+
+    @Test
+    void aStartingInstanceThatCannotJoinTheTransportNetworkGetsNoPublicAddress() {
+        admit("first", 2, true);
+        prepareNamespace("second", 3, true);
+        manager.register(identity("second", 3), "second", List.of());
+        attachmentsWithoutTransport("second", 3);
+        ConflictException refused = new ConflictException("no address left");
+        when(docker.connectToNetworkCmd().withNetworkId("public-network").withContainerId("second").exec())
+                .thenThrow(refused);
+
+        assertSame(refused, assertThrows(ConflictException.class,
+                () -> manager.attachStartingInstance(identity("second", 3), "second", "172.18.0.3")));
+
+        assertEquals(Set.of("172.18.0.2"), manager.publicInstanceAddresses());
+        assertTrue(latest("first").contains("accept"));
+        assertFalse(latest("first").contains("via 240.0.0.3"));
+    }
+
+    @Test
     void quarantineFailuresDoNotReplaceTheOriginalException() {
         admit("first", 2, true);
         admit("second", 3, true);
@@ -1482,6 +1585,12 @@ class VpcPublicPeerRoutingTest {
                 "control", attachment("control-network", "172.18.0." + host, helper + "-control" + suffix),
                 "vpc", attachment("vpc-network", "10.0." + host + ".10", helper + "-vpc" + suffix),
                 "public", attachment("public-network", "240.0.0." + host, helper + "-public" + suffix)));
+    }
+
+    private void attachmentsWithoutTransport(String helper, int host) {
+        when(docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks()).thenReturn(Map.of(
+                "control", attachment("control-network", "172.18.0." + host, helper + "-control"),
+                "vpc", attachment("vpc-network", "10.0." + host + ".10", helper + "-vpc")));
     }
 
     /** The helper's interfaces eth0, eth1 and so on have these addresses. */
