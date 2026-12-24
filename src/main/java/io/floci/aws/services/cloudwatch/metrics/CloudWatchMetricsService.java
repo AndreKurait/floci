@@ -528,6 +528,16 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                          double average, double minimum, double maximum, String unit) {
             this(timestamp, sampleCount, sum, average, minimum, maximum, unit, Map.of());
         }
+
+        /** The values of the statistics that a request named in {@code ExtendedStatistics}, in its order. */
+        Map<String, Double> extended(List<String> requested) {
+            Map<String, Double> known = new HashMap<>(extendedStatistics);
+            known.putAll(Map.of("SampleCount", sampleCount, "Average", average, "Sum", sum, "Minimum", minimum,
+                    "Maximum", maximum));
+            Map<String, Double> values = new LinkedHashMap<>();
+            requested.stream().filter(known::containsKey).forEach(name -> values.put(name, known.get(name)));
+            return values;
+        }
     }
 
     public record MetricStat(

@@ -239,9 +239,10 @@ public class CloudWatchMetricsQueryHandler {
             if (statistics.contains("SampleCount")) {
                 xml.elem("SampleCount", String.valueOf(dp.sampleCount()));
             }
-            if (!dp.extendedStatistics().isEmpty()) {
+            Map<String, Double> values = dp.extended(extended);
+            if (!values.isEmpty()) {
                 xml.start("ExtendedStatistics");
-                dp.extendedStatistics().forEach((statistic, value) -> xml.start("entry")
+                values.forEach((statistic, value) -> xml.start("entry")
                         .elem("key", statistic).elem("value", value.toString()).end("entry"));
                 xml.end("ExtendedStatistics");
             }

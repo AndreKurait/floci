@@ -8,10 +8,13 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
@@ -61,7 +64,7 @@ class CloudWatchExtendedStatisticsIntegrationTest {
         String namespace = "extended-statistics-" + UUID.randomUUID();
         Instant period = putTenSamples(namespace);
 
-        json("GetMetricStatistics", """
+        json("GraniteServiceVersion20100801.GetMetricStatistics", """
                 {"Namespace":"%s","MetricName":"Latency","StartTime":%d,"EndTime":%d,"Period":60,
                  "ExtendedStatistics":["p90","p50"]}
                 """.formatted(namespace, period.getEpochSecond(), period.getEpochSecond() + 60))
@@ -73,11 +76,49 @@ class CloudWatchExtendedStatisticsIntegrationTest {
     }
 
     @Test
+    void theConsolesApiTakesBasicStatisticsAsExtendedOnesOverTheQueryProtocol() {
+        String namespace = "extended-statistics-" + UUID.randomUUID();
+        Instant period = putTenSamples(namespace);
+        RequestSpecification read = query("GetMetricStatistics", "2013-01-16")
+                .formParam("Namespace", namespace).formParam("MetricName", "Latency")
+                .formParam("StartTime", period.toString()).formParam("EndTime", period.plusSeconds(60).toString())
+                .formParam("Period", "60");
+        List<String> names = List.of("Sum", "p90", "Average", "Minimum", "Maximum", "SampleCount");
+        for (int i = 0; i < names.size(); i++) {
+            read.formParam("ExtendedStatistics.member." + (i + 1), names.get(i));
+        }
+
+        Response response = read.post("/");
+
+        response.then().statusCode(200);
+        String entries = "GetMetricStatisticsResponse.GetMetricStatisticsResult.Datapoints.member.ExtendedStatistics.entry";
+        assertEquals(names, response.xmlPath().getList(entries + ".key"));
+        assertEquals(List.of("55.0", "9.0", "5.5", "1.0", "10.0", "10.0"), response.xmlPath().getList(entries + ".value"));
+    }
+
+    @Test
+    void onlyTheConsolesTargetTakesABasicStatisticAsAnExtendedOne() {
+        String namespace = "extended-statistics-" + UUID.randomUUID();
+        Instant period = putTenSamples(namespace);
+        String body = """
+                {"Namespace":"%s","MetricName":"Latency","StartTime":%d,"EndTime":%d,"Period":60,
+                 "ExtendedStatistics":["Sum"]}
+                """.formatted(namespace, period.getEpochSecond(), period.getEpochSecond() + 60);
+
+        json("CloudWatchVersion20130116.GetMetricStatistics", body).then().statusCode(200)
+                .body("Datapoints", hasSize(1))
+                .body("Datapoints[0].ExtendedStatistics", equalTo(Map.of("Sum", 55.0f)))
+                .body("Datapoints[0].Sum", nullValue());
+        json("GraniteServiceVersion20100801.GetMetricStatistics", body).then().statusCode(400)
+                .body("__type", containsString("InvalidParameterValue"));
+    }
+
+    @Test
     void getMetricStatisticsLeavesTheMapOutWhenOnlyStatisticsAreRequested() {
         String namespace = "extended-statistics-" + UUID.randomUUID();
         Instant period = putTenSamples(namespace);
 
-        json("GetMetricStatistics", """
+        json("GraniteServiceVersion20100801.GetMetricStatistics", """
                 {"Namespace":"%s","MetricName":"Latency","StartTime":%d,"EndTime":%d,"Period":60,
                  "Statistics":["Maximum"]}
                 """.formatted(namespace, period.getEpochSecond(), period.getEpochSecond() + 60))
@@ -91,7 +132,7 @@ class CloudWatchExtendedStatisticsIntegrationTest {
         String namespace = "extended-statistics-" + UUID.randomUUID();
         Instant period = putTenSamples(namespace);
 
-        json("GetMetricData", """
+        json("GraniteServiceVersion20100801.GetMetricData", """
                 {"StartTime":%d,"EndTime":%d,"MetricDataQueries":[
                   {"Id":"p90","MetricStat":{"Metric":{"Namespace":"%s","MetricName":"Latency"},"Period":60,"Stat":"p90"}},
                   {"Id":"max","MetricStat":{"Metric":{"Namespace":"%s","MetricName":"Latency"},"Period":60,"Stat":"Maximum"}}]}
@@ -116,15 +157,19 @@ class CloudWatchExtendedStatisticsIntegrationTest {
     }
 
     private static RequestSpecification query(String action) {
-        return given().header("Authorization", AUTHORIZATION)
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action).formParam("Version", "2010-08-01");
+        return query(action, "2010-08-01");
     }
 
-    private static Response json(String operation, String body) {
+    private static RequestSpecification query(String action, String version) {
+        return given().header("Authorization", AUTHORIZATION)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", action).formParam("Version", version);
+    }
+
+    private static Response json(String target, String body) {
         return given().contentType("application/x-amz-json-1.0")
                 .header("Authorization", AUTHORIZATION)
-                .header("X-Amz-Target", "GraniteServiceVersion20100801." + operation)
+                .header("X-Amz-Target", target)
                 .body(body).post("/");
     }
 }

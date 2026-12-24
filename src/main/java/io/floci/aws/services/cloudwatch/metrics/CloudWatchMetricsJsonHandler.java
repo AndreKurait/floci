@@ -394,8 +394,9 @@ public class CloudWatchMetricsJsonHandler {
             if (statistics.contains("Minimum")) dpNode.put("Minimum", dp.minimum());
             if (statistics.contains("Maximum")) dpNode.put("Maximum", dp.maximum());
             if (statistics.contains("SampleCount")) dpNode.put("SampleCount", dp.sampleCount());
-            if (!dp.extendedStatistics().isEmpty()) {
-                dpNode.set("ExtendedStatistics", objectMapper.valueToTree(dp.extendedStatistics()));
+            Map<String, Double> values = dp.extended(extended);
+            if (!values.isEmpty()) {
+                dpNode.set("ExtendedStatistics", objectMapper.valueToTree(values));
             }
             dpNode.put("Unit", dp.unit());
         }
