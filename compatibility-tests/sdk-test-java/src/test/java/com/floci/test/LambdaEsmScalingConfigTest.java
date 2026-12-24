@@ -21,14 +21,13 @@ import static org.assertj.core.api.Assertions.*;
 class LambdaEsmScalingConfigTest {
 
     private static final String FUNCTION_NAME = "sdk-test-esm-scaling-fn";
-    private static final String SQS_QUEUE_NAME = "sdk-test-esm-scaling-queue";
     private static final String ROLE = "arn:aws:iam::000000000000:role/lambda-role";
 
     private static LambdaClient lambda;
     private static SqsClient sqs;
-    private static String queueArn;
-    private static String queueUrl;
-    private static final Set<String> createdEsmUuids = new HashSet<>();
+    private final Set<String> createdEsmUuids = new HashSet<>();
+    private String queueArn;
+    private String queueUrl;
 
     @BeforeAll
     static void setup() {
@@ -44,9 +43,13 @@ class LambdaEsmScalingConfigTest {
                         .zipFile(SdkBytes.fromByteArray(LambdaUtils.minimalZip()))
                         .build())
                 .build());
+    }
 
+    /** Lambda refuses a second mapping of a queue to the same function, so each test maps a queue of its own. */
+    @BeforeEach
+    void createQueue() {
         queueUrl = sqs.createQueue(CreateQueueRequest.builder()
-                .queueName(SQS_QUEUE_NAME)
+                .queueName(TestFixtures.uniqueName("sdk-test-esm-scaling"))
                 .build())
                 .queueUrl();
         queueArn = sqs.getQueueAttributes(GetQueueAttributesRequest.builder()
@@ -57,15 +60,22 @@ class LambdaEsmScalingConfigTest {
                 .get(QueueAttributeName.QUEUE_ARN);
     }
 
+    @AfterEach
+    void deleteMappingsAndQueue() {
+        for (String uuid : createdEsmUuids) {
+            try {
+                lambda.deleteEventSourceMapping(DeleteEventSourceMappingRequest.builder()
+                        .uuid(uuid).build());
+            } catch (Exception ignored) {}
+        }
+        try {
+            sqs.deleteQueue(DeleteQueueRequest.builder().queueUrl(queueUrl).build());
+        } catch (Exception ignored) {}
+    }
+
     @AfterAll
     static void cleanup() {
         if (lambda != null) {
-            for (String uuid : createdEsmUuids) {
-                try {
-                    lambda.deleteEventSourceMapping(DeleteEventSourceMappingRequest.builder()
-                            .uuid(uuid).build());
-                } catch (Exception ignored) {}
-            }
             try {
                 lambda.deleteFunction(DeleteFunctionRequest.builder()
                         .functionName(FUNCTION_NAME).build());
@@ -73,9 +83,6 @@ class LambdaEsmScalingConfigTest {
             lambda.close();
         }
         if (sqs != null) {
-            try {
-                sqs.deleteQueue(DeleteQueueRequest.builder().queueUrl(queueUrl).build());
-            } catch (Exception ignored) {}
             sqs.close();
         }
     }
