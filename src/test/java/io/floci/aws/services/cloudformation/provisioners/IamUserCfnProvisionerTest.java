@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import org.mockito.stubbing.Answer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -25,6 +26,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
@@ -467,7 +469,9 @@ class IamUserCfnProvisionerTest {
 
         verify(iam).attachUserPolicy("my-user", "arn:aws:iam::aws:policy/NewPolicy");
         verify(iam).detachUserPolicy("my-user", "arn:aws:iam::aws:policy/NewPolicy");
-        verify(iam).putUserPolicy("my-user", "first", priorDocument);
+        InOrder order = inOrder(iam);
+        order.verify(iam).deleteUserPolicy("my-user", "first");
+        order.verify(iam).restoreUserPolicy("my-user", "first", priorDocument);
         verify(iam, never()).deleteUser("my-user");
     }
     private static final String BOUNDARY_OLD = "arn:aws:iam::" + ACCOUNT_ID + ":policy/boundary-old";
@@ -1312,6 +1316,150 @@ class IamUserCfnProvisionerTest {
         order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
         order.verify(iam).removeUserFromGroup("ops", "my-user");
         order.verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
+    }
+
+    /** Checks that the boundary, group and policy the user held went back to it in none of the three stages. */
+    private void assertNothingWentBackWhileTheUpdateStaysOn() {
+        verify(iam, never()).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        verify(iam, never()).addUserToGroup("drop-group", "my-user");
+        verify(iam, never()).attachUserPolicy("my-user", DROP_POLICY);
+    }
+
+    @Test
+    void rollbackLeavesTheBoundaryTheUpdateSetAndPutsNothingBackWhileADetachFailed() {
+        // Catches: a rollback that puts the old boundary and the groups and policies the user held back while a
+        // policy the update attached is still on the user, so the user holds it under the old wider boundary.
+        StackResource r = updatedUserThatHeldABoundary();
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .when(iam).detachUserPolicy("my-user", NEW_POLICY);
+
+        AwsException failed = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("ServiceFailure", failed.getErrorCode());
+        verify(iam).removeUserFromGroup("new-group", "my-user");
+        assertNothingWentBackWhileTheUpdateStaysOn();
+        assertEquals(BOUNDARY_NEW, iam.getUser("my-user").getPermissionsBoundaryArn());
+        assertNotNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    @Test
+    void aLaterRetryTakesWhatTheUpdateAddedOffBeforeItPutsAnythingBack() {
+        // Catches: a retry that puts the boundary or the old groups and policies back before the policy the
+        // update attached is off, or that repeats a removal that already worked.
+        StackResource r = updatedUserThatHeldABoundary();
+        IamUser existing = iam.getUser("my-user");
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .when(iam).detachUserPolicy("my-user", NEW_POLICY);
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        clearInvocations(iam);
+        doNothing().when(iam).detachUserPolicy("my-user", NEW_POLICY);
+        leave(existing, List.of(), List.of(NEW_POLICY), Map.of(), Map.of());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
+        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
+        verify(iam, never()).removeUserFromGroup(any(), any());
+        assertNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    @Test
+    void aFailedUpdateLeavesTheBoundaryItSetAndPutsNothingBackWhileADetachFailed() {
+        // Catches: a failed update that puts the old boundary and the groups and policies the user held back while
+        // a policy it attached is still on the user.
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .when(iam).detachUserPolicy("my-user", NEW_POLICY);
+
+        failUpdateOfAUserThatHeldABoundary();
+
+        verify(iam).removeUserFromGroup("new-group", "my-user");
+        assertNothingWentBackWhileTheUpdateStaysOn();
+    }
+
+    private static final String REWRITTEN_INLINE = "rewritten-inline";
+    private static final String INLINE_BEFORE = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"before\"}";
+    private static final String INLINE_AFTER = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+
+    /**
+     * Makes the mocked IAM carry out writes and deletes of inline policies on the user, and refuse to write the
+     * document the user held until {@code putBackWorks} is set.
+     */
+    private void carryOutInlinePolicyChanges(IamUser user, AtomicBoolean putBackWorks) {
+        Answer<Void> write = call -> {
+            String document = call.getArgument(2);
+            if (!putBackWorks.get() && INLINE_BEFORE.equals(document)) {
+                throw new AwsException("ServiceFailure", "put failed", 500);
+            }
+            user.getInlinePolicies().put(call.getArgument(1), document);
+            return null;
+        };
+        doAnswer(write).when(iam).putUserPolicy(eq("my-user"), anyString(), anyString());
+        doAnswer(write).when(iam).restoreUserPolicy(eq("my-user"), anyString(), anyString());
+        doAnswer(call -> {
+            user.getInlinePolicies().remove(call.getArgument(1));
+            return null;
+        }).when(iam).deleteUserPolicy(eq("my-user"), anyString());
+    }
+
+    /** An adopted user holding {@code REWRITTEN_INLINE}, as written before the update, with or without tracking it. */
+    private StackResource adoptedUserWithAnInlinePolicy(boolean tracked, AtomicBoolean putBackWorks) {
+        StackResource r = adoptExistingUser(null);
+        IamUser existing = iam.getUser("my-user");
+        carryOutInlinePolicyChanges(existing, putBackWorks);
+        existing.getInlinePolicies().put(REWRITTEN_INLINE, INLINE_BEFORE);
+        if (tracked) {
+            r.getAttributes().put("__FlociInlinePolicyNames", REWRITTEN_INLINE);
+        }
+        return r;
+    }
+
+    private static final String REWRITING_PROPS = """
+            {"UserName": "my-user", "Policies": [
+              {"PolicyName": "%s", "PolicyDocument": {"Version": "2012-10-17", "Statement": []}}]%s}
+            """;
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rollbackLeavesARewrittenInlinePolicyOffWhenPuttingItBackFailsAndARetryPutsItBack(boolean tracked) {
+        // Catches: a rollback whose restore of a rewritten inline policy fails and leaves the update's version on
+        // the user, under the boundary and trust the update had set, or a retry that no longer puts the old one back.
+        AtomicBoolean putBackWorks = new AtomicBoolean(false);
+        StackResource r = adoptedUserWithAnInlinePolicy(tracked, putBackWorks);
+        IamUser existing = iam.getUser("my-user");
+        provisioner.provision(r, props(REWRITING_PROPS.formatted(REWRITTEN_INLINE, "")), updateCtx("my-user"));
+        assertEquals(INLINE_AFTER, existing.getInlinePolicies().get(REWRITTEN_INLINE));
+
+        AwsException failed = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("ServiceFailure", failed.getErrorCode());
+        assertFalse(existing.getInlinePolicies().containsKey(REWRITTEN_INLINE));
+        assertNotNull(r.getAttributes().get(SNAPSHOT));
+        putBackWorks.set(true);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(INLINE_BEFORE, existing.getInlinePolicies().get(REWRITTEN_INLINE));
+        assertNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFailedUpdateLeavesARewrittenInlinePolicyOffWhenPuttingItBackFails(boolean tracked) {
+        // Catches: a failed update whose restore of a rewritten inline policy fails and leaves the update's version
+        // on the user.
+        StackResource r = adoptedUserWithAnInlinePolicy(tracked, new AtomicBoolean(false));
+        IamUser existing = iam.getUser("my-user");
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        doThrow(new AwsException("PasswordPolicyViolation", "reused", 400))
+                .when(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props(REWRITING_PROPS.formatted(
+                REWRITTEN_INLINE, ", \"LoginProfile\": {\"Password\": \"N3w$ecret!\"}")), updateCtx("my-user")));
+
+        assertFalse(existing.getInlinePolicies().containsKey(REWRITTEN_INLINE));
     }
 
     @Test
