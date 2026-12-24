@@ -661,6 +661,15 @@ public class CloudFormationTemplateEngine {
         return name;
     }
 
+    /**
+     * The name of a variable of {@code Fn::Sub} from what stands between its braces. CloudFormation lets spaces stand
+     * around it, as in {@code ${ Name }}. A literal, {@code ${!Name}}, stays as it is.
+     */
+    static String subVariable(String text) {
+        String name = text.strip();
+        return name.startsWith("!") ? text.stripLeading() : name;
+    }
+
     private String resolveSub(JsonNode sub) {
         String template;
         Map<String, String> vars = new HashMap<>();
@@ -690,7 +699,7 @@ public class CloudFormationTemplateEngine {
                     result.append(template.substring(i));
                     break;
                 }
-                String varName = template.substring(i + 2, end);
+                String varName = subVariable(template.substring(i + 2, end));
                 if (vars.containsKey(varName)) {
                     result.append(vars.get(varName));
                 } else if (varName.startsWith("!")) {
