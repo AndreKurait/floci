@@ -326,10 +326,10 @@ class CloudWatchCfnProvisionerTest {
              "Tags":[{"Key":"team","Value":"a"},{"Key":"env","Value":"dev"}]}
             """;
     private static final String WITH_BAND = """
-            {"AlarmName":"band","ComparisonOperator":"GreaterThanThreshold",
+            {"AlarmName":"band","ComparisonOperator":"GreaterThanUpperThreshold",
              "EvaluationPeriods":1,"ThresholdMetricId":"band",
-             "Metrics":[{"Id":"band","Expression":"m1 * 2","ReturnData":true},
-               {"Id":"m1","ReturnData":false,"MetricStat":{"Stat":"Sum","Period":60,
+             "Metrics":[{"Id":"band","Expression":"ANOMALY_DETECTION_BAND(m1, 2)","ReturnData":true},
+               {"Id":"m1","ReturnData":true,"MetricStat":{"Stat":"Sum","Period":60,
                  "Metric":{"MetricName":"m","Namespace":"n"}}}]}
             """;
     private static final String WITHOUT_BAND = """

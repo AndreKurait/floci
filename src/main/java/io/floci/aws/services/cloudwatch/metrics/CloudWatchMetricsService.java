@@ -731,6 +731,10 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         return plan;
     }
 
+    /** The operators that the PutMetricAlarm reference keeps for alarms based on anomaly detection models. */
+    private static final List<String> BAND_OPERATORS = List.of("LessThanLowerOrGreaterThanUpperThreshold",
+            "LessThanLowerThreshold", "GreaterThanUpperThreshold");
+
     /** Metrics Insights SQL is stored for contributor metadata; it is not an arithmetic metric expression. */
     static boolean hasMetricsInsightsQuery(MetricAlarm alarm) {
         return alarm.getMetrics().stream().filter(Objects::nonNull)
@@ -761,8 +765,27 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                     !Boolean.FALSE.equals(query.returnData()), query.period(), query.accountId()));
         }
         MetricMath plan = metricMath(queries);
-        plan.alarmPeriod();
+        plan.alarmPeriod(bandOf(alarm, plan));
         return plan;
+    }
+
+    /** The band of an alarm on an anomaly detection model, or null. */
+    static String bandOf(MetricAlarm alarm, MetricMath plan) {
+        String band = alarm.getThresholdMetricId();
+        String operator = alarm.getComparisonOperator();
+        boolean comparesWithBand = operator != null && BAND_OPERATORS.contains(operator);
+        if (band == null || !plan.isBand(band)) {
+            if (comparesWithBand) {
+                throw CloudWatchMetricsException.invalidParameterValue("ComparisonOperator " + operator
+                        + " is used only for alarms based on anomaly detection models.");
+            }
+            return null;
+        }
+        if (!comparesWithBand) {
+            throw CloudWatchMetricsException.invalidParameterValue("The ComparisonOperator of an alarm based on an "
+                    + "anomaly detection model must be one of " + String.join(", ", BAND_OPERATORS) + ".");
+        }
+        return band;
     }
 
     List<MetricDataResult> metricMathData(MetricMath plan, Instant startTime, Instant endTime, String region) {

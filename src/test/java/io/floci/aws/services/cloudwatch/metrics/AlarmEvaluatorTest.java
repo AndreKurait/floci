@@ -1,12 +1,15 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Clock;
@@ -179,6 +182,31 @@ class AlarmEvaluatorTest {
 
         verify(metricsService).setAlarmState(
                 eq(alarm.getAlarmName()), eq("INSUFFICIENT_DATA"), anyString(), any(), eq(REGION));
+    }
+
+    /** No model gives the band values, so there is nothing to compare the metric's own values with. */
+    @ParameterizedTest
+    @CsvSource({"missing,INSUFFICIENT_DATA", "notBreaching,OK"})
+    void anAlarmOnAnAnomalyDetectionBandHasOnlyMissingData(String treatMissingData, String state) {
+        MetricAlarm alarm = new MetricAlarm();
+        alarm.setAlarmName("anomaly");
+        alarm.setRegion(REGION);
+        alarm.setEvaluationPeriods(1);
+        alarm.setComparisonOperator("GreaterThanUpperThreshold");
+        alarm.setThresholdMetricId("ad1");
+        alarm.setTreatMissingData(treatMissingData);
+        AlarmMetricDataQuery.MetricStat metric = new AlarmMetricDataQuery.MetricStat(
+                new AlarmMetricDataQuery.Metric("AWS/EC2", "CPUUtilization", List.of()), 60, "Average", null);
+        alarm.setMetrics(List.of(new AlarmMetricDataQuery("m1", null, null, true, null, null, metric),
+                new AlarmMetricDataQuery("ad1", "ANOMALY_DETECTION_BAND(m1, 2)", null, true, null, null, null)));
+        metricsService.putMetricAlarm(alarm, REGION);
+        alarm.setStateValue("ALARM");
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(eq("anomaly"), eq(state), anyString(), any(), eq(REGION));
+        verify(metricsService, never()).getMetricStatistics(
+                any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString());
     }
 
     @Test

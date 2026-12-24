@@ -1633,10 +1633,18 @@ scalar or a time series applies to each series of an array: `SUM(100 / [m1, m2])
 array for other expressions, but one that returns data has to yield a single time series, also in
 `GetMetricData`, where AWS returns every series of an array.
 
+An alarm based on an anomaly detection model names an `ANOMALY_DETECTION_BAND(m1, 2)` expression in
+`ThresholdMetricId`, with one of the three comparison operators AWS keeps for such alarms
+(`LessThanLowerOrGreaterThanUpperThreshold`, `LessThanLowerThreshold` and `GreaterThanUpperThreshold`), and is
+stored and described as sent. Floci trains no model, so the band never has values: every period is missing
+data and `TreatMissingData` decides, which leaves the alarm in `INSUFFICIENT_DATA` by default. On AWS the
+band of a [new model](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Create_Anomaly_Detection_Alarm.html)
+can take up to 3 hours to appear. `GetMetricData` refuses the function, and so does an expression on a band.
+
 The supported expressions require matching metric periods. Cyclic references, unsupported
 functions, scalar-only results, mixed periods and cross-account queries are refused.
-Invalid updates preserve the existing alarm. Other functions, `METRICS()`, search, anomaly
-detection and other service-quota metric bindings remain unsupported. Expressions have bounded
+Invalid updates preserve the existing alarm. Other functions, `METRICS()`, search
+and other service-quota metric bindings remain unsupported. Expressions have bounded
 syntax size and depth. Each generated series (`FILL` or `SERVICE_QUOTA`) is limited to 100800
 points, and the series a request's expressions compute (arithmetic, functions of arrays, `FILL` and
 `SERVICE_QUOTA` results) to 1008000 points in total; AWS paginates larger `GetMetricData` results, while Floci

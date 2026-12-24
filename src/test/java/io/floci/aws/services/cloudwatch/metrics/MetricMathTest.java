@@ -18,7 +18,9 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MetricMathTest {
     private static final Instant START = Instant.ofEpochSecond(60);
@@ -37,7 +39,7 @@ class MetricMathTest {
 
         assertEquals(List.of(START), result.timestamps());
         assertEquals(expected, result.values().getFirst(), 1e-12);
-        assertEquals(60, plan.alarmPeriod());
+        assertEquals(60, plan.alarmPeriod(null));
     }
 
     @Test
@@ -116,10 +118,10 @@ class MetricMathTest {
         assertThrows(AwsException.class, () -> new MetricMath(List.of(new MetricDataQuery(
                 "a", metric("a", 60).metricStat(), null, null, true, 300, null))));
         MetricMath noResult = new MetricMath(List.of(metric("a", 60)));
-        assertThrows(AwsException.class, noResult::alarmPeriod);
+        assertThrows(AwsException.class, () -> noResult.alarmPeriod(null));
         MetricMath twoResults = new MetricMath(List.of(expression("first", "a+1", true),
                 expression("second", "a+2", true), metric("a", 60)));
-        assertThrows(AwsException.class, twoResults::alarmPeriod);
+        assertThrows(AwsException.class, () -> twoResults.alarmPeriod(null));
     }
 
     @Test
@@ -158,7 +160,7 @@ class MetricMathTest {
         // The last bucket is missing in both operands: only FILL makes it a zero instead of no point.
         assertEquals(List.of(START, START.plusSeconds(60), START.plusSeconds(120)), result.timestamps());
         assertEquals(List.of(3.0, 2.0, 0.0), result.values());
-        assertEquals(60, plan.alarmPeriod());
+        assertEquals(60, plan.alarmPeriod(null));
     }
 
     @Test
@@ -229,7 +231,7 @@ class MetricMathTest {
                 metric -> Map.of(Instant.ofEpochSecond(0), 1.0), metric -> 100).getFirst();
 
         assertEquals(List.of(1.0, 1.0, 1.0), result.values());
-        assertEquals(300, plan.alarmPeriod());
+        assertEquals(300, plan.alarmPeriod(null));
     }
 
     @ParameterizedTest
@@ -277,7 +279,7 @@ class MetricMathTest {
         }, metric -> 100).getFirst();
 
         assertEquals(List.of(3.0, 2.0, 0.0), result.values());
-        assertEquals(300, plan.alarmPeriod());
+        assertEquals(300, plan.alarmPeriod(null));
     }
 
     @ParameterizedTest
@@ -295,6 +297,32 @@ class MetricMathTest {
     void rejectsArraysAndAggregatesOfTheWrongShape(String expression) {
         AwsException failure = assertThrows(AwsException.class, () -> new MetricMath(List.of(
                 expression("answer", expression, true), metric("a", 60), metric("b", 60), metric("slow", 300))));
+        assertEquals("InvalidParameterValue", failure.getErrorCode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ANOMALY_DETECTION_BAND(a)", " ANOMALY_DETECTION_BAND ( a , 2.5 ) ",
+            "ANOMALY_DETECTION_BAND(a / b, 3)"})
+    void anAlarmTakesOneMetricBesideItsBand(String expression) {
+        MetricMath plan = new MetricMath(List.of(expression("rate", "a + b", true),
+                expression("band", expression, true), metric("a", 60), metric("b", 60)));
+
+        assertTrue(plan.isBand("band"));
+        assertFalse(plan.isBand("rate"));
+        assertEquals(60, plan.alarmPeriod("band"));
+        assertThrows(AwsException.class, () -> plan.alarmPeriod(null));
+        assertThrows(AwsException.class, () -> plan.evaluate(START, END, metric -> Map.of(), metric -> 100));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ANOMALY_DETECTION_BAND()", "ANOMALY_DETECTION_BAND(2)", "ANOMALY_DETECTION_BAND([a, b])",
+            "ANOMALY_DETECTION_BAND(a, 0)", "ANOMALY_DETECTION_BAND(a, b)", "ANOMALY_DETECTION_BAND(a, 2, 3)",
+            "ANOMALY_DETECTION_BAND(a) + 1", "MAX(ANOMALY_DETECTION_BAND(a))", "1 + ANOMALY_DETECTION_BAND(a)",
+            "band * 2"})
+    void rejectsBandsOfTheWrongShapeAndExpressionsOnThem(String expression) {
+        AwsException failure = assertThrows(AwsException.class, () -> new MetricMath(List.of(
+                expression("answer", expression, true), expression("band", "ANOMALY_DETECTION_BAND(a)", false),
+                metric("a", 60), metric("b", 60))));
         assertEquals("InvalidParameterValue", failure.getErrorCode());
     }
 
