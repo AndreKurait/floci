@@ -175,6 +175,11 @@
       "layout": "list"
     },
     {
+      "namespace": "cloudhsm",
+      "page": "list_cloudhsm",
+      "layout": "list"
+    },
+    {
       "namespace": "cloudtrail",
       "page": "list_cloudtrail",
       "layout": "list"
@@ -940,6 +945,16 @@
       "action": "cloudfront:UntagResource",
       "page": "list_cloudfront",
       "description": "Grants permission to remove tags from a CloudFront resource"
+    },
+    {
+      "action": "cloudhsm:TagResource",
+      "page": "list_cloudhsm",
+      "description": "Grants permission to add or overwrite one or more tags for the specified AWS CloudHSM cluster"
+    },
+    {
+      "action": "cloudhsm:UntagResource",
+      "page": "list_cloudhsm",
+      "description": "Grants permission to remove the specified tag or tags from the specified AWS CloudHSM cluster"
     },
     {
       "action": "cloudtrail:AddTags",
@@ -2388,6 +2403,13 @@
         "aws:TagKeys"
       ],
       "cloudfront:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "cloudhsm:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "cloudhsm:UntagResource": [
         "aws:TagKeys"
       ],
       "cloudtrail:AddTags": [

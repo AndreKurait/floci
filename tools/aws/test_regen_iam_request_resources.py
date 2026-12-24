@@ -5776,6 +5776,25 @@ def test_a_type_named_as_a_things_configuration_does_not_name_the_thing():
     assert r.through_members({"svc": svc}, formats) == {}
 
 
+def test_a_name_no_request_gives_is_the_id_the_requests_name_the_resource_by():
+    formats = {"vault": "arn:${Partition}:svc:${Region}:${Account}:vault/${VaultInstanceName}"}
+    svc = model({"DeleteVault": {"VaultId": "String"}, "CopyVault": {"SourceVaultId": "String", "OwnerName": "String"}})
+    named = r.things_named({"svc": svc})
+    assert named == {"owner"}
+    left_open = [{"type": "vault", "fill": {}, "find": ["VaultId"]}]
+    for member, resources in (("VaultId", []), ("VaultId", left_open), ("SourceVaultId", [])):
+        assert r.with_ids_for_names(resources, ["vault"], formats, members(member), named) == [
+            {"type": "vault", "fill": {"VaultInstanceName": member}}]
+    # A row that names it already stays, and so does one of a type a request gives a name.
+    by_arn = [{"types": ["vault"], "arn": "VaultArn"}]
+    assert r.with_ids_for_names(by_arn, ["vault"], formats, members("VaultArn"), named) == by_arn
+    for member in ("Name", "VaultName"):
+        named = r.things_named({"svc": model({"CreateVault": {member: "String"}})})
+        assert r.with_ids_for_names(left_open, ["vault"], formats, members("VaultId"), named) == left_open
+    locks = {"vault-lock": "arn:${Partition}:svc:${Region}:${Account}:vault-lock/${VaultLockName}"}
+    assert r.with_ids_for_names([], ["vault-lock"], locks, members("VaultLockId"), {"vault"}) == []
+
+
 def test_an_operation_documented_as_acting_on_a_thing_in_a_resource_reaches_that_resource_through_the_things_id():
     formats = {"durable execution": "arn:${Partition}:svc:${Region}:${Account}:function:${FunctionName}:${Version}"
                                     "/durable-execution/${ExecutionName}/${ExecutionId}"}

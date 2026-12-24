@@ -117,7 +117,8 @@ public class CloudHsmV2Service {
 
         Backup sourceBackup = null;
         if (sourceBackupId != null && !sourceBackupId.isEmpty()) {
-            sourceBackup = getBackup(extractId(sourceBackupId), region);
+            sourceBackup = getBackup(sourceBackupId.startsWith("backup-")
+                    ? sourceBackupId : backupIdOf(sourceBackupId, region), region);
             if (mode == null && sourceBackup.getMode() != null) {
                 mode = sourceBackup.getMode();
             }
@@ -721,7 +722,7 @@ public class CloudHsmV2Service {
             throw new AwsException("CloudHsmInvalidRequestException",
                     "Policy must be between 1 and 20000 characters.", 400);
         }
-        String id = resourcePolicyBackupId(resourceArn);
+        String id = backupIdOf(resourceArn, region);
         Backup backup = getBackup(id, region);
         if (!"READY".equals(backup.getBackupState())) {
             throw new AwsException("CloudHsmInvalidRequestException",
@@ -748,11 +749,11 @@ public class CloudHsmV2Service {
     }
 
     public String getResourcePolicy(String resourceArn, String region) {
-        return getBackup(resourcePolicyBackupId(resourceArn), region).getResourcePolicy();
+        return getBackup(backupIdOf(resourceArn, region), region).getResourcePolicy();
     }
 
     public String deleteResourcePolicy(String resourceArn, String region) {
-        String id = resourcePolicyBackupId(resourceArn);
+        String id = backupIdOf(resourceArn, region);
         Backup backup = getBackup(id, region);
         String oldPolicy = backup.getResourcePolicy();
         backup.setResourcePolicy(null);
@@ -760,28 +761,35 @@ public class CloudHsmV2Service {
         return oldPolicy;
     }
 
-    private String resourcePolicyBackupId(String resourceArn) {
-        String id = extractId(resourceArn);
-        if (!id.startsWith("backup-")) {
+    /** The id of the backup an ARN of the Region names, {@code backup/<id>}, the one form a request gives its ARN in. */
+    private static String backupIdOf(String arn, String region) {
+        String resource = AwsArnUtils.parseIfArnIn(arn, "cloudhsm", region).map(AwsArnUtils.Arn::resource)
+                .orElseThrow(() -> new AwsException("CloudHsmInvalidRequestException", "Invalid ResourceArn format", 400));
+        if (!resource.startsWith(CloudHsmResourceType.BACKUP.resource("backup-"))) {
             throw new AwsException("CloudHsmInvalidRequestException",
                     "AWS CloudHSM resource policies are supported only for backups.", 400);
         }
-        return id;
+        return resource.substring(CloudHsmResourceType.BACKUP.prefix().length());
     }
 
-    private String extractId(String arn) {
-        if (arn == null) {
-            throw new AwsException("CloudHsmInvalidRequestException", "Invalid ResourceArn format", 400);
+    /** What IAM checks a request giving {@code resourceId} on, as a tag call reads it; empty for one not held. */
+    Optional<String> findResource(String resourceId, String region) {
+        return resourceId.startsWith("backup-")
+                ? backups.get(regionKey(region, resourceId)).map(held -> CloudHsmResourceType.BACKUP.resource(resourceId))
+                : clusters.get(regionKey(region, resourceId)).map(held -> CloudHsmResourceType.CLUSTER.resource(resourceId));
+    }
+
+    /** The tags of the cluster or backup a resource of an ARN names in the Region; none for one not held. */
+    Map<String, String> storedTags(String resource, String region) {
+        Optional<Map<String, String>> held = Optional.empty();
+        if (resource.startsWith(CloudHsmResourceType.BACKUP.prefix())) {
+            String id = resource.substring(CloudHsmResourceType.BACKUP.prefix().length());
+            held = backups.get(regionKey(region, id)).map(Backup::getTagList);
+        } else if (resource.startsWith(CloudHsmResourceType.CLUSTER.prefix())) {
+            String id = resource.substring(CloudHsmResourceType.CLUSTER.prefix().length());
+            held = clusters.get(regionKey(region, id)).map(Cluster::getTagList);
         }
-        if (arn.contains(CloudHsmResourceType.BACKUP.prefix())) {
-            return AwsArnUtils.afterLastSlash(arn);
-        } else if (arn.contains(CloudHsmResourceType.CLUSTER.prefix())) {
-            return AwsArnUtils.afterLastSlash(arn);
-        }
-        if (arn.startsWith("cluster-") || arn.startsWith("backup-")) {
-            return arn;
-        }
-        throw new AwsException("CloudHsmInvalidRequestException", "Invalid ResourceArn format", 400);
+        return held.orElse(Map.of());
     }
 
     // ──────────────────────────── ModifyCluster ────────────────────────────

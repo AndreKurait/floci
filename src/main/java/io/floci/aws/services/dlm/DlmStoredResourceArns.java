@@ -11,8 +11,8 @@ import java.util.Optional;
 /**
  * What IAM asks Amazon Data Lifecycle Manager of the resources a request names: the tags it keeps on a lifecycle
  * policy, which the request-resources table's resource-tag keys for the type take as their values
- * ({@code aws:ResourceTag/<key>}). The table asks for nothing to be found: the tag routes name a policy by its ARN, and
- * the table fills no policy from the {@code PolicyId} the other routes give, which are checked on {@code *}.
+ * ({@code aws:ResourceTag/<key>}). The table asks for nothing to be found: a policy's ARN ends in the {@code PolicyId}
+ * its routes give, and the tag routes give the ARN itself.
  */
 @ApplicationScoped
 public class DlmStoredResourceArns implements StoredResourceArns {

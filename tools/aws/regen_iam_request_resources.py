@@ -1156,9 +1156,6 @@ _REST = ("REST: its requests name their resources in the path, which RequestReso
 
 # Namespaces Floci serves whose resources are not read yet, and why.
 NOT_COVERED: dict[str, str] = {
-    "cloudhsm": "not read yet: its ARN formats end in ${CloudHsmClusterInstanceName} and "
-                "${CloudHsmBackupInstanceName}, names, while its requests give ClusterId and BackupId, ids, which the "
-                "rules do not fill a name from, so nearly every operation's resource would be left open",
     "execute-api": _REST,
     "s3express": "not read: Floci serves no directory bucket, and a request signed for S3 Express One Zone is checked on "
                  "S3's routes, as the `s3` action its route maps it to",
@@ -4993,6 +4990,32 @@ def with_labelled_records(resources: list[dict], types: list[str], formats: dict
             found = [row for row in found if row.get("types") != [kind] or row.get("through") not in {
                 new["through"] for new in rows if "when" in new}]
             found += [row for row in rows if row not in found]
+    return found
+
+
+def with_ids_for_names(resources: list[dict], types: list[str], formats: dict[str, str], members: dict[str, str],
+                       named: set[str]) -> list[dict]:
+    """The resources, a type whose format names it by one variable called a name (CloudHSM's
+    `cluster/${CloudHsmClusterInstanceName}`, Data Lifecycle Manager's `policy/${ResourceName}`) read from the id the
+    request names it by, where no request of the service gives it a name (`things_named`): that id is all its callers
+    know it by. A type a request does name keeps its rows, its id being another thing than its name: EC2's `key-pair`,
+    by its `KeyName`, and Glue's `catalog`, by the `Name` of a CreateCatalog. The id is named after the type
+    (`ClusterId`) or after the type as the source of what the request makes (`SourceBackupId`), and takes the place of
+    a row leaving the type open."""
+    found = list(resources)
+    for kind in types:
+        variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
+        if len(variables) != 1 or kind_of(variables[0]) != "name" or any(
+                related(thing, stem(kind)) or stem(kind).startswith(thing) or thing == stem(variables[0])
+                for thing in named):
+            continue
+        ids = [member for member, path in members.items() if path == member and kind_of(member) == "id"
+               and stem(member) in (stem(kind), "source" + stem(kind))]
+        held = [resource for resource in found if kind in _kinds(resource) and "arn" not in resource]
+        if len(ids) != 1 or any(resource.get("type") != kind or resource.get("fill") for resource in held):
+            continue
+        found = [resource for resource in found if resource not in held]
+        found.append({"type": kind, "fill": {variables[0]: ids[0]}})
     return found
 
 
@@ -8937,6 +8960,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_change_lists(resources, types, formats, members)
     resources = with_type_named_members(resources, types, formats, members, stem(SUBJECT_RE.sub("", name)))
     resources = with_labelled_records(resources, types, formats, models, name)
+    resources = with_ids_for_names(resources, types, formats, members, things_named(models))
     resources = with_arn_of(resources, formats, name_or_arn_members(models, name),
                             documented_name_or_arn_members(models, name))
     resources = with_named_arn_parent(resources, models, name)
@@ -9983,6 +10007,18 @@ def requested_members(models: dict[str, dict]) -> set[str]:
     """Every top-level member of every request of the clients given."""
     return {member for model in models.values() for spec in model["operations"].values() if "input" in spec
             for member in model["shapes"][spec["input"]["shape"]].get("members", {})}
+
+
+def things_named(models: dict[str, dict]) -> set[str]:
+    """The stem of each thing a request of the clients given names by a name: a name member's own (`KeyName`), or,
+    for a bare `Name`, what the operation is about (`CreateCatalog`)."""
+    things = set()
+    for model in models.values():
+        for operation, spec in model["operations"].items():
+            members = model["shapes"][spec["input"]["shape"]].get("members", {}) if "input" in spec else {}
+            things |= {stem(member) or stem(SUBJECT_RE.sub("", operation)) for member in members
+                       if kind_of(member) == "name"}
+    return things - {""}
 
 
 def found_keys(models: dict[str, dict], formats: dict[str, str]) -> dict[str, list[str]]:

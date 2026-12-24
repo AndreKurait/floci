@@ -2916,7 +2916,7 @@ object, keeps `User is not authorized to perform: <action>`.
 
 A request is checked against the resources it names. For S3, DynamoDB, SSM, KMS, IAM, API Gateway,
 Secrets Manager, Elastic Load Balancing, ECR,
-Step Functions, EventBridge, EventBridge Scheduler, Amazon Cognito user pools and identity pools, Amazon Data Firehose, Cloud
+Step Functions, EventBridge, EventBridge Scheduler, Amazon Cognito user pools and identity pools, Amazon Data Firehose, AWS CloudHSM, Cloud
 Map, ACM, CodePipeline, CodeBuild, CodeDeploy, Amazon Managed Service for Apache Flink (Kinesis Data Analytics v2),
 Amazon EC2 Auto Scaling, Application Auto Scaling, AWS Budgets, Cost and Usage Reports, Service Quotas, Amazon Textract, Amazon Translate, Amazon Athena,
 AWS Data Exports, AWS Pricing Calculator, Cost Explorer, CloudTrail, Global Accelerator, Amazon
@@ -3063,7 +3063,8 @@ instance is in, `CreateOrUpdateTags` and `DeleteTags` on each group their tags n
 policy without its group on each group with that policy. A CodeDeploy `UpdateDeploymentGroup` is checked on the
 group's current name, not on the one it is to take, and a request naming a deployment on the deployment group that
 deployment is in. An on-premises instance is checked as `instance:<name>`, the format of the Service Reference, though
-its own ARN is `instance/<name>_<id>`. An Application Auto Scaling scalable target, whose ARN ends in the id
+its own ARN is `instance/<name>_<id>`. A CloudHSM cluster or backup is checked by the id a request gives, a
+restore's `SourceBackupId` included, and a tag call on whichever of the two its `ResourceId` names. An Application Auto Scaling scalable target, whose ARN ends in the id
 Application Auto Scaling assigns it, `scalable-target/<id>`, while its requests name it by
 `ServiceNamespace`, `ResourceId` and `ScalableDimension`, is checked on the ARN it is stored under, and
 on `scalable-target/*` when there is none yet, as for a `RegisterScalableTarget` registering a new one;
@@ -3438,9 +3439,9 @@ AgentCore and the roles of its instance profile to Amazon EC2, as AgentCore's AP
 sample and the IAM User Guide say. Amazon MQ's routes are checked the same way: a broker by the id its path gives,
 whose whole ARN MQ gives, as a broker's ARN also carries the name it was created with (`broker:<name>:<id>`), and an
 `aws:ResourceTag` condition reads the tags MQ holds on it. Amazon Data Lifecycle Manager's routes are checked the same
-way: a lifecycle policy's tag routes on the policy the ARN in their path names, and an `aws:ResourceTag` condition reads
-the tags DLM holds on it. The routes naming a policy by its `PolicyId` are checked on `*`, as the generated table reads
-them: a policy's ARN ends in a `${ResourceName}`, a name, which the table fills from no id. AWS IoT's control plane
+way: a lifecycle policy by the `PolicyId` or the ARN its path gives, and an `aws:ResourceTag` condition reads the tags
+DLM holds on it. The Service Reference ends a policy's ARN in a `${ResourceName}`; no request of DLM's gives a policy a
+name, so its id fills it. AWS IoT's control plane
 routes are checked the same way: each resource by the name or id its path gives, a domain configuration named by its
 name alone on the ARN IoT minted for it, the roles a topic rule's actions, a role alias or the logging options name
 passed to IoT, and an `aws:ResourceTag` condition reads the tags IoT holds on a policy, a topic rule, an authorizer, a

@@ -8039,13 +8039,19 @@
         "update": [
           {
             "action": "dlm:UpdateLifecyclePolicy",
-            "call": "dlm:UpdateLifecyclePolicy"
+            "call": "dlm:UpdateLifecyclePolicy",
+            "members": {
+              "PolicyId": "PolicyId"
+            }
           }
         ],
         "delete": [
           {
             "action": "dlm:DeleteLifecyclePolicy",
-            "call": "dlm:DeleteLifecyclePolicy"
+            "call": "dlm:DeleteLifecyclePolicy",
+            "members": {
+              "PolicyId": "PolicyId"
+            }
           }
         ],
         "tag": [

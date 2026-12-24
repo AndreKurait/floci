@@ -192,6 +192,10 @@
       "trust-store": {"tag": ["cloudfront:TagResource"], "untag": ["cloudfront:UntagResource"], "requestKeys": {"cloudfront:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "cloudfront:UntagResource": ["aws:TagKeys"]}},
       "vpcorigin": {"tag": ["cloudfront:TagResource"], "untag": ["cloudfront:UntagResource"], "requestKeys": {"cloudfront:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "cloudfront:UntagResource": ["aws:TagKeys"]}}
     },
+    "cloudhsm": {
+      "backup": {"tag": ["cloudhsm:TagResource"], "untag": ["cloudhsm:UntagResource"], "requestKeys": {"cloudhsm:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "cloudhsm:UntagResource": ["aws:TagKeys"]}},
+      "cluster": {"tag": ["cloudhsm:TagResource"], "untag": ["cloudhsm:UntagResource"], "requestKeys": {"cloudhsm:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "cloudhsm:UntagResource": ["aws:TagKeys"]}}
+    },
     "cloudtrail": {
       "channel": {"tag": ["cloudtrail:AddTags"], "untag": ["cloudtrail:RemoveTags"], "requestKeys": {"cloudtrail:AddTags": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "cloudtrail:RemoveTags": ["aws:TagKeys"]}},
       "dashboard": {"tag": ["cloudtrail:AddTags"], "untag": ["cloudtrail:RemoveTags"], "requestKeys": {"cloudtrail:AddTags": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "cloudtrail:RemoveTags": ["aws:TagKeys"]}},
