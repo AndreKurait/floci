@@ -26,11 +26,19 @@ public class Route53ResolverJsonHandler {
     private static final Logger LOG = Logger.getLogger(Route53ResolverJsonHandler.class);
 
     private final Route53ResolverService service;
+    private final DnsFirewallService firewall;
+    private final ResolverQueryLogService queryLogs;
+    private final ResolverConfigService resolverConfigs;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public Route53ResolverJsonHandler(Route53ResolverService service, ObjectMapper objectMapper) {
+    public Route53ResolverJsonHandler(Route53ResolverService service, DnsFirewallService firewall,
+                                      ResolverQueryLogService queryLogs, ResolverConfigService resolverConfigs,
+                                      ObjectMapper objectMapper) {
         this.service = service;
+        this.firewall = firewall;
+        this.queryLogs = queryLogs;
+        this.resolverConfigs = resolverConfigs;
         this.objectMapper = objectMapper;
     }
 
@@ -43,9 +51,58 @@ public class Route53ResolverJsonHandler {
                 case "CreateFirewallDomainList" -> firewallDomainListResponse(
                         service.createFirewallDomainList(request, region, accountId));
                 case "DeleteFirewallDomainList" -> firewallDomainListResponse(
-                        service.deleteFirewallDomainList(text(request, "FirewallDomainListId"), region));
+                        firewall.deleteDomainList(text(request, "FirewallDomainListId"), region));
+                case "ListFirewallDomains" -> Response.ok(firewall.listDomains(request, region)).build();
+                case "UpdateFirewallDomains" -> Response.ok(firewall.updateDomains(request, region)).build();
                 case "GetFirewallConfig" -> firewallConfigResponse(
-                        service.getFirewallConfig(text(request, "ResourceId"), region, accountId));
+                        firewall.getConfig(text(request, "ResourceId"), region, accountId));
+                case "UpdateFirewallConfig" -> firewallConfigResponse(
+                        firewall.updateConfig(request, region, accountId));
+                case "ListFirewallConfigs" -> Response.ok(firewall.listConfigs(request, region)).build();
+
+                case "CreateFirewallRuleGroup" -> response("FirewallRuleGroup",
+                        firewall.createRuleGroup(request, region, accountId));
+                case "GetFirewallRuleGroup" -> response("FirewallRuleGroup",
+                        firewall.getRuleGroup(text(request, "FirewallRuleGroupId"), region));
+                case "DeleteFirewallRuleGroup" -> response("FirewallRuleGroup",
+                        firewall.deleteRuleGroup(text(request, "FirewallRuleGroupId"), region));
+                case "ListFirewallRuleGroups" -> Response.ok(firewall.listRuleGroups(request, region)).build();
+                case "CreateFirewallRule" -> response("FirewallRule", firewall.createRule(request, region));
+                case "UpdateFirewallRule" -> response("FirewallRule", firewall.updateRule(request, region));
+                case "DeleteFirewallRule" -> response("FirewallRule", firewall.deleteRule(request, region));
+                case "ListFirewallRules" -> Response.ok(firewall.listRules(request, region)).build();
+                case "AssociateFirewallRuleGroup" -> response("FirewallRuleGroupAssociation",
+                        firewall.associate(request, region, accountId));
+                case "GetFirewallRuleGroupAssociation" -> response("FirewallRuleGroupAssociation",
+                        firewall.getAssociation(text(request, "FirewallRuleGroupAssociationId"), region));
+                case "UpdateFirewallRuleGroupAssociation" -> response("FirewallRuleGroupAssociation",
+                        firewall.updateAssociation(request, region));
+                case "DisassociateFirewallRuleGroup" -> response("FirewallRuleGroupAssociation",
+                        firewall.disassociate(text(request, "FirewallRuleGroupAssociationId"), region));
+                case "ListFirewallRuleGroupAssociations" -> Response.ok(
+                        firewall.listAssociations(request, region)).build();
+
+                case "CreateResolverQueryLogConfig" -> response("ResolverQueryLogConfig",
+                        queryLogs.createConfig(request, region, accountId));
+                case "GetResolverQueryLogConfig" -> response("ResolverQueryLogConfig",
+                        queryLogs.getConfig(text(request, "ResolverQueryLogConfigId"), region));
+                case "DeleteResolverQueryLogConfig" -> response("ResolverQueryLogConfig",
+                        queryLogs.deleteConfig(text(request, "ResolverQueryLogConfigId"), region));
+                case "ListResolverQueryLogConfigs" -> Response.ok(queryLogs.listConfigs(request, region)).build();
+                case "AssociateResolverQueryLogConfig" -> response("ResolverQueryLogConfigAssociation",
+                        queryLogs.associate(request, region));
+                case "DisassociateResolverQueryLogConfig" -> response("ResolverQueryLogConfigAssociation",
+                        queryLogs.disassociate(request, region));
+                case "GetResolverQueryLogConfigAssociation" -> response("ResolverQueryLogConfigAssociation",
+                        queryLogs.getAssociation(text(request, "ResolverQueryLogConfigAssociationId"), region));
+                case "ListResolverQueryLogConfigAssociations" -> Response.ok(
+                        queryLogs.listAssociations(request, region)).build();
+
+                case "GetResolverConfig" -> response("ResolverConfig",
+                        resolverConfigs.get(text(request, "ResourceId"), region, accountId));
+                case "UpdateResolverConfig" -> response("ResolverConfig",
+                        resolverConfigs.update(request, region, accountId));
+                case "ListResolverConfigs" -> Response.ok(resolverConfigs.list(request, region)).build();
 
                 case "CreateResolverEndpoint" -> resolverEndpointResponse(
                         service.createResolverEndpoint(request, region, accountId));
@@ -117,6 +174,10 @@ public class Route53ResolverJsonHandler {
     private String text(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
         return value == null || value.isNull() ? null : JsonNodes.asText(value);
+    }
+
+    private Response response(String member, ObjectNode value) {
+        return Response.ok(objectMapper.createObjectNode().set(member, value)).build();
     }
 
     // ---------- Firewall domain lists ----------
