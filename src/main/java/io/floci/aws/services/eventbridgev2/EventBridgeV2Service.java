@@ -1219,6 +1219,12 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         if (drafts.stream().allMatch(draft -> draft.refusal() != null)) {
             return drafts.stream().map(Draft::refusal).toList();
         }
+        Optional<String> disabled = findEventBus(eventBusArn, region)
+                .flatMap(bus -> eventSources.disabledKeyMessage(bus.getKmsKeyIdentifier(), bus.getArn()));
+        if (disabled.isPresent()) {
+            return drafts.stream().map(draft -> draft.refusal() != null ? draft.refusal()
+                    : new PutEventsResult(null, null, null, "KMSEncryptionException", disabled.get())).toList();
+        }
         List<PutEventsResult> results = new ArrayList<>();
         List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries = new ArrayList<>();
         List<PublishedEvent> accepted = new ArrayList<>();

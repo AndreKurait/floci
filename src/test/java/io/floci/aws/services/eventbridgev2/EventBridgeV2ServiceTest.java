@@ -36,6 +36,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -54,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
@@ -398,6 +400,24 @@ class EventBridgeV2ServiceTest {
                 () -> service.replaceEventBusSettings(arn, json("{\"Name\":\"orders\"}"), REGION, checks));
 
         assertEquals("alias/orders", service.findEventBus(arn, REGION).orElseThrow().getKmsKeyIdentifier());
+    }
+
+    @Test
+    void putEventsToABusWhoseKeyIsDisabledIsRefusedEntryByEntry() {
+        String arn = service.createEventBus(json(busWithKey("orders", "alias/orders")), REGION, UNCHECKED).getArn();
+        when(kms.dataKeyRefusal(eq("alias/orders"), anyString(), anyString())).thenReturn(Optional.of(
+                new KmsService.KeyRefusal("Disabled",
+                        new AwsException("DisabledException", KmsKeyStubs.KEY_ARN + " is disabled.", 400))));
+        String put = "{\"EventBusArn\":\"" + arn + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\","
+                + "\"Detail\":\"{}\"}]}";
+
+        EventBridgeV2Service.PutEventsResult refused = service.putEvents(json(put), REGION, UNCHECKED).get(0);
+        assertEquals("KMSEncryptionException", refused.errorCode());
+        assertEquals(KmsKeyStubs.KEY_ARN + " is disabled.", refused.errorMessage());
+        assertNull(refused.eventId());
+
+        when(kms.dataKeyRefusal(eq("alias/orders"), anyString(), anyString())).thenReturn(Optional.empty());
+        assertNotNull(service.putEvents(json(put), REGION, UNCHECKED).get(0).eventId());
     }
 
     @Test

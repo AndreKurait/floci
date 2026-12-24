@@ -160,6 +160,29 @@ class EventBridgeV2IntegrationTest {
     }
 
     @Test
+    void sdkPublishToABusWhoseKeyIsDisabledIsRefusedUntilTheKeyIsEnabled() {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "000000000000", Region.US_EAST_1)) {
+            KeyMetadata key = kms.createKey(request -> request.description("event bus key")).keyMetadata();
+            try (EventBridgeV2Client client = client()) {
+                String bus = client.createEventBus(request -> request.name("disabled-" + suffix())
+                        .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key.arn()))).eventBusArn();
+                kms.disableKey(request -> request.keyId(key.keyId()));
+
+                PutEventsResponse refused = client.putEvents(request -> request.eventBusArn(bus)
+                        .entries(entry -> entry.source("app").detailType("order").detail("{\"id\":1}")));
+                assertEquals(1, refused.failedEntryCount());
+                assertEquals("KMSEncryptionException", refused.entries().getFirst().errorCode());
+                assertEquals(key.arn() + " is disabled.", refused.entries().getFirst().errorMessage());
+
+                kms.enableKey(request -> request.keyId(key.keyId()));
+                PutEventsResponse accepted = client.putEvents(request -> request.eventBusArn(bus)
+                        .entries(entry -> entry.source("app").detailType("order").detail("{\"id\":1}")));
+                assertEquals(0, accepted.failedEntryCount());
+            }
+        }
+    }
+
+    @Test
     void sdkKmsKeyArnOfAnotherRegionFailsWithAccessDeniedKeyNotFound() {
         String keyArn = createKeyAlias("alias/west-" + suffix()).replace(":us-east-1:", ":us-west-2:");
         try (EventBridgeV2Client client = client()) {

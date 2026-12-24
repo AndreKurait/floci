@@ -714,6 +714,20 @@ public class EventBridgeV2EventSources implements Resettable, AccountPurgeable {
         }
     }
 
+    /**
+     * What KMS answers a publish to a bus whose key it holds disabled: its message, which names the key, for the
+     * {@code KMSEncryptionException} each entry is refused with. Empty for a bus with no key or an enabled key.
+     */
+    Optional<String> disabledKeyMessage(String keyIdentifier, String eventBusArn) {
+        if (keyIdentifier == null || keyIdentifier.isEmpty()) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn bus = AwsArnUtils.parse(eventBusArn);
+        return kms.dataKeyRefusal(keyIdentifier, bus.accountId(), bus.region())
+                .filter(refusal -> "Disabled".equals(refusal.keyState()))
+                .map(refusal -> refusal.error().getMessage());
+    }
+
     private static AwsException busKeyAccessDenied() {
         return new AwsException("AccessDeniedException",
                 "KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.", 403);
