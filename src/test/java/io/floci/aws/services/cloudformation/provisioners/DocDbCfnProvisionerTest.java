@@ -1,0 +1,239 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.docdb.DocDbService;
+import io.floci.aws.services.docdb.model.DocDbCluster;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class DocDbCfnProvisionerTest {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String TYPE = "AWS::DocDB::DBCluster";
+    private static final String TEMPLATE = """
+            {"DBClusterIdentifier":"new-name","MasterUsername":"admin","MasterUserPassword":"Secret123"}""";
+
+    private final DocDbService service = mock(DocDbService.class);
+    private final DocDbCfnProvisioner provisioner = new DocDbCfnProvisioner(service);
+
+    @BeforeEach
+    void clustersOnFile() {
+        when(service.getDbCluster("old-name")).thenReturn(cluster("old-name", "cluster-ABCDEFGHIJKLMNOPQRSTUVWX"));
+        when(service.getDbCluster("new-name")).thenReturn(cluster("new-name", "cluster-ZYXWVUTSRQPONMLKJIHGFEDC"));
+    }
+
+    private static DocDbCluster cluster(String id, String resourceId) {
+        DocDbCluster cluster = new DocDbCluster();
+        cluster.setDbClusterIdentifier(id);
+        cluster.setDbClusterResourceId(resourceId);
+        cluster.setDbClusterArn("arn:aws:rds:us-east-1:000000000000:cluster:" + id);
+        cluster.setEndpoint(id + ".cluster.local");
+        cluster.setReaderEndpoint(id + ".cluster-ro.local");
+        cluster.setPort(27017);
+        return cluster;
+    }
+
+    private static JsonNode json(String raw) {
+        return MAPPER.readTree(raw);
+    }
+
+    private CfnResourceDispatcher dispatcher(CfnResourceAccess access) {
+        return new CfnResourceDispatcher(MAPPER, new CloudFormationResourceRegistry(List.of(provisioner)),
+                mock(CfnDynamicReferences.class), null, access);
+    }
+
+    /** An update of {@code old-name} into {@code new-name}, which the template cannot do in place. */
+    private StackResource replace(CfnResourceAccess access, String updateReplacePolicy) {
+        StackResource resource = dispatcher(access).provision("W", TYPE, json(TEMPLATE),
+                CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "test-stack", MAPPER,
+                        value -> value),
+                "us-east-1", "000000000000", "test-stack", "old-name", Map.of(), event -> { },
+                json(TEMPLATE.replace("new-name", "old-name")), null, null, null, null, null, updateReplacePolicy);
+        resource.setUpdateReplacePolicy(updateReplacePolicy);
+        return resource;
+    }
+
+    private StackResource replace(String updateReplacePolicy) {
+        StackResource resource = replace(CfnResourceAccesses.unchecked(), updateReplacePolicy);
+        assertEquals("CREATE_COMPLETE", resource.getStatus(), resource.getStatusReason());
+        return resource;
+    }
+
+    private UpdateCleanupResult cleanUp(StackResource resource) {
+        return dispatcher(CfnResourceAccesses.unchecked()).completeUpdate(resource, "us-east-1");
+    }
+
+    @Test
+    void aReplacedClusterUnderSnapshotIsSnapshotBeforeItIsDeleted() {
+        StackResource resource = replace("Snapshot");
+
+        assertTrue(cleanUp(resource).complete());
+
+        InOrder order = inOrder(service);
+        order.verify(service).createDbClusterSnapshot("old-name-abcdefghijklmnopqrstuvwx", "old-name", Map.of());
+        order.verify(service).deleteDbCluster("old-name");
+    }
+
+    @Test
+    void aClusterSnapshotThatCannotBeTakenKeepsTheReplacedClusterOwedItsDelete() {
+        doThrow(new AwsException("InvalidDBClusterStateFault", "not available", 400))
+                .when(service).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
+        StackResource resource = replace("Snapshot");
+
+        assertFalse(cleanUp(resource).complete());
+
+        verify(service, never()).deleteDbCluster("old-name");
+        assertEquals("old-name", provisioner.updateCleanupPhysicalId(resource), "still owed");
+    }
+
+    @Test
+    void aRetryAfterAFailedDeleteTakesNoSecondClusterSnapshot() {
+        doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400)).when(service).deleteDbCluster("old-name");
+        StackResource resource = replace("Snapshot");
+        assertFalse(cleanUp(resource).complete());
+        doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400))
+                .when(service).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
+        doThrow(new AwsException("DBClusterNotFoundFault", "gone", 404)).when(service).deleteDbCluster("old-name");
+
+        assertTrue(cleanUp(resource).complete());
+
+        ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
+        verify(service, times(2)).createDbClusterSnapshot(ids.capture(), eq("old-name"), anyMap());
+        assertEquals(ids.getAllValues().get(0), ids.getAllValues().get(1));
+    }
+
+    @Test
+    void aClusterAlreadyGoneIsDeletedWithoutASnapshot() {
+        StackResource resource = replace("Snapshot");
+        when(service.getDbCluster("old-name")).thenThrow(new AwsException("DBClusterNotFoundFault", "gone", 404));
+
+        assertTrue(cleanUp(resource).complete());
+
+        verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void aReplacedClusterOtherwiseIsDeletedWithoutASnapshot() {
+        StackResource deleted = replace("Delete");
+        assertTrue(cleanUp(deleted).complete());
+
+        StackResource unset = replace((String) null);
+        assertTrue(cleanUp(unset).complete());
+
+        verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
+        verify(service, times(2)).deleteDbCluster("old-name");
+    }
+
+    @Test
+    void aRetainedClusterIsNeitherSnapshotNorDeleted() {
+        StackResource resource = replace("Retain");
+
+        assertTrue(cleanUp(resource).complete());
+
+        verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
+        verify(service, never()).deleteDbCluster(anyString());
+    }
+
+    @Test
+    void aSnapshotIdTooLongForTheServiceIsCutAndStaysUniqueByTheResourceId() {
+        String longName = "a".repeat(37) + "-" + "b".repeat(20);
+        when(service.getDbCluster(longName)).thenReturn(cluster(longName, "cluster-ABCDEFGHIJKLMNOPQRSTUVWX"));
+        StackResource resource = new StackResource();
+        resource.setResourceType(TYPE);
+        resource.setUpdateReplacePolicy("Snapshot");
+
+        provisioner.displacedDeleter(resource).delete(TYPE, longName, "us-east-1");
+
+        ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
+        verify(service).createDbClusterSnapshot(ids.capture(), eq(longName), anyMap());
+        assertEquals("a".repeat(37) + "-abcdefghijklmnopqrstuvwx", ids.getValue());
+    }
+
+    private static String policyDenying(String... actions) {
+        return """
+                {"Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"},
+                 {"Effect": "Deny", "Action": [%s], "Resource": "*"}]}""".formatted(
+                Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(",")));
+    }
+
+    private static void assertRefusedFor(StackResource resource, String action) {
+        assertEquals("CREATE_FAILED", resource.getStatus());
+        assertEquals("AccessDenied", resource.getErrorCode());
+        assertTrue(resource.getStatusReason().contains(action), resource.getStatusReason());
+    }
+
+    @Test
+    void aReplacedClusterIsRefusedBeforeItIsMadeWhenNobodyMayDeleteOrSnapshotItsPredecessor() {
+        StackResource noDelete = replace(CfnResourceAccesses.enforcing(policyDenying("rds:DeleteDBCluster")),
+                "Snapshot");
+        assertRefusedFor(noDelete, "rds:DeleteDBCluster");
+
+        StackResource noSnapshot = replace(CfnResourceAccesses.enforcing(policyDenying("rds:CreateDBClusterSnapshot")),
+                "Snapshot");
+        assertRefusedFor(noSnapshot, "rds:CreateDBClusterSnapshot");
+
+        verify(service, never()).createDbCluster(anyString(), any(), anyString(), anyString(), anyBoolean(), any(),
+                any());
+        verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    void aReplacedClusterIsRefusedWhenTheSnapshotItWouldTakeMayNotBeMade() {
+        String policy = """
+                {"Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"},
+                 {"Effect": "Deny", "Action": "rds:CreateDBClusterSnapshot",
+                  "Resource": "arn:aws:rds:*:*:cluster-snapshot:old-name-*"}]}""";
+
+        StackResource refused = replace(CfnResourceAccesses.enforcing(policy), "Snapshot");
+
+        assertRefusedFor(refused, "rds:CreateDBClusterSnapshot");
+        verify(service, never()).createDbCluster(anyString(), any(), anyString(), anyString(), anyBoolean(), any(),
+                any());
+    }
+
+    @Test
+    void aReplacementIsNotAskedForTheSnapshotWhenThePolicyTakesNone() {
+        CfnResourceAccess noSnapshot = CfnResourceAccesses.enforcing(policyDenying("rds:CreateDBClusterSnapshot"));
+
+        StackResource retained = replace(noSnapshot, "Retain");
+        assertEquals("CREATE_COMPLETE", retained.getStatus(), retained.getStatusReason());
+        StackResource deleted = replace(noSnapshot, "Delete");
+        assertEquals("CREATE_COMPLETE", deleted.getStatus(), deleted.getStatusReason());
+        StackResource allowed = replace(
+                CfnResourceAccesses.enforcing(policyDenying("sqs:SendMessage")), "Snapshot");
+        assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
+
+        verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
+        verify(service, never()).deleteDbCluster(anyString());
+    }
+}

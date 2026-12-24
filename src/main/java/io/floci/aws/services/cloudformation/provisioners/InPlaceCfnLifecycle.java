@@ -227,7 +227,15 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         dropSnapshot(resource);
-        return ReplacementCleanup.complete(resource, this::delete);
+        return ReplacementCleanup.complete(resource, displacedDeleter(resource));
+    }
+
+    /**
+     * What deletes an entity a committed update displaced: a type that takes a snapshot of it first, under
+     * {@code UpdateReplacePolicy: Snapshot}, answers one that deletes only once the snapshot exists.
+     */
+    ReplacementCleanup.Deleter displacedDeleter(StackResource resource) {
+        return this::delete;
     }
 
     @Override

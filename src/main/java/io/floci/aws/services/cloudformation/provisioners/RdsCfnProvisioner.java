@@ -380,32 +380,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /** Like {@link #displacedInstanceSnapshotId}, for a cluster, which has the data of its members. */
     private String displacedClusterSnapshotId(String clusterId, String region) {
-        DbCluster cluster;
-        try {
-            cluster = rdsService.getDbCluster(clusterId, region);
-        } catch (AwsException notFound) {
-            if (!"DBClusterNotFoundFault".equals(notFound.getErrorCode())) {
-                throw notFound;
-            }
-            return null;
-        }
-        String resourceId = cluster.getDbClusterResourceId();
-        return clusterId + "-" + (resourceId == null ? "replaced"
-                : resourceId.replace("cluster-", "").toLowerCase(Locale.ROOT));
+        return CfnClusterSnapshots.idOf(clusterId,
+                () -> rdsService.getDbCluster(clusterId, region).getDbClusterResourceId());
     }
 
     private void snapshotDisplacedCluster(String clusterId, String region) {
         String snapshotId = displacedClusterSnapshotId(clusterId, region);
-        if (snapshotId == null) {
-            return;
-        }
-        try {
-            rdsService.createDbClusterSnapshot(snapshotId, clusterId, Map.of(), region);
-        } catch (AwsException failure) {
-            if (!"DBClusterSnapshotAlreadyExistsFault".equals(failure.getErrorCode())) {
-                throw failure;
-            }
-            LOG.debugv("Snapshot {0} of DB cluster {1} is already taken", snapshotId, clusterId);
+        if (snapshotId != null) {
+            CfnClusterSnapshots.take("DB", clusterId, snapshotId,
+                    () -> rdsService.createDbClusterSnapshot(snapshotId, clusterId, Map.of(), region));
         }
     }
 
