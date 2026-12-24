@@ -9,6 +9,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -310,6 +311,7 @@ class CodeDeployServicePersistenceTest {
     private static StorageFactory persistentStorage(Path directory) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(directory.toString());
+        when(config.storage().wal().compactionIntervalMs()).thenReturn(30_000L);
         when(config.defaultAccountId()).thenReturn("000000000000");
         ServiceConfigAccess access = mock(ServiceConfigAccess.class);
         when(access.storageMode("codedeploy")).thenReturn("persistent");
@@ -359,6 +361,13 @@ class CodeDeployServicePersistenceTest {
                                                     String fileName,
                                                     TypeReference<Map<String, V>> typeReference) {
             return (AccountAwareStorageBackend<V>) stores.computeIfAbsent(fileName, ignored -> AccountAwareStorageBackend.inMemory("000000000000"));
+        }
+
+        @Override
+        public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                                                    TypeReference<Map<String, V>> typeReference,
+                                                    WriteProfile profile) {
+            return create(serviceName, fileName, typeReference);
         }
     }
 }

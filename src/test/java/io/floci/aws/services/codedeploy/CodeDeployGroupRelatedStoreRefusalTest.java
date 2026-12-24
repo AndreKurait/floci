@@ -105,6 +105,7 @@ class CodeDeployGroupRelatedStoreRefusalTest {
     private static RefusingStorage storage(Path directory) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(directory.toString());
+        when(config.storage().wal().compactionIntervalMs()).thenReturn(30_000L);
         when(config.defaultAccountId()).thenReturn("000000000000");
         ServiceConfigAccess access = mock(ServiceConfigAccess.class);
         when(access.storageMode("codedeploy")).thenReturn("persistent");

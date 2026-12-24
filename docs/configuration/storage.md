@@ -53,8 +53,10 @@ when something changed. Today this applies to CloudWatch Logs
 events (`cwlogs-events.json` with `cwlogs-events.wal`), CloudWatch metric datapoints
 (`cwmetrics.json` with `cwmetrics.wal`), which services such as SQS publish every minute, the
 S3 object index (`s3-objects.json` with `s3-objects.wal`), which holds the metadata of every
-object in every bucket, and CloudFormation stacks (`cloudformation-stacks.json` with
-`cloudformation-stacks.wal`), each written before and after every resource an operation makes. After a clean
+object in every bucket, CloudFormation stacks (`cloudformation-stacks.json` with
+`cloudformation-stacks.wal`), each written before and after every resource an operation makes, and CodeDeploy
+deployments (`codedeploy-deployments.json` with `codedeploy-deployments.wal`), each written with every lifecycle event.
+After a clean
 shutdown the JSON file holds every entry; while Floci runs it can be up to one compaction interval behind, and the
 journal is replayed on the next start. Stop Floci cleanly before you go back to a version that keeps one of these
 stores in its JSON file alone: that version does not read the journal a kill leaves behind. An existing

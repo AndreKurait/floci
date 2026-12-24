@@ -16,6 +16,7 @@ import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.codedeploy.model.Application;
 import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.codedeploy.model.DeploymentConfig;
@@ -353,7 +354,7 @@ public class CodeDeployService {
         this.successfulAgentRevisions = storageBacked("codedeploy-agent-successes.json",
                 new TypeReference<Map<String, SuccessfulAgentRevision>>() {});
         this.deploymentStore = storageFactory.create("codedeploy", "codedeploy-deployments.json",
-                new TypeReference<Map<String, StoredDeployment>>() {});
+                new TypeReference<Map<String, StoredDeployment>>() {}, WriteProfile.APPEND_HEAVY);
         normalizeRegionMaps(applications);
         normalizeDeploymentGroups();
         normalizeRegionMaps(deploymentConfigs);
@@ -410,9 +411,12 @@ public class CodeDeployService {
             endInterruptedAgentDeployment(stored, outcome);
             return;
         }
-        end(deployment, outcome);
-        if (stored.ecsTraffic() != null) {
-            restoreInterruptedTraffic(stored);
+        try {
+            if (stored.ecsTraffic() != null) {
+                restoreInterruptedTraffic(stored);
+            }
+        } finally {
+            end(deployment, outcome);
         }
     }
 
@@ -2401,12 +2405,13 @@ public class CodeDeployService {
         boolean testTrafficShifted = false;
         String productionTgArn = blueTgArn;
         String replacementTgArn = greenTgArn;
+        CodeDeployAgentDeployment.Outcome outcome = null;
         try {
             deployment.setStatus("InProgress");
             deployment.setStartTime(EpochSeconds.fromInstant(clock.instant()));
             updateEcsTargetStatus(ecsTargetMap, "InProgress");
 
-            if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+            if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
 
             if (!serviceFound && roleAuthorizer.enforcementEnabled()) {
                 throw new AwsException("ServiceNotFoundException",
@@ -2431,15 +2436,15 @@ public class CodeDeployService {
             if (appSpec.beforeInstall != null) {
                 boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.beforeInstall,
                         "BeforeInstall", ecsTargetMap, stopFlag);
-                if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+                if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
                 if (!ok) {
-                    finishEcsFailed(deployment, ecsTargetMap, "HOOK_EXECUTION_FAILURE",
+                    outcome = ecsFailed(ecsTargetMap, "HOOK_EXECUTION_FAILURE",
                             "Hook function reported failure: BeforeInstall");
                     return;
                 }
             }
 
-            if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+            if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
 
             // Install: create green task set
             Map<String, Object> installEvent = addLifecycleEvent(ecsTargetMap, "Install");
@@ -2472,25 +2477,25 @@ public class CodeDeployService {
                 finishLifecycleEvent(installEvent, "Succeeded");
             } catch (Exception e) {
                 finishLifecycleEvent(installEvent, "Failed");
-                finishEcsFailed(deployment, ecsTargetMap, CodeDeployRoleErrors.failureCode(e, "InstallFailed"),
+                outcome = ecsFailed(ecsTargetMap, CodeDeployRoleErrors.failureCode(e, "InstallFailed"),
                         e.getMessage());
                 return;
             }
 
-            if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+            if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
 
             if (appSpec.afterInstall != null) {
                 boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.afterInstall,
                         "AfterInstall", ecsTargetMap, stopFlag);
-                if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+                if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
                 if (!ok) {
-                    finishEcsFailed(deployment, ecsTargetMap, "HOOK_EXECUTION_FAILURE",
+                    outcome = ecsFailed(ecsTargetMap, "HOOK_EXECUTION_FAILURE",
                             "Hook function reported failure: AfterInstall");
                     return;
                 }
             }
 
-            if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+            if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
 
             if (!testListenerArns.isEmpty()) {
                 Map<String, Object> testEvent = addLifecycleEvent(ecsTargetMap, "TestTraffic");
@@ -2510,37 +2515,37 @@ public class CodeDeployService {
                 }
             }
 
-            if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+            if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
 
             if (appSpec.afterAllowTestTraffic != null) {
                 boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.afterAllowTestTraffic,
                         "AfterAllowTestTraffic", ecsTargetMap, stopFlag);
-                if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+                if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
                 if (!ok) {
-                    finishEcsFailed(deployment, ecsTargetMap, "HOOK_EXECUTION_FAILURE",
+                    outcome = ecsFailed(ecsTargetMap, "HOOK_EXECUTION_FAILURE",
                             "Hook function reported failure: AfterAllowTestTraffic");
                     return;
                 }
             }
 
-            if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+            if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
 
             if (appSpec.beforeAllowTraffic != null) {
                 boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.beforeAllowTraffic,
                         "BeforeAllowTraffic", ecsTargetMap, stopFlag);
-                if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+                if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
                 if (!ok) {
-                    finishEcsFailed(deployment, ecsTargetMap, "HOOK_EXECUTION_FAILURE",
+                    outcome = ecsFailed(ecsTargetMap, "HOOK_EXECUTION_FAILURE",
                             "Hook function reported failure: BeforeAllowTraffic");
                     return;
                 }
             }
 
-            if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+            if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
 
             if (greenTaskSet != null && !ecsService.taskSetRunsItsTasks(target.clusterName(), target.serviceName(),
                     greenTaskSet.getTaskSetArn(), region)) {
-                finishEcsFailed(deployment, ecsTargetMap, "DeploymentFailed",
+                outcome = ecsFailed(ecsTargetMap, "DeploymentFailed",
                         "Replacement task set " + greenTaskSet.getId() + " no longer runs all of its tasks");
                 return;
             }
@@ -2555,14 +2560,14 @@ public class CodeDeployService {
                 finishLifecycleEvent(allowEvent, "Succeeded");
             }
 
-            if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+            if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
 
             if (appSpec.afterAllowTraffic != null) {
                 boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.afterAllowTraffic,
                         "AfterAllowTraffic", ecsTargetMap, stopFlag);
-                if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+                if (stopFlag.get()) { outcome = ecsStopped(ecsTargetMap); return; }
                 if (!ok) {
-                    finishEcsFailed(deployment, ecsTargetMap, "HOOK_EXECUTION_FAILURE",
+                    outcome = ecsFailed(ecsTargetMap, "HOOK_EXECUTION_FAILURE",
                             "Hook function reported failure: AfterAllowTraffic");
                     return;
                 }
@@ -2597,14 +2602,14 @@ public class CodeDeployService {
             }
 
             updateEcsTargetStatus(ecsTargetMap, "Succeeded");
-            end(deployment, "Succeeded", null, null);
+            outcome = new CodeDeployAgentDeployment.Outcome("Succeeded", null, null);
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            finishEcsStopped(deployment, ecsTargetMap);
+            outcome = ecsStopped(ecsTargetMap);
         } catch (Exception e) {
             LOG.warnv("ECS deployment {0} failed: {1}", deploymentId, e.getMessage());
-            finishEcsFailed(deployment, ecsTargetMap, CodeDeployRoleErrors.failureCode(e, "DeploymentFailed"),
+            outcome = ecsFailed(ecsTargetMap, CodeDeployRoleErrors.failureCode(e, "DeploymentFailed"),
                     e.getMessage());
         } finally {
             if (trafficShifted && !promoted) {
@@ -2615,6 +2620,10 @@ public class CodeDeployService {
             }
             if (greenTaskSet != null && !promoted) {
                 discardTaskSet(region, serviceRole, target, greenTaskSet);
+            }
+            // Last: a deployment that has ended is not taken up after a restart, so nothing may be left to put back.
+            if (outcome != null) {
+                end(deployment, outcome);
             }
             stopFlags.remove(deploymentId);
         }
@@ -2741,15 +2750,15 @@ public class CodeDeployService {
         ecsTargetMap.put("lastUpdatedAt", EpochSeconds.fromInstant(clock.instant()));
     }
 
-    private void finishEcsStopped(Deployment deployment, Map<String, Object> ecsTargetMap) {
+    private CodeDeployAgentDeployment.Outcome ecsStopped(Map<String, Object> ecsTargetMap) {
         updateEcsTargetStatus(ecsTargetMap, "Skipped");
-        end(deployment, "Stopped", null, null);
+        return new CodeDeployAgentDeployment.Outcome("Stopped", null, null);
     }
 
-    private void finishEcsFailed(Deployment deployment, Map<String, Object> ecsTargetMap,
-                                  String errorCode, String message) {
+    private CodeDeployAgentDeployment.Outcome ecsFailed(Map<String, Object> ecsTargetMap, String errorCode,
+                                                        String message) {
         updateEcsTargetStatus(ecsTargetMap, "Failed");
-        end(deployment, "Failed", errorCode, message != null ? message : "");
+        return new CodeDeployAgentDeployment.Outcome("Failed", errorCode, message != null ? message : "");
     }
 
     @SuppressWarnings("unchecked")

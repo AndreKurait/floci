@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecs.EcsService;
@@ -227,6 +228,12 @@ class CodeDeployGroupPublicationTest {
                                                         TypeReference<Map<String, V>> type) {
             return (AccountAwareStorageBackend<V>) stores.computeIfAbsent(file,
                     ignored -> spy(AccountAwareStorageBackend.inMemory("000000000000")));
+        }
+
+        @Override
+        public <V> AccountAwareStorageBackend<V> create(String service, String file,
+                                                        TypeReference<Map<String, V>> type, WriteProfile profile) {
+            return create(service, file, type);
         }
 
         @SuppressWarnings("unchecked")

@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -101,7 +102,8 @@ class CodeDeployRestartTest {
 
     @Test
     void anEcsDeploymentInterruptedAfterItMovedTrafficMovesItBack() {
-        String id = interruptEcsDeployment("AfterAllowTraffic");
+        Floci first = new Floci(directory.resolve("first"));
+        String id = interruptEcsDeployment(first, "AfterAllowTraffic");
 
         Floci second = restart();
 
@@ -110,11 +112,23 @@ class CodeDeployRestartTest {
                 "AfterAllowTraffic:Failed"), events(second.service, id));
         verify(second.elb).shiftListenerForward(REGION, "prod", "green", "blue", 100);
         verify(second.elb).shiftListenerForward(REGION, "test", "green", "blue", 100);
+        assertEquals(List.of("InProgress", "InProgress"), second.statusWhenMovedBack);
+    }
+
+    /** A restart between the two would find the deployment ended and leave the listeners where they are. */
+    @Test
+    void anEcsDeploymentThatIsStoppedEndsAfterItMovedTrafficBack() {
+        Floci first = new Floci(directory.resolve("first"));
+        String id = interruptEcsDeployment(first, "AfterAllowTraffic");
+
+        stopAndAwait(first.service, id);
+
+        assertEquals(List.of("InProgress", "InProgress"), first.statusWhenMovedBack);
     }
 
     @Test
     void anEcsDeploymentInterruptedBeforeItMovedTrafficLeavesTheListeners() {
-        String id = interruptEcsDeployment("AfterInstall");
+        String id = interruptEcsDeployment(new Floci(directory.resolve("first")), "AfterInstall");
 
         Floci second = restart();
 
@@ -171,8 +185,7 @@ class CodeDeployRestartTest {
     }
 
     /** Starts an ECS deployment that waits for ever in the named hook. */
-    private String interruptEcsDeployment(String hook) {
-        Floci first = new Floci(directory.resolve("first"));
+    private String interruptEcsDeployment(Floci first, String hook) {
         first.service.createApplication(REGION, "app", "ECS", null);
         first.service.createDeploymentGroup(REGION, "app", "group", "CodeDeployDefault.ECSAllAtOnce", "arn:role",
                 Map.of("ecsServices", List.of(Map.of("clusterName", "cluster", "serviceName", "service")),
@@ -251,6 +264,7 @@ class CodeDeployRestartTest {
         private final EcsService ecs = mock(EcsService.class);
         private final ElbV2Service elb = mock(ElbV2Service.class);
         private final CodeDeployLaunchHooks hooks = mock(CodeDeployLaunchHooks.class);
+        private final List<String> statusWhenMovedBack = new CopyOnWriteArrayList<>();
         private final CodeDeployService service;
 
         private Floci(Path files) {
@@ -280,6 +294,11 @@ class CodeDeployRestartTest {
                     JacksonConfig.jsonMapper(), new RegionResolver(REGION, ACCOUNT), storage, agent(), hooks,
                     CodeDeployTestRoles.allowAll(), allowServiceRoles());
             service.initializeStorage();
+            doAnswer(call -> {
+                String id = service.listDeployments(REGION, "app", "group", null).getFirst();
+                statusWhenMovedBack.add(service.getDeployment(REGION, id).getStatus());
+                return null;
+            }).when(elb).shiftListenerForward(eq(REGION), any(), eq("green"), eq("blue"), eq(100));
         }
 
         /** An agent deployment that succeeds at once, or never ends when its revision is {@code endless}. */
@@ -306,6 +325,7 @@ class CodeDeployRestartTest {
         private StorageFactory storage(Path files) {
             EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
             when(config.storage().persistentPath()).thenReturn(files.toString());
+            when(config.storage().wal().compactionIntervalMs()).thenReturn(30_000L);
             when(config.defaultAccountId()).thenReturn(ACCOUNT);
             ServiceConfigAccess access = mock(ServiceConfigAccess.class);
             when(access.storageMode("codedeploy")).thenReturn("persistent");
