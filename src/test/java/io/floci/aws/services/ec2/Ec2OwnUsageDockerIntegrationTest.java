@@ -98,6 +98,23 @@ class Ec2OwnUsageDockerIntegrationTest {
         assertEquals(0, percentUsed(idleBefore, cpuTicks(idle)), 10);
     }
 
+    /** As when Docker sets an instance's limits after the first look at it: without them it has all CPUs of the machine. */
+    @Test
+    void whatGetsShorterLeavesNoEmptyLine() throws InterruptedException {
+        String guest = start(create("i-" + UUID.randomUUID(), IDLE, false));
+        Thread.sleep(1_000);
+        long before = read(guest, "/proc/stat").lines().filter(line -> line.startsWith("cpu")).count();
+        Assumptions.assumeTrue(before > 3, "needs a machine with more than two CPUs");
+        docker.updateContainerCmd(guest).withCpuPeriod(100_000L).withCpuQuota(200_000L).exec();
+        Thread.sleep(1_500);
+
+        assertEquals(3, read(guest, "/proc/stat").lines().filter(line -> line.startsWith("cpu")).count());
+        for (String file : List.of("/proc/stat", "/proc/loadavg", "/proc/meminfo")) {
+            String text = read(guest, file);
+            assertTrue(text.endsWith("\n") && text.lines().noneMatch(String::isBlank), file + ": " + text);
+        }
+    }
+
     /** As when a root volume is replaced: the new container is made while the old one still runs, with new files. */
     @Test
     void anotherContainerOfTheSameInstanceIsFollowedInstead() throws InterruptedException {
@@ -128,15 +145,21 @@ class Ec2OwnUsageDockerIntegrationTest {
         assertTrue(cpuTicks(guest.container())[3] < 2 * 100 * 60, "idle since its own start, not since the host's");
     }
 
-    /** As {@link Ec2ContainerManager} makes one. */
     private Guest create(String instance, String command) {
+        return create(instance, command, true);
+    }
+
+    /** As {@link Ec2ContainerManager} makes one, or one whose limits are still to come. */
+    private Guest create(String instance, String command, boolean limited) {
         CatalogInstanceType type = new CatalogInstanceType();
         type.vcpu = 2;
         type.memoryMib = 256;
         ContainerBuilder.Builder container = builder.newContainer(config.services().ec2().metadataHelperImage())
                 .withName("floci-own-usage-" + UUID.randomUUID()).withDockerNetwork(Optional.empty())
-                .withNetworkMode("none").withCpuUnits(type.vcpu * 1024).withMemoryMb(type.memoryMib)
-                .withEntrypoint(List.of("/bin/sh", "-c")).withCmd(List.of(command));
+                .withNetworkMode("none").withEntrypoint(List.of("/bin/sh", "-c")).withCmd(List.of(command));
+        if (limited) {
+            container.withCpuUnits(type.vcpu * 1024).withMemoryMb(type.memoryMib);
+        }
         Map<String, String> files = usage.files(instance, type);
         assertEquals(3, files.size());
         files.forEach(container::withReadOnlyBind);
