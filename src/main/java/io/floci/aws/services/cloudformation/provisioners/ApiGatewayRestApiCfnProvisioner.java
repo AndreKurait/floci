@@ -91,6 +91,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final String STAGE_SNAPSHOT_ATTR = CfnRollback.APIGW_STAGE_UPDATE_SNAPSHOT_ATTR;
     /** The stage a RestApiId change left on the old API, owed a delete once the update commits. */
     private static final String STAGE_CLEANUP_ATTR = "__FlociApiGatewayStageCleanup";
+    /** The stage a Deployment's StageName made or moved in an update, which its rollback puts back. */
+    private static final String INLINE_STAGE_ATTR = "__FlociApiGatewayInlineStage";
     private static final String STAGE_VARIABLE_PATH = "/variables/";
     /** What a request that gives an API a resource policy needs besides its own action. */
     private static final String UPDATE_POLICY_ACTION = "apigateway:UpdateRestApiPolicy";
@@ -284,6 +286,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(METHOD_SNAPSHOT_ATTR);
         resource.getAttributes().remove(MODEL_SNAPSHOT_ATTR);
         resource.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(INLINE_STAGE_ATTR);
         ObjectNode pendingStage = readStageCleanup(resource);
         UpdateCleanupResult movedStage = pendingStage == null ? UpdateCleanupResult.notApplicable()
                 : CfnLifecycleRecords.completePending(resource, STAGE_CLEANUP_ATTR, STAGE_SNAPSHOT_ATTR,
@@ -304,6 +307,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(MODEL_SNAPSHOT_ATTR);
         resource.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
         resource.getAttributes().remove(STAGE_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(INLINE_STAGE_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -376,6 +380,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
             return true;
         }
+        if (DEPLOYMENT.equals(resource.getResourceType())) {
+            undoInlineStage(resource);
+        }
         if (ReplacementCleanup.rollback(resource,
                 (type, physicalId, region) -> deleteEntity(resource, physicalId, region))) {
             return true;
@@ -384,6 +391,34 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             return rollbackRestApiUpdate(resource);
         }
         return RESOURCE.equals(resource.getResourceType());
+    }
+
+    /**
+     * Takes the stage a Deployment's StageName made off the new deployment before the rollback deletes that
+     * deployment, which a stage that serves it would refuse: a stage the update created is deleted, one it moved
+     * is put back on the deployment and description it had. A stage that no longer serves the new deployment is
+     * left alone. A failure keeps the record, so the retry of the rollback tries again.
+     */
+    private void undoInlineStage(StackResource resource) {
+        JsonNode record = CfnRollback.updateSnapshot(resource, INLINE_STAGE_ATTR);
+        if (record == null) {
+            return;
+        }
+        String region = JsonNodes.asText(record.path("region"));
+        String apiId = JsonNodes.asText(record.path("apiId"));
+        String stageName = JsonNodes.asText(record.path("stageName"));
+        Stage live = findPrior("API stage", stageName, () -> apiGatewayService.getStage(region, apiId, stageName));
+        if (live != null && JsonNodes.asText(record.path("deploymentId")).equals(live.getDeploymentId())) {
+            if (record.path("created").asBoolean(false)) {
+                apiGatewayService.deleteStage(region, apiId, stageName);
+            } else {
+                Map<String, String> before = new HashMap<>();
+                record.path("prior").properties().forEach(entry ->
+                        before.put(entry.getKey(), CfnRollback.snapshotText(record.path("prior"), entry.getKey())));
+                apiGatewayService.restoreStage(region, apiId, stageName, before);
+            }
+        }
+        resource.getAttributes().remove(INLINE_STAGE_ATTR);
     }
 
     private boolean rollbackMethodUpdate(StackResource resource, JsonNode snapshot) {
@@ -1525,13 +1560,16 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Every update makes another deployment, whose id replaces the old one on the resource, so the old
      * deployment is deleted once the update commits, unless {@code UpdateReplacePolicy: Retain} keeps it or
-     * a stage still serves it. A rollback deletes the new one and names the old one again. A stage that
-     * StageName made points at the new deployment and is not moved back, so that delete is refused.
+     * a stage still serves it. A rollback deletes the new one and names the old one again, after it has put
+     * back a stage that StageName made or moved, which would otherwise keep serving the new one and refuse
+     * that delete.
      */
     private void provisionDeployment(StackResource r, JsonNode props, ProvisionContext ctx) {
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(r);
         }
+        // A record describes the update in flight; one an earlier update left behind is stale.
+        r.getAttributes().remove(INLINE_STAGE_ATTR);
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String region = ctx.region();
         String apiId = ctx.resolveOptional(props, "RestApiId");
@@ -1566,8 +1604,39 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             if (stageDescription != null && stageDescription.has("Description")) {
                 stageReq.put("description", ctx.resolveOptional(stageDescription, "Description"));
             }
-            apiGatewayService.createStage(region, apiId, stageReq);
+            Stage live = ctx.isUpdate()
+                    ? findPrior("API stage", stageName, () -> apiGatewayService.getStage(region, apiId, stageName))
+                    : null;
+            if (live != null) {
+                // A stage the name already has keeps its own settings, so a rollback has only to point it back.
+                Map<String, String> changes = new HashMap<>();
+                changes.put("/deploymentId", deployment.id());
+                if (stageReq.containsKey("description")) {
+                    changes.put("/description", (String) stageReq.get("description"));
+                }
+                recordInlineStage(r, region, apiId, stageName, deployment.id(),
+                        apiGatewayService.updateStageForStack(region, apiId, stageName, changes, Map.of()));
+            } else {
+                apiGatewayService.createStage(region, apiId, stageReq);
+                if (ctx.isUpdate()) {
+                    recordInlineStage(r, region, apiId, stageName, deployment.id(), null);
+                }
+            }
         }
+    }
+
+    /** Records the stage an update's StageName made ({@code prior} null) or moved, with what it had before. */
+    private void recordInlineStage(StackResource r, String region, String apiId, String stageName,
+                                   String deploymentId, Map<String, String> prior) {
+        ObjectNode record = objectMapper.createObjectNode().put("region", region).put("apiId", apiId)
+                .put("stageName", stageName).put("deploymentId", deploymentId);
+        if (prior == null) {
+            record.put("created", true);
+        } else {
+            ObjectNode before = record.putObject("prior");
+            prior.forEach((path, value) -> before.put(path, value));
+        }
+        r.getAttributes().put(INLINE_STAGE_ATTR, record.toString());
     }
 
     /**

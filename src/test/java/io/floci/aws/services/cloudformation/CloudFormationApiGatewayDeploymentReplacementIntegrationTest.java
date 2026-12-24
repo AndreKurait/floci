@@ -72,6 +72,38 @@ class CloudFormationApiGatewayDeploymentReplacementIntegrationTest {
         assertEquals(first, stageDeployment(apiA));
     }
 
+    // Catches: an update of a deployment with an inline StageName ending UPDATE_ROLLBACK_FAILED, because the stage
+    // it moved to the new deployment still served it when the rollback deleted that deployment.
+    @Test
+    void aRolledBackUpdateOfADeploymentWithAStageNamePutsTheStageBackOnTheOldDeployment() {
+        Stack created = stack.create(inlineStageTemplate("one", ""));
+        String apiA = output(created, "ApiA");
+        String first = output(created, "Deployment");
+        assertEquals(List.of(first), deployments(apiA));
+
+        stack.update(inlineStageTemplate("two", CfnStackWaits.failingResourceAfter("Deployment")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(List.of(first), deployments(apiA));
+        assertEquals(first, stageDeployment(apiA));
+        assertEquals("stage one", stageDescription(apiA));
+    }
+
+    // Guard, passes without the change too: a committed update of that deployment still moves the stage on to the
+    // new deployment and deletes the old one.
+    @Test
+    void aCommittedUpdateOfADeploymentWithAStageNameMovesTheStageToTheNewDeployment() {
+        Stack created = stack.create(inlineStageTemplate("one", ""));
+        String apiA = output(created, "ApiA");
+
+        Stack updated = stack.update(inlineStageTemplate("two", ""), "UPDATE_COMPLETE");
+
+        String second = output(updated, "Deployment");
+        assertEquals(List.of(second), deployments(apiA));
+        assertEquals(second, stageDeployment(apiA));
+        assertEquals("stage two", stageDescription(apiA));
+    }
+
     // Catches: UpdateReplacePolicy: Retain being ignored for a replaced deployment, which deleted the old
     // deployment anyway.
     @Test
@@ -98,8 +130,30 @@ class CloudFormationApiGatewayDeploymentReplacementIntegrationTest {
         return client().getStage(request -> request.restApiId(api).stageName("prod")).deploymentId();
     }
 
+    private String stageDescription(String api) {
+        return client().getStage(request -> request.restApiId(api).stageName("prod")).description();
+    }
+
     private ApiGatewayClient client() {
         return stack.client(ApiGatewayClient.builder());
+    }
+
+    /** One API with a method, and a deployment of it that makes the stage prod itself, from its StageName. */
+    private static String inlineStageTemplate(String description, String failing) {
+        return """
+                {"Resources": {
+                  "ApiA": {"Type": "AWS::ApiGateway::RestApi", "Properties": {"Name": "cfn-deploy-a"}},
+                  "MethodA": {"Type": "AWS::ApiGateway::Method", "Properties": {
+                    "RestApiId": {"Ref": "ApiA"}, "ResourceId": {"Fn::GetAtt": ["ApiA", "RootResourceId"]},
+                    "HttpMethod": "GET", "AuthorizationType": "NONE", "Integration": {"Type": "MOCK"}}},
+                  "Deployment": {"Type": "AWS::ApiGateway::Deployment", "DependsOn": ["MethodA"],
+                    "Properties": {"RestApiId": {"Ref": "ApiA"}, "Description": "%s", "StageName": "prod",
+                      "StageDescription": {"Description": "stage %s"}}}%s
+                }, "Outputs": {
+                  "ApiA": {"Value": {"Ref": "ApiA"}},
+                  "Deployment": {"Value": {"Ref": "Deployment"}}
+                }}
+                """.formatted(description, description, failing);
     }
 
     /**

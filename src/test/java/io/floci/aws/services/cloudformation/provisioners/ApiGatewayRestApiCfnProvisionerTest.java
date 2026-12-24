@@ -39,6 +39,7 @@ import static io.floci.aws.services.cloudformation.provisioners.ProvisionContext
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -48,6 +49,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -1720,6 +1722,95 @@ class ApiGatewayRestApiCfnProvisionerTest {
         verify(api, never()).deleteDeployment("us-east-1", "api-1", "dep-1");
     }
 
+    // Catches: a rolled-back update ending UPDATE_ROLLBACK_FAILED because the stage its StageName moved to the new
+    // deployment still serves it, which the delete of that deployment refuses.
+    @Test
+    void aRolledBackDeploymentPutsTheStageItsStageNameMovedBackOnTheOldDeployment() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-1", null, 0L), new Deployment("dep-2", null, 0L));
+        Stage serving = servingStage("dep-1", "before");
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "StageName": "prod", "StageDescription": {"Description": "before"}}
+                """), ctx());
+        assertEquals("dep-1", serving.getDeploymentId());
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "StageName": "prod", "StageDescription": {"Description": "after"}}
+                """), ctx("dep-1"));
+        assertEquals("dep-2", serving.getDeploymentId());
+        assertEquals("after", serving.getDescription());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("dep-1", serving.getDeploymentId());
+        assertEquals("before", serving.getDescription());
+        assertEquals("dep-1", r.getPhysicalId());
+        verify(api).deleteDeployment("us-east-1", "api-1", "dep-2");
+    }
+
+    // Catches: the same failure for a stage the update made, which the rollback must take off the new deployment too.
+    @Test
+    void aRolledBackDeploymentDeletesTheStageItsStageNameMade() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-1", null, 0L), new Deployment("dep-2", null, 0L));
+        Stage[] stages = new Stage[1];
+        when(api.getStage("us-east-1", "api-1", "prod")).thenAnswer(invocation -> {
+            if (stages[0] == null) {
+                throw new AwsException("NotFoundException", "Invalid stage identifier specified", 404);
+            }
+            return stages[0];
+        });
+        when(api.getStages("us-east-1", "api-1")).thenAnswer(invocation ->
+                stages[0] == null ? List.of() : List.of(stages[0]));
+        doAnswer(invocation -> {
+            Map<String, Object> request = invocation.getArgument(2);
+            Stage made = new Stage();
+            made.setStageName("prod");
+            made.setDeploymentId((String) request.get("deploymentId"));
+            stages[0] = made;
+            return made;
+        }).when(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        doAnswer(invocation -> {
+            stages[0] = null;
+            return null;
+        }).when(api).deleteStage("us-east-1", "api-1", "prod");
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1"}
+                """), ctx());
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "StageName": "prod"}
+                """), ctx("dep-1"));
+        assertEquals("dep-2", stages[0].getDeploymentId());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertNull(stages[0]);
+        assertEquals("dep-1", r.getPhysicalId());
+        verify(api).deleteDeployment("us-east-1", "api-1", "dep-2");
+    }
+
+    // Guard, passes without the change too: a stage someone moved off the new deployment is not the update's to touch.
+    @Test
+    void aRolledBackDeploymentLeavesAStageThatNoLongerServesIt() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-1", null, 0L), new Deployment("dep-2", null, 0L));
+        Stage serving = servingStage("dep-1", "before");
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        String properties = """
+                {"RestApiId": "api-1", "StageName": "prod"}
+                """;
+        provisioner.provision(r, props(properties), ctx());
+        provisioner.provision(r, props(properties), ctx("dep-1"));
+        serving.setDeploymentId("dep-9");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("dep-9", serving.getDeploymentId());
+        verify(api, never()).restoreStage(anyString(), anyString(), anyString(), anyMap());
+        verify(api).deleteDeployment("us-east-1", "api-1", "dep-2");
+    }
+
     // Catches: a stack delete removing the deployment from under the stage its StageName made.
     @Test
     void deletingTheStackLeavesTheDeploymentToTheRestApiDelete() throws Exception {
@@ -1733,6 +1824,47 @@ class ApiGatewayRestApiCfnProvisionerTest {
         provisioner.delete(r, "us-east-1");
 
         verify(api, never()).deleteDeployment(anyString(), anyString(), anyString());
+    }
+
+    /**
+     * The stage prod of api-1 serving {@code deploymentId}, as the service keeps it: an update that moves it patches
+     * it, a restore patches it back, and CreateStage over it replaces what it held.
+     */
+    private Stage servingStage(String deploymentId, String description) {
+        Stage live = new Stage();
+        live.setStageName("prod");
+        live.setDeploymentId(deploymentId);
+        live.setDescription(description);
+        when(api.getStage("us-east-1", "api-1", "prod")).thenReturn(live);
+        when(api.getStages("us-east-1", "api-1")).thenReturn(List.of(live));
+        doAnswer(invocation -> {
+            Map<String, String> changes = invocation.getArgument(3);
+            Map<String, String> prior = new HashMap<>();
+            changes.forEach((path, value) -> prior.put(path, "/description".equals(path)
+                    ? live.getDescription() : live.getDeploymentId()));
+            patch(live, changes);
+            return prior;
+        }).when(api).updateStageForStack(eq("us-east-1"), eq("api-1"), eq("prod"), anyMap(), anyMap());
+        doAnswer(invocation -> {
+            patch(live, invocation.getArgument(3));
+            return null;
+        }).when(api).restoreStage(eq("us-east-1"), eq("api-1"), eq("prod"), anyMap());
+        doAnswer(invocation -> {
+            Map<String, Object> request = invocation.getArgument(2);
+            live.setDeploymentId((String) request.get("deploymentId"));
+            live.setDescription((String) request.get("description"));
+            return live;
+        }).when(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        return live;
+    }
+
+    private static void patch(Stage stage, Map<String, String> changes) {
+        if (changes.containsKey("/deploymentId")) {
+            stage.setDeploymentId(changes.get("/deploymentId"));
+        }
+        if (changes.containsKey("/description")) {
+            stage.setDescription(changes.get("/description"));
+        }
     }
 
     /** A deployment of api-1 that an update replaced with dep-2 on api-2, its cleanup not yet run. */
