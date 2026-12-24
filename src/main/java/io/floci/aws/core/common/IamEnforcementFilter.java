@@ -3490,7 +3490,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * location.
      */
     public Optional<String> serviceRequestRefusal(String service, String action, String resource) {
-        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)), service);
+        return serviceRequestRefusal(service, action, resource, Map.of());
+    }
+
+    /**
+     * As {@link #serviceRequestRefusal(String, String, String)}, for a request that carries the condition keys
+     * {@code requestKeys} itself, such as the encryption of an object it writes.
+     */
+    public Optional<String> serviceRequestRefusal(String service, String action, String resource,
+                                                  Map<String, List<String>> requestKeys) {
+        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)), service,
+                requestConnection(), requestKeys);
     }
 
     /**
@@ -3504,12 +3514,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 requestConnection(), requestKeys);
     }
 
-    /**
-     * {@link #serviceRequestRefusal(String, String, String)} for the caller of the current request, to be asked on any thread
-     * and after the request was answered: a query learns some of what it writes only while it runs. The connection the
-     * request arrived on still gives the condition keys, its source address among them.
-     */
     public BiFunction<String, String, Optional<String>> serviceRequestCheck(String service) {
+        return serviceRequestCheck(service, Map.of());
+    }
+
+    /**
+     * {@link #serviceRequestRefusal(String, String, String, Map)} for the caller of the current request, to be asked on
+     * any thread and after the request was answered: a query learns some of what it writes only while it runs. The
+     * connection the request arrived on still gives the condition keys, its source address among them.
+     */
+    public BiFunction<String, String, Optional<String>> serviceRequestCheck(String service,
+                                                                            Map<String, List<String>> requestKeys) {
         if (!enforces()) {
             return (action, resource) -> Optional.empty();
         }
@@ -3520,7 +3535,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         RequestConnection connection = requestConnection();
         return (action, resource) -> RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken,
                 () -> serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)), service,
-                        connection));
+                        connection, requestKeys));
     }
 
     private String requestRegion() {
@@ -3529,12 +3544,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** {@code service} is the one {@code aws:CalledVia} names as making the requests. */
     private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests, String service) {
-        return serviceRequestRefusal(requests, service, requestConnection());
-    }
-
-    private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests, String service,
-                                                   RequestConnection connection) {
-        return serviceRequestRefusal(requests, service, connection, Map.of());
+        return serviceRequestRefusal(requests, service, requestConnection(), Map.of());
     }
 
     /** {@code service} is null where nothing says what {@code aws:CalledVia} names. */

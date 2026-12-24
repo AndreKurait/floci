@@ -2,6 +2,7 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -120,7 +121,8 @@ class AthenaDirectQueryServiceTest {
             };
             service = new AthenaService(factory, mock(FlociDuckClient.class), mock(GlueService.class),
                     s3, config, mock(Vertx.class), mock(GlueViewDdlBuilder.class), region,
-                    mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class));
+                    mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class),
+                    mock(IamConditionContextResolver.class));
         }
 
         void csv() {

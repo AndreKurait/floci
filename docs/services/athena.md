@@ -238,6 +238,20 @@ statement: `<id>.csv` for one that returns rows, `<id>.txt` for DDL, an empty fi
 and `<id>` for one that only writes a table, such as `INSERT INTO`, which leaves no
 object there.
 
+`ResultConfiguration.EncryptionConfiguration` works the same way: the query's own is
+used, else its workgroup's, and the workgroup's alone where it enforces its
+configuration. With `SSE_KMS` Floci writes the results, and as on AWS
+["all objects written by the query"](https://docs.aws.amazon.com/athena/latest/ug/encrypting-query-results-stored-in-s3.html),
+under the KMS key it names, or the AWS managed key `aws/s3` when it names none; a
+statement fails when S3 cannot use the key. Under IAM enforcement the caller needs
+`kms:GenerateDataKey` on it, and whoever reads the results `kms:Decrypt`, which
+`GetQueryResults` asks for through Athena too and answers `AccessDeniedException`
+without; policies that ask for `s3:x-amz-server-side-encryption` or its key ID see the values Floci sends. Three
+things differ from AWS: `CSE_KMS` is recorded, and the results are not encrypted on
+the client; with `SSE_S3` what the query engine writes has its bucket's default
+encryption; and the metadata files of an Iceberg table, which Floci's Glue catalog
+writes, have their bucket's too.
+
 ## How it works
 
 1. **Lazy sidecar start**: On the first `StartQueryExecution` call, Floci checks for a local `floci/floci-duck:1.2.0` image and starts the container. Subsequent queries reuse the running container.

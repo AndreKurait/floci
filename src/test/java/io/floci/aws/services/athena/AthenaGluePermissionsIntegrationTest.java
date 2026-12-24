@@ -26,6 +26,7 @@ import java.util.function.BiFunction;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -231,6 +232,73 @@ class AthenaGluePermissionsIntegrationTest {
         deleteResult(created);
     }
 
+    /**
+     * A policy's conditions on the encryption of an object are asked of the result Athena writes, and S3 asks AWS KMS
+     * for its key as the caller. A result that cannot be encrypted fails the statement before it changes anything.
+     */
+    @Test
+    void ddlWritesItsResultUnderTheKeyAskedForOnlyWhereTheCallerMayUseIt() {
+        String database = "perm_db_" + suffix();
+        String bucket = bucket("athena-perm-key");
+        String key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), auth(ADMIN, "kms"), "alias/" + bucket);
+        String output = "s3://" + bucket + "/ddl/";
+        String keyId = key.substring(key.lastIndexOf('/') + 1);
+        String allowed = ATHENA + "," + allow(new String[]{"glue:*"}, "*") + ",{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:PutObject\",\"Resource\":\"arn:aws:s3:::" + bucket + "/ddl/*\",\"Condition\":{"
+                + "\"StringEquals\":{\"s3:x-amz-server-side-encryption\":\"aws:kms\","
+                + "\"s3:x-amz-server-side-encryption-aws-kms-key-id\":\"" + key + "\"}}}";
+        User user = user("athena-perm-key");
+        user.policy(allowed);
+
+        assertRefused(user.run("CREATE DATABASE " + database, null, output), "s3:PutObject");
+        assertRefused(user.run("CREATE DATABASE " + database, null, output, keyId), "kms:GenerateDataKey");
+        glue("GetDatabase", "{\"Name\":\"" + database + "\"}").statusCode(400);
+
+        user.policy(allowed + ",{\"Effect\":\"Allow\",\"Action\":\"kms:GenerateDataKey\",\"Resource\":\"" + key
+                + "\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:CalledVia\":\"athena.amazonaws.com\"}}}");
+        cleanup.register(() -> glue("DeleteDatabase", "{\"Name\":\"" + database + "\"}"));
+        JsonPath created = user.run("CREATE DATABASE " + database, null, output, keyId);
+        assertEquals("SUCCEEDED", created.getString("QueryExecution.Status.State"),
+                created.getString("QueryExecution.Status.StateChangeReason"));
+        s3().when().head(resultPath(created)).then().statusCode(200)
+                .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(key));
+        deleteResult(created);
+    }
+
+    /** Results are read as whoever asks for them, through Athena, and a refusal is never taken for no rows. */
+    @Test
+    void resultsUnderAKeyAreReadOnlyByACallerWhoMayDecryptThemThroughAthena() {
+        String database = database();
+        String bucket = bucket("athena-perm-read");
+        String key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), auth(ADMIN, "kms"), "alias/" + bucket);
+        glue("CreateTable", "{\"DatabaseName\":\"" + database + "\",\"TableInput\":{\"Name\":\"orders\","
+                + "\"PartitionKeys\":[{\"Name\":\"day\",\"Type\":\"string\"}],\"StorageDescriptor\":{"
+                + "\"Location\":\"s3://" + bucket + "/orders/\"}}}").statusCode(200);
+        glue("CreatePartition", "{\"DatabaseName\":\"" + database + "\",\"TableName\":\"orders\","
+                + "\"PartitionInput\":{\"Values\":[\"monday\"]}}").statusCode(200);
+        String allowed = ATHENA + "," + allow(new String[]{"glue:*", "s3:*", "kms:GenerateDataKey"}, "*");
+        User user = user("athena-perm-read");
+        user.policy(allowed);
+        JsonPath shown = user.run("SHOW PARTITIONS orders", database, "s3://" + bucket + "/results/", key);
+        assertEquals("SUCCEEDED", shown.getString("QueryExecution.Status.State"),
+                shown.getString("QueryExecution.Status.StateChangeReason"));
+        cleanup.register(() -> deleteResult(shown));
+        String id = shown.getString("QueryExecution.QueryExecutionId");
+
+        user.results(id).statusCode(400).body("__type", equalTo("AccessDeniedException"))
+                .body("message", containsString("is not authorized to perform: kms:Decrypt"));
+
+        user.policy(allowed + ",{\"Effect\":\"Allow\",\"Action\":\"kms:Decrypt\",\"Resource\":\"" + key
+                + "\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:CalledVia\":\"athena.amazonaws.com\"}}}");
+        user.results(id).statusCode(200).body("ResultSet.Rows[1].Data[0].VarCharValue", equalTo("day=monday"));
+    }
+
+    private static void assertRefused(JsonPath execution, String action) {
+        assertEquals("FAILED", execution.getString("QueryExecution.Status.State"));
+        String reason = execution.getString("QueryExecution.Status.StateChangeReason");
+        assertTrue(reason.contains("is not authorized to perform: " + action), reason);
+    }
+
     /** Athena writes to the caller's bucket and never makes it: without it the statement fails and changes nothing. */
     @Test
     void ddlWhoseResultBucketDoesNotExistFailsMakesNoBucketAndChangesNothing() {
@@ -433,12 +501,23 @@ class AthenaGluePermissionsIntegrationTest {
 
         /** As {@link #run(String, String)}, with the query's result going to {@code output} when given. */
         JsonPath run(String query, String database, String output) {
+            return run(query, database, output, null);
+        }
+
+        /** As {@link #run(String, String, String)}, with the result under the KMS key {@code kmsKey} when given. */
+        JsonPath run(String query, String database, String output, String kmsKey) {
             String context = database == null ? "" : ",\"QueryExecutionContext\":{\"Database\":\"" + database + "\"}";
-            String result = output == null ? "" : ",\"ResultConfiguration\":{\"OutputLocation\":\"" + output + "\"}";
+            String result = output == null ? "" : ",\"ResultConfiguration\":{\"OutputLocation\":\"" + output + "\""
+                    + (kmsKey == null ? "" : ",\"EncryptionConfiguration\":{\"EncryptionOption\":\"SSE_KMS\","
+                            + "\"KmsKey\":\"" + kmsKey + "\"}") + "}";
             String id = athena("StartQueryExecution", "{\"QueryString\":\"" + query.replace("\"", "\\\"") + "\""
                     + context + result + "}").statusCode(200).extract().path("QueryExecutionId");
             return athena("GetQueryExecution", "{\"QueryExecutionId\":\"" + id + "\"}").statusCode(200).extract()
                     .jsonPath();
+        }
+
+        ValidatableResponse results(String id) {
+            return athena("GetQueryResults", "{\"QueryExecutionId\":\"" + id + "\"}");
         }
 
         private ValidatableResponse athena(String operation, String body) {

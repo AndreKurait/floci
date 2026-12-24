@@ -1,5 +1,6 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -68,7 +69,8 @@ class AthenaQueryScopeTest {
         }).when(duckClient).execute(anyString(), any(), any(), any(), any());
         AthenaService athena = new AthenaService(storageFactory, duckClient, glueService, mock(S3Service.class),
                 AthenaTestConfigs.realQueries(), vertx, ddlBuilder, regionResolver, mock(AthenaIcebergStatements.class),
-                mock(IamEnforcementFilter.class));
+                mock(IamEnforcementFilter.class),
+                mock(IamConditionContextResolver.class));
         try {
             String expected = RequestScopes.callAs(account, REGION, () -> {
                 glueService.createDatabase(new Database(database));

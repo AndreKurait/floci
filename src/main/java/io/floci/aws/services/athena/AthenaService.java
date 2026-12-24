@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CsvParser;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -17,6 +18,7 @@ import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.athena.model.CreateWorkGroupConfigurationRequest;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
 import io.floci.aws.services.athena.model.DataCatalog;
+import io.floci.aws.services.athena.model.EncryptionConfiguration;
 import io.floci.aws.services.athena.model.ManagedQueryResultsConfiguration;
 import io.floci.aws.services.athena.model.ManagedQueryResultsConfigurationUpdates;
 import io.floci.aws.services.athena.model.PreparedStatement;
@@ -153,6 +155,7 @@ public class AthenaService {
     private final AthenaCreateTableAsExecutor createTableAsExecutor;
     private final AthenaIcebergStatements icebergStatements;
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final AthenaResultEncryption resultEncryption;
 
     @Inject
     public AthenaService(StorageFactory storageFactory,
@@ -164,7 +167,8 @@ public class AthenaService {
                          GlueViewDdlBuilder ddlBuilder,
                          RegionResolver regionResolver,
                          AthenaIcebergStatements icebergStatements,
-                         IamEnforcementFilter iamEnforcementFilter) {
+                         IamEnforcementFilter iamEnforcementFilter,
+                         IamConditionContextResolver conditions) {
         this.queryStore = storageFactory.create("athena", "queries.json",
                 new TypeReference<>() {});
         this.workGroupStore = storageFactory.create("athena", "workgroups.json",
@@ -184,6 +188,7 @@ public class AthenaService {
         this.regionResolver = regionResolver;
         this.icebergStatements = icebergStatements;
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.resultEncryption = new AthenaResultEncryption(conditions, s3Service, regionResolver);
         this.hiveDdlExecutor = new AthenaHiveDdlExecutor(glueService, s3Service, icebergStatements);
         this.createTableAsExecutor = new AthenaCreateTableAsExecutor(glueService, s3Service, duckClient,
                 hiveDdlExecutor);
@@ -256,8 +261,8 @@ public class AthenaService {
         // Statements that do not return rows must not be wrapped in a result COPY.
         String outputLocation = producesRows ? reportedLocation : null;
 
-        QueryExecution execution = new QueryExecution(id, query, workGroup, new ResultConfiguration(reportedLocation),
-                resolvedContext);
+        QueryExecution execution = new QueryExecution(id, query, workGroup,
+                new ResultConfiguration(reportedLocation, configured.encryption()), resolvedContext);
         execution.storeRegion(regionResolver.getRegion());
         if (ddl) {
             execution.setStatementType("DDL");
@@ -278,16 +283,16 @@ public class AthenaService {
                 if (s3TablesBucket == null) {
                     requireGluePermissions(hiveDdl, database);
                 }
-                requireResultWrite(configuredLocation, reportedLocation);
+                requireResultWrite(configuredLocation, reportedLocation, configured.encryption());
                 AthenaIcebergStatements.CallerAccess access = callerAccess(regionResolver.getAccountId(),
                         iamEnforcementFilter.forwardableCaller());
                 List<String> rows = access == null
                         ? hiveDdlExecutor.execute(hiveDdl, resolvedContext.getCatalog(), database)
                         : hiveDdlExecutor.execute(hiveDdl, resolvedContext.getCatalog(), database, access);
                 if (outputLocation != null) {
-                    writeSingleColumnResult(id, outputLocation, "partition", rows);
+                    writeSingleColumnResult(id, outputLocation, "partition", rows, configured.encryption());
                 } else {
-                    writeEmptyResult(configuredLocation, reportedLocation);
+                    writeEmptyResult(configuredLocation, reportedLocation, configured.encryption());
                 }
                 markSucceeded(id, execution);
             } catch (Exception e) {
@@ -306,7 +311,7 @@ public class AthenaService {
                     requireGluePermissions("CREATE DATABASE",
                             Map.of("database", GlueService.normalizeName(createDatabaseDdl.name())), false);
                 }
-                requireResultWrite(configuredLocation, reportedLocation);
+                requireResultWrite(configuredLocation, reportedLocation, configured.encryption());
                 if (s3TablesBucket != null) {
                     // In an S3 Tables catalog a database is a namespace of the table bucket.
                     icebergStatements.createNamespace(s3TablesBucket, createDatabaseDdl.name(),
@@ -314,7 +319,7 @@ public class AthenaService {
                 } else {
                     createGlueDatabase(createDatabaseDdl);
                 }
-                writeEmptyResult(configuredLocation, reportedLocation);
+                writeEmptyResult(configuredLocation, reportedLocation, configured.encryption());
                 markSucceeded(id, execution);
             } catch (Exception e) {
                 markFailed(id, execution, e);
@@ -337,6 +342,7 @@ public class AthenaService {
             return id;
         }
 
+        EncryptionConfiguration engineEncryption = AthenaResultEncryption.ofEngine(configured.encryption());
         // Read here, in the caller's request, since the caller's permissions on the table's location are checked in it.
         AthenaCreateTableAs createTableAs;
         AthenaCreateTableAsExecutor.Target createTarget;
@@ -346,13 +352,14 @@ public class AthenaService {
                             resolvedContext.getCatalog())
                     : null;
             createTarget = createTableAs == null ? null : new AthenaCreateTableAsExecutor.Target(id, database,
-                    reportedLocation, configured.enforced(), tableWriteCheck(createTableAs, configuredLocation));
+                    reportedLocation, configured.enforced(),
+                    tableWriteCheck(createTableAs, configuredLocation, engineEncryption));
             if (createTableAs != null) {
-                requireResultWrite(configuredLocation, reportedLocation);
+                requireResultWrite(configuredLocation, reportedLocation, engineEncryption);
                 if (createTableAs.properties().location() != null) {
                     // What the location holds decides whether the statement runs, so the caller needs to list it.
                     requireS3Permission("s3:ListBucket",
-                            TableLocation.of(createTableAs.properties().location()).bucket());
+                            TableLocation.of(createTableAs.properties().location()).bucket(), Map.of());
                 }
             }
         } catch (AwsException e) {
@@ -409,7 +416,10 @@ public class AthenaService {
                     try {
                         icebergWrite = icebergStatements.write(statement, resolvedContext.getCatalog(), database,
                                 caller.orElse(null));
-                        String setupDdl = (s3Tables != null ? s3Tables.attachSql() : "")
+                        // S3 Tables encrypts a table's files as the table is set up, not as a request asks.
+                        boolean tableBucketWrite = s3Tables != null && icebergWrite == null && outputLocation == null;
+                        String setupDdl = (tableBucketWrite ? "" : AthenaResultEncryption.engineSetup(engineEncryption))
+                                + (s3Tables != null ? s3Tables.attachSql() : "")
                                 + (icebergWrite != null ? icebergWrite.setupSql() : "")
                                 + TrinoSqlCompatibility.FUNCTION_MACROS + ddlBuilder.build(database, statement)
                                 + (s3Tables != null ? s3Tables.searchPathSql() : "");
@@ -1248,15 +1258,32 @@ public class AthenaService {
      * result is not an S3 path, when the caller may not write its result there, or when that location's bucket does not
      * exist: as for a query, Floci does not create one for the caller. The permission is decided before the bucket is
      * looked up, so a missing bucket is reported only to a caller who may write to it. With none configured Floci
-     * chose where the result goes, so it needs none of this.
+     * chose where the result goes, so it needs none of this. A result S3 could not encrypt with the key asked for fails
+     * the statement here too, with enforcement off as well.
      */
-    private void requireResultWrite(String configuredLocation, String location) {
-        if (configuredLocation == null || !iamEnforcementFilter.enforces()) {
-            return;
+    private void requireResultWrite(String configuredLocation, String location, EncryptionConfiguration encryption) {
+        boolean ownBucket = configuredLocation == null || !iamEnforcementFilter.enforces();
+        if (!ownBucket) {
+            requireCallersResultWrite(configuredLocation, location, encryption);
         }
+        if (AthenaResultEncryption.usesKey(encryption)) {
+            if (ownBucket) {
+                ensureOutputBucket(location);
+            }
+            asCaller(() -> {
+                s3Service.requireDataKey(extractBucket(location), extractKey(location),
+                        AthenaResultEncryption.options(encryption));
+                return null;
+            });
+        }
+    }
+
+    private void requireCallersResultWrite(String configuredLocation, String location,
+                                           EncryptionConfiguration encryption) {
         requireS3Path(configuredLocation);
         String bucket = extractBucket(location);
-        requireS3Permission("s3:PutObject", bucket + "/" + extractKey(location));
+        requireS3Permission("s3:PutObject", bucket + "/" + extractKey(location),
+                resultEncryption.conditions(encryption, bucket));
         if (!s3Service.bucketExists(bucket)) {
             throw new AwsException("NoSuchBucket", "The specified bucket does not exist", 404);
         }
@@ -1266,21 +1293,24 @@ public class AthenaService {
      * Fails a {@code CREATE TABLE AS} when the caller of this request may not write a file of the table, asked while
      * the query runs; null when it needs no permission, as for a location Floci chose.
      */
-    private BiConsumer<String, String> tableWriteCheck(AthenaCreateTableAs create, String configuredLocation) {
-        if (!iamEnforcementFilter.enforces()
-                || create.properties().location() == null && configuredLocation == null) {
+    private BiConsumer<String, String> tableWriteCheck(AthenaCreateTableAs create, String configuredLocation,
+                                                       EncryptionConfiguration encryption) {
+        String location = create.properties().location() == null ? configuredLocation
+                : create.properties().location();
+        if (!iamEnforcementFilter.enforces() || location == null) {
             return null;
         }
-        BiFunction<String, String, Optional<String>> check = iamEnforcementFilter.serviceRequestCheck(ATHENA_PRINCIPAL);
+        BiFunction<String, String, Optional<String>> check = iamEnforcementFilter.serviceRequestCheck(ATHENA_PRINCIPAL,
+                resultEncryption.conditions(encryption, extractBucket(location)));
         return (bucket, key) -> check.apply("s3:PutObject", regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
                 .ifPresent(refusal -> {
                     throw insufficientPermissions(refusal);
                 });
     }
 
-    private void requireS3Permission(String action, String resource) {
+    private void requireS3Permission(String action, String resource, Map<String, List<String>> requestKeys) {
         String refusal = iamEnforcementFilter.serviceRequestRefusal(ATHENA_PRINCIPAL, action,
-                regionResolver.buildGlobalArn("s3", "", resource)).orElse(null);
+                regionResolver.buildGlobalArn("s3", "", resource), requestKeys).orElse(null);
         if (refusal != null) {
             throw insufficientPermissions(refusal);
         }
@@ -1341,8 +1371,9 @@ public class AthenaService {
     }
 
     /**
-     * Where a query's result is written: the query's own location, else its work group's, and the work group's
-     * first when it enforces its configuration.
+     * Where a query's result is written and with which encryption: the query's own, else its work group's, and the
+     * work group's first when it enforces its configuration. "If the client-side settings are not set, the
+     * workgroup-wide settings apply" (Athena user guide, "Override client-side settings"), read of each setting.
      *
      * <p>Athena refuses a query that has a location in neither, for which this is null.
      *
@@ -1353,13 +1384,32 @@ public class AthenaService {
         String queryLocation = outputLocation(rc);
         WorkGroupConfiguration configuration = workGroup.getConfiguration();
         String workGroupLocation = configuration == null ? null : outputLocation(configuration.getResultConfiguration());
-        boolean enforced = configuration != null && workGroupLocation != null
+        boolean enforces = configuration != null
                 && Boolean.TRUE.equals(configuration.getEnforceWorkGroupConfiguration());
-        return new ConfiguredLocation(queryLocation == null || enforced ? workGroupLocation : queryLocation, enforced);
+        boolean enforced = enforces && workGroupLocation != null;
+        EncryptionConfiguration queryEncryption = AthenaResultEncryption.accepted(encryption(rc));
+        EncryptionConfiguration workGroupEncryption =
+                encryption(configuration == null ? null : configuration.getResultConfiguration());
+        // A group that enforces an encryption but names no location still decides it for the location a query names.
+        boolean encryptionEnforced = enforced || enforces && workGroupEncryption != null;
+        return new ConfiguredLocation(queryLocation == null || enforced ? workGroupLocation : queryLocation, enforced,
+                queryEncryption == null || encryptionEnforced ? workGroupEncryption : queryEncryption);
     }
 
-    /** The location configured for a query's result, null for none, and whether its work group enforces it. */
-    private record ConfiguredLocation(String location, boolean enforced) {
+    /**
+     * The location configured for a query's result, null for none, whether its work group enforces it, and the
+     * encryption configured for it, null for none.
+     */
+    private record ConfiguredLocation(String location, boolean enforced, EncryptionConfiguration encryption) {
+    }
+
+    private static EncryptionConfiguration encryption(ResultConfiguration rc) {
+        return rc == null ? null : rc.getEncryptionConfiguration();
+    }
+
+    /** What a work group keeps of its result configuration, null when that is nothing. */
+    private static ResultConfiguration keptResultConfiguration(String location, EncryptionConfiguration encryption) {
+        return location == null && encryption == null ? null : new ResultConfiguration(location, encryption);
     }
 
     /**
@@ -1393,12 +1443,9 @@ public class AthenaService {
             return normalized;
         }
 
-        if (configuration.getResultConfiguration() != null
-                && configuration.getResultConfiguration().getOutputLocation() != null
-                && !configuration.getResultConfiguration().getOutputLocation().isBlank()) {
-            normalized.setResultConfiguration(
-                    new ResultConfiguration(configuration.getResultConfiguration().getOutputLocation()));
-        }
+        normalized.setResultConfiguration(keptResultConfiguration(
+                outputLocation(configuration.getResultConfiguration()),
+                AthenaResultEncryption.accepted(encryption(configuration.getResultConfiguration()))));
         if (configuration.getEnforceWorkGroupConfiguration() != null) {
             normalized.setEnforceWorkGroupConfiguration(configuration.getEnforceWorkGroupConfiguration());
         }
@@ -1443,11 +1490,7 @@ public class AthenaService {
 
         ResultConfigurationUpdates resultUpdates = updates.getResultConfigurationUpdates();
         if (resultUpdates != null) {
-            if (Boolean.TRUE.equals(resultUpdates.getRemoveOutputLocation())) {
-                configuration.setResultConfiguration(null);
-            } else if (resultUpdates.getOutputLocation() != null) {
-                configuration.setResultConfiguration(new ResultConfiguration(resultUpdates.getOutputLocation()));
-            }
+            mergeResultConfiguration(configuration, resultUpdates);
         }
         if (updates.getEnforceWorkGroupConfiguration() != null) {
             configuration.setEnforceWorkGroupConfiguration(updates.getEnforceWorkGroupConfiguration());
@@ -1476,6 +1519,30 @@ public class AthenaService {
                 configuration.setEngineVersion(engineVersion);
             }
         }
+    }
+
+    private static void mergeResultConfiguration(WorkGroupConfiguration configuration,
+                                                 ResultConfigurationUpdates updates) {
+        boolean removesLocation = Boolean.TRUE.equals(updates.getRemoveOutputLocation());
+        boolean removesEncryption = Boolean.TRUE.equals(updates.getRemoveEncryptionConfiguration());
+        if (!removesLocation && !removesEncryption && updates.getOutputLocation() == null
+                && updates.getEncryptionConfiguration() == null) {
+            return;
+        }
+        ResultConfiguration current = configuration.getResultConfiguration();
+        String location = current == null ? null : current.getOutputLocation();
+        if (removesLocation) {
+            location = null;
+        } else if (updates.getOutputLocation() != null) {
+            location = updates.getOutputLocation();
+        }
+        EncryptionConfiguration encryption = encryption(current);
+        if (removesEncryption) {
+            encryption = null;
+        } else if (updates.getEncryptionConfiguration() != null) {
+            encryption = AthenaResultEncryption.accepted(updates.getEncryptionConfiguration());
+        }
+        configuration.setResultConfiguration(keptResultConfiguration(location, encryption));
     }
 
     private static void mergeManagedQueryResults(WorkGroupConfiguration configuration,
@@ -1808,6 +1875,9 @@ public class AthenaService {
         if (updates == null) {
             return;
         }
+        if (updates.getResultConfigurationUpdates() != null) {
+            AthenaResultEncryption.accepted(updates.getResultConfigurationUpdates().getEncryptionConfiguration());
+        }
         Long bytesScannedCutoff = updates.getBytesScannedCutoffPerQuery();
         if (bytesScannedCutoff != null && bytesScannedCutoff < MIN_BYTES_SCANNED_CUTOFF_PER_QUERY) {
             throw new AwsException("InvalidRequestException",
@@ -1823,12 +1893,14 @@ public class AthenaService {
     }
 
     /** Writes {@code rows} as a one-column result CSV, the shape the query engine writes, typed varchar. */
-    private void writeSingleColumnResult(String id, String outputLocation, String column, List<String> rows) {
+    private void writeSingleColumnResult(String id, String outputLocation, String column, List<String> rows,
+                                         EncryptionConfiguration encryption) {
         if (iamEnforcementFilter.enforces()) {
             // The caller writes the result, as the engine's results are written, into a bucket that has to exist.
             iamEnforcementFilter.authorizeDelegatedResource("s3:PutObject", S3ResourceArns.object(
                     AwsRegions.partitionFor(regionResolver.getRegion()), extractBucket(outputLocation),
-                    extractKey(outputLocation)), IamEnforcementFilter.withForwardedCall(Map.of(), ATHENA_PRINCIPAL));
+                    extractKey(outputLocation)), IamEnforcementFilter.withForwardedCall(
+                            resultEncryption.conditions(encryption, extractBucket(outputLocation)), ATHENA_PRINCIPAL));
         } else {
             ensureOutputBucket(outputLocation);
         }
@@ -1836,11 +1908,12 @@ public class AthenaService {
         for (String row : rows) {
             csv.append('"').append(row.replace("\"", "\"\"")).append("\"\n");
         }
-        s3Service.putObject(extractBucket(outputLocation), extractKey(outputLocation),
-                csv.toString().getBytes(StandardCharsets.UTF_8), "text/csv", null);
+        putResult(outputLocation, csv.toString().getBytes(StandardCharsets.UTF_8), "text/csv", encryption);
         resultColumnTypeStore.put(id, List.of("VARCHAR"));
     }
 
+    /** What S3 answers for a result, or a bucket of results, that was deleted since. */
+    private static final Set<String> MISSING_RESULT = Set.of("NoSuchBucket", "NoSuchKey");
     /** The service a query's S3 reads and writes come through, as AWS names it in {@code aws:CalledVia}. */
     static final String ATHENA_PRINCIPAL = ServicePrincipals.of("athena");
     /** The longest a query's forward access session lives, Athena's default DML query timeout. */
@@ -1955,11 +2028,26 @@ public class AthenaService {
      * created only where creating it takes no permission of the caller's: with IAM enforcement off, or where no
      * location was configured and the file goes to Floci's own bucket.
      */
-    private void writeEmptyResult(String configuredLocation, String location) {
+    private void writeEmptyResult(String configuredLocation, String location, EncryptionConfiguration encryption) {
         if (configuredLocation == null || !iamEnforcementFilter.enforces()) {
             ensureOutputBucket(location);
         }
-        s3Service.putObject(extractBucket(location), extractKey(location), new byte[0], "text/plain", null);
+        putResult(location, new byte[0], "text/plain", encryption);
+    }
+
+    private void putResult(String location, byte[] data, String contentType, EncryptionConfiguration encryption) {
+        asCaller(() -> s3Service.putObject(extractBucket(location), extractKey(location), data, contentType, null,
+                AthenaResultEncryption.options(encryption)));
+    }
+
+    /** Has S3 ask KMS for a result's key as the caller of this request, through Athena. */
+    private <T> T asCaller(Supplier<T> call) {
+        Optional<String> caller = iamEnforcementFilter.forwardableCaller();
+        if (caller.isEmpty()) {
+            return call.get();
+        }
+        return RequestScopes.callForwarded(regionResolver.getAccountId(), regionResolver.getRegion(), caller.get(),
+                ATHENA_PRINCIPAL, call);
     }
 
     private void ensureOutputBucket(String s3Path) {
@@ -2055,6 +2143,10 @@ public class AthenaService {
         };
     }
 
+    /**
+     * The rows of a query's result, read as the caller of this request, through Athena. A result that is gone reads as
+     * an empty one; one S3 or AWS KMS refuses to hand out is the request's error, and never taken for no rows.
+     */
     private ResultSet readResultsFromS3(String outputLocation, String queryId, List<String> columnTypes) {
         try {
             String bucket = extractBucket(outputLocation);
@@ -2067,13 +2159,20 @@ public class AthenaService {
             Optional<S3Object> csv = objects.stream()
                     .filter(o -> o.getKey().endsWith(".csv"))
                     .findFirst()
-                    .map(o -> s3Service.getObject(bucket, o.getKey()));
+                    .map(o -> asCaller(() -> s3Service.getObject(bucket, o.getKey())));
 
             if (csv.isEmpty()) {
                 return emptyResultSet();
             }
 
             return parseCsv(csv.get().getData(), columnTypes);
+        } catch (AwsException e) {
+            if (!MISSING_RESULT.contains(e.getErrorCode())) {
+                throw new AwsException(e.getErrorCode().contains("AccessDenied") ? "AccessDeniedException"
+                        : "InvalidRequestException", e.getMessage(), 400);
+            }
+            LOG.warnv("The results of query {0} are gone: {1}", queryId, e.getMessage());
+            return emptyResultSet();
         } catch (Exception e) {
             LOG.warnv("Could not read query results for {0}: {1}", queryId, e.getMessage());
             return emptyResultSet();

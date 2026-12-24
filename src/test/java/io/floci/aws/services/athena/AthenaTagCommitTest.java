@@ -1,6 +1,7 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -62,7 +63,8 @@ class AthenaTagCommitTest {
         when(resolver.getAccountId()).thenReturn(ACCOUNT);
         AthenaService athena = new AthenaService(factory, mock(FlociDuckClient.class), mock(GlueService.class),
                 mock(S3Service.class), config, mock(Vertx.class), mock(GlueViewDdlBuilder.class), resolver,
-                mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class));
+                mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class),
+                mock(IamConditionContextResolver.class));
         CreateWorkGroupRequest request = new CreateWorkGroupRequest();
         request.setName("guarded");
         request.setTags(List.of(new WorkGroupTag("owner", "platform"), new WorkGroupTag("env", "prod")));

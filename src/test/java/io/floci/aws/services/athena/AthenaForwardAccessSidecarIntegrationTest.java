@@ -8,6 +8,7 @@ import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SidecarContainersProfile;
@@ -22,6 +23,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
+import software.amazon.awssdk.services.athena.model.EncryptionConfiguration;
+import software.amazon.awssdk.services.athena.model.EncryptionOption;
 import software.amazon.awssdk.services.athena.model.QueryExecutionState;
 import software.amazon.awssdk.services.athena.model.QueryExecutionStatus;
 
@@ -55,6 +58,9 @@ class AthenaForwardAccessSidecarIntegrationTest {
 
     @Inject
     S3Service s3Service;
+
+    @Inject
+    KmsService kmsService;
 
     private final List<String[]> objects = new ArrayList<>();
     private String user;
@@ -157,6 +163,26 @@ class AthenaForwardAccessSidecarIntegrationTest {
         }
     }
 
+    /** The engine asks S3 for the key of the query's results, and S3 asks AWS KMS for it as the caller. */
+    @Test
+    @Timeout(120)
+    void theResultIsWrittenUnderTheKeyAskedForOnlyWhereTheCallerMayUseIt() {
+        String key = kmsService.createKey(results, "us-east-1").getArn();
+        String allowed = ATHENA_AND_GLUE + "," + readsData() + "," + writesResults();
+        AccessKey caller = withPolicy(allowed);
+        try (AthenaClient athena = athena(caller)) {
+            assertEquals(QueryExecutionState.FAILED, run(athena, "SELECT count(*) FROM events", key).state());
+
+            withPolicy(allowed + """
+                    ,{"Effect":"Allow","Action":["kms:GenerateDataKey","kms:Decrypt"],"Resource":"%s"}"""
+                    .formatted(key));
+            QueryExecutionStatus written = run(athena, "SELECT count(*) FROM events", key);
+            assertEquals(QueryExecutionState.SUCCEEDED, written.state(), written.stateChangeReason());
+            assertEquals(List.of(key), s3Service.listObjects(results, "", null, 10).stream()
+                    .map(object -> s3Service.headObject(results, object.getKey()).getSseKmsKeyId()).toList());
+        }
+    }
+
     private String readsData() {
         return """
                 {"Effect":"Allow","Action":["s3:GetObject","s3:ListBucket","s3:GetBucketLocation"],
@@ -182,9 +208,17 @@ class AthenaForwardAccessSidecarIntegrationTest {
     }
 
     private QueryExecutionStatus run(AthenaClient athena, String sql) {
+        return run(athena, sql, null);
+    }
+
+    /** Runs {@code sql}, its results under the KMS key {@code kmsKey} when given. */
+    private QueryExecutionStatus run(AthenaClient athena, String sql, String kmsKey) {
+        EncryptionConfiguration encryption = kmsKey == null ? null : EncryptionConfiguration.builder()
+                .encryptionOption(EncryptionOption.SSE_KMS).kmsKey(kmsKey).build();
         String id = athena.startQueryExecution(request -> request.queryString(sql)
                 .queryExecutionContext(context -> context.database(database))
-                .resultConfiguration(output -> output.outputLocation("s3://" + results + "/"))).queryExecutionId();
+                .resultConfiguration(output -> output.outputLocation("s3://" + results + "/")
+                        .encryptionConfiguration(encryption))).queryExecutionId();
         long deadline = System.nanoTime() + 60_000_000_000L;
         while (System.nanoTime() < deadline) {
             QueryExecutionStatus status = athena.getQueryExecution(request -> request.queryExecutionId(id))

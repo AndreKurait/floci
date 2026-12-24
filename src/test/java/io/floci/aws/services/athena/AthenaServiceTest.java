@@ -2,12 +2,14 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
+import io.floci.aws.services.athena.model.EncryptionConfiguration;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
@@ -50,6 +52,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -101,7 +104,8 @@ class AthenaServiceTest {
         regionResolver = spy(new RegionResolver("us-east-1", "000000000000"));
         iamEnforcementFilter = mock(IamEnforcementFilter.class);
         service = new AthenaService(storageFactory, duckClient, glueService, s3Service,
-                config, vertx, ddlBuilder, regionResolver, icebergStatements, iamEnforcementFilter);
+                config, vertx, ddlBuilder, regionResolver, icebergStatements, iamEnforcementFilter,
+                mock(IamConditionContextResolver.class));
     }
 
     @AfterEach
@@ -118,7 +122,7 @@ class AthenaServiceTest {
         String sql = "CREATE TABLE t WITH (external_location = 's3://data/t') AS SELECT 1 AS a";
         for (String denied : List.of("s3:ListBucket arn:aws:s3:::data", "s3:PutObject arn:aws:s3:::results/")) {
             when(iamEnforcementFilter.serviceRequestRefusal(eq(AthenaService.ATHENA_PRINCIPAL), anyString(),
-                    anyString())).thenAnswer(call ->
+                    anyString(), any())).thenAnswer(call ->
                     (call.getArgument(1) + " " + call.getArgument(2)).startsWith(denied)
                             ? Optional.of("denied") : Optional.empty());
 
@@ -652,7 +656,7 @@ class AthenaServiceTest {
         when(config.services()).thenReturn(services);
         when(services.athena()).thenReturn(mock(EmulatorConfig.AthenaServiceConfig.class));
         service = new AthenaService(storageFactory, duckClient, glueService, s3Service, config, vertx, ddlBuilder,
-                regionResolver, icebergStatements, enforcement);
+                regionResolver, icebergStatements, enforcement, mock(IamConditionContextResolver.class));
 
         String id = service.startQueryExecution("SELECT 1", "primary", null,
                 new ResultConfiguration("s3://athena-results/"));
@@ -721,8 +725,21 @@ class AthenaServiceTest {
                 new ResultConfiguration("s3://athena-results/"));
 
         assertEquals(QueryExecutionState.SUCCEEDED, readQueryState(id));
-        verify(s3Service).putObject(eq("athena-results"), eq(id + ".txt"), eq(new byte[0]), eq("text/plain"), any());
+        verify(s3Service).putObject(eq("athena-results"), eq(id + ".txt"), eq(new byte[0]), eq("text/plain"), any(),
+                any());
         assertEquals(List.of(), service.getQueryResults(REGION, id).getRows());
+    }
+
+    @Test
+    void ddlWhoseResultCannotBeEncryptedAsAskedFailsBeforeItChangesAnything() {
+        doThrow(new AwsException("KMS.DisabledException", "The key is disabled.", 400)).when(s3Service)
+                .requireDataKey(eq("athena-results"), anyString(), any());
+
+        String id = service.startQueryExecution("CREATE DATABASE sales", "primary", null, new ResultConfiguration(
+                "s3://athena-results/", new EncryptionConfiguration("SSE_KMS", "disabled-key")));
+
+        assertEquals(QueryExecutionState.FAILED, readQueryState(id));
+        verify(glueService, never()).createDatabase(any());
     }
 
     private String outputLocation(String id) {

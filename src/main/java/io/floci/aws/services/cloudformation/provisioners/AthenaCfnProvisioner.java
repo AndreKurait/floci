@@ -139,9 +139,15 @@ public class AthenaCfnProvisioner extends ApiCfnLifecycle {
         if (!updates.has("BytesScannedCutoffPerQuery")) {
             updates.put("RemoveBytesScannedCutoffPerQuery", true);
         }
-        ObjectNode results = take(configuration.path("ResultConfiguration"), "OutputLocation");
-        updates.set("ResultConfigurationUpdates",
-                results.isEmpty() ? results.put("RemoveOutputLocation", true) : results);
+        ObjectNode results = take(configuration.path("ResultConfiguration"), "OutputLocation",
+                "EncryptionConfiguration");
+        if (!results.has("OutputLocation")) {
+            results.put("RemoveOutputLocation", true);
+        }
+        if (!results.has("EncryptionConfiguration")) {
+            results.put("RemoveEncryptionConfiguration", true);
+        }
+        updates.set("ResultConfigurationUpdates", results);
         if (configuration.hasNonNull("ManagedQueryResultsConfiguration")) {
             updates.set("ManagedQueryResultsConfigurationUpdates",
                     configuration.get("ManagedQueryResultsConfiguration"));

@@ -2,10 +2,12 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.athena.model.EncryptionConfiguration;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.ResultConfiguration;
@@ -21,6 +23,7 @@ import io.vertx.core.Vertx;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
@@ -29,12 +32,14 @@ import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -53,6 +58,7 @@ class AthenaForwardAccessTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String CALLER = "AKIACALLERKEY0000001";
+    private static final String KEY = "arn:aws:kms:us-east-1:000000000000:key/7f7d5b2e-0000-4000-8000-000000000001";
     private static final IamService.ForwardAccessCredentials SESSION =
             new IamService.ForwardAccessCredentials("ASIAFORWARDSESSION01", "forward-secret", "forward-token");
 
@@ -63,6 +69,7 @@ class AthenaForwardAccessTest {
     private IamEnforcementFilter enforcement;
     private AthenaIcebergStatements icebergStatements;
     private GlueService glue;
+    private IamConditionContextResolver conditions;
     private AthenaService service;
 
     @BeforeEach
@@ -89,8 +96,9 @@ class AthenaForwardAccessTest {
         when(enforcement.forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any()))
                 .thenReturn(SESSION);
         icebergStatements = mock(AthenaIcebergStatements.class);
+        conditions = mock(IamConditionContextResolver.class);
         service = new AthenaService(storageFactory, duck, glue, s3, config, vertx, ddlBuilder,
-                new RegionResolver(REGION, ACCOUNT), icebergStatements, enforcement);
+                new RegionResolver(REGION, ACCOUNT), icebergStatements, enforcement, conditions);
     }
 
     @AfterEach
@@ -196,6 +204,70 @@ class AthenaForwardAccessTest {
         verify(s3).createBucket(eq("athena-results"), any());
     }
 
+    /**
+     * "When you encrypt query results, Athena encrypts all objects written by the query. This includes the results of
+     * statements like INSERT INTO" (Athena user guide, "Encrypt Athena query results stored in Amazon S3").
+     */
+    @Test
+    void theEngineIsGivenTheKeyOfTheQuerysResultsForAllItWrites() {
+        for (String statement : List.of("SELECT * FROM events", "INSERT INTO events VALUES (1)")) {
+            assertTrue(setupOf(statement, new EncryptionConfiguration("SSE_KMS", KEY))
+                    .startsWith("SET s3_kms_key_id = '" + KEY + "';\n"), statement);
+        }
+        assertTrue(setupOf("SELECT * FROM events", new EncryptionConfiguration("SSE_KMS", null))
+                .startsWith("SET s3_kms_key_id = 'alias/aws/s3';\n"));
+        for (EncryptionConfiguration other : new EncryptionConfiguration[] {null,
+                new EncryptionConfiguration("SSE_S3", KEY), new EncryptionConfiguration("CSE_KMS", KEY)}) {
+            assertFalse(setupOf("SELECT * FROM events", other).contains("s3_kms_key_id"));
+        }
+    }
+
+    /** What is written to a table bucket has the encryption of its table. */
+    @Test
+    void aWriteToATableBucketAloneNamesNoKey() {
+        when(icebergStatements.s3TablesAttachment(anyString(), any(), anyString(), any()))
+                .thenReturn(new AthenaIcebergStatements.S3TablesAttachment("ATTACH 'arn';\n", "", "token"));
+
+        EncryptionConfiguration key = new EncryptionConfiguration("SSE_KMS", KEY);
+        assertFalse(setupOf("INSERT INTO events VALUES (1)", key).contains("s3_kms_key_id"));
+        assertTrue(setupOf("SELECT * FROM events", key).contains("s3_kms_key_id"));
+    }
+
+    /** The check of a table's files is of the write the engine sends, its key as the ARN S3 finds for it. */
+    @Test
+    void aTablesFilesAreCheckedWithTheEncryptionTheEngineSends() {
+        Map<String, List<String>> asked = Map.of("s3:x-amz-server-side-encryption", List.of("aws:kms"),
+                "s3:x-amz-server-side-encryption-aws-kms-key-id", List.of("key-id"));
+        Map<String, List<String>> found = Map.of("s3:x-amz-server-side-encryption", List.of("aws:kms"),
+                "s3:x-amz-server-side-encryption-aws-kms-key-id", List.of(KEY));
+        when(s3.findBucketRegion("data")).thenReturn(Optional.of("eu-west-1"));
+        when(s3.bucketExists("athena-results")).thenReturn(true);
+        when(conditions.withFoundResourceArns("s3:PutObject", asked, ACCOUNT, REGION)).thenReturn(Map.of());
+        when(conditions.withFoundResourceArns("s3:PutObject", asked, ACCOUNT, "eu-west-1")).thenReturn(found);
+
+        String create = "CREATE TABLE t WITH (external_location = 's3://data/t') AS SELECT 1 AS a";
+        service.startQueryExecution(create, "primary", null, new ResultConfiguration("s3://athena-results/",
+                new EncryptionConfiguration("SSE_KMS", "key-id")));
+        verify(enforcement).serviceRequestCheck("athena.amazonaws.com", found);
+
+        // The engine cannot ask for SSE-S3, so a policy that needs it is not taken to be met.
+        service.startQueryExecution(create, "primary", null, new ResultConfiguration("s3://athena-results/",
+                new EncryptionConfiguration("SSE_S3", null)));
+        verify(enforcement).serviceRequestCheck("athena.amazonaws.com", Map.of());
+    }
+
+    /** The setup SQL {@code statement} runs with when its results are to be encrypted so. */
+    private String setupOf(String statement, EncryptionConfiguration encryption) {
+        clearInvocations(duck);
+        String id = service.startQueryExecution(statement, "primary", null,
+                new ResultConfiguration("s3://athena-results/", encryption));
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+        ArgumentCaptor<String> setup = ArgumentCaptor.forClass(String.class);
+        verify(duck).execute(anyString(), setup.capture(), any(), eq(SESSION.accessKeyId()),
+                eq(SESSION.secretAccessKey()), eq(SESSION.sessionToken()), any());
+        return setup.getValue();
+    }
+
     /** A location that names no S3 bucket leaves the caller's permission nothing to decide on: Athena refuses it. */
     @Test
     void underEnforcementAResultLocationThatIsNotAnS3PathFailsTheStatementBeforeAnythingIsDone() {
@@ -210,12 +282,12 @@ class AthenaForwardAccessTest {
         }
 
         verify(enforcement, never()).forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any());
-        verify(enforcement, never()).serviceRequestRefusal(anyString(), anyString(), anyString());
+        verify(enforcement, never()).serviceRequestRefusal(anyString(), anyString(), anyString(), any());
         verify(duck, never()).execute(anyString(), any(), any(), any(), any());
         verify(duck, never()).execute(anyString(), any(), any(), any(), any(), any(), any());
         verify(glue, never()).createDatabase(any());
         verify(s3, never()).createBucket(anyString(), anyString());
-        verify(s3, never()).putObject(anyString(), anyString(), any(), any(), any());
+        verify(s3, never()).putObject(anyString(), anyString(), any(), any(), any(), any());
     }
 
     /** Glue's Iceberg catalog reads and writes the table's metadata files as the caller, whom the token names. */

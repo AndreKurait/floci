@@ -39,7 +39,8 @@ class CloudFormationAthenaIntegrationTest {
     private static final String CONFIGURED = """
             "Description": "old", "State": "DISABLED", "WorkGroupConfiguration": {
               "EnforceWorkGroupConfiguration": false, "RequesterPaysEnabled": true,
-              "BytesScannedCutoffPerQuery": 10000000, "ResultConfiguration": {"OutputLocation": "s3://results/old/"},
+              "BytesScannedCutoffPerQuery": 10000000, "ResultConfiguration": {"OutputLocation": "s3://results/old/",
+                "EncryptionConfiguration": {"EncryptionOption": "SSE_KMS", "KmsKey": "old-key"}},
               "EngineVersion": {"SelectedEngineVersion": "Athena engine version 3"}},""";
 
     @RegisterExtension
@@ -62,6 +63,9 @@ class CloudFormationAthenaIntegrationTest {
         stack.update(template("new", "", CfnStackWaits.failingResourceAfter("Statement")), "UPDATE_ROLLBACK_COMPLETE");
         assertOld(query);
         assertEquals(Map.of("stage", "old", "owner", "ops"), tags("workgroup"));
+
+        stack.update(template("old", CONFIGURED.replace("old-key", "next-key"), ""), "UPDATE_COMPLETE");
+        assertEquals("next-key", group().configuration().resultConfiguration().encryptionConfiguration().kmsKey());
 
         Stack updated = stack.update(template("new", "", ""), "UPDATE_COMPLETE");
         WorkGroup group = group();
@@ -133,6 +137,7 @@ class CloudFormationAthenaIntegrationTest {
         assertTrue(configuration.requesterPaysEnabled());
         assertEquals(10_000_000L, configuration.bytesScannedCutoffPerQuery());
         assertEquals("s3://results/old/", configuration.resultConfiguration().outputLocation());
+        assertEquals("old-key", configuration.resultConfiguration().encryptionConfiguration().kmsKey());
         assertEquals("Athena engine version 3", configuration.engineVersion().selectedEngineVersion());
         DataCatalog catalog = catalog();
         assertEquals("HIVE", catalog.typeAsString());

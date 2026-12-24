@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -107,6 +109,53 @@ class AthenaQueryWorkGroupIntegrationTest {
                 outputLocationOf("query-wg-open", "s3://query-wg-bucket/query/"));
         Assertions.assertEquals("s3://query-wg-bucket/query2/<id>.csv",
                 outputLocationOf("query-wg-open", "s3://query-wg-bucket/query2"));
+    }
+
+    /**
+     * "If the client-side settings are not set, the workgroup-wide settings apply", and "Workgroup settings override
+     * any client-side settings" where they are enforced (Athena user guide, "Override client-side settings").
+     */
+    @Test
+    void aQuerysResultsAreEncryptedAsItAsksOrElseAsItsWorkGroupDoes() {
+        String ofGroup = "{ \"EncryptionOption\": \"SSE_KMS\", \"KmsKey\": \"group-key\" }";
+        String ofQuery = "{ \"EncryptionOption\": \"SSE_KMS\", \"KmsKey\": \"query-key\" }";
+        for (boolean enforced : new boolean[] {true, false}) {
+            String name = "query-wg-encrypted-" + enforced;
+            call("CreateWorkGroup", "{ \"Name\": \"" + name + "\", \"Configuration\": { "
+                    + "\"EnforceWorkGroupConfiguration\": " + enforced + ", \"ResultConfiguration\": { "
+                    + "\"OutputLocation\": \"s3://query-wg-bucket/encrypted/\", \"EncryptionConfiguration\": "
+                    + ofGroup + " } } }").statusCode(200);
+
+            Assertions.assertEquals("group-key", keyOf(name, "{}"));
+            Assertions.assertEquals("group-key",
+                    keyOf(name, "{ \"OutputLocation\": \"s3://query-wg-bucket/query/\" }"));
+            Assertions.assertEquals(enforced ? "group-key" : "query-key",
+                    keyOf(name, "{ \"EncryptionConfiguration\": " + ofQuery + " }"));
+        }
+        call("CreateWorkGroup", "{ \"Name\": \"query-wg-encrypted-only\", \"Configuration\": { "
+                + "\"EnforceWorkGroupConfiguration\": true, \"ResultConfiguration\": { "
+                + "\"EncryptionConfiguration\": " + ofGroup + " } } }").statusCode(200);
+        Assertions.assertEquals("group-key", keyOf("query-wg-encrypted-only", "{ \"OutputLocation\": "
+                + "\"s3://query-wg-bucket/query/\", \"EncryptionConfiguration\": " + ofQuery + " }"));
+    }
+
+    @Test
+    void aQueryWithAnEncryptionOptionAthenaDoesNotHaveIsRefused() {
+        for (String encryption : List.of("{}", "{ \"EncryptionOption\": \"SSE_C\" }")) {
+            call("StartQueryExecution", "{ \"QueryString\": \"SELECT 1\", \"ResultConfiguration\": { "
+                    + "\"EncryptionConfiguration\": " + encryption + " } }")
+                    .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+    }
+
+    /** The KMS key the execution of {@code SELECT 1} in {@code workGroup} reports for its results. */
+    private static String keyOf(String workGroup, String resultConfiguration) {
+        String id = call("StartQueryExecution", "{ \"QueryString\": \"SELECT 1\", \"WorkGroup\": \"" + workGroup
+                + "\", \"ResultConfiguration\": " + resultConfiguration + " }")
+                .statusCode(200).extract().path("QueryExecutionId");
+        return call("GetQueryExecution", "{ \"QueryExecutionId\": \"" + id + "\" }").statusCode(200)
+                .body("QueryExecution.ResultConfiguration.EncryptionConfiguration.EncryptionOption", equalTo("SSE_KMS"))
+                .extract().path("QueryExecution.ResultConfiguration.EncryptionConfiguration.KmsKey");
     }
 
     /** Athena refuses such a query; Floci writes its result to a bucket of its own. */

@@ -2,8 +2,11 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -149,6 +152,43 @@ class AthenaUpdateWorkGroupIntegrationTest {
             .body("WorkGroup.Configuration.EnforceWorkGroupConfiguration", equalTo(true))
             .body("WorkGroup.Configuration.ResultConfiguration", nullValue())
             .body("WorkGroup.Configuration.BytesScannedCutoffPerQuery", nullValue());
+    }
+
+    @Test
+    void updateWorkGroupChangesTheLocationAndTheEncryptionOfResultsEachOnItsOwn() {
+        String name = "analytics-encryption-update";
+        call("CreateWorkGroup", """
+                {"Name": "%s", "Configuration": {"ResultConfiguration": {"OutputLocation": "s3://before/results/",
+                 "EncryptionConfiguration": {"EncryptionOption": "SSE_KMS", "KmsKey": "before-key"}}}}"""
+                .formatted(name));
+
+        updateResults(name, "{\"OutputLocation\": \"s3://after/results/\"}");
+        results(name).body("OutputLocation", equalTo("s3://after/results/"))
+                .body("EncryptionConfiguration.EncryptionOption", equalTo("SSE_KMS"))
+                .body("EncryptionConfiguration.KmsKey", equalTo("before-key"));
+
+        updateResults(name, "{\"EncryptionConfiguration\": {\"EncryptionOption\": \"SSE_S3\"}}");
+        results(name).body("OutputLocation", equalTo("s3://after/results/"))
+                .body("EncryptionConfiguration", equalTo(Map.of("EncryptionOption", "SSE_S3")));
+
+        updateResults(name, "{\"RemoveEncryptionConfiguration\": true}");
+        results(name).body("OutputLocation", equalTo("s3://after/results/"))
+                .body("EncryptionConfiguration", nullValue());
+    }
+
+    private static void updateResults(String name, String updates) {
+        call("UpdateWorkGroup", "{\"WorkGroup\": \"" + name
+                + "\", \"ConfigurationUpdates\": {\"ResultConfigurationUpdates\": " + updates + "}}");
+    }
+
+    private static ValidatableResponse results(String name) {
+        return call("GetWorkGroup", "{\"WorkGroup\": \"" + name + "\"}")
+                .rootPath("WorkGroup.Configuration.ResultConfiguration");
+    }
+
+    private static ValidatableResponse call(String action, String body) {
+        return given().header("X-Amz-Target", "AmazonAthena." + action).contentType(CONTENT_TYPE).body(body)
+                .when().post("/").then().statusCode(200);
     }
 
     @Test

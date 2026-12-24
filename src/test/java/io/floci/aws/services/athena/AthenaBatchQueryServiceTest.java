@@ -1,6 +1,7 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -391,7 +392,8 @@ class AthenaBatchQueryServiceTest {
             };
             athena = new AthenaService(factory, mock(FlociDuckClient.class), mock(GlueService.class), mock(S3Service.class),
                     config, mock(Vertx.class), mock(GlueViewDdlBuilder.class), region,
-                    mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class));
+                    mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class),
+                    mock(IamConditionContextResolver.class));
             batch = new AthenaBatchQueryService(athena, region, MAPPER);
         }
     }

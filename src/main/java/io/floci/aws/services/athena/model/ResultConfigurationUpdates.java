@@ -12,6 +12,12 @@ public class ResultConfigurationUpdates {
     @JsonProperty("RemoveOutputLocation")
     private Boolean removeOutputLocation;
 
+    @JsonProperty("EncryptionConfiguration")
+    private EncryptionConfiguration encryptionConfiguration;
+
+    @JsonProperty("RemoveEncryptionConfiguration")
+    private Boolean removeEncryptionConfiguration;
+
     public ResultConfigurationUpdates() {}
 
     public String getOutputLocation() { return outputLocation; }
@@ -19,5 +25,13 @@ public class ResultConfigurationUpdates {
     public Boolean getRemoveOutputLocation() { return removeOutputLocation; }
     public void setRemoveOutputLocation(Boolean removeOutputLocation) {
         this.removeOutputLocation = removeOutputLocation;
+    }
+    public EncryptionConfiguration getEncryptionConfiguration() { return encryptionConfiguration; }
+    public void setEncryptionConfiguration(EncryptionConfiguration encryptionConfiguration) {
+        this.encryptionConfiguration = encryptionConfiguration;
+    }
+    public Boolean getRemoveEncryptionConfiguration() { return removeEncryptionConfiguration; }
+    public void setRemoveEncryptionConfiguration(Boolean removeEncryptionConfiguration) {
+        this.removeEncryptionConfiguration = removeEncryptionConfiguration;
     }
 }
