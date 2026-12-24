@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
@@ -98,7 +99,7 @@ class JdbcCrawlerSecretIntegrationTest {
         when(redshift.describeClustersForAccount(ACCOUNT, "c1")).thenReturn(List.of(cluster));
         glue = mock(GlueService.class);
         runner = new JdbcCrawlRunner(glue, new RedshiftJdbcTargets(redshift, mock(RedshiftServerlessService.class),
-                secretsManager, mapper, config, roleSecrets), mock(KmsService.class),
+                secretsManager, mapper, config, roleSecrets), anyPasswordKey(mock(KmsService.class)),
                 new RegionResolver(REGION, ACCOUNT), iam, (url, user, password) -> {
                     sessions.add(user + " " + password);
                     return List.of();

@@ -27,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -54,7 +55,7 @@ class GlueCreateRollbackRaceTest {
         StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
         tagging = Mockito.mock(ResourceGroupsTaggingService.class);
         glue = new GlueService(storageFactory, new GlueSchemaRegistryService(storageFactory, regionResolver),
-                regionResolver, tagging, new KmsService(storageFactory, regionResolver));
+                regionResolver, tagging, anyPasswordKey(new KmsService(storageFactory, regionResolver)));
     }
 
     /** The tagging store refuses the create's tags, after another request replaced the resource under the name. */
@@ -156,11 +157,11 @@ class GlueCreateRollbackRaceTest {
     void aConnectionCreatedMeanwhileSurvivesTheRollback() {
         refuseAfter(() -> {
             glue.deleteConnection("raced", REGION);
-            glue.createConnection(connection("raced", "the other request"), null, REGION);
+            glue.createConnection(connection("raced", "the other request"), null, null, REGION);
         });
 
         assertThrows(IllegalStateException.class,
-                () -> glue.createConnection(connection("raced", "ours"), TAGS, REGION));
+                () -> glue.createConnection(connection("raced", "ours"), TAGS, null, REGION));
 
         assertEquals("the other request", glue.getConnection("raced", true).getDescription());
     }

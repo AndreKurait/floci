@@ -7272,3 +7272,54 @@ def _granting(**members):
 def test_mwaa_pages_the_generator_cannot_read_fail_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         mwaa_forwarded(**changed)
+
+
+# What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
+GLUE_PASSWORD_KEY = (
+    "<p>An KMS key that is used to encrypt the connection password. </p> <p>If connection password protection is "
+    "enabled, the caller of <code>CreateConnection</code> and <code>UpdateConnection</code> needs at least "
+    "<code>kms:Encrypt</code> permission on the specified KMS key, to encrypt passwords before storing them in the "
+    "Data Catalog. </p>")
+GLUE_VIA = {"AWS Glue": "glue.AWS_region.amazonaws.com"}
+GLUE_REFERENCE = [
+    service("glue", {"CreateConnection": ["glue:CreateConnection"], "UpdateConnection": ["glue:UpdateConnection"]}),
+    {"Name": "kms", "Actions": [
+        {"Name": "Encrypt", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}]}]
+
+
+def glue_model(documentation=GLUE_PASSWORD_KEY, **changed):
+    return {"metadata": {"endpointPrefix": "glue"},
+            "operations": {"CreateConnection": {}, "UpdateConnection": {}},
+            "shapes": {"ConnectionPasswordEncryption": {"members": {
+                "ReturnConnectionPasswordEncrypted": {"shape": "Boolean"},
+                "AwsKmsKeyId": {"shape": "NameString", "documentation": documentation}}},
+                "NameString": {"type": "string"}}, **changed}
+
+
+def test_a_connection_with_a_password_has_glue_encrypt_it_as_the_caller():
+    found = r.glue_forwarded(GLUE_REFERENCE, GLUE_VIA, glue_model())
+    use = {"action": "kms:Encrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "glue"}
+    assert found == {"glue": {"CreateConnection": [use], "UpdateConnection": [use]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert r.glue_forwarded(GLUE_REFERENCE[1:], GLUE_VIA, glue_model()) == {}
+
+
+def test_the_pinned_model_of_glue_gives_the_vendored_requests():
+    assert r.glue_forwarded(GLUE_REFERENCE, r.load_via_services())["glue"] == json.loads(
+        r.OUTPUT.read_text())["forwarded"]["glue"]
+
+
+@pytest.mark.parametrize("documents, via, model, message", [
+    (GLUE_REFERENCE, {}, glue_model(), "not the glue endpoint"),
+    (GLUE_REFERENCE, GLUE_VIA, glue_model("<p>The key of the connection password.</p>"), "of 0 members"),
+    (GLUE_REFERENCE, GLUE_VIA, glue_model(shapes={name: {"members": {"Key": {
+        "shape": "S", "documentation": GLUE_PASSWORD_KEY}}} for name in ("A", "B")}), "of 2 members"),
+    (GLUE_REFERENCE, GLUE_VIA, glue_model(operations={"CreateConnection": {}}), "UpdateConnection"),
+    ([service("glue", {"CreateConnection": []}), GLUE_REFERENCE[1]], GLUE_VIA, glue_model(), "UpdateConnection"),
+    ([GLUE_REFERENCE[0], {"Name": "kms", "Actions": []}], GLUE_VIA, glue_model(), "key alone"),
+])
+def test_a_glue_model_the_generator_cannot_read_fails_rather_than_dropping_a_check(documents, via, model, message):
+    with pytest.raises(ValueError, match=message):
+        r.glue_forwarded(documents, via, model)

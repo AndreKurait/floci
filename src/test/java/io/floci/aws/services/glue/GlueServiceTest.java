@@ -74,6 +74,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -165,7 +166,7 @@ class GlueServiceTest {
                 new InMemoryStorage<String, DataQualityRuleset>(),
                 new InMemoryStorage<String, Trigger>(),
                 new InMemoryStorage<String, Workflow>(),
-                schemaRegistryService, customEntities, regionResolver, tagging, kmsService);
+                schemaRegistryService, customEntities, regionResolver, tagging, anyPasswordKey(kmsService));
         glueService.createDatabase(new Database("db1"));
     }
 
@@ -2261,7 +2262,7 @@ class GlueServiceTest {
 
     @Test
     void connectionCanBeCreatedFetchedUpdatedAndDeleted() {
-        assertEquals("READY", glueService.createConnection(jdbcConnection("orders"), null, REGION));
+        assertEquals("READY", glueService.createConnection(jdbcConnection("orders"), null, null, REGION));
 
         Connection fetched = glueService.getConnection("orders", false);
         assertEquals("orders", fetched.getName());
@@ -2280,7 +2281,7 @@ class GlueServiceTest {
         redefinition.setName("orders");
         redefinition.setConnectionType("JDBC");
         redefinition.setConnectionProperties(Map.of("JDBC_CONNECTION_URL", "jdbc:postgresql://db2.internal:5432/orders"));
-        glueService.updateConnection("orders", redefinition, REGION);
+        glueService.updateConnection("orders", redefinition, null, REGION);
 
         Connection updated = glueService.getConnection("orders", false);
         assertEquals("jdbc:postgresql://db2.internal:5432/orders", updated.getConnectionProperties().get("JDBC_CONNECTION_URL"));
@@ -2298,14 +2299,14 @@ class GlueServiceTest {
 
     @Test
     void connectionRejectsDuplicateCreationAndUpdateOfAMissingOne() {
-        glueService.createConnection(jdbcConnection("dup"), null, REGION);
+        glueService.createConnection(jdbcConnection("dup"), null, null, REGION);
 
         AwsException duplicate = assertThrows(AwsException.class,
-                () -> glueService.createConnection(jdbcConnection("dup"), null, REGION));
+                () -> glueService.createConnection(jdbcConnection("dup"), null, null, REGION));
         assertEquals("AlreadyExistsException", duplicate.getErrorCode());
 
         AwsException missing = assertThrows(AwsException.class,
-                () -> glueService.updateConnection("absent", jdbcConnection("absent"), REGION));
+                () -> glueService.updateConnection("absent", jdbcConnection("absent"), null, REGION));
         assertEquals("EntityNotFoundException", missing.getErrorCode());
 
         AwsException missingDelete = assertThrows(AwsException.class,
@@ -2318,37 +2319,37 @@ class GlueServiceTest {
         ConnectionInput noName = jdbcConnection("x");
         noName.setName(" ");
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(noName, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(noName, null, null, REGION)).getErrorCode());
 
         ConnectionInput longName = jdbcConnection("n".repeat(256));
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(longName, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(longName, null, null, REGION)).getErrorCode());
 
         ConnectionInput unknownType = jdbcConnection("t");
         unknownType.setConnectionType("FTP");
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(unknownType, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(unknownType, null, null, REGION)).getErrorCode());
 
         ConnectionInput noProperties = jdbcConnection("p");
         noProperties.setConnectionProperties(null);
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(noProperties, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(noProperties, null, null, REGION)).getErrorCode());
 
         ConnectionInput unknownKey = jdbcConnection("k");
         unknownKey.setConnectionProperties(Map.of("HOSTNAME", "db"));
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(unknownKey, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(unknownKey, null, null, REGION)).getErrorCode());
 
         ConnectionInput tooManyCriteria = jdbcConnection("m");
         tooManyCriteria.setMatchCriteria(List.of("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"));
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(tooManyCriteria, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(tooManyCriteria, null, null, REGION)).getErrorCode());
 
         // A NETWORK connection carries no properties at all, only VPC placement.
         ConnectionInput network = jdbcConnection("vpc-only");
         network.setConnectionType("NETWORK");
         network.setConnectionProperties(Map.of());
-        assertEquals("READY", glueService.createConnection(network, null, REGION));
+        assertEquals("READY", glueService.createConnection(network, null, null, REGION));
     }
 
     @Test
@@ -2358,7 +2359,7 @@ class GlueServiceTest {
         properties.put("ENCRYPTED_PASSWORD", "AQICAHg...");
         properties.put("SECRET_ID", "prod/orders");
         input.setConnectionProperties(properties);
-        glueService.createConnection(input, null, REGION);
+        glueService.createConnection(input, null, null, REGION);
 
         Connection hidden = glueService.getConnection("hidden", true);
         assertNull(hidden.getConnectionProperties().get("PASSWORD"));
@@ -2377,12 +2378,12 @@ class GlueServiceTest {
 
     @Test
     void getConnectionsFiltersByCriteriaTypeAndSchemaVersionAndPages() {
-        glueService.createConnection(jdbcConnection("b-orders"), null, REGION);
+        glueService.createConnection(jdbcConnection("b-orders"), null, null, REGION);
         ConnectionInput kafka = jdbcConnection("a-events");
         kafka.setConnectionType("KAFKA");
         kafka.setMatchCriteria(List.of("events"));
         kafka.setConnectionProperties(Map.of("KAFKA_BOOTSTRAP_SERVERS", "broker:9092"));
-        glueService.createConnection(kafka, null, REGION);
+        glueService.createConnection(kafka, null, null, REGION);
         ConnectionInput saas = jdbcConnection("c-crm");
         saas.setConnectionType("SALESFORCE");
         saas.setMatchCriteria(null);
@@ -2392,7 +2393,7 @@ class GlueServiceTest {
         auth.setSecretArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:crm");
         auth.setBasicAuthenticationCredentials(Map.of("Username", "u", "Password", "p"));
         saas.setAuthenticationConfiguration(auth);
-        glueService.createConnection(saas, null, REGION);
+        glueService.createConnection(saas, null, null, REGION);
 
         List<Connection> all = glueService.getConnections(null, null, null, false, null, null).items();
         assertEquals(List.of("a-events", "b-orders", "c-crm"), all.stream().map(Connection::getName).toList());
@@ -2425,7 +2426,7 @@ class GlueServiceTest {
     /** Creates one connection per name, then runs BatchDeleteConnection with namesToDelete. */
     private GlueService.BatchDeleteConnectionResult batchDeleteAfterCreating(
             List<String> toCreate, List<String> namesToDelete) {
-        toCreate.forEach(name -> glueService.createConnection(jdbcConnection(name), null, REGION));
+        toCreate.forEach(name -> glueService.createConnection(jdbcConnection(name), null, null, REGION));
         return glueService.batchDeleteConnections(namesToDelete, REGION);
     }
 
@@ -2458,8 +2459,8 @@ class GlueServiceTest {
 
     @Test
     void batchDeleteConnectionRejectsANullMemberBeforeDeletingAnything() {
-        glueService.createConnection(jdbcConnection("keep-a"), null, REGION);
-        glueService.createConnection(jdbcConnection("null"), null, REGION);
+        glueService.createConnection(jdbcConnection("keep-a"), null, null, REGION);
+        glueService.createConnection(jdbcConnection("null"), null, null, REGION);
 
         AwsException rejected = assertThrows(AwsException.class, () -> glueService.batchDeleteConnections(
                 Arrays.asList("keep-a", null, "absent"), REGION));
@@ -2471,7 +2472,7 @@ class GlueServiceTest {
 
     @Test
     void testConnectionAcceptsAnExistingNameOrAWellFormedInlineDefinition() {
-        glueService.createConnection(jdbcConnection("probe"), null, REGION);
+        glueService.createConnection(jdbcConnection("probe"), null, null, REGION);
         glueService.testConnection("probe", null, null);
         glueService.testConnection(null, "JDBC", Map.of("JDBC_CONNECTION_URL", "jdbc:mysql://h:3306/d"));
 
@@ -2485,7 +2486,7 @@ class GlueServiceTest {
 
     @Test
     void connectionTagsAreKeptUnderTheConnectionArnAndRemovedOnDelete() {
-        glueService.createConnection(jdbcConnection("tagged"), Map.of("env", "dev"), REGION);
+        glueService.createConnection(jdbcConnection("tagged"), Map.of("env", "dev"), null, REGION);
 
         String arn = "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":connection/tagged";
         assertEquals("dev", glueService.getTags(arn, REGION).get("env"));
@@ -2611,7 +2612,7 @@ class GlueServiceTest {
         enableConnectionPasswordEncryption(keyId);
 
         ConnectionInput jdbc = jdbcConnection("enc-jdbc");
-        glueService.createConnection(jdbc, null, REGION);
+        glueService.createConnection(jdbc, null, null, REGION);
         Connection stored = glueService.getConnection("enc-jdbc", false);
         assertNull(stored.getConnectionProperties().get("PASSWORD"));
         String encrypted = stored.getConnectionProperties().get("ENCRYPTED_PASSWORD");
@@ -2631,7 +2632,7 @@ class GlueServiceTest {
         properties.put("KAFKA_SASL_SCRAM_PASSWORD", "scram-pw");
         properties.put("KAFKA_CLIENT_KEYSTORE_PASSWORD", "ks-pw");
         kafka.setConnectionProperties(properties);
-        glueService.createConnection(kafka, null, REGION);
+        glueService.createConnection(kafka, null, null, REGION);
         Map<String, String> kafkaStored = glueService.getConnection("enc-kafka", false).getConnectionProperties();
         assertNull(kafkaStored.get("KAFKA_SASL_SCRAM_PASSWORD"));
         assertNull(kafkaStored.get("KAFKA_CLIENT_KEYSTORE_PASSWORD"));
@@ -2642,7 +2643,7 @@ class GlueServiceTest {
         // An update goes through the same path.
         ConnectionInput redefinition = jdbcConnection("enc-jdbc");
         redefinition.setConnectionProperties(Map.of("JDBC_CONNECTION_URL", "jdbc:x://h/d", "PASSWORD", "changed"));
-        glueService.updateConnection("enc-jdbc", redefinition, REGION);
+        glueService.updateConnection("enc-jdbc", redefinition, null, REGION);
         Map<String, String> afterUpdate = glueService.getConnection("enc-jdbc", false).getConnectionProperties();
         assertNull(afterUpdate.get("PASSWORD"));
         assertEquals("changed", new String(kmsService.decrypt(
@@ -2653,7 +2654,7 @@ class GlueServiceTest {
     void connectionPasswordEncryptionFailuresAreGlueEncryptionExceptions() {
         enableConnectionPasswordEncryption("arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000");
         AwsException unknownKey = assertThrows(AwsException.class,
-                () -> glueService.createConnection(jdbcConnection("enc-bad-key"), null, REGION));
+                () -> glueService.createConnection(jdbcConnection("enc-bad-key"), null, null, REGION));
         assertEquals("GlueEncryptionException", unknownKey.getErrorCode());
         assertEquals("EntityNotFoundException",
                 assertThrows(AwsException.class, () -> glueService.getConnection("enc-bad-key", false)).getErrorCode());
@@ -2661,13 +2662,13 @@ class GlueServiceTest {
         enableConnectionPasswordEncryption(null);
         assertEquals("GlueEncryptionException",
                 assertThrows(AwsException.class,
-                        () -> glueService.createConnection(jdbcConnection("enc-no-key"), null, REGION)).getErrorCode());
+                        () -> glueService.createConnection(jdbcConnection("enc-no-key"), null, null, REGION)).getErrorCode());
 
         // A connection without any password property is unaffected by the setting.
         ConnectionInput network = jdbcConnection("enc-network");
         network.setConnectionType("NETWORK");
         network.setConnectionProperties(Map.of());
-        assertEquals("READY", glueService.createConnection(network, null, REGION));
+        assertEquals("READY", glueService.createConnection(network, null, null, REGION));
     }
 
     private static List<String> names(GlueService.Page<Table> page) {

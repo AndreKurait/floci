@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.glue.GlueJsonHandler;
@@ -47,9 +48,22 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
     /** The member of a connection's snapshot that names its passwords: the id they are held under, and their digests. */
     private static final String PASSWORDS_MEMBER = "FlociPasswords";
 
+    /** The requests that encrypt a connection's passwords, which AWS KMS has to allow whoever deploys the stack. */
+    private static final Set<String> ENCRYPTING = Set.of("CreateConnection", "UpdateConnection");
+
+    private final CfnResourceAccess access;
+
     @Inject
-    public GlueDefinitionCfnProvisioner(GlueService glue, GlueJsonHandler handler) {
+    public GlueDefinitionCfnProvisioner(GlueService glue, GlueJsonHandler handler, CfnResourceAccess access) {
         super(glue, handler);
+        this.access = access;
+    }
+
+    @Override
+    Object send(String action, JsonNode request, String region) throws Exception {
+        return ENCRYPTING.contains(action)
+                ? handler.handleAs(access.requester(region).orElse(null), action, request, region).getEntity()
+                : super.send(action, request, region);
     }
 
     @Override

@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -73,9 +74,9 @@ class JdbcCrawlRunnerTest {
     void setUp() {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT_ID);
         StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
-        KmsService kmsService = new KmsService(storageFactory, regionResolver);
+        ConnectionPasswordKey passwordKey = anyPasswordKey(new KmsService(storageFactory, regionResolver));
         glueService = new GlueService(storageFactory, new GlueSchemaRegistryService(storageFactory, regionResolver),
-                regionResolver, new ResourceGroupsTaggingService(storageFactory), kmsService);
+                regionResolver, new ResourceGroupsTaggingService(storageFactory), passwordKey);
         jdbcTargets = mock(RedshiftJdbcTargets.class);
         iamService = mock(IamService.class);
         when(jdbcTargets.resolve(eq(ACCOUNT_ID), eq(REGION), any(RedshiftJdbcUrl.class)))
@@ -89,7 +90,7 @@ class JdbcCrawlRunnerTest {
             }
             return tables;
         };
-        runner = new JdbcCrawlRunner(glueService, jdbcTargets, kmsService, regionResolver, iamService, reader);
+        runner = new JdbcCrawlRunner(glueService, jdbcTargets, passwordKey, regionResolver, iamService, reader);
         glueService.createDatabase(new Database("lake"));
     }
 
@@ -98,7 +99,7 @@ class JdbcCrawlRunnerTest {
         input.setName(name);
         input.setConnectionType("JDBC");
         input.setConnectionProperties(new LinkedHashMap<>(properties));
-        glueService.createConnection(input, null, REGION);
+        glueService.createConnection(input, null, null, REGION);
     }
 
     private void passwordConnection(String name) {
@@ -361,7 +362,7 @@ class JdbcCrawlRunnerTest {
         authentication.setAuthenticationType("BASIC");
         authentication.setSecretArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:rs-AbCdEf");
         input.setAuthenticationConfiguration(authentication);
-        glueService.createConnection(input, null, REGION);
+        glueService.createConnection(input, null, null, REGION);
         when(jdbcTargets.credentialsFromSecret(crawlerRole("auth"),
                 "arn:aws:secretsmanager:us-east-1:000000000000:secret:rs-AbCdEf", REGION)).thenReturn(new DatabaseSecretCredentials("auth-user", "auth-pass"));
         create(crawler("auth", target("by-auth", "dev/public/%")));

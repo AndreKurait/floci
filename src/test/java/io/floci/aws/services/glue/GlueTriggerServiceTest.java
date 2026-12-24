@@ -42,6 +42,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -65,7 +66,7 @@ class GlueTriggerServiceTest {
         StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
         glueService = new GlueService(storageFactory, new GlueSchemaRegistryService(storageFactory, regionResolver),
                 regionResolver, new ResourceGroupsTaggingService(storageFactory),
-                new KmsService(storageFactory, regionResolver));
+                anyPasswordKey(new KmsService(storageFactory, regionResolver)));
         jobRuns = new GlueJobRunService(new InMemoryStorage<>(), new InMemoryStorage<>(), glueService, 0, Clock.systemUTC());
         crawls = new GlueCrawlerRunService(new InMemoryStorage<>(), new InMemoryStorage<>(), glueService, 0, Clock.systemUTC());
         triggers = new GlueTriggerService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), glueService, jobRuns, crawls);

@@ -47,7 +47,7 @@ import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.glue.schemaregistry.SchemaToColumnsConverter;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaVersion;
-import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -228,14 +228,14 @@ public class GlueService {
     private final GlueCustomEntityService customEntities;
     private final RegionResolver regionResolver;
     private final ResourceGroupsTaggingService resourceGroupsTaggingService;
-    private final KmsService kmsService;
+    private final ConnectionPasswordKey passwordKey;
 
     public GlueService(StorageFactory storageFactory,
                        GlueSchemaRegistryService schemaRegistryService,
                        RegionResolver regionResolver,
                        ResourceGroupsTaggingService resourceGroupsTaggingService,
-                       KmsService kmsService) {
-        this(storageFactory, schemaRegistryService, regionResolver, resourceGroupsTaggingService, kmsService,
+                       ConnectionPasswordKey passwordKey) {
+        this(storageFactory, schemaRegistryService, regionResolver, resourceGroupsTaggingService, passwordKey,
                 new GlueCustomEntityService(storageFactory, regionResolver, JSON, resourceGroupsTaggingService));
     }
 
@@ -244,7 +244,7 @@ public class GlueService {
                        GlueSchemaRegistryService schemaRegistryService,
                        RegionResolver regionResolver,
                        ResourceGroupsTaggingService resourceGroupsTaggingService,
-                       KmsService kmsService, GlueCustomEntityService customEntities) {
+                       ConnectionPasswordKey passwordKey, GlueCustomEntityService customEntities) {
         this.databaseStore = new RegionScopedStorage<>(storageFactory, regionResolver,
                 "glue", "databases.json", new TypeReference<>() {});
         this.tableStore = new RegionScopedStorage<>(storageFactory, regionResolver,
@@ -285,7 +285,7 @@ public class GlueService {
         this.customEntities = customEntities;
         this.regionResolver = regionResolver;
         this.resourceGroupsTaggingService = resourceGroupsTaggingService;
-        this.kmsService = kmsService;
+        this.passwordKey = passwordKey;
     }
 
     GlueService(StorageBackend<String, Database> databaseStore,
@@ -310,7 +310,7 @@ public class GlueService {
                 GlueCustomEntityService customEntities,
                 RegionResolver regionResolver,
                 ResourceGroupsTaggingService resourceGroupsTaggingService,
-                KmsService kmsService) {
+                ConnectionPasswordKey passwordKey) {
         this.databaseStore = databaseStore;
         this.tableStore = tableStore;
         this.tableVersionStore = tableVersionStore;
@@ -333,7 +333,7 @@ public class GlueService {
         this.customEntities = customEntities;
         this.regionResolver = regionResolver;
         this.resourceGroupsTaggingService = resourceGroupsTaggingService;
-        this.kmsService = kmsService;
+        this.passwordKey = passwordKey;
     }
 
     GlueCustomEntityService customEntities() {
@@ -3031,7 +3031,8 @@ public class GlueService {
 
     // ---- Connections -----------------------------------------------------------------------
 
-    public String createConnection(ConnectionInput input, Map<String, String> tags, String region) {
+    /** Creates the connection {@code input} defines, its passwords encrypted as {@code caller} where they are to be. */
+    public String createConnection(ConnectionInput input, Map<String, String> tags, Caller caller, String region) {
         validateConnectionInput(input);
         // Connections keep their case, as jobs and crawlers do: AWS matches the name exactly.
         String name = input.getName();
@@ -3040,7 +3041,7 @@ public class GlueService {
         }
         Instant now = Instant.now();
         Connection connection = toConnection(input);
-        encryptConnectionPasswords(connection.getConnectionProperties(), region);
+        encryptConnectionPasswords(connection.getConnectionProperties(), "CreateConnection", name, caller, region);
         connection.setCreationTime(now);
         connection.setLastUpdatedTime(now);
         connectionStore.put(name, connection);
@@ -3089,16 +3090,17 @@ public class GlueService {
     /**
      * UpdateConnection takes a ConnectionInput that "redefines the connection in question"
      * (API reference), so the stored definition is replaced rather than merged: a member left
-     * out of the input is gone afterwards. The connection keeps its name and creation time.
+     * out of the input is gone afterwards. The connection keeps its name and creation time, and
+     * its passwords are encrypted as {@code caller} where they are to be.
      */
-    public void updateConnection(String name, ConnectionInput input, String region) {
+    public void updateConnection(String name, ConnectionInput input, Caller caller, String region) {
         validateRequired(name, "Name");
         validateRequired(input, "ConnectionInput");
         Connection existing = connectionStore.get(name)
                 .orElseThrow(() -> GlueErrors.connectionNotFoundNamed(name));
         validateConnectionInput(input);
         Connection updated = toConnection(input);
-        encryptConnectionPasswords(updated.getConnectionProperties(), region);
+        encryptConnectionPasswords(updated.getConnectionProperties(), "UpdateConnection", name, caller, region);
         updated.setName(existing.getName());
         updated.setCreationTime(existing.getCreationTime());
         updated.setLastUpdatedTime(Instant.now());
@@ -3360,12 +3362,13 @@ public class GlueService {
 
     /**
      * Applies the catalog's ConnectionPasswordEncryption to a connection being created or
-     * updated: each plaintext password property is encrypted with the configured KMS key and
-     * stored under its ENCRYPTED_ name (the Connection structure documents each pair), so every
-     * later read returns it encrypted. A KMS failure is the GlueEncryptionException both
-     * operations list.
+     * updated: each plaintext password property is encrypted with the configured KMS key, as
+     * {@code caller}, and stored under its ENCRYPTED_ name (the Connection structure documents
+     * each pair), so every later read returns it encrypted. A KMS failure, a refusal of the
+     * caller included, is the GlueEncryptionException both operations list.
      */
-    private void encryptConnectionPasswords(Map<String, String> properties, String region) {
+    private void encryptConnectionPasswords(Map<String, String> properties, String operation, String name,
+                                            Caller caller, String region) {
         ConnectionPasswordEncryption setting = getDataCatalogEncryptionSettings().getConnectionPasswordEncryption();
         if (setting == null || !Boolean.TRUE.equals(setting.getReturnConnectionPasswordEncrypted())) {
             return;
@@ -3380,15 +3383,15 @@ public class GlueService {
                 throw new AwsException("GlueEncryptionException",
                         "Connection password encryption is enabled but the catalog settings name no AwsKmsKeyId.", 400);
             }
-            byte[] ciphertext;
+            String ciphertext;
             try {
-                ciphertext = kmsService.encrypt(keyId, plaintext.getBytes(StandardCharsets.UTF_8), region);
+                ciphertext = passwordKey.encrypt(operation, keyId, plaintext, connectionArn(region, name), caller);
             } catch (AwsException e) {
                 throw new AwsException("GlueEncryptionException",
                         "An encryption operation failed: " + e.getMessage(), 400);
             }
             properties.remove(pair.getKey());
-            properties.put(pair.getValue(), Base64.getEncoder().encodeToString(ciphertext));
+            properties.put(pair.getValue(), ciphertext);
         }
     }
 

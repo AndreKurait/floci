@@ -25,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -51,7 +52,7 @@ class GlueCreateWithTagsRollbackTest {
         StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
         tagging = Mockito.mock(ResourceGroupsTaggingService.class);
         glue = new GlueService(storageFactory, new GlueSchemaRegistryService(storageFactory, regionResolver),
-                regionResolver, tagging, new KmsService(storageFactory, regionResolver));
+                regionResolver, tagging, anyPasswordKey(new KmsService(storageFactory, regionResolver)));
     }
 
     private void refuseTags() {
@@ -126,7 +127,7 @@ class GlueCreateWithTagsRollbackTest {
         input.setConnectionType("JDBC");
         input.setConnectionProperties(new LinkedHashMap<>(Map.of("JDBC_CONNECTION_URL", "jdbc:postgresql://db/x")));
         refuseTags();
-        assertThrows(IllegalStateException.class, () -> glue.createConnection(input, TAGS, REGION));
+        assertThrows(IllegalStateException.class, () -> glue.createConnection(input, TAGS, null, REGION));
         assertThrows(AwsException.class, () -> glue.getConnection("tagged", true));
     }
 

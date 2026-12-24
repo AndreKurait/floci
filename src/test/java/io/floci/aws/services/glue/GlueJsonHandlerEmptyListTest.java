@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -43,7 +44,8 @@ class GlueJsonHandlerEmptyListTest {
                 new GlueSchemaRegistryService(storageFactory, regionResolver);
         GlueService glueService = new GlueService(
             storageFactory, schemaRegistryService, regionResolver,
-            new ResourceGroupsTaggingService(storageFactory), new KmsService(storageFactory, regionResolver));
+            new ResourceGroupsTaggingService(storageFactory),
+            anyPasswordKey(new KmsService(storageFactory, regionResolver)));
         GlueJobRunService jobRunService =
                 new GlueJobRunService(new InMemoryStorage<>(), new InMemoryStorage<>(), glueService, 0, Clock.systemUTC());
         GlueCrawlerRunService crawlerRunService =

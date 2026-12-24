@@ -6798,6 +6798,24 @@
           }
         }
       ]
+    },
+    "glue": {
+      "CreateConnection": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "glue"
+        }
+      ],
+      "UpdateConnection": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "glue"
+        }
+      ]
     }
   },
   "forwardedKeys": {

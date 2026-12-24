@@ -930,7 +930,8 @@ final class CfnProvisionerFixture {
             discovered.add(new ResourceExplorer2CfnProvisioner(mock(ResourceExplorer2Service.class)));
             discovered.add(new CodeGuruReviewerCfnProvisioner(mock(CodeGuruReviewerService.class)));
             discovered.add(new GlueTableCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
-            discovered.add(new GlueDefinitionCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
+            discovered.add(new GlueDefinitionCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class),
+                    mock(CfnResourceAccess.class)));
             if (logsService != null) {
                 discovered.add(new LogsCfnProvisioner(logsService, mock(LogGroupKeyAuthorizer.class)));
                 discovered.add(new LogsLogStreamCfnProvisioner(logsService));

@@ -5558,6 +5558,56 @@ def _aps_kms_request(kms_model: dict, action: str, parameters: dict, via: str) -
     return request
 
 
+# What botocore's model of AWS Glue says of the key connection passwords are encrypted with, without its markup.
+GLUE_PASSWORD_KEY_RE = re.compile(r"\bthe caller of (?P<operations>\w+(?:(?:, (?:and )?| and )\w+)*) needs at least "
+                                  r"(?P<action>kms:\w+) permission on the specified KMS key\b")
+GLUE_VIA_SERVICE_NAME = "AWS Glue"
+
+
+def glue_forwarded(documents: list[dict], via_services: dict[str, str], model: dict | None = None
+                   ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request an AWS Glue connection operation has AWS Glue make as the caller, on the key the Data
+    Catalog's settings give connection passwords, from botocore's model of AWS Glue (`model`, unless given): "If
+    connection password protection is enabled, the caller of CreateConnection and UpdateConnection needs at least
+    kms:Encrypt permission on the specified KMS key, to encrypt passwords before storing them in the Data Catalog." The
+    one member of the model saying so names the operations and the action.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the AWS KMS guide gives the value `glue.<Region>.amazonaws.com` (`via_services`, `load_via_services`),
+    and the model's endpoint prefix. None carries an encryption context or `calledVia`: no page gives either.
+
+    A model saying so of no member or of more than one, an operation the model or the reference does not have, or an
+    action the reference does not give a key alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    glue = by_name.get("glue")
+    if glue is None or "kms" not in by_name:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "glue"))
+    endpoint = model["metadata"]["endpointPrefix"]
+    if via_services.get(GLUE_VIA_SERVICE_NAME) != f"{endpoint}.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS guide gives {GLUE_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(GLUE_VIA_SERVICE_NAME)}, not the {endpoint} endpoint in the Region")
+    said = [found for shape in model["shapes"].values() for member in (shape.get("members") or {}).values()
+            if (found := GLUE_PASSWORD_KEY_RE.search(_plain(member.get("documentation") or ""))) is not None]
+    if len(said) != 1:
+        raise ValueError(f"botocore's model of AWS Glue says of {len(said)} members what the caller of a connection "
+                         f"operation needs on the key of its password, not of one")
+    listed_operations = {operation.get("Name") for operation in glue.get("Operations") or []}
+    operations = re.split(r", (?:and )?| and ", said[0].group("operations"))
+    unknown = [name for name in operations if name not in model["operations"] or name not in listed_operations]
+    if unknown:
+        raise ValueError(f"botocore's model of AWS Glue gives {unknown} the key of a connection's password, which it or "
+                         f"the Service Reference does not list")
+    action = said[0].group("action")
+    listed, kinds = _action_and_types(by_name, action)
+    if listed is None or kinds != ["key"]:
+        raise ValueError(f"AWS Glue makes {action} as the caller, an action the Service Reference does not give a key "
+                         f"alone")
+    use = _forwarded_use(action, listed, kinds[0], endpoint)
+    return {"glue": {name: [use] for name in sorted(operations)}}
+
+
 def secret_references(documents: list[dict], source: dict) -> dict[str, dict]:
     """What a Parameter Store read of a parameter referencing a Secrets Manager secret needs of the caller on the
     secret, from the vendored pages (`source`, `load_ssm_secret_references`). The Systems Manager user guide: "When you
@@ -7393,7 +7443,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **kinesis_forwarded(documents, load_kinesis_kms_permissions(), load_via_services()),
                       **events_forwarded(documents, load_eventbridge_kms_permissions(), load_via_services()),
                       **aps_forwarded(documents, load_aps_kms_permissions()),
-                      **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
+                      **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
+                      **glue_forwarded(documents, load_via_services())},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
@@ -8988,7 +9039,8 @@ def main(argv: list[str] | None = None) -> int:
                                   **kinesis_forwarded(documents, load_kinesis_kms_permissions(), load_via_services()),
                                   **events_forwarded(documents, load_eventbridge_kms_permissions(), load_via_services()),
                                   **aps_forwarded(documents, aps_permissions),
-                                  **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
+                                  **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
+                                  **glue_forwarded(documents, load_via_services())},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),

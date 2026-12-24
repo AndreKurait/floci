@@ -18,18 +18,15 @@ import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
-import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -67,22 +64,23 @@ public class JdbcCrawlRunner implements CrawlRunner {
 
     private final GlueService glueService;
     private final RedshiftJdbcTargets jdbcTargets;
-    private final KmsService kmsService;
+    private final ConnectionPasswordKey passwordKey;
     private final RegionResolver regionResolver;
     private final IamService iamService;
     private final JdbcCatalogReader reader;
 
     @Inject
-    public JdbcCrawlRunner(GlueService glueService, RedshiftJdbcTargets jdbcTargets, KmsService kmsService,
-                           RegionResolver regionResolver, IamService iamService) {
-        this(glueService, jdbcTargets, kmsService, regionResolver, iamService, new PostgresCatalogReader());
+    public JdbcCrawlRunner(GlueService glueService, RedshiftJdbcTargets jdbcTargets,
+                           ConnectionPasswordKey passwordKey, RegionResolver regionResolver, IamService iamService) {
+        this(glueService, jdbcTargets, passwordKey, regionResolver, iamService, new PostgresCatalogReader());
     }
 
-    JdbcCrawlRunner(GlueService glueService, RedshiftJdbcTargets jdbcTargets, KmsService kmsService,
-                    RegionResolver regionResolver, IamService iamService, JdbcCatalogReader reader) {
+    JdbcCrawlRunner(GlueService glueService, RedshiftJdbcTargets jdbcTargets,
+                    ConnectionPasswordKey passwordKey, RegionResolver regionResolver, IamService iamService,
+                    JdbcCatalogReader reader) {
         this.glueService = glueService;
         this.jdbcTargets = jdbcTargets;
-        this.kmsService = kmsService;
+        this.passwordKey = passwordKey;
         this.regionResolver = regionResolver;
         this.iamService = iamService;
         this.reader = reader;
@@ -198,8 +196,13 @@ public class JdbcCrawlRunner implements CrawlRunner {
         String user = properties.get("USERNAME");
         String password = properties.get("PASSWORD");
         if (password == null && properties.get("ENCRYPTED_PASSWORD") != null) {
-            password = new String(kmsService.decrypt(Base64.getDecoder().decode(properties.get("ENCRYPTED_PASSWORD")),
-                    region), StandardCharsets.UTF_8);
+            try {
+                password = passwordKey.decrypt(crawlerRole(crawler, region), properties.get("ENCRYPTED_PASSWORD"),
+                        region);
+            } catch (AwsException e) {
+                throw new IllegalStateException("The password of connection " + connection.getName()
+                        + " cannot be decrypted: " + e.getMessage(), e);
+            }
         }
         if (user == null || password == null) {
             throw new IllegalStateException("Connection " + connection.getName()
@@ -210,7 +213,7 @@ public class JdbcCrawlRunner implements CrawlRunner {
 
     /**
      * The role a crawl runs as, given by name or ARN: the Glue developer guide's crawler prerequisites have the
-     * crawler assume its permissions, among them reading the secret of a connection.
+     * crawler assume its permissions, among them reading the secret of a connection or decrypting its password.
      */
     private ServiceRole crawlerRole(Crawler crawler, String region) {
         String account = regionResolver.getAccountId();

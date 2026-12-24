@@ -52,6 +52,7 @@ import io.floci.aws.services.glue.schemaregistry.model.RegistryId;
 import io.floci.aws.services.glue.schemaregistry.model.Schema;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaVersion;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -158,11 +159,21 @@ public class GlueJsonHandler {
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
-        return handle(action, request, region, null);
+        return handle(action, request, region, null, null);
     }
 
     public Response handle(String action, JsonNode request, String region, String authorization) throws Exception {
-        Response response = dispatch(action, request, region, authorization);
+        return handle(action, request, region, authorization, Caller.signer(authorization));
+    }
+
+    /** {@code action} as {@code caller}, for a request nobody signed here: one a CloudFormation stack makes. */
+    public Response handleAs(Caller caller, String action, JsonNode request, String region) throws Exception {
+        return handle(action, request, region, null, caller);
+    }
+
+    private Response handle(String action, JsonNode request, String region, String authorization, Caller caller)
+            throws Exception {
+        Response response = dispatch(action, request, region, authorization, caller);
         // Runs and crawls finish when they are started, stopped or read (they settle on read), so
         // after those requests an activated CONDITIONAL trigger watching them gets to fire. Catalog
         // and definition requests cannot finish a run and skip the evaluation.
@@ -172,7 +183,8 @@ public class GlueJsonHandler {
         return response;
     }
 
-    private Response dispatch(String action, JsonNode request, String region, String authorization) throws Exception {
+    private Response dispatch(String action, JsonNode request, String region, String authorization, Caller caller)
+            throws Exception {
         requireDefaultCatalogForUnsupportedActions(action, request, region);
         return switch (action) {
             case "CreateCustomEntityType" -> Response.ok(customEntities.create(request, region)).build();
@@ -549,10 +561,10 @@ public class GlueJsonHandler {
                 crawlerRunService.stopCrawlerSchedule(JsonNodes.asText(request.path("CrawlerName"), null));
                 yield Response.ok(Map.of()).build();
             }
-            case "CreateConnection" -> handleCreateConnection(request, region);
+            case "CreateConnection" -> handleCreateConnection(request, caller, region);
             case "GetConnection" -> handleGetConnection(request, authorization, region);
             case "GetConnections" -> handleGetConnections(request);
-            case "UpdateConnection" -> handleUpdateConnection(request, region);
+            case "UpdateConnection" -> handleUpdateConnection(request, caller, region);
             case "DeleteConnection" -> {
                 glueService.deleteConnection(JsonNodes.asText(request.path("ConnectionName"), null), region);
                 yield Response.ok(Map.of()).build();
@@ -1515,14 +1527,14 @@ public class GlueJsonHandler {
         return Response.ok().build();
     }
 
-    private Response handleCreateConnection(JsonNode request, String region) throws Exception {
+    private Response handleCreateConnection(JsonNode request, Caller caller, String region) throws Exception {
         ConnectionInput input = request.hasNonNull("ConnectionInput")
                 ? mapper.treeToValue(request.get("ConnectionInput"), ConnectionInput.class)
                 : null;
         Map<String, String> tags = request.hasNonNull("Tags")
                 ? mapper.convertValue(request.get("Tags"), STRING_MAP)
                 : null;
-        String status = glueService.createConnection(input, tags, region);
+        String status = glueService.createConnection(input, tags, caller, region);
         return Response.ok(Map.of("CreateConnectionStatus", status)).build();
     }
 
@@ -1551,11 +1563,11 @@ public class GlueJsonHandler {
         return Response.ok(pageResponse("ConnectionList", page.items(), page.nextToken())).build();
     }
 
-    private Response handleUpdateConnection(JsonNode request, String region) throws Exception {
+    private Response handleUpdateConnection(JsonNode request, Caller caller, String region) throws Exception {
         ConnectionInput input = request.hasNonNull("ConnectionInput")
                 ? mapper.treeToValue(request.get("ConnectionInput"), ConnectionInput.class)
                 : null;
-        glueService.updateConnection(JsonNodes.asText(request.path("Name"), null), input, region);
+        glueService.updateConnection(JsonNodes.asText(request.path("Name"), null), input, caller, region);
         return Response.ok(Map.of()).build();
     }
 

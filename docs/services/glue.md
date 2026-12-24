@@ -144,6 +144,15 @@ was switched on keep their plaintext: the developer guide ("Encrypting connectio
 password is encrypted "was determined when the connection was created or updated", so the setting is not applied
 retroactively.
 
+With IAM enforcement on, whoever creates or updates a connection with a password needs `kms:Encrypt` on that key: "If
+connection password protection is enabled, the caller of `CreateConnection` and `UpdateConnection` needs at least
+`kms:Encrypt` permission on the specified AWS KMS key"
+([ConnectionPasswordEncryption](https://docs.aws.amazon.com/glue/latest/webapi/API_ConnectionPasswordEncryption.html)).
+Glue makes the request for the caller, so `kms:ViaService` is `glue.<region>.amazonaws.com`, and the key's policy is
+asked too. For a stack's `AWS::Glue::Connection` the caller is the stack's role or, without one, whoever runs the stack
+operation. A refusal is the `GlueEncryptionException` with AWS KMS's message, which no AWS page confirms, and leaves the
+connection as it was. A connection without a password needs nothing on the key.
+
 #### Security configurations
 
 | Action | Description |
@@ -254,7 +263,11 @@ deleted. A `JdbcTarget` whose connection's `JDBC_CONNECTION_URL` names a Redshif
   `AuthenticationConfiguration`) is read as the crawler's `Role`, which must trust `glue.amazonaws.com` and be
   [allowed to retrieve it](https://docs.aws.amazon.com/glue/latest/dg/connection-properties-secrets-manager.html)
   (`secretsmanager:GetSecretValue`), by its own policies and by the secret's resource policy, and to use a customer
-  managed key the secret is under (`kms:Decrypt`). A crawl whose role may not read the secret ends `FAILED`.
+  managed key the secret is under (`kms:Decrypt`). An `ENCRYPTED_PASSWORD` is decrypted as that role too, which needs
+  `kms:Decrypt` on the key it was encrypted with: "You can set the decrypt permission to enable or restrict access on
+  the password key"
+  ([ConnectionPasswordEncryption](https://docs.aws.amazon.com/glue/latest/webapi/API_ConnectionPasswordEncryption.html)).
+  A crawl whose role may not read the secret or decrypt the password ends `FAILED`.
 
 `GetCrawlerMetrics` reports the tables the last crawl created and updated. Other JDBC engines, partitions,
 custom classifiers and `RecrawlPolicy` are not implemented.

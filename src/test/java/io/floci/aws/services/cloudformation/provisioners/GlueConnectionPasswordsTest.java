@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.glue.GlueJsonHandler;
 import io.floci.aws.services.glue.GlueService;
@@ -42,7 +43,8 @@ class GlueConnectionPasswordsTest {
     @BeforeEach
     void setUp() {
         glue = mock(GlueService.class);
-        provisioner = new GlueDefinitionCfnProvisioner(glue, mock(GlueJsonHandler.class));
+        provisioner = new GlueDefinitionCfnProvisioner(glue, mock(GlueJsonHandler.class),
+                mock(CfnResourceAccess.class));
         when(glue.getConnection(NAME, false)).thenReturn(connection(PASSWORD, SCRAM_PASSWORD));
     }
 

@@ -13,7 +13,7 @@ import java.util.Map;
 abstract class GlueCfnLifecycle extends ApiCfnLifecycle {
 
     final GlueService glue;
-    private final GlueJsonHandler handler;
+    final GlueJsonHandler handler;
 
     /** For the client proxies of the provisioners. */
     GlueCfnLifecycle() {

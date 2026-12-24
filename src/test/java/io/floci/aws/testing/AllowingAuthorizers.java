@@ -3,10 +3,13 @@ package io.floci.aws.testing;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.cognito.verification.CognitoSmsRole;
 import io.floci.aws.services.eventbridge.EventBusKeyAuthorizer;
+import io.floci.aws.services.glue.ConnectionPasswordKey;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
+import io.floci.aws.services.kms.CallerKeyRequests;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.scheduler.SchedulerExecutionRole;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import org.mockito.Answers;
@@ -51,6 +54,12 @@ public final class AllowingAuthorizers {
     /** Lets every user pool send its SMS messages. */
     public static CognitoSmsRole anySmsRole() {
         return new CognitoSmsRole(allowing(ServiceRoleRequestAuthorizer.class), allowServiceRoles());
+    }
+
+    /** Lets every caller encrypt a Glue connection's password with {@code kms}'s keys and every role decrypt it. */
+    public static ConnectionPasswordKey anyPasswordKey(KmsService kms) {
+        return new ConnectionPasswordKey(allowing(CallerKeyRequests.class),
+                allowing(ServiceRoleRequestAuthorizer.class), kms);
     }
 
     /** Lets Scheduler assume every execution role a schedule names. */
