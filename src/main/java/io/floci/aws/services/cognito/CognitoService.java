@@ -7711,6 +7711,21 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
+     * Runs {@code call} in the account that has the user pool {@code userPoolId}, which an identity pool names by its ID
+     * alone: the account it runs in already when that has one, else another. AWS gives an ID once; here a tag can give
+     * it to the pools of two accounts.
+     */
+    public <T> T inAccountOf(String userPoolId, Supplier<T> call) {
+        if (poolStore.get(userPoolId).isPresent()) {
+            return call.get();
+        }
+        return AccountAwareStorageBackend.entryInAnyAccount(poolStore, regionResolver.getDefaultAccountId(), userPoolId,
+                        pool -> true)
+                .map(owned -> RequestScopes.callAs(owned.accountId(), call))
+                .orElseGet(call);
+    }
+
+    /**
      * Whether pool {@code userPoolId} no longer stands behind the ID token {@code token}: the pool did not sign it,
      * or it names a user that is gone (a user re-created under the name has another {@code sub}), disabled, or
      * signed out globally since the token was issued, or the token was revoked. What an identity pool asks the user
