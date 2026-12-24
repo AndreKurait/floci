@@ -993,8 +993,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             case SUBSCRIPTION -> {
                 String subscriptionRegion = AwsArnUtils.regionOrDefault(physicalId, region);
                 // A subscription that is gone, with the topic its owner deleted, has nothing to remove and no policy
-                // to ask: it counts as deleted, as it did before the right to remove one was asked.
-                if (AwsArnUtils.isArn(physicalId) && snsService.subscriptionOwner(physicalId).isPresent()) {
+                // to ask: it counts as deleted, as it did before the right to remove one was asked. The record
+                // counts wherever it is: in the topic's account, or in the caller's own under that ARN, which
+                // Unsubscribe removes as well.
+                if (AwsArnUtils.isArn(physicalId) && (snsService.subscriptionOwner(physicalId).isPresent()
+                        || snsService.subscriptionHeldByCaller(physicalId, subscriptionRegion))) {
                     requireUnsubscribe(physicalId, subscriptionRegion);
                 }
                 CfnDeletes.safeDelete("subscription", physicalId,

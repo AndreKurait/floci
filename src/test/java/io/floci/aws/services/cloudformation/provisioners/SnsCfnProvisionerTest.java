@@ -1368,6 +1368,22 @@ class SnsCfnProvisionerTest {
         verify(sns, never()).unsubscribe(anyString(), anyString());
     }
 
+    // Catches: a record the caller's own account holds under another account's topic ARN, which Unsubscribe removes,
+    // was removed without asking sns:Unsubscribe, because only the topic's account was read for it.
+    @Test
+    void aSubscriptionRecordTheCallersOwnAccountHoldsUnderAnotherAccountsArnIsAskedFor() {
+        String arn = "arn:aws:sns:us-east-1:222222222222:events:1";
+        when(sns.subscriptionOwner(arn)).thenReturn(Optional.empty());
+        when(sns.subscriptionHeldByCaller(arn, REGION)).thenReturn(true);
+        doThrow(denied()).when(access).require(eq(UNSUBSCRIBE), any(), eq(REGION));
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::SNS::Subscription", arn, REGION));
+
+        assertEquals("AccessDenied", e.getErrorCode());
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+    }
+
     // Catches: a caller who may not unsubscribe was refused the delete of a resource whose subscription another
     // resource of the stack names, which removes nothing.
     @Test

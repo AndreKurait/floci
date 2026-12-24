@@ -1492,6 +1492,27 @@ class SnsServiceTest {
         return subscription;
     }
 
+    // Catches: a record the caller's own account holds under another account's topic ARN, which Unsubscribe removes,
+    // was not seen as one by the stack's delete, which asked for it only when the topic's account held a record.
+    @Test
+    void subscriptionHeldByCaller_seesTheCallersOwnRecordUnderAnotherAccountsArnAndNoOther() {
+        String otherAccount = "000000000002";
+        String ownArn = "arn:aws:sns:" + REGION + ":" + otherAccount + ":events:" + UUID.randomUUID();
+        String theirArn = "arn:aws:sns:" + REGION + ":" + otherAccount + ":events:" + UUID.randomUUID();
+        AccountAwareStorageBackend<Subscription> subscriptions = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        subscriptions.putForAccount(ACCOUNT, "sub::" + REGION + "::" + ownArn,
+                new Subscription(ownArn, "t", "sqs", "e", ACCOUNT));
+        subscriptions.putForAccount(otherAccount, "sub::" + REGION + "::" + theirArn,
+                new Subscription(theirArn, "t", "sqs", "e", otherAccount));
+        SnsService service = new SnsService(new InMemoryStorage<>(), subscriptions,
+                new RegionResolver(REGION, ACCOUNT), null, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
+
+        assertTrue(service.subscriptionHeldByCaller(ownArn, REGION));
+        assertFalse(service.subscriptionHeldByCaller(theirArn, REGION));
+        assertFalse(service.subscriptionHeldByCaller(ownArn, "eu-west-1"));
+    }
+
     @Test
     void topicExists_reportsPresenceWithoutThrowing() {
         Topic topic = snsService.createTopic("exists-topic", null, null, REGION);

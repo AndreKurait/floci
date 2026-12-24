@@ -2268,6 +2268,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 subKey(arn.region(), subscriptionArn)).map(Subscription::getOwner);
     }
 
+    /**
+     * Whether the calling account's own store holds a subscription under {@code subscriptionArn}: a record made
+     * before a subscriber's subscriptions were kept in the topic's account stays in the subscriber's, whatever
+     * account the ARN names, and Unsubscribe removes it there.
+     */
+    public boolean subscriptionHeldByCaller(String subscriptionArn, String region) {
+        return subscriptionStore.get(subKey(region, subscriptionArn)).isPresent();
+    }
+
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
