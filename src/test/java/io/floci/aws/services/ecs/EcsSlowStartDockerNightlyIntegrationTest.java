@@ -33,12 +33,13 @@ import java.util.UUID;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * A container that needs 15 seconds before it serves, behind a target group that calls a target unhealthy after two
  * failed checks 30 seconds apart. AWS never replaces such a task. Here {@link ElbV2HealthChecker} probes every 200
- * milliseconds, so the target reads {@code unhealthy} while the reconciler looks at the service several times.
+ * milliseconds, so the target fails dozens of checks while the reconciler looks at the service several times.
  */
 @QuarkusTest
 @TestProfile(EcsSlowStartDockerNightlyIntegrationTest.FastHealthChecks.class)
@@ -94,12 +95,14 @@ class EcsSlowStartDockerNightlyIntegrationTest {
         createServiceThatServesAfterFifteenSeconds(targetGroup);
 
         // Long enough for the image pull that comes first.
-        await("the fast probes to find the starting container unhealthy").atMost(Duration.ofMinutes(2))
-                .until(() -> List.of("unhealthy").equals(targetStates(targetGroup)));
+        await("the starting container to be a target").atMost(Duration.ofMinutes(2))
+                .until(() -> List.of("initial").equals(targetStates(targetGroup)));
         String started = tasks(DesiredStatus.RUNNING).getFirst();
         await("the container to pass its health checks").atMost(Duration.ofSeconds(60)).until(() -> {
             assertEquals(List.of(), tasks(DesiredStatus.STOPPED), "a slow start is no reason to replace the task");
-            return List.of("healthy").equals(targetStates(targetGroup));
+            List<String> states = targetStates(targetGroup);
+            assertNotEquals(List.of("unhealthy"), states, "the target group's own two checks have not failed yet");
+            return List.of("healthy").equals(states);
         });
 
         assertEquals(List.of(started), tasks(DesiredStatus.RUNNING));

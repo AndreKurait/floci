@@ -598,9 +598,9 @@ class ElbV2HealthCheckerTest {
         CompletableFuture<HttpServerResponse> secondSuccess = new CompletableFuture<>();
         HttpServer server = vertx.createHttpServer().requestHandler(request -> {
             int number = requests.incrementAndGet();
-            if (number == 1) {
-                request.response().setStatusCode(503).end();
-            } else if (number == 2) {
+            if (number < 3) {
+                request.response().setStatusCode(number == 1 ? 200 : 503).end();
+            } else if (number == 3) {
                 firstSuccess.complete(request.response());
             } else {
                 secondSuccess.complete(request.response());
@@ -620,29 +620,32 @@ class ElbV2HealthCheckerTest {
             checker.addTargets(group.getTargetGroupArn(), List.of(target), group);
             time.advance(REGISTRATION_PROBE_DELAY);
             awaitCompletedProbes(checker, 1);
-            assertEquals("unhealthy", checker.getState(group.getTargetGroupArn(), target.getId(), target.getPort()));
+            assertEquals("healthy", checker.getState(group.getTargetGroupArn(), target.getId(), target.getPort()));
 
             // The first tick comes 1 ms short of a full interval after the registration probe
             time.advance(ceiling.minus(REGISTRATION_PROBE_DELAY));
             assertEquals(1, requests.get());
             assertEquals(0, checker.probeSnapshot().keys());
             time.advance(ceiling);
+            awaitCompletedProbes(checker, 2);
+            assertEquals("unhealthy", checker.getState(group.getTargetGroupArn(), target.getId(), target.getPort()));
+            time.advance(ceiling);
             HttpServerResponse first = firstSuccess.get(2, TimeUnit.SECONDS);
             // Every further tick finds the unanswered probe still in flight and starts nothing
             for (int tick = 0; tick < 5; tick++) {
                 time.advance(ceiling);
             }
-            assertEquals(2, requests.get());
+            assertEquals(3, requests.get());
             assertEquals(1, checker.probeSnapshot().keys());
             first.end().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
-            awaitCompletedProbes(checker, 2);
+            awaitCompletedProbes(checker, 3);
             assertEquals("unhealthy", checker.getState(group.getTargetGroupArn(), target.getId(), target.getPort()));
 
             time.advance(ceiling);
             HttpServerResponse second = secondSuccess.get(2, TimeUnit.SECONDS);
             assertEquals("unhealthy", checker.getState(group.getTargetGroupArn(), target.getId(), target.getPort()));
             second.end().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
-            awaitCompletedProbes(checker, 3);
+            awaitCompletedProbes(checker, 4);
             assertEquals("healthy", checker.getState(group.getTargetGroupArn(), target.getId(), target.getPort()));
             assertEquals(30, group.getHealthCheckIntervalSeconds());
             assertEquals(2, group.getHealthyThresholdCount());
@@ -673,11 +676,11 @@ class ElbV2HealthCheckerTest {
             time.advance(REGISTRATION_PROBE_DELAY);
             awaitCompletedProbes(checker, 1);
             checker.startMonitoring(group);
-            // Three failures 5 seconds apart turn the target unhealthy; the group asks for three of them 30 seconds apart
+            // The group asks for three failures 30 seconds apart, so three of them 5 seconds apart are not enough
             for (int probes = 2; probes <= 18; probes++) {
                 time.advance(ceiling);
                 awaitCompletedProbes(checker, probes);
-                assertEquals(probes < 3 ? "initial" : "unhealthy", checker.getState(arn, target.getId(), target.getPort()));
+                assertEquals("initial", checker.getState(arn, target.getId(), target.getPort()));
                 assertFalse(checker.failedForGroupInterval(arn, group, target.getId(), target.getPort()),
                         "after " + ceiling.multipliedBy(probes - 1));
             }
@@ -685,6 +688,7 @@ class ElbV2HealthCheckerTest {
             awaitCompletedProbes(checker, 19);
             assertTrue(checker.failedForGroupInterval(arn, group, target.getId(), target.getPort()),
                     "after three times the group's 30 seconds");
+            assertEquals("unhealthy", checker.getState(arn, target.getId(), target.getPort()));
 
             // One passing probe ends the run of failures, though the target stays unhealthy until it has passed two
             statusCode.set(200);
@@ -692,6 +696,50 @@ class ElbV2HealthCheckerTest {
             awaitCompletedProbes(checker, 20);
             assertEquals("unhealthy", checker.getState(arn, target.getId(), target.getPort()));
             assertFalse(checker.failedForGroupInterval(arn, group, target.getId(), target.getPort()));
+        } finally {
+            close(server);
+        }
+    }
+
+    @Test
+    void aStartingTargetIsHealthyAtItsFirstPassAfterAnyNumberOfAcceleratedFailures() throws Exception {
+        AtomicInteger statusCode = new AtomicInteger(503);
+        HttpServer server = vertx.createHttpServer()
+                .requestHandler(request -> request.response().setStatusCode(statusCode.get()).end())
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        try {
+            Duration ceiling = Duration.ofSeconds(1);
+            EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+            when(config.services().elbv2().maxHealthCheckIntervalMillis()).thenReturn(ceiling.toMillis());
+            ElbV2HealthChecker checker = timedHealthChecker(config);
+            TargetGroup group = targetGroup(server.actualPort(), "200", 3, 5);
+            group.setHealthCheckIntervalSeconds(30);
+            String arn = group.getTargetGroupArn();
+            TargetDescription target = target("127.0.0.1", server.actualPort());
+
+            checker.addTargets(arn, List.of(target), group);
+            time.advance(REGISTRATION_PROBE_DELAY);
+            awaitCompletedProbes(checker, 1);
+            checker.startMonitoring(group);
+            for (int probes = 2; probes <= 20; probes++) {
+                time.advance(ceiling);
+                awaitCompletedProbes(checker, probes);
+            }
+            assertEquals("initial", checker.getState(arn, target.getId(), target.getPort()));
+
+            statusCode.set(200);
+            time.advance(ceiling);
+            awaitCompletedProbes(checker, 21);
+            assertEquals("healthy", checker.getState(arn, target.getId(), target.getPort()));
+
+            // From then on the probes count at their own pace
+            statusCode.set(503);
+            for (int probes = 22; probes <= 26; probes++) {
+                assertEquals("healthy", checker.getState(arn, target.getId(), target.getPort()));
+                time.advance(ceiling);
+                awaitCompletedProbes(checker, probes);
+            }
+            assertEquals("unhealthy", checker.getState(arn, target.getId(), target.getPort()));
         } finally {
             close(server);
         }
