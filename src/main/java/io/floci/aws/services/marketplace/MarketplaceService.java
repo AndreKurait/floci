@@ -43,8 +43,12 @@ public class MarketplaceService implements Resettable {
     private static final String REGION = "us-east-1"; // partition-literal: AWS Marketplace is commercial-only and AWS pins its APIs to these regions
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]{1,64}");
     private static final Pattern CHANGE_SET_NAME = Pattern.compile("[\\w\\s+=.:@-]{1,100}");
-    /** An entity's identifier as the API model gives it, {@code EntityId@RevisionId} with either part left out. */
-    private static final Pattern ENTITY_IDENTIFIER = Pattern.compile("[\\w@-]{1,255}");
+    /**
+     * An entity's identifier as AWS words it in its refusal of another one: an id of three characters or more with or
+     * without a revision, or what {@link #MADE_ENTITY} reads. The API model gives it at most 255 characters.
+     */
+    private static final Pattern ENTITY_IDENTIFIER = Pattern.compile(
+            "(^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9](@\\d+)?$)|(^\\$[a-zA-Z]{1,72}\\.Entity\\.Identifier$)");
     /** What names the entity an earlier change of the request makes, by that change's name. */
     private static final Pattern MADE_ENTITY = Pattern.compile("\\$(?<change>[a-zA-Z]{1,72})\\.Entity\\.Identifier");
     /** An entity's type as the API model gives it, the version of {@code EntityType@Version} left out or not. */
@@ -355,7 +359,8 @@ public class MarketplaceService implements Resettable {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String[] parts = parsed.resource().split("/", -1);
+        // An entity's id may have a slash of its own.
+        String[] parts = parsed.resource().split("/", 3);
         if (parts.length != 3 || !CATALOG.equals(parts[0]) || !OPEN_ENTITY_TYPE.equals(parts[1])) {
             return Optional.empty();
         }
@@ -463,7 +468,7 @@ public class MarketplaceService implements Resettable {
 
     /**
      * The changes of a request, each with the id of the entity it is about and that entity's ARN: a new id for a
-     * change that names none ({@code @1}, or no {@code Identifier}), which a later change of the request names by the
+     * change that names none (no {@code Identifier}), which a later change of the request names by the
      * {@code ChangeName} ({@code $CreateProductChange.Entity.Identifier}), and the id alone where it names a revision
      * too. A change of an entity stored under another type, or named under two in one request, finds none of the type
      * it gives, as the type is part of the ARN the change is authorized on.
@@ -541,14 +546,23 @@ public class MarketplaceService implements Resettable {
         if (identifier == null || identifier.isNull()) {
             return "";
         }
-        Matcher reference = MADE_ENTITY.matcher(identifier.asString(""));
-        if (reference.matches() && made.containsKey(reference.group("change"))) {
-            return made.get(reference.group("change"));
-        }
-        if (!identifier.isString() || !ENTITY_IDENTIFIER.matcher(JsonNodes.asText(identifier)).matches()) {
+        String given = JsonNodes.asText(identifier);
+        if (!identifier.isString() || given.length() > 255) {
             throw validation("Entity Identifier is invalid.");
         }
-        return RequestResources.withoutVersion(JsonNodes.asText(identifier));
+        if (!ENTITY_IDENTIFIER.matcher(given).matches()) {
+            throw validation("[Requested entity identifier '" + given + "' is invalid. It should match with "
+                    + ENTITY_IDENTIFIER.pattern() + ".]");
+        }
+        Matcher reference = MADE_ENTITY.matcher(given);
+        if (!reference.matches()) {
+            return RequestResources.withoutVersion(given);
+        }
+        String entity = made.get(reference.group("change"));
+        if (entity == null) {
+            throw validation("Entity Identifier names no entity an earlier change makes.");
+        }
+        return entity;
     }
 
     private static String storedType(JsonNode entity) {

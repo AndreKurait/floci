@@ -1250,7 +1250,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
     private static String changeSet(String team) {
         return "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"CreateProduct\",\"Entity\":"
-                + "{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\"@1\"},\"DetailsDocument\":"
+                + "{\"Type\":\"SaaSProduct@1.0\"},\"DetailsDocument\":"
                 + "{\"ProductTitle\":\"Tagged\"}}],\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team
                 + "\"}]}";
     }

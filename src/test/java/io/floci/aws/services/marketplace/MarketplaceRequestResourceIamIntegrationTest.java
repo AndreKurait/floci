@@ -37,8 +37,8 @@ class MarketplaceRequestResourceIamIntegrationTest {
     private static final String START = "aws-marketplace:StartChangeSet";
     private static final String CHANGE_SETS = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT
             + ":AWSMarketplace/ChangeSet/*";
-    private static final String NEW = "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
-            + "\"Identifier\":\"@1\"},\"DetailsDocument\":{}}";
+    private static final String NEW = "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"},"
+            + "\"DetailsDocument\":{}}";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -129,17 +129,35 @@ class MarketplaceRequestResourceIamIntegrationTest {
         }
     }
 
+    /** An entity's id may have a dot and a slash of its own, and is all of it part of the ARN it is checked on. */
+    @Test
+    void anEntityWhoseIdHasASlashIsCheckedOnItsOwnArn() {
+        String entities = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT + ":AWSMarketplace/SaaSProduct/";
+        String name = uniqueName("prod");
+        String change = on(entities + name).replace(name, name + "/a.1");
+        String user = uniqueName("marketplace-slash");
+        String caller = user(user);
+        String onChangeSets = statement("Allow", START, CHANGE_SETS);
+
+        for (String other : new String[] {name, name + "/a", "a.1", name + "/a.1/x"}) {
+            policy(user, statement("Allow", START, entities + other) + "," + onChangeSets);
+            change(caller, change).statusCode(403).body(containsString(START));
+        }
+        policy(user, statement("Allow", START, entities + name + "/a.1") + "," + onChangeSets);
+        change(caller, change).statusCode(200);
+        policy(user, statement("Allow", "*", "*") + "," + statement("Deny", "aws-marketplace:*", entities + name + "/a.1"));
+        change(caller, change).statusCode(403);
+    }
+
     /** A change that makes an entity names none yet, so it is checked on every entity of the type it gives. */
     @Test
     void aChangeMakingAnEntityIsCheckedOnEveryOneOfItsType() {
         String user = uniqueName("marketplace-new");
         String caller = user(user);
         String entities = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT + ":AWSMarketplace/";
-        String unnamed = NEW.replace(",\"Identifier\":\"@1\"", "");
 
         policy(user, statement("Allow", START, entities + "SaaSProduct/*") + "," + statement("Allow", START, CHANGE_SETS));
         change(caller, NEW).statusCode(200);
-        change(caller, unnamed).statusCode(200);
         change(caller, NEW.replace("SaaSProduct", "AmiProduct")).statusCode(403);
         // A later change of the request names what this one makes by its name.
         String named = NEW.replace("{\"ChangeType\"", "{\"ChangeName\":\"CreateProductChange\",\"ChangeType\"");
@@ -150,7 +168,6 @@ class MarketplaceRequestResourceIamIntegrationTest {
         policy(user, statement("Allow", START, entities + "SaaSProduct/prod-one") + ","
                 + statement("Allow", START, CHANGE_SETS));
         change(caller, NEW).statusCode(403);
-        change(caller, unnamed).statusCode(403);
         change(caller, named, later).statusCode(403);
     }
 
@@ -318,7 +335,7 @@ class MarketplaceRequestResourceIamIntegrationTest {
     private String entity() {
         String changeSet = as(ACCOUNT).body("""
                 {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
-                 "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},"DetailsDocument":{}}]}
+                 "Entity":{"Type":"SaaSProduct@1.0"},"DetailsDocument":{}}]}
                 """).post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
         return as(ACCOUNT).get("/DescribeChangeSet?catalog=AWSMarketplace&changeSetId=" + changeSet)
                 .then().statusCode(200).extract().path("ChangeSet[0].EntityArn");

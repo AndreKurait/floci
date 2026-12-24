@@ -143,7 +143,7 @@ to the list of resources."
 
 - An entity's ARN has the change's `Type` without its version and its `Identifier` without its revision:
   `AmiProduct@1.0` with `prod-1@3` is `AWSMarketplace/AmiProduct/prod-1`.
-- A change that names no entity yet, with no `Identifier` or with `@1`, is checked on every entity of its type
+- A change that names no entity yet, with no `Identifier`, is checked on every entity of its type
   (`AWSMarketplace/AmiProduct/*`). A later change of the request that names it by the change
   (`$CreateProductChange.Entity.Identifier`) needs the same.
 - Each change's type must be allowed on the entity that change names, and every change's type on

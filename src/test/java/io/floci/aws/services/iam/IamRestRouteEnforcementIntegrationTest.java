@@ -3045,8 +3045,8 @@ class IamRestRouteEnforcementIntegrationTest {
     /** Starts a change set creating a product as the account's admin, tagged with {@code team}, and returns its id. */
     private String marketplaceChangeSet(String team) {
         return adminOf("aws-marketplace").body(changeSet(",\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team
-                        + "\"}]", "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
-                        + "\"Identifier\":\"@1\"},\"DetailsDocument\":{}}"))
+                        + "\"}]", "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"},"
+                        + "\"DetailsDocument\":{}}"))
                 .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
     }
 

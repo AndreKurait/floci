@@ -11,6 +11,7 @@ import org.junit.jupiter.api.function.Executable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -48,7 +49,7 @@ class MarketplaceServiceTest {
     void iamReadsTheTagsOfTheChangeSetOrEntityAnArnNamesInPlace() throws Exception {
         JsonNode started = service.startChangeSet(mapper.readTree("""
                 {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
-                "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},"DetailsDocument":{}}],
+                "Entity":{"Type":"SaaSProduct@1.0"},"DetailsDocument":{}}],
                 "ChangeSetTags":[{"Key":"team","Value":"data"}]}
                 """), "us-east-1");
         String changeSet = JsonNodes.asText(started.path("ChangeSetArn"));
@@ -81,7 +82,7 @@ class MarketplaceServiceTest {
     void iamReadsTheEntityAnArnWithItsTypeOpenNamesInPlace() throws Exception {
         JsonNode started = service.startChangeSet(mapper.readTree("""
                 {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
-                "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},"DetailsDocument":{}}]}
+                "Entity":{"Type":"SaaSProduct@1.0"},"DetailsDocument":{}}]}
                 """), "us-east-1");
         JsonNode described = service.describeChangeSet("AWSMarketplace", JsonNodes.asText(started.path("ChangeSetId")),
                 "us-east-1");
@@ -114,7 +115,7 @@ class MarketplaceServiceTest {
     void theResourcePolicyCallsRefuseAChangeSetArnAndTheTagCallsTakeIt() throws Exception {
         JsonNode started = service.startChangeSet(mapper.readTree("""
                 {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
-                "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},"DetailsDocument":{}}],
+                "Entity":{"Type":"SaaSProduct@1.0"},"DetailsDocument":{}}],
                 "ChangeSetTags":[{"Key":"team","Value":"data"}]}
                 """), "us-east-1");
         String changeSet = JsonNodes.asText(started.path("ChangeSetArn"));
@@ -146,7 +147,7 @@ class MarketplaceServiceTest {
     void iamReadsNoResourcePolicyOfAChangeSetsArnEvenOneStoredBeforeTheRefusal() throws Exception {
         JsonNode started = service.startChangeSet(mapper.readTree("""
                 {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
-                "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},"DetailsDocument":{}}]}
+                "Entity":{"Type":"SaaSProduct@1.0"},"DetailsDocument":{}}]}
                 """), "us-east-1");
         String changeSet = JsonNodes.asText(started.path("ChangeSetArn"));
         JsonNode described = service.describeChangeSet("AWSMarketplace", JsonNodes.asText(started.path("ChangeSetId")),
@@ -176,7 +177,7 @@ class MarketplaceServiceTest {
     void startChangeSetRejectsUnsupportedRegion() throws Exception {
         JsonNode request = mapper.readTree("""
                 {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
-                "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},"DetailsDocument":{}}]}
+                "Entity":{"Type":"SaaSProduct@1.0"},"DetailsDocument":{}}]}
                 """);
         AwsException error = assertThrows(AwsException.class,
                 () -> service.startChangeSet(request, "us-west-2"));
@@ -187,12 +188,12 @@ class MarketplaceServiceTest {
     void idempotentRetryRequiresSameParameters() throws Exception {
         JsonNode first = mapper.readTree("""
                 {"Catalog":"AWSMarketplace","ClientRequestToken":"token-1",
-                "ChangeSet":[{"ChangeType":"CreateProduct","Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},
+                "ChangeSet":[{"ChangeType":"CreateProduct","Entity":{"Type":"SaaSProduct@1.0"},
                 "DetailsDocument":{"ProductTitle":"first"}}]}
                 """);
         JsonNode different = mapper.readTree("""
                 {"Catalog":"AWSMarketplace","ClientRequestToken":"token-1",
-                "ChangeSet":[{"ChangeType":"CreateProduct","Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},
+                "ChangeSet":[{"ChangeType":"CreateProduct","Entity":{"Type":"SaaSProduct@1.0"},
                 "DetailsDocument":{"ProductTitle":"different"}}]}
                 """);
         String firstId = service.startChangeSet(first, "us-east-1").path("ChangeSetId").asString();
@@ -245,12 +246,11 @@ class MarketplaceServiceTest {
         assertEquals(1, entityEntries.keys().size());
     }
 
-    /** The type a change gives is part of the ARN of its entity, so another one than the stored entity's finds none. */
+    /** What a change names by an earlier change of its request is the entity that one makes, and of no other request. */
     @Test
     void aChangeNamesTheEntityAnEarlierOneOfItsRequestMakes() throws Exception {
         String named = "$CreateProductChange.Entity.Identifier";
-        String made = named("CreateProductChange", update("SaaSProduct@1.0", "@1", "First")
-                .replace("UpdateInformation", "CreateProduct"));
+        String made = named("CreateProductChange", create("First"));
         JsonNode changes = applied(start(made, update("SaaSProduct@1.0", named, "Second"))).path("ChangeSet");
 
         String product = changes.get(0).path("Entity").path("Identifier").asString();
@@ -274,7 +274,7 @@ class MarketplaceServiceTest {
     @Test
     void anEntityHasTheTagsTheChangeMakingItGives() throws Exception {
         String tags = ",\"EntityTags\":[{\"Key\":\"team\",\"Value\":\"new\"},{\"Key\":\"empty\",\"Value\":\"\"}]}";
-        String create = update("SaaSProduct@1.0", "@1", "First").replace("UpdateInformation", "CreateProduct");
+        String create = create("First");
         JsonNode change = applied(start(create.substring(0, create.length() - 1) + tags)).path("ChangeSet").get(0);
         String arn = change.path("EntityArn").asString();
         assertFalse(change.toString().contains("EntityTags"), change.toString());
@@ -296,6 +296,7 @@ class MarketplaceServiceTest {
         return service.catalogListTags(mapper.createObjectNode().put("ResourceArn", arn), "us-east-1").path("Tags");
     }
 
+    /** The type a change gives is part of the ARN of its entity, so another one than the stored entity's finds none. */
     @Test
     void aChangeGivingAnotherTypeThanTheStoredEntitysFindsNone() throws Exception {
         String product = createProduct("First");
@@ -307,11 +308,33 @@ class MarketplaceServiceTest {
                     assertThrows(AwsException.class, () -> start(changes)).getErrorCode());
         }
         assertEquals("First", title(product));
-        for (String[] invalid : new String[][] {{"SaaSProduct/other", product}, {"@1.0", product},
-                {"SaaSProduct@1.0", product + "/x"}, {"SaaSProduct@1.0", "*"}}) {
+        for (String invalid : List.of("SaaSProduct/other", "@1.0")) {
             assertEquals("ValidationException", assertThrows(AwsException.class,
-                    () -> start(update(invalid[0], invalid[1], "Second"))).getErrorCode());
+                    () -> start(update(invalid, product, "Second"))).getErrorCode());
         }
+    }
+
+    /** AWS refuses an identifier of another form with the pattern it is to match, which takes a dot and a slash. */
+    @Test
+    void anIdentifierIsOfTheFormAwsGives() throws Exception {
+        for (String id : List.of("prod-1.2/a", "abc", "9-9")) {
+            applied(start(update("SaaSProduct@1.0", id + "@12", "Named")));
+            assertEquals("Named", title(id));
+            String arn = "arn:aws:aws-marketplace:us-east-1:000000000000:AWSMarketplace/";
+            assertEquals(Optional.of(arn + "SaaSProduct/" + id), service.storedEntityArn(arn + "*/" + id));
+        }
+        for (String id : List.of("bad#identifier", "", "@1", "ab", "-abc", "abc/", "a_c", "abc@", "abc@x", "*",
+                "prod-*", "$Create1.Entity.Identifier", "$Create.Entity.Type")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> start(update("SaaSProduct@1.0", id, "Second")));
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertEquals("[Requested entity identifier '" + id + "' is invalid. It should match with "
+                    + "(^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9](@\\d+)?$)|(^\\$[a-zA-Z]{1,72}\\.Entity\\.Identifier$).]",
+                    refused.getMessage());
+        }
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> start(update("SaaSProduct@1.0", "a".repeat(256), "Second"))).getErrorCode());
+        assertEquals(3, entityEntries.keys().size());
     }
 
     /** Of two change sets making one entity with different types, the one applied last fails and changes nothing. */
@@ -332,6 +355,12 @@ class MarketplaceServiceTest {
     private static String update(String type, String identifier, String title) {
         return "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"" + type + "\",\"Identifier\":\""
                 + identifier + "\"},\"DetailsDocument\":{\"ProductTitle\":\"" + title + "\"}}";
+    }
+
+    /** A change making a product, whose entity has no identifier yet. */
+    private static String create(String title) {
+        return update("SaaSProduct@1.0", "", title).replace(",\"Identifier\":\"\"", "")
+                .replace("UpdateInformation", "CreateProduct");
     }
 
     private static String named(String name, String change) {
@@ -355,7 +384,7 @@ class MarketplaceServiceTest {
     private String createProduct(String title) throws Exception {
         JsonNode request = mapper.readTree("""
                 {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
-                "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},
+                "Entity":{"Type":"SaaSProduct@1.0"},
                 "DetailsDocument":{"ProductTitle":"%s"}}]}
                 """.formatted(title));
         String changeSetId = service.startChangeSet(request, "us-east-1").path("ChangeSetId").asString();

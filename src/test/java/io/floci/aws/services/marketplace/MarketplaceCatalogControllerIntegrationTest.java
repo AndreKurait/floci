@@ -20,7 +20,7 @@ class MarketplaceCatalogControllerIntegrationTest {
 
     @Test
     void changeSetCreatesAndDescribesEntity() {
-        String body = "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\"@1\"},\"DetailsDocument\":{\"ProductTitle\":\"Local product\"}}]}";
+        String body = "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"},\"DetailsDocument\":{\"ProductTitle\":\"Local product\"}}]}";
         String id = given().contentType("application/json").header("Authorization", auth())
                 .body(body).post("/StartChangeSet").then().statusCode(200)
                 .body("ChangeSetId", notNullValue())
@@ -41,7 +41,7 @@ class MarketplaceCatalogControllerIntegrationTest {
     @Test
     void cancelAndValidationMatchAwsErrorShapes() {
         String id = given().contentType("application/json").header("Authorization", auth())
-                .body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"CreateOffer\",\"Entity\":{\"Type\":\"Offer@1.0\",\"Identifier\":\"@1\"},\"DetailsDocument\":{}}]}")
+                .body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"CreateOffer\",\"Entity\":{\"Type\":\"Offer@1.0\"},\"DetailsDocument\":{}}]}")
                 .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
         given().header("Authorization", auth())
                 .patch("/CancelChangeSet?catalog=AWSMarketplace&changeSetId=" + id)
@@ -62,7 +62,7 @@ class MarketplaceCatalogControllerIntegrationTest {
     @Test
     void tagsAndPoliciesPersistOnEntity() {
         String cs = given().contentType("application/json").header("Authorization", auth())
-                .body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\"@1\"},\"DetailsDocument\":{}}]}")
+                .body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"},\"DetailsDocument\":{}}]}")
                 .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
         Response response = given().header("Authorization", auth())
                 .get("/DescribeChangeSet?catalog=AWSMarketplace&changeSetId=" + cs)

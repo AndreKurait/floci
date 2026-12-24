@@ -308,7 +308,7 @@ class ResourcePolicyProvidersIntegrationTest {
     void marketplaceSuppliesAnEntitysPolicy() {
         String changeSet = owner("aws-marketplace").body(Map.of("Catalog", "AWSMarketplace", "ChangeSet",
                         List.of(Map.of("ChangeType", "CreateProduct", "Entity",
-                                Map.of("Type", "SaaSProduct@1.0", "Identifier", "@1"), "DetailsDocument", Map.of()))))
+                                Map.of("Type", "SaaSProduct@1.0"), "DetailsDocument", Map.of()))))
                 .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
         String arn = owner("aws-marketplace").get("/DescribeChangeSet?catalog=AWSMarketplace&changeSetId=" + changeSet)
                 .then().statusCode(200).extract().path("ChangeSet[0].EntityArn");
