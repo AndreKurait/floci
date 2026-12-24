@@ -177,6 +177,39 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
         create(SELF_MANAGED + ", \"AmazonManagedKafkaEventSourceConfig\": {}").statusCode(400);
     }
 
+    @Test
+    void aSecondMappingOfASelfManagedTopicIsRefusedUntilTheFirstIsDeleted() {
+        String first = create(SELF_MANAGED).statusCode(202).extract().path("UUID");
+
+        create(SELF_MANAGED + ", \"BatchSize\": 5")
+            .statusCode(409)
+            .body("__type", equalTo("ResourceConflictException"))
+            .body("message", equalTo("An event source mapping with event source (\"broker-1.example.com:9092\"), "
+                    + "function (\"arn:aws:lambda:" + REGION + ":" + ACCOUNT + ":function:" + functionName
+                    + "\"), topics (\"orders\") already exists. Please update or delete the existing mapping with "
+                    + "UUID " + first));
+
+        request().when().delete(MAPPINGS + "/" + first).then().statusCode(202);
+        create(SELF_MANAGED).statusCode(202);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            """
+            "Topics": ["returns"],
+            "SelfManagedEventSource": {"Endpoints": {"KAFKA_BOOTSTRAP_SERVERS": ["broker-1.example.com:9092"]}}""",
+            """
+            "Topics": ["orders"],
+            "SelfManagedEventSource": {"Endpoints": {"KAFKA_BOOTSTRAP_SERVERS": ["broker-2.example.com:9092"]}}""",
+            SELF_MANAGED + """
+            , "SelfManagedKafkaEventSourceConfig": {"ConsumerGroupId": "orders-group"}"""})
+    void anotherTopicClusterOrConsumerGroupIsMappedBesideIt(String members) {
+        create(SELF_MANAGED).statusCode(202);
+
+        create(members).statusCode(202);
+        create(SELF_MANAGED).statusCode(409);
+    }
+
     // ─────────── Amazon DocumentDB ───────────
 
     @Test

@@ -297,8 +297,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final EventSourceMappingKeyAuthorizer filterKeys;
     // null in unit tests, which map sources nothing holds; it decides no permission
     private final EventSourceLookup sourceLookup;
-    // Held from the look for another mapping of the same queue and function until the new one is stored.
-    private final Object queueMappingCreation = new Object();
+    // Held from the look for another mapping of the same source and function until the new one is stored.
+    private final Object mappingCreation = new Object();
     private Map<String, Integer> versionCounters = new ConcurrentHashMap<>();
     private Map<String, FunctionEventInvokeConfig> eventInvokeConfigs = new ConcurrentHashMap<>();
     private final Set<String> creatingFunctions = ConcurrentHashMap.newKeySet();
@@ -2581,10 +2581,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (AwsArnUtils.isArnFor(eventSourceArn, "dynamodb")) {
             dynamodbStreamsPoller.initializeStartingPosition(esm);
         }
-        if (queueUrl == null) {
-            esmStore.save(esm);
+        if (queueUrl != null || isSelfManagedKafka) {
+            saveUnlessMapped(esm);
         } else {
-            saveQueueMapping(esm);
+            esmStore.save(esm);
         }
         if (enabled) {
             startPollingHelper(esm);
@@ -2594,17 +2594,23 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * Stores the new mapping of a queue unless the function has another of that queue, which AWS's evaluation suite
-     * records as refused (https://github.com/aws/aws-emulator-evaluation-suite). Two that are stored already stay.
+     * Stores the new mapping of a queue or of a self-managed Kafka topic unless the function has another of it, which
+     * AWS's evaluation suite records as refused (https://github.com/aws/aws-emulator-evaluation-suite). Two that are
+     * stored already stay.
      */
-    private void saveQueueMapping(EventSourceMapping esm) {
-        synchronized (queueMappingCreation) {
+    private void saveUnlessMapped(EventSourceMapping esm) {
+        boolean ofQueue = esm.getEventSourceArn() != null;
+        synchronized (mappingCreation) {
             for (EventSourceMapping existing : esmStore.list()) {
-                if (esm.getEventSourceArn().equals(existing.getEventSourceArn())
-                        && esm.getFunctionArn().equals(existing.getFunctionArn())) {
-                    throw new AwsException("ResourceConflictException", "An event source mapping with SQS arn (\" "
-                            + esm.getEventSourceArn() + " \") and function (\" " + esm.getFunctionName()
-                            + " \") already exists. Please update or delete the existing mapping with UUID "
+                if (esm.getFunctionArn().equals(existing.getFunctionArn())
+                        && (ofQueue ? esm.getEventSourceArn().equals(existing.getEventSourceArn())
+                                : KafkaEventSourceSettings.readTheSameTopics(esm, existing))) {
+                    String mapped = ofQueue
+                            ? "SQS arn (\" " + esm.getEventSourceArn() + " \") and function (\" "
+                                    + esm.getFunctionName() + " \")"
+                            : KafkaEventSourceSettings.describe(esm);
+                    throw new AwsException("ResourceConflictException", "An event source mapping with " + mapped
+                            + " already exists. Please update or delete the existing mapping with UUID "
                             + existing.getUuid(), 409);
                 }
             }

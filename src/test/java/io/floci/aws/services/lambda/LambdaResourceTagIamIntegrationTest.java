@@ -131,10 +131,10 @@ class LambdaResourceTagIamIntegrationTest {
         return arn;
     }
 
-    /** A disabled self-managed Kafka mapping of the function, so nothing polls the endpoint it names. */
+    /** A disabled self-managed Kafka mapping of the function to its team's topic, so nothing polls the endpoint. */
     private String mapping(LambdaClient owner, String function, Map<String, String> tags) {
         String uuid = owner.createEventSourceMapping(request -> request.functionName(function)
-                .topics("orders").enabled(false).tags(tags)
+                .topics("orders-" + tags.get("team")).enabled(false).tags(tags)
                 .selfManagedEventSource(source -> source.endpointsWithStrings(
                         Map.of("KAFKA_BOOTSTRAP_SERVERS", List.of("localhost:9092"))))).uuid();
         cleanup.register(() -> {

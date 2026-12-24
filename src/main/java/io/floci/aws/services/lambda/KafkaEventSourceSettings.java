@@ -121,6 +121,36 @@ final class KafkaEventSourceSettings {
     }
 
     /**
+     * Whether two self-managed mappings read the same topics of the same servers, neither with a consumer group it
+     * names. AWS wants every group named to be unique, so two that name one are not taken for the same.
+     */
+    static boolean readTheSameTopics(EventSourceMapping one, EventSourceMapping other) {
+        return !namesConsumerGroup(one) && !namesConsumerGroup(other)
+                && Set.copyOf(bootstrapServers(one)).equals(Set.copyOf(bootstrapServers(other)))
+                && one.getTopics().equals(other.getTopics());
+    }
+
+    /** A self-managed mapping as the refusal of a second one describes it. */
+    static String describe(EventSourceMapping mapping) {
+        return "event source (\"" + String.join(",", bootstrapServers(mapping)) + "\"), function (\""
+                + mapping.getFunctionArn() + "\"), topics (\"" + String.join(",", mapping.getTopics()) + "\")";
+    }
+
+    private static boolean namesConsumerGroup(EventSourceMapping mapping) {
+        return mapping.getKafkaConfig() != null && mapping.getKafkaConfig().getConsumerGroupId() != null;
+    }
+
+    /** The servers of a self-managed cluster, none for another source. */
+    private static List<String> bootstrapServers(EventSourceMapping mapping) {
+        if (mapping.getSelfManagedEventSource() == null
+                || !(mapping.getSelfManagedEventSource().get("Endpoints") instanceof Map<?, ?> endpoints)
+                || !(endpoints.get("KAFKA_BOOTSTRAP_SERVERS") instanceof List<?> servers)) {
+            return List.of();
+        }
+        return servers.stream().map(String::valueOf).toList();
+    }
+
+    /**
      * A schema registry needs provisioned mode, so a mapping can neither get one without it nor leave it with one.
      */
     static void requireProvisionedForSchemas(KafkaEventSourceConfig config, ProvisionedPollerConfig provisioned) {

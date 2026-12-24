@@ -2409,6 +2409,14 @@ A mapping with a `SelfManagedEventSource` has the settings above under this name
 `MaximumRetryAttempts` of `-1` are rejected, and `MaximumRetryAttempts` is `0` when none is given.
 The responses hold a `ConsumptionMode` only when one was given; it is `Stream` otherwise.
 
+A second mapping of the same function to the same bootstrap servers and topic is refused with a
+`ResourceConflictException` (409) that names the first, as
+[AWS answers](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/lambda__secretsmanager/check_self_managed_kafka_esm_duplicate_for_the_same_topic_rejected.py):
+`An event source mapping with event source ("<server>"), function ("<function ARN>"), topics ("<topic>") already exists.
+Please update or delete the existing mapping with UUID <UUID>`. Floci takes the servers in any order for the same
+cluster, counts versions and aliases of the function apart, and does not refuse a mapping when it or the first
+one names a `ConsumerGroupId`: the recording has neither case. Two mappings stored by an earlier version stay.
+
 ### Queues (Amazon MQ only)
 
 An [Amazon MQ](https://docs.aws.amazon.com/lambda/latest/dg/services-mq-params.html) mapping has the ARN of a
