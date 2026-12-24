@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.Handler;
@@ -49,7 +50,9 @@ class SsmSessionServiceAccountPurgeTest {
         when(commands.isInstanceRegistered(INSTANCE, REGION)).thenReturn(true);
         when(commands.messageGatewayConnected(INSTANCE, REGION)).thenReturn(true);
         IamService iam = mock(IamService.class);
-        when(iam.resolveCallerArn(any())).thenReturn(Optional.of("arn:aws:iam::" + CLOSED + ":user/operator"));
+        String operator = "arn:aws:iam::" + CLOSED + ":user/operator";
+        when(iam.resolveCallerArns(any())).thenReturn(Optional.of(
+                new CallerArns(operator, operator, CallerArns.TYPE_USER, "AIDAOPERATOR", "operator")));
         SsmService documents = mock(SsmService.class);
         when(documents.getDocument(any(), any())).thenThrow(new AwsException("InvalidDocument", "Unknown.", 400));
         service = new SsmSessionService(new InMemoryStorageFactory("000000000000"), documents,

@@ -6,6 +6,7 @@ import io.floci.aws.services.ssmmessages.SsmMessageGateway.SessionState;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.Map;
 import java.util.Objects;
 
 /** Shared persisted session representation, readable from both previously published JSON formats. */
@@ -34,6 +35,7 @@ public class SsmSession extends io.floci.aws.services.ssm.model.SsmSession {
     public Instant startDate() { return getStartDate(); }
     public Instant endDate() { return getEndDate(); }
     public String status() { return getStatus(); }
+    public Map<String, String> tags() { return getTags(); }
 
     public SessionState state() {
         return switch (getStatus()) {
@@ -71,6 +73,7 @@ public class SsmSession extends io.floci.aws.services.ssm.model.SsmSession {
         transitioned.setAccountId(getAccountId());
         transitioned.setRegion(getRegion());
         transitioned.setMaxSessionDuration(getMaxSessionDuration());
+        transitioned.setTags(getTags());
         return transitioned;
     }
 
@@ -84,12 +87,13 @@ public class SsmSession extends io.floci.aws.services.ssm.model.SsmSession {
                 && Objects.equals(reason(), session.reason()) && Objects.equals(status(), session.status())
                 && Objects.equals(startDate(), session.startDate()) && Objects.equals(endDate(), session.endDate())
                 && Objects.equals(getAccountId(), session.getAccountId()) && Objects.equals(getRegion(), session.getRegion())
-                && Objects.equals(getMaxSessionDuration(), session.getMaxSessionDuration());
+                && Objects.equals(getMaxSessionDuration(), session.getMaxSessionDuration())
+                && getTags().equals(session.getTags());
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(sessionId(), target(), owner(), documentName(), reason(), status(), startDate(), endDate(),
-                getAccountId(), getRegion(), getMaxSessionDuration());
+                getAccountId(), getRegion(), getMaxSessionDuration(), getTags());
     }
 }

@@ -14,10 +14,13 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestTransport;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.ssm.SsmChannelAuthentication.Caller;
+import io.floci.aws.services.ssm.session.SessionTags;
 import io.floci.aws.services.ssm.session.SsmSession;
 import io.floci.core.lifecycle.Resettable;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -138,7 +141,8 @@ public class SsmSessionService implements Resettable, AccountPurgeable {
         }
         SsmSessionDocument document = SsmSessionDocument.resolve(documents, mapper, documentName, region);
         ObjectNode parameters = document.parameters(mapper, values);
-        String owner = callerArn(account);
+        CallerArns caller = caller(account);
+        String owner = caller.callerArn();
         String sessionId = sessionId(owner);
 
         SsmSession session = new SsmSession();
@@ -151,6 +155,7 @@ public class SsmSessionService implements Resettable, AccountPurgeable {
         session.setDocumentName(document.name());
         session.setOwner(owner);
         session.setReason(reason);
+        session.setTags(SessionTags.of(target, caller));
         String maxDuration = document.content().path("inputs").path("maxSessionDuration").asText("");
         session.setMaxSessionDuration(maxDuration.isEmpty() ? null : maxDuration);
         store.put(key(region, sessionId), session);
@@ -600,9 +605,21 @@ public class SsmSessionService implements Resettable, AccountPurgeable {
         return (RequestTransport.isSecure(request) ? "wss://" : "ws://") + host + path;
     }
 
-    private String callerArn(String account) {
+    /** Who starts a session, the account's root user when no identity holds the request's access key. */
+    private CallerArns caller(String account) {
         String accessKey = requestContext != null ? requestContext.getAccessKeyId() : null;
-        return iam.resolveCallerArn(accessKey).orElseGet(() -> regions.buildGlobalArn("iam", account, IamResourceType.ROOT.prefix()));
+        return iam.resolveCallerArns(accessKey).orElseGet(() -> CallerArns.accountRoot(
+                regions.buildGlobalArn("iam", account, IamResourceType.ROOT.prefix()), account));
+    }
+
+    /** As the message gateway's service gives them ({@code session.SsmSessionService#storedTags}), for a session here. */
+    Map<String, String> storedTags(AwsArnUtils.Arn arn) {
+        String prefix = SsmResourceType.SESSION.prefix();
+        if (arn.accountId().isEmpty() || !arn.resource().startsWith(prefix)) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(store, arn.accountId(),
+                key(arn.region(), arn.resource().substring(prefix.length()))).map(SsmSession::getTags).orElse(Map.of());
     }
 
     /** {@code prefix-random-suffix}; the prefix is the caller's name as Session Manager forms session IDs. */

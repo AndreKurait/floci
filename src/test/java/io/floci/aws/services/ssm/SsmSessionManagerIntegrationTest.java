@@ -15,6 +15,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -226,14 +227,50 @@ class SsmSessionManagerIntegrationTest {
                   "Resource":"arn:aws:ssm:us-east-1:000000000000:session/someone-else-*"}}
                 """)) {
             Receiver client = new Receiver();
-            URI stream = URI.create(started.streamUrl());
-            WebSocket.Builder builder = http.newWebSocketBuilder();
-            user.signer("ssmmessages").headersFor("GET", stream, Map.of(), new byte[0]).forEach(builder::header);
-            WebSocket socket = builder.buildAsync(stream, client).get(5, TimeUnit.SECONDS);
-            sockets.add(socket);
-            socket.sendText(open(started.tokenValue(), null), true).get(5, TimeUnit.SECONDS);
+            attachSignedClient(user, started.streamUrl(), started.tokenValue(), client);
             assertEquals(1008, client.closed.get(5, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void aUserResumesJoinsAndEndsOnlyTheAgentSessionsTheyStarted() throws Exception {
+        Receiver control = new Receiver();
+        handshake(openControl(control), controlToken());
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ssm:StartSession","Resource":"*"},
+                  {"Effect":"Allow","Action":["ssm:TerminateSession","ssm:ResumeSession","ssmmessages:OpenDataChannel"],
+                   "Resource":"*","Condition":{"StringEquals":{
+                     "ssm:resourceTag/aws:ssmmessages:session-id":"${aws:userid}",
+                     "ssm:resourceTag/aws:ssmmessages:target-id":"%s"}}}
+                ]}
+                """.formatted(instance);
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "ssm-own-", "session", policy);
+                SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "ssm-other-", "session", policy);
+                SsmClient caller = client(user.accessKeyId(), user.secretAccessKey());
+                SsmClient stranger = client(other.accessKeyId(), other.secretAccessKey())) {
+            StartSessionResponse started = caller.startSession(request -> request.target(instance));
+            String sessionId = started.sessionId();
+            Receiver agent = new Receiver();
+            attachAgent(sessionId, agent);
+            agent.next("pause_publication");
+
+            assertDenied(() -> stranger.resumeSession(request -> request.sessionId(sessionId)));
+            assertDenied(() -> stranger.terminateSession(request -> request.sessionId(sessionId)));
+            Receiver refused = new Receiver();
+            attachSignedClient(other, started.streamUrl(), started.tokenValue(), refused);
+            assertEquals(1008, refused.closed.get(5, TimeUnit.SECONDS));
+
+            String resumed = caller.resumeSession(request -> request.sessionId(sessionId)).tokenValue();
+            attachSignedClient(user, started.streamUrl(), resumed, new Receiver());
+            agent.next("start_publication");
+            assertEquals(sessionId, caller.terminateSession(request -> request.sessionId(sessionId)).sessionId());
+        }
+    }
+
+    private static void assertDenied(Executable call) {
+        SsmException denied = assertThrows(SsmException.class, call);
+        assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
     }
 
     @Test
@@ -429,6 +466,16 @@ class SsmSessionManagerIntegrationTest {
 
     private void attachClient(String streamUrl, String token, Receiver client) throws Exception {
         WebSocket socket = http.newWebSocketBuilder().buildAsync(URI.create(streamUrl), client).get(5, TimeUnit.SECONDS);
+        sockets.add(socket);
+        socket.sendText(open(token, null), true).get(5, TimeUnit.SECONDS);
+    }
+
+    private void attachSignedClient(SignedIamUsers.User user, String streamUrl, String token, Receiver client)
+            throws Exception {
+        URI stream = URI.create(streamUrl);
+        WebSocket.Builder builder = http.newWebSocketBuilder();
+        user.signer("ssmmessages").headersFor("GET", stream, Map.of(), new byte[0]).forEach(builder::header);
+        WebSocket socket = builder.buildAsync(stream, client).get(5, TimeUnit.SECONDS);
         sockets.add(socket);
         socket.sendText(open(token, null), true).get(5, TimeUnit.SECONDS);
     }

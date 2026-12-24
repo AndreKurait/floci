@@ -10,7 +10,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -77,13 +76,14 @@ import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 @ApplicationScoped
-public class SsmService implements ResourceProvider, StoredResourceArns, PassedRoleLookup {
+public class SsmService implements ResourceProvider, PassedRoleLookup {
 
     private static final Logger LOG = Logger.getLogger(SsmService.class);
 
     private static final String PUBLIC_PARAMETER_PATH = "/aws/service";
     private static final String PUBLIC_PARAMETER_PREFIX = PUBLIC_PARAMETER_PATH + "/";
     private static final String DOCUMENT_PREFIX = SsmResourceType.DOCUMENT.prefix();
+    private static final String AUTOMATION_DEFINITION_PREFIX = SsmResourceType.AUTOMATION_DEFINITION.prefix();
     private static final String PARAMETER_PREFIX = SsmResourceType.PARAMETER.prefix();
     private static final String ASSOCIATION_PREFIX = SsmResourceType.ASSOCIATION.prefix();
     private static final String ECS_AL2023_RECOMMENDED =
@@ -1500,7 +1500,6 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
      * names, read in place and matched on the whole ARN; empty for an ARN naming nothing stored. A parameter ARN names
      * {@code /<name>} before {@code <name>}, as the tagging operations read it.
      */
-    @Override
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "ssm")) {
             return Map.of();
@@ -1521,9 +1520,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                     .filter(parameter -> arn.equals(parameter.getArn()))
                     .map(Parameter::getTags).orElse(null);
         } else if (resource.startsWith(DOCUMENT_PREFIX)) {
-            tags = AccountAwareStorageBackend.readInAccount(documentStore, account,
-                    regionKey(region, resource.substring(DOCUMENT_PREFIX.length()))).map(SsmDocument::getTags)
-                    .orElse(null);
+            tags = storedDocument(arn).map(SsmDocument::getTags).orElse(null);
         } else if (resource.startsWith(ASSOCIATION_PREFIX)) {
             tags = AccountAwareStorageBackend.readInAccount(associationStore, account,
                     regionKey(region, resource.substring(ASSOCIATION_PREFIX.length()))).map(SsmAssociation::getTags)
@@ -2869,23 +2866,44 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return Set.of(new SupportedResourceType("ssm:parameter", "ssm", true));
     }
 
-    @Override
-    public String namespace() {
-        return "ssm";
+    /** A document another account owns, which {@code CreateAssociation} runs from that account when it is shared. */
+    boolean reachedInItsAccount(String arn, String accountId) {
+        return resourceArn(arn)
+                .filter(parsed -> !parsed.accountId().isEmpty() && !parsed.accountId().equals(accountId)
+                        && parsed.resource().startsWith(DOCUMENT_PREFIX))
+                .flatMap(this::storedDocument).isPresent();
     }
 
-    /** A document another account owns, which {@code CreateAssociation} runs from that account when it is shared. */
-    @Override
-    public boolean reachedInItsAccount(String arn, String accountId) {
-        if (!AwsArnUtils.isArnFor(arn, "ssm")) {
-            return false;
+    /**
+     * The document {@code arn} names, in the account and Region it names, or the one an automation definition's ARN,
+     * {@code automation-definition/<document name>:<version>}, runs; an AWS-owned one by its ARN without an account.
+     * Read in place; empty for an ARN naming none.
+     */
+    Optional<SsmDocument> storedDocument(String arn) {
+        return resourceArn(arn).flatMap(this::storedDocument);
+    }
+
+    /** The Systems Manager ARN {@code arn} is, in its Region's partition; empty for any other text. */
+    Optional<AwsArnUtils.Arn> resourceArn(String arn) {
+        return AwsArnUtils.isArnFor(arn, "ssm")
+                ? Optional.of(AwsArnUtils.parse(arn)).filter(regionResolver::inRegionPartition) : Optional.empty();
+    }
+
+    private Optional<SsmDocument> storedDocument(AwsArnUtils.Arn parsed) {
+        String resource = parsed.resource();
+        String name;
+        if (resource.startsWith(DOCUMENT_PREFIX)) {
+            name = resource.substring(DOCUMENT_PREFIX.length());
+        } else if (resource.startsWith(AUTOMATION_DEFINITION_PREFIX)) {
+            String definition = resource.substring(AUTOMATION_DEFINITION_PREFIX.length());
+            int version = definition.indexOf(':');
+            name = version < 0 ? definition : definition.substring(0, version);
+        } else {
+            return Optional.empty();
         }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return !parsed.accountId().isEmpty() && !parsed.accountId().equals(accountId)
-                && parsed.resource().startsWith(DOCUMENT_PREFIX)
-                && regionResolver.inRegionPartition(parsed)
-                && AccountAwareStorageBackend.readInAccount(documentStore, parsed.accountId(),
-                        regionKey(parsed.region(), parsed.resource().substring(DOCUMENT_PREFIX.length()))).isPresent();
+        return parsed.accountId().isEmpty() ? BuiltinAwsDocuments.find(name)
+                : AccountAwareStorageBackend.readInAccount(documentStore, parsed.accountId(),
+                        regionKey(parsed.region(), name));
     }
 
     private static boolean isPublicParameterPath(String path) {
@@ -2908,8 +2926,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
      * of a public image-catalog parameter or path under {@code /aws/service} that no stored parameter takes, or the ARN
      * of an AWS-owned managed document. Other resource identifiers use their regular ARN template.
      */
-    @Override
-    public Optional<String> find(String type, List<String> names, String region) {
+    Optional<String> find(String type, List<String> names, String region) {
         if (names.size() != 1) {
             return Optional.empty();
         }
@@ -2939,8 +2956,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return Optional.empty();
     }
 
-    @Override
-    public Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
+    /** The AWS-owned document {@code SendCommand} runs by its name, whose ARN names no account. */
+    Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
         if ("ssm:SendCommand".equals(operation) && SsmResourceType.DOCUMENT.stem().equals(type) && isAwsCommandDocument(name)) {
             return Optional.of(new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "ssm", region,
                     "", SsmResourceType.DOCUMENT.prefix() + name).toString());
@@ -2948,8 +2965,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return Optional.empty();
     }
 
-    @Override
-    public Optional<String> findDefault(String type, String region) {
+    /** The document {@code StartSession} runs when its request names none. */
+    Optional<String> findDefault(String type, String region) {
         return SsmResourceType.DOCUMENT.stem().equals(type)
                 ? Optional.of(regionResolver.buildArn("ssm", region,
                         DOCUMENT_PREFIX + SessionDocumentResolver.DEFAULT_DOCUMENT_NAME))
@@ -2961,8 +2978,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
      * whose IDs the Session Manager guide distinguishes by their "mi-" prefix, as the {@code managed-instance} type's
      * ARN names it.
      */
-    @Override
-    public List<String> through(String member, String value, String region) {
+    List<String> through(String member, String value, String region) {
         if (!NODE_ID_MEMBERS.contains(member) || value == null) {
             return List.of();
         }

@@ -13,6 +13,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.ssm.SsmResourceType;
 import io.floci.aws.services.ssm.session.SessionDocumentResolver.ResolvedDocument;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
@@ -43,6 +44,7 @@ import java.util.regex.Pattern;
 public class SsmSessionService implements Resettable {
     private static final int MAX_RESULTS = 200;
     private static final Duration HISTORY_RETENTION = Duration.ofDays(30);
+    private static final String SESSION_PREFIX = SsmResourceType.SESSION.prefix();
     private static final Pattern EC2_TARGET = Pattern.compile("i-(?:[0-9a-f]{8}|[0-9a-f]{17})");
 
     private final AccountAwareStorageBackend<SsmSession> sessions;
@@ -93,11 +95,12 @@ public class SsmSessionService implements Resettable {
         if (!isEc2Target(target) || resetting || !gateway.isConnected(node)) {
             throw new AwsException("TargetNotConnected", target + " is not connected.", 400);
         }
-        String owner = ownerArn(node.accountId());
+        CallerArns caller = caller(node.accountId());
+        String owner = caller.callerArn();
         ResolvedDocument document = documents.resolve(region, documentName, parameters);
         deleteExpiredHistory();
         String sessionId = sessionId(owner);
-        String arn = AwsArnUtils.Arn.of("ssm", region, node.accountId(), SsmResourceType.SESSION.prefix() + sessionId).toString();
+        String arn = AwsArnUtils.Arn.of("ssm", region, node.accountId(), SESSION_PREFIX + sessionId).toString();
         String url = streamUrl(sessionId, requestBaseUri);
         String key = sessionKey(region, sessionId);
         SessionRequest request = new SessionRequest(sessionId, arn, owner, node, document.name(), document.content(),
@@ -106,6 +109,7 @@ public class SsmSessionService implements Resettable {
                 SessionState.CONNECTED, clock.instant(), null);
         session.setAccountId(node.accountId());
         session.setRegion(region);
+        session.setTags(SessionTags.of(target, caller));
         sessions.put(key, session);
         String token;
         try {
@@ -214,16 +218,28 @@ public class SsmSessionService implements Resettable {
         return new Node(regionResolver.getAccountId(), region, target);
     }
 
-    private String ownerArn(String accountId) {
-        String accessKey = requestContext.getAccessKeyId();
-        return iam.resolveCallerArn(accessKey)
-                .map(arn -> {
-                    if (!accountId.equals(AwsArnUtils.parse(arn).accountId())) {
-                        throw new AwsException("AccessDeniedException", "Could not identify the session caller.", 403);
-                    }
-                    return arn;
-                })
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()));
+    /**
+     * The tags Session Manager applied to the session whose Systems Manager ARN is {@code arn}, in the account and
+     * Region it names; empty for the ARN of anything else.
+     */
+    public Map<String, String> storedTags(AwsArnUtils.Arn arn) {
+        if (arn.accountId().isEmpty() || !arn.resource().startsWith(SESSION_PREFIX)) {
+            return Map.of();
+        }
+        String key = sessionKey(arn.region(), arn.resource().substring(SESSION_PREFIX.length()));
+        return AccountAwareStorageBackend.readInAccount(sessions, arn.accountId(), key)
+                .map(SsmSession::tags).orElse(Map.of());
+    }
+
+    /** Who starts a session, the account's root user when no identity holds the request's access key. */
+    private CallerArns caller(String accountId) {
+        CallerArns caller = iam.resolveCallerArns(requestContext.getAccessKeyId())
+                .orElseGet(() -> CallerArns.accountRoot(
+                        regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()), accountId));
+        if (!accountId.equals(AwsArnUtils.parse(caller.callerArn()).accountId())) {
+            throw new AwsException("AccessDeniedException", "Could not identify the session caller.", 403);
+        }
+        return caller;
     }
 
     private static String sessionId(String ownerArn) {

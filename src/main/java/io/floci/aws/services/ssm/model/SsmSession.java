@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.Map;
 
 /** A Session Manager session as DescribeSessions reports it. */
 @RegisterForReflection
@@ -21,6 +22,7 @@ public class SsmSession {
     private String owner;
     private String reason;
     private String maxSessionDuration;
+    private Map<String, String> tags = Map.of();
 
     public SsmSession() {}
 
@@ -56,4 +58,8 @@ public class SsmSession {
 
     public String getMaxSessionDuration() { return maxSessionDuration; }
     public void setMaxSessionDuration(String maxSessionDuration) { this.maxSessionDuration = maxSessionDuration; }
+
+    /** The tags Session Manager applied when it started the session, none for one stored before Floci kept them. */
+    public Map<String, String> getTags() { return tags; }
+    public void setTags(Map<String, String> tags) { this.tags = tags == null ? Map.of() : Map.copyOf(tags); }
 }

@@ -11,6 +11,7 @@ public enum SsmResourceType implements ArnResourcePrefix {
     SESSION("session/"),
     MANAGED_INSTANCE("managed-instance/"),
     ASSOCIATION("association/"),
+    AUTOMATION_DEFINITION("automation-definition/"),
     SERVICE_SETTING("servicesetting/");
 
     private final String prefix;
