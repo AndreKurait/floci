@@ -129,6 +129,11 @@ public class SecurityGroupFirewallManager
     private volatile boolean policiesUnsettled;
     /** What each admitted helper's nftables table currently enforces, recorded only after it installed. */
     private final Map<String, Applied> applied = new HashMap<>();
+    /**
+     * The registrations that the last complete pass found, by identity: each of them and all that were there with it
+     * enforce their complete policies toward each other. Replaced, never changed, so it is read without the monitor.
+     */
+    private volatile Set<DnsOrigin> admittedOnce = Set.of();
     /** Each namespace's {@link PeerView} while one pass plans, built once; null outside a pass. */
     private Map<ProtectedEndpoint, PeerView> passViews;
     /**
@@ -147,7 +152,8 @@ public class SecurityGroupFirewallManager
     /** Retirements queued for ownership capture or namespace quarantine. */
     private final AtomicInteger retiring = new AtomicInteger();
     private RetirementRefresh retirementRefresh;
-    private boolean peerRefreshScheduled;
+    /** Cleared when a refresh begins to read, so a change made before it asks for one is always in one. */
+    private final AtomicBoolean peerRefreshScheduled = new AtomicBoolean();
     private long peerRefreshFailures;
     private RuntimeException lastPeerRefreshFailure;
     /** What all policy passes took so far, so that a registration can tell them from its waiting. */
@@ -1312,6 +1318,23 @@ public class SecurityGroupFirewallManager
         awaitPeers(List.of(target));
     }
 
+    /**
+     * Waits until the endpoint, which {@link #register(SecurityGroupNftCompiler.Endpoint, String, Map, boolean)} left to
+     * its peers' refresh, and all that were there when it came enforce their complete policies toward each other. Its
+     * workload starts after that. An endpoint that comes later waits for the policies between the two itself.
+     */
+    public void awaitPeers(String eniId) {
+        ProtectedEndpoint target = endpoints.get(eniId);
+        if (target == null) {
+            throw new IllegalStateException("Protected endpoint " + eniId + " was retired before admission");
+        }
+        if (!admittedOnce.contains(target.dnsOrigin())) {
+            synchronized (this) {
+                awaitPeers(List.of(target));
+            }
+        }
+    }
+
     /** Waits, with the monitor held, until each of {@code targets} and its peers enforce their complete policies. */
     private void awaitPeers(List<ProtectedEndpoint> targets) {
         long failures = peerRefreshFailures;
@@ -1325,7 +1348,7 @@ public class SecurityGroupFirewallManager
                 if (current == null || !current.helperId().equals(target.helperId())) {
                     throw new IllegalStateException("Protected endpoint " + eniId + " was retired before admission");
                 }
-                if (incomplete == null && !complete(current)) {
+                if (incomplete == null && !admittedOnce.contains(current.dnsOrigin()) && !complete(current)) {
                     incomplete = current;
                 }
             }
@@ -1352,12 +1375,11 @@ public class SecurityGroupFirewallManager
     }
 
     private void schedulePeerRefresh() {
-        if (!peerRefreshScheduled) {
-            peerRefreshScheduled = true;
+        if (peerRefreshScheduled.compareAndSet(false, true)) {
             try {
                 peerRefresh.execute(this::refreshPeers);
             } catch (RuntimeException e) {
-                peerRefreshScheduled = false;
+                peerRefreshScheduled.set(false);
                 throw e;
             }
         }
@@ -1374,7 +1396,7 @@ public class SecurityGroupFirewallManager
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        peerRefreshScheduled = false;
+        peerRefreshScheduled.set(false);
         try {
             policyPass(false);
         } catch (RuntimeException e) {
@@ -1905,6 +1927,26 @@ public class SecurityGroupFirewallManager
         }
     }
 
+    /**
+     * {@link #publishPublicAddress} for an instance whose guest has not started. Returns once the instance's own
+     * namespace routes by the address. The other namespaces learn it afterwards, and refuse it until then. Without the
+     * monitor, so that other endpoints are admitted meanwhile.
+     */
+    public void publishStartingAddress(String eniId, String address) {
+        ProtectedEndpoint current = endpoints.get(eniId);
+        if (current == null) {
+            throw new IllegalStateException("Public address has no admitted security-group endpoint");
+        }
+        if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+            VpcRoutingManager routing = vpcRouting.get();
+            Set<String> previous = routing.publicInstanceAddresses();
+            routing.attachStartingInstance(current.endpoint(), current.helperId(), address);
+            if (!previous.equals(routing.publicInstanceAddresses())) {
+                schedulePeerRefresh();
+            }
+        }
+    }
+
     /** The devices of one namespace that no interface's policy holds. Guarded by this monitor. */
     private static final class UnnamedDevices {
         /** The interfaces whose device Docker is about to add. */
@@ -2359,6 +2401,9 @@ public class SecurityGroupFirewallManager
                 changed |= plan.changed();
             }
             if (!changed && endpoints.values().stream().allMatch(this::complete)) {
+                Set<DnsOrigin> found = Collections.newSetFromMap(new IdentityHashMap<>());
+                endpoints.values().forEach(endpoint -> found.add(endpoint.dnsOrigin()));
+                admittedOnce = found;
                 return;
             }
         }
