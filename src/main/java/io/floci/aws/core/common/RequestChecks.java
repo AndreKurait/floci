@@ -580,6 +580,28 @@ public final class RequestChecks {
                 ? Optional.of(action) : Optional.empty();
     }
 
+    /**
+     * The resources that {@code action}, which a request for {@code operation} needs for what it makes (to tag it, or
+     * to set a part of it), is checked on: those the request makes, where the action takes a resource of their type.
+     * For a request known in part, which may not name what it makes, that is any resource of the one type it can be,
+     * or {@code *} for one of several. None where AWS checks the tags on what the operation itself is checked on
+     * ({@link TagOnCreate.Tagging#onOperation}), and none where the table reads nothing the request makes.
+     */
+    public static List<String> made(String operation, String action, SentRequest request, String partition,
+                                    String region, String accountId) {
+        TagOnCreateMembers.Entry tagged = TagOnCreateMembers.table().entries().get(operation);
+        if (tagged != null && tagged.onOperation() && tagged.tagging().contains(action)) {
+            return List.of();
+        }
+        List<String> formats = RequestResources.arnFormatsOf(action);
+        List<String> created = RequestResources.created(operation, action, request, partition, region, accountId)
+                .stream().filter(arn -> formats.stream().anyMatch(format -> RequestResources.describes(format, arn)))
+                .toList();
+        List<String> kinds = created.isEmpty() ? RequestResources.arnFormatsMade(operation, action) : List.of();
+        return kinds.isEmpty() ? created : List.of(kinds.size() > 1 ? "*"
+                : RequestResources.openArn(kinds.getFirst(), partition, region, accountId));
+    }
+
     /** {@code tagAction} for each of {@code sets}, on the resources each goes to. */
     private static List<Check> tagChecks(String operation, JsonNode body, Map<String, String> form,
                                          TagOnCreate.Tagging tagging,

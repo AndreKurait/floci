@@ -735,6 +735,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   such as the ID in the ARN of a web ACL to be created, refuses nothing: an `Allow` that depends on it holds and a
   `Deny` does not.
   A changed tag of a resource that the stack knows by its name alone, as a Glue job, is asked for on that resource.
+- The action that tags a new resource, or sets a part of it, is asked for on the new resource, as for a direct request.
+  A security group with tags needs `ec2:CreateTags` on `security-group/*`; the same action on `instance/*` doesn't give
+  it.
 - The tags of the template are `aws:RequestTag` keys of a create, and a tag that neither the template nor the stack has
   is missing, so a `Deny` of creates without it holds in a stack too. The stack's own tags decide nothing and ask for no
   tagging action, since [which resources get them](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)

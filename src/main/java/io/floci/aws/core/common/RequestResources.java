@@ -254,6 +254,34 @@ public final class RequestResources {
     }
 
     /**
+     * The ARN formats of the types that a request of {@code operation} makes a resource of and {@code action} takes one
+     * of, each once, whether or not the request names the one it makes: more than one where the resource it is made
+     * under decides, as the kind of a load balancer does that of its listener.
+     */
+    static List<String> arnFormatsMade(String operation, String action) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, RequestResourceMembers.ArnFormat> formats = formats(table, operation);
+        return Stream.of(
+                table.operations().getOrDefault(operation, List.of()).stream()
+                        .filter(RequestResourceMembers.Resource::made)
+                        .map(resource -> taggedAs(table, operation, action, resource).types().getFirst()),
+                table.makes().getOrDefault(operation, List.of()).stream()
+                        .map(resource -> resource.types().getFirst()),
+                table.creates().getOrDefault(operation, List.of()).stream()
+                        .map(RequestResourceMembers.Created::type))
+                .flatMap(Function.identity())
+                .filter(table.types().getOrDefault(action, List.of())::contains)
+                .map(formats::get).filter(Objects::nonNull).map(RequestResourceMembers.ArnFormat::format).distinct()
+                .toList();
+    }
+
+    /** The ARN {@code format} gives in the partition, Region and account, with every variable of its own open. */
+    public static String openArn(String format, String partition, String region, String accountId) {
+        return format.replace("${Partition}", partition).replace("${Region}", region)
+                .replace("${Account}", accountId).replaceAll("\\$\\{\\w+}", "*");
+    }
+
+    /**
      * The members of a request of {@code operation} that name the service's default resource when it leaves them out,
      * as {@code cluster} does of an ECS service; none for an operation the table does not read.
      */

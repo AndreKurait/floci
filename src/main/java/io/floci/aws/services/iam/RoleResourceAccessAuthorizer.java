@@ -121,8 +121,9 @@ public class RoleResourceAccessAuthorizer {
      * @param action    the action
      * @param operation the operation, or null when the tables read none for the action, which leaves it all open
      * @param tags      the action tagging what the operation makes, or null when {@code action} is the operation's own;
-     *                  it is then needed on the one resource the operation needs {@code action} on, if it is one
-     *                  beside what that is kept in
+     *                  it is then needed on what the request makes ({@link RequestChecks#made}), and where that is not
+     *                  known, on the one resource the operation needs {@code action} on, if it is one beside what
+     *                  that is kept in
      * @param on        the ARN {@code action} is needed on, or null where the request names it
      * @param held      the ARNs known of the resource the request is for
      * @param known     the condition keys known of the request beside those it gives
@@ -193,6 +194,11 @@ public class RoleResourceAccessAuthorizer {
             return List.of(new RequestChecks.Check(needed.decided(), needed.on(), Map.of()));
         }
         String operation = needed.operation();
+        List<String> made = needed.tags() == null || operation == null ? List.of()
+                : RequestChecks.made(operation, needed.tags(), request, partition, region, accountId);
+        if (!made.isEmpty()) {
+            return made.stream().map(arn -> new RequestChecks.Check(needed.tags(), arn, Map.of())).toList();
+        }
         List<RequestChecks.Check> checks = operation == null || !RequestResources.reads(operation) ? List.of()
                 : resourceArns.requestChecks(operation, request, partition, region, accountId, null,
                         requestConditionSpellingFor(operation), passedRoles).stream()
@@ -230,8 +236,8 @@ public class RoleResourceAccessAuthorizer {
     /** The ARN of any resource of the one type AWS gives {@code operation}, or {@code *} where it gives several. */
     private static String anyOf(String operation, String partition, String region, String accountId) {
         List<String> formats = RequestResources.arnFormatsOf(operation);
-        return formats.size() != 1 ? ANY_RESOURCE : formats.getFirst().replace("${Partition}", partition)
-                .replace("${Region}", region).replace("${Account}", accountId).replaceAll("\\$\\{\\w+}", ANY_RESOURCE);
+        return formats.size() != 1 ? ANY_RESOURCE
+                : RequestResources.openArn(formats.getFirst(), partition, region, accountId);
     }
 
     /** {@code resource}, or the one of {@code held} it is, where a part of it is open and only one can be meant. */

@@ -892,6 +892,25 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(statement("Allow", authorize), type, open));
     }
 
+    /** What is made with tags, or with a part set by a second request, is what those actions are needed on. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"VpcId": "vpc-1", "Tags": [{"Key": "team", "Value": "red"}]} | ec2:CreateTags
+            {"VpcId": "vpc-1", "SecurityGroupIngress": [{"IpProtocol": "-1", "CidrIp": "10.0.0.0/8"}]} \
+                | ec2:AuthorizeSecurityGroupIngress
+            """)
+    void theSecondActionsOfACreateAreNeededOnWhatItMakes(String properties, String action) {
+        String type = "AWS::EC2::SecurityGroup";
+        String create = statement("Allow", "ec2:CreateSecurityGroup") + ",";
+        String arn = "arn:aws:ec2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";
+
+        assertDoesNotThrow(() -> create(create + on("Allow", action, arn + "security-group/*"), type, properties,
+                Set.of()));
+        assertRefused(() -> create(create + on("Allow", action, arn + "instance/*"), type, properties, Set.of()));
+        assertRefused(() -> create(statement("Allow", "*") + "," + on("Deny", action, arn + "security-group/*"), type,
+                properties, Set.of()));
+    }
+
     /** What opens a machine or a subnet has one request for it, which the right to change its tags does not give. */
     @ParameterizedTest
     @CsvSource(textBlock = """

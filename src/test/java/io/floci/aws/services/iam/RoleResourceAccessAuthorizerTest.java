@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.allOf;
@@ -191,6 +192,60 @@ class RoleResourceAccessAuthorizerTest {
                 containsString("on resource: arn:aws:sqs:us-east-1:" + ACCOUNT + ":invoices"));
         assertThat(tagged(policy, "ec2:CreateVolume", "ec2:CreateTags", "any"), equalTo(Optional.empty()));
         assertThat(tagged(policy, "sns:CreateTopic", "sns:TagResource", "any").isPresent(), equalTo(true));
+    }
+
+    /** What a create is checked on beside what it makes, as a security group's VPC is, says nothing of its tags. */
+    @Test
+    void theTaggingOfWhatACreateMakesIsNeededOnThatWhateverElseTheCreateIsCheckedOn() {
+        String groups = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":security-group/";
+        JsonNode group = JacksonConfig.jsonMapper().createObjectNode().put("VpcId", "vpc-1");
+        Function<String, Optional<String>> tagged = resource -> tagged("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ec2:CreateTags","Resource":"%s"}]}""".formatted(resource),
+                "ec2:CreateSecurityGroup", "ec2:CreateTags", group);
+
+        assertThat(tagged.apply(groups.replace("security-group", "instance") + "*").orElse(""),
+                containsString("on resource: " + groups + "*"));
+        assertThat(tagged.apply(groups.replace("security-group", "vpc") + "vpc-1").isPresent(), equalTo(true));
+        assertThat(tagged.apply(groups + "*"), equalTo(Optional.empty()));
+        // The ID it gets is not known, so it may be this one.
+        assertThat(tagged.apply(groups + "sg-1"), equalTo(Optional.empty()));
+    }
+
+    /** A listener's create is checked on its load balancer alone, whose tags the listener's are not. */
+    @Test
+    void theTaggingOfWhatACreatePutsUnderAnotherIsNeededOnWhatItMakes() {
+        String balancer = "arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT
+                + ":loadbalancer/app/web/50dc6c495c0c9188";
+        String listeners = balancer.replace(":loadbalancer/", ":listener/") + "/*";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"elasticloadbalancing:AddTags","Resource":"%s"}]}""";
+        JsonNode listener = JacksonConfig.jsonMapper().createObjectNode().put("LoadBalancerArn", balancer);
+
+        assertThat(tagged(policy.formatted(listeners), "elasticloadbalancing:CreateListener",
+                "elasticloadbalancing:AddTags", listener), equalTo(Optional.empty()));
+        assertThat(tagged(policy.formatted(balancer), "elasticloadbalancing:CreateListener",
+                "elasticloadbalancing:AddTags", listener).orElse(""), containsString("on resource: " + listeners));
+        // A balancer that is not known yet may be of any kind, and its listeners with it.
+        assertThat(tagged(policy.formatted(listeners.replace("/app/", "/net/")), "elasticloadbalancing:CreateListener",
+                "elasticloadbalancing:AddTags", JacksonConfig.jsonMapper().createObjectNode()
+                        .put("LoadBalancerArn", "*")), equalTo(Optional.empty()));
+    }
+
+    /** AWS checks the tags of a new table on its bucket, as CreateTable itself is. */
+    @Test
+    void theTaggingOfATableIsNeededOnItsBucket() {
+        String bucket = "arn:aws:s3tables:us-east-1:" + ACCOUNT + ":bucket/sales";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3tables:TagResource","Resource":"%s"}]}""";
+        JsonNode table = JacksonConfig.jsonMapper().createObjectNode().put("tableBucketARN", bucket);
+
+        assertThat(tagged(policy.formatted(bucket), "s3tables:CreateTable", "s3tables:TagResource", table),
+                equalTo(Optional.empty()));
+        assertThat(tagged(policy.formatted(bucket + "/table/*"), "s3tables:CreateTable", "s3tables:TagResource",
+                table).isPresent(), equalTo(true));
     }
 
     /** The package a version is of is checked for its delete too, and is not what the version's tags are put on. */
