@@ -106,7 +106,7 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
                             + "of cache nodes in a single cluster.", 400);
         }
         ElastiCacheService.requireTopicAndPlacement(request, true);
-        ElastiCacheService.requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName());
+        ElastiCacheService.requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName(), regionResolver);
         // Claimed before the store checks rather than after, because no create here or in
         // ElastiCacheService persists its record until its container has started: a store check
         // that passes is no promise the id is still free by the time this one writes. The claim
@@ -380,19 +380,21 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
     }
 
     public CacheCluster getCacheCluster(String clusterId) {
-        return clusters.get(clusterId).filter(cluster -> cluster.getServerlessCacheName() == null).orElseThrow(() ->
+        return clusters.get(clusterId).filter(this::isStandaloneOfRequestRegion).orElseThrow(() ->
                 new AwsException("CacheClusterNotFound",
                         "Cache cluster " + clusterId + " not found.", 404));
     }
 
     public Collection<CacheCluster> listCacheClusters(String filterClusterId) {
         if (filterClusterId != null && !filterClusterId.isBlank()) {
-            return clusters.get(filterClusterId).filter(cluster -> cluster.getServerlessCacheName() == null)
-                    .map(List::of)
-                    .orElseThrow(() -> new AwsException("CacheClusterNotFound",
-                            "Cache cluster " + filterClusterId + " not found.", 404));
+            return List.of(getCacheCluster(filterClusterId));
         }
-        return clusters.scan(k -> true).stream().filter(cluster -> cluster.getServerlessCacheName() == null).toList();
+        return clusters.scan(k -> true).stream().filter(this::isStandaloneOfRequestRegion).toList();
+    }
+
+    /** Whether a request may reach the cluster: ids are taken once per account here, in whatever Region. */
+    private boolean isStandaloneOfRequestRegion(CacheCluster cluster) {
+        return cluster.getServerlessCacheName() == null && regionResolver.inRequestRegion(cluster.getArn());
     }
 
     public CacheCluster deleteCacheCluster(String clusterId) {
@@ -408,7 +410,7 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
         // otherwise write the cluster back after this removed it
         synchronized (lockFor(clusterId)) {
             CacheCluster cluster = clusters.get(clusterId)
-                    .filter(record -> internal || record.getServerlessCacheName() == null).orElseThrow(() ->
+                    .filter(record -> internal || isStandaloneOfRequestRegion(record)).orElseThrow(() ->
                             new AwsException("CacheClusterNotFound", "Cache cluster " + clusterId + " not found.", 404));
 
             cluster.setCacheClusterStatus(CacheClusterStatus.DELETING);

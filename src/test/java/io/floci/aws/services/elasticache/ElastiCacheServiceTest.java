@@ -19,6 +19,7 @@ import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheParameterGroup;
+import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
 import io.floci.aws.services.elasticache.model.ClusterNode;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
@@ -38,6 +39,8 @@ import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
@@ -229,9 +232,8 @@ class ElastiCacheServiceTest {
     }
 
     /**
-     * IAM reads the tags ElastiCache keeps on a resource by its ARN, as a copy, from the resource the handlers act on:
-     * a user by its id whatever Region the ARN names, a parameter group in the ARN's Region. An ARN of another account,
-     * or naming nothing it holds, has none, and reading one leaves no lock.
+     * IAM reads the tags ElastiCache keeps on a resource by its ARN, as a copy. An ARN of another account or Region, or
+     * naming nothing it holds, has none, and reading one leaves no lock.
      */
     @Test
     void storedTagsReadTheResourceTheArnNames() {
@@ -245,10 +247,8 @@ class ElastiCacheServiceTest {
         service.storedTags(user.getArn()).put("forged", "yes");
         assertEquals(Map.of("team", "blue"), service.storedTags(user.getArn()));
 
-        // The handlers find a user by its id whatever Region a request names, so IAM reads the one they act on.
-        assertEquals(Map.of("team", "blue"), service.storedTags(user.getArn().replace(":us-east-1:", ":eu-west-1:")));
-
         int locks = service.heldLocks();
+        assertEquals(Map.of(), service.storedTags(user.getArn().replace(":us-east-1:", ":eu-west-1:")));
         assertEquals(Map.of(), service.storedTags(user.getArn().replace(":000000000000:", ":111122223333:")));
         assertEquals(Map.of(), service.storedTags(group.replace(":us-east-1:", ":eu-west-1:")));
         for (String kind : List.of("replicationgroup", "cluster", "snapshot", "subnetgroup", "parametergroup",
@@ -257,6 +257,14 @@ class ElastiCacheServiceTest {
         }
         assertEquals(Map.of(), service.storedTags("not-an-arn"));
         assertEquals(locks, service.heldLocks());
+    }
+
+    /** A subnet group saved before Floci kept its Region is in the one its subnets' zones, local ones too, are in. */
+    @ParameterizedTest
+    @CsvSource({"us-gov-west-1a, us-gov-west-1", "us-east-1-bos-1a, us-east-1", "eusc-de-east-1b, eusc-de-east-1"})
+    void aSubnetGroupSavedWithoutItsRegionIsInItsZones(String zone, String region) {
+        assertEquals(region, new CacheSubnetGroup("saved", "saved", "vpc-1", Map.of("subnet-1", zone)).getRegion());
+        assertNull(new CacheSubnetGroup("saved", "saved", "vpc-1", Map.of()).getRegion());
     }
 
     /**
@@ -375,12 +383,16 @@ class ElastiCacheServiceTest {
 
     @Test
     void tagResourceDerivesPartitionFromRequestedRegion() {
-        ElastiCacheUserGroup group = service.createUserGroup("gov-group", "valkey", List.of(),
-                "us-gov-west-1");
+        ElastiCacheService inGov = new ElastiCacheService(containerManager, memcachedContainerManager, proxyManager,
+                clusterFormation, storageFactory, config, ec2Service,
+                new RegionResolver("us-gov-west-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class),
+                new ElastiCacheProvisioningIds(), mock(Event.class));
+        ElastiCacheUserGroup group = inGov.createUserGroup("gov-group", "valkey", List.of(), "us-gov-west-1");
+        assertTrue(group.getArn().startsWith("arn:aws-us-gov:"), group.getArn());
 
-        service.addTagsToResource(group.getArn(), Map.of("env", "gov"), "us-gov-west-1");
+        inGov.addTagsToResource(group.getArn(), Map.of("env", "gov"), "us-gov-west-1");
 
-        assertEquals(Map.of("env", "gov"), service.getUserGroup("gov-group").getTags());
+        assertEquals(Map.of("env", "gov"), inGov.getUserGroup("gov-group").getTags());
     }
 
     @Test

@@ -381,7 +381,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         requireTransitEncryptionWithAuthToken(request.authMode(), request.authToken(),
                 settings.transitEncryptionEnabled());
         settings.validateTransitEncryption(effectiveTransitEncryption(request));
-        requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName());
+        requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName(), regionResolver);
         // resolved with the other validations, before a port is taken or a container started
         ReplicationGroupSettings resolvedSettings =
                 settings.withKmsKeyId(resolveKmsKeyArn(settings.kmsKeyId(), request.region()));
@@ -1727,18 +1727,19 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         }
     }
 
+    /**
+     * The request's Region's group by that id. An id is taken once per account here, in whatever Region, so the record
+     * found may be another Region's: a request neither reads nor changes that one, as on AWS.
+     */
     public ReplicationGroup getReplicationGroup(String groupId) {
-        return groups.get(groupId).orElseThrow(() ->
+        return groups.get(groupId).filter(group -> regionResolver.inRequestRegion(group.getArn())).orElseThrow(() ->
                 new AwsException("ReplicationGroupNotFoundFault",
                         "Replication group " + groupId + " not found.", 404));
     }
 
     public Collection<ReplicationGroup> listReplicationGroups(String filterGroupId) {
         if (filterGroupId != null && !filterGroupId.isBlank()) {
-            return groups.get(filterGroupId).filter(g -> regionResolver.inRequestRegion(g.getArn()))
-                    .map(List::of)
-                    .orElseThrow(() -> new AwsException("ReplicationGroupNotFoundFault",
-                            "Replication group " + filterGroupId + " not found.", 404));
+            return List.of(getReplicationGroup(filterGroupId));
         }
         return groups.scan(k -> true).stream().filter(g -> regionResolver.inRequestRegion(g.getArn())).toList();
     }
@@ -1747,9 +1748,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         // one monitor per group for delete and modify: a modify's read-modify-write could
         // otherwise write the group back after this removed it
         synchronized (lockFor("rg:" + groupId)) {
-            ReplicationGroup group = groups.get(groupId).orElseThrow(() ->
-                    new AwsException("ReplicationGroupNotFoundFault",
-                            "Replication group " + groupId + " not found.", 404));
+            ReplicationGroup group = getReplicationGroup(groupId);
 
             group.setStatus(ReplicationGroupStatus.DELETING);
             groups.put(groupId, group);
@@ -1934,7 +1933,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         if (member.isPresent()) {
             return member.get();
         }
-        if (memcachedClusters.get(cacheClusterId).isPresent()) {
+        if (memcachedClusters.get(cacheClusterId)
+                .filter(cluster -> regionResolver.inRequestRegion(cluster.getArn())).isPresent()) {
             throw new AwsException("SnapshotFeatureNotSupportedFault", "Cache cluster " + cacheClusterId
                     + " runs Memcached, of which there are no snapshots.", 400);
         }
@@ -1942,7 +1942,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     }
 
     public ElastiCacheSnapshot getSnapshot(String snapshotName) {
-        return snapshots.get(snapshotName).orElseThrow(() ->
+        return snapshots.get(snapshotName).filter(s -> regionResolver.inRequestRegion(s.getArn())).orElseThrow(() ->
                 new AwsException("SnapshotNotFoundFault", "Snapshot " + snapshotName + " not found.", 404));
     }
 
@@ -1970,6 +1970,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 ? List.of(getSnapshot(snapshotName))
                 : snapshots.scan(k -> true);
         return candidates.stream()
+                .filter(s -> regionResolver.inRequestRegion(s.getArn()))
                 .filter(s -> groupId == null || groupId.isBlank() || groupId.equals(s.getReplicationGroupId()))
                 .filter(s -> cacheClusterId == null || cacheClusterId.isBlank()
                         || cacheClusterId.equals(s.getCacheClusterId()))
@@ -2343,7 +2344,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         if (request.preferredMaintenanceWindow() != null && !request.preferredMaintenanceWindow().isBlank()) {
             BackupWindows.parseMaintenanceWindow(request.preferredMaintenanceWindow());
         }
-        requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName());
+        requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName(), regionResolver);
         // read with the other checks, before a parameter group is reserved, a port taken or a container started
         SnapshotSeed seed = cacheClusterSeed(request);
         String parameterGroupReservation = reserveParameterGroup(request.cacheParameterGroupName(), request.region());
@@ -2382,14 +2383,24 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
      * report a group a caller cannot look up, and AWS refuses the create instead. {@code default}
      * names the group ElastiCache provides itself, in the default VPC, which is not stored here.
      */
-    static void requireCacheSubnetGroup(StorageBackend<String, CacheSubnetGroup> subnetGroups, String name) {
+    static void requireCacheSubnetGroup(StorageBackend<String, CacheSubnetGroup> subnetGroups, String name,
+                                        RegionResolver regionResolver) {
         if (name == null || name.isBlank() || "default".equalsIgnoreCase(name)) {
             return;
         }
-        if (subnetGroups.get(name).isEmpty()) {
+        if (subnetGroups.get(name).filter(group -> inRequestRegion(group, regionResolver)).isEmpty()) {
             throw new AwsException("CacheSubnetGroupNotFoundFault",
                     "Cache subnet group " + name + " not found.", 400);
         }
+    }
+
+    private static boolean inRequestRegion(CacheSubnetGroup group, RegionResolver regionResolver) {
+        String region = group.getRegion() != null ? group.getRegion() : regionResolver.getDefaultRegion();
+        return region.equals(regionResolver.getRegion());
+    }
+
+    private Optional<CacheSubnetGroup> findSubnetGroup(String name) {
+        return subnetGroups.get(name).filter(group -> inRequestRegion(group, regionResolver));
     }
 
     /**
@@ -2607,16 +2618,20 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     }
 
     /**
-     * The standalone cluster by that id, or all of them. Reports no match as an empty list rather
+     * The request's Region's standalone cluster by that id, or all of them. Reports no match as an empty list rather
      * than a fault: DescribeCacheClusters answers from three sources, and only the last one to
      * find nothing can say the id does not exist.
      */
     public List<CacheCluster> findCacheClusters(String filterClusterId) {
         if (filterClusterId != null && !filterClusterId.isBlank()) {
-            return cacheClusters.get(filterClusterId).filter(cluster -> cluster.getServerlessCacheName() == null)
+            return cacheClusters.get(filterClusterId).filter(this::isStandaloneOfRequestRegion)
                     .map(List::of).orElseGet(List::of);
         }
-        return cacheClusters.scan(k -> true).stream().filter(cluster -> cluster.getServerlessCacheName() == null).toList();
+        return cacheClusters.scan(k -> true).stream().filter(this::isStandaloneOfRequestRegion).toList();
+    }
+
+    private boolean isStandaloneOfRequestRegion(CacheCluster cluster) {
+        return cluster.getServerlessCacheName() == null && regionResolver.inRequestRegion(cluster.getArn());
     }
 
     public CacheCluster deleteCacheCluster(String clusterId) {
@@ -2630,7 +2645,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     private CacheCluster deleteCacheCluster(String clusterId, boolean internal) {
         synchronized (lockFor("cc:" + clusterId)) {
             CacheCluster cluster = cacheClusters.get(clusterId)
-                    .filter(record -> internal || record.getServerlessCacheName() == null).orElseThrow(() ->
+                    .filter(record -> internal || isStandaloneOfRequestRegion(record)).orElseThrow(() ->
                     new AwsException("CacheClusterNotFound",
                             "Cache cluster " + clusterId + " not found.", 404));
 
@@ -3104,12 +3119,12 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 Set<String> directUsersToAdd = new LinkedHashSet<>();
                 if (userGroupIdsToAdd != null) {
                     for (String id : userGroupIdsToAdd) {
-                        Optional<ElastiCacheUserGroup> userGroup = userGroups.get(normalizeUserGroupId(id));
+                        Optional<ElastiCacheUserGroup> userGroup = findUserGroup(id);
                         if (userGroup.isPresent()) {
                             requireAssociable(userGroup.get(), encryptedInTransit, group.getEngine(), group.getEngineVersion());
                             userGroupsToAdd.add(userGroup.get().getUserGroupId());
-                        } else if (findUser(id).isPresent()) {
-                            ElastiCacheUser u = findUser(id).get();
+                        } else if (findUser(id).filter(this::isOfRequestRegion).isPresent()) {
+                            ElastiCacheUser u = getUser(id);
                             if (u.getAuthMode() == AuthMode.IAM) {
                                 if (!encryptedInTransit) {
                                     throw new AwsException("InvalidParameterCombination",
@@ -3255,9 +3270,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
      * ARN names, in the caller's account, the ones {@code ListTagsForResource} reads, copied under the lock their tag
      * changes hold; empty for an ARN of another account, of another kind (a serverless cache is {@link
      * ElastiCacheServerlessService#storedTags}), or naming no resource this service holds. A resource stored with its
-     * ARN is matched on its kind and id ({@link #sameResource}), as the handlers find it; a subnet group, stored by
-     * name alone, only in the request's Region, where {@code ListTagsForResource} reads it; a parameter group in the
-     * ARN's Region. Read in place: the lookups the handlers make move a pre-multi-account entry into the caller's
+     * ARN is matched on the whole ARN, as the handlers find it, save the built-in default user, which every Region has;
+     * a subnet group, stored without one, only in the request's Region; a parameter group in the ARN's Region. Read in
+     * place: the lookups the handlers make move a pre-multi-account entry into the caller's
      * account, which a read made before the request is allowed must not do. The resource is found before its lock is
      * taken, so an ARN naming nothing leaves no lock behind, and found again under it, so a delete in between is seen.
      */
@@ -3278,7 +3293,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         String region = parsed.region();
         String id = resource[1];
         return switch (ArnResourcePrefix.forStem(ElastiCacheResourceType.values(), resource[0])) {
-            case USER -> heldTags(arn, () -> readInAccount(users, account, id), ElastiCacheUser::getArn,
+            case USER -> heldTags(arn, () -> readInAccount(users, account, id),
+                    user -> DEFAULT_USER_ID.equals(user.getUserId()) ? arn : user.getArn(),
                     ElastiCacheUser::getTags, () -> userGroupLock);
             case USER_GROUP -> heldTags(arn, () -> readInAccount(userGroups, account, id.toLowerCase(Locale.ROOT)),
                     ElastiCacheUserGroup::getArn, ElastiCacheUserGroup::getTags, () -> userGroupLock);
@@ -3291,7 +3307,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             case SNAPSHOT -> heldTags(arn, () -> readInAccount(snapshots, account, id), ElastiCacheSnapshot::getArn,
                     ElastiCacheSnapshot::getTags, () -> lockFor(ElastiCacheResourceType.SNAPSHOT.prefix() + id));
             case SUBNET_GROUP -> region.equals(regionResolver.getRegion())
-                    ? heldTags(arn, () -> readInAccount(subnetGroups, account, id), group -> arn,
+                    ? heldTags(arn, () -> readInAccount(subnetGroups, account, id)
+                                    .filter(group -> inRequestRegion(group, regionResolver)), group -> arn,
                             CacheSubnetGroup::getTags, () -> lockFor("sng:" + id))
                     : Map.of();
             case PARAMETER_GROUP -> heldTags(arn,
@@ -3301,40 +3318,22 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         };
     }
 
-    /**
-     * Whether {@code stored}, the ARN a resource is stored with, names the resource {@code arn} does as the handlers
-     * find it: by its kind and id, in any case, whatever Region either names. The handlers that change or delete a
-     * user, a user group, a replication group, a cluster or a snapshot find it by its id alone, whatever Region a
-     * request is signed for, so IAM checks the one they act on with its tags.
-     */
-    private static boolean sameResource(String arn, String stored) {
-        if (stored == null) {
-            return false;
-        }
-        try {
-            return AwsArnUtils.parse(arn).resource().equalsIgnoreCase(AwsArnUtils.parse(stored).resource());
-        } catch (IllegalArgumentException expected) {
-            // A stored ARN that is not one names no resource a request can.
-            return false;
-        }
-    }
-
     /** The locks this service keeps; tests read this to see that a read of a resource it does not hold leaves none. */
     int heldLocks() {
         return parameterGroupLocks.size();
     }
 
     /**
-     * A copy of the tags of the resource {@code find} gives when its ARN ({@code arnOf}) names the resource {@code arn}
-     * does ({@link #sameResource}), taken under {@code lock}, which is asked for only once the resource is found.
+     * A copy of the tags of the resource {@code find} gives when its ARN ({@code arnOf}) is {@code arn}, taken under
+     * {@code lock}, which is asked for only once the resource is found.
      */
     private static <T> Map<String, String> heldTags(String arn, Supplier<Optional<T>> find, Function<T, String> arnOf,
                                                     Function<T, Map<String, String>> tagsOf, Supplier<Object> lock) {
-        if (find.get().filter(resource -> sameResource(arn, arnOf.apply(resource))).isEmpty()) {
+        if (find.get().filter(resource -> arn.equals(arnOf.apply(resource))).isEmpty()) {
             return Map.of();
         }
         synchronized (lock.get()) {
-            return find.get().filter(resource -> sameResource(arn, arnOf.apply(resource)))
+            return find.get().filter(resource -> arn.equals(arnOf.apply(resource)))
                     .map(tagsOf)
                     .<Map<String, String>>map(LinkedHashMap::new)
                     .orElse(Map.of());
@@ -3471,7 +3470,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
 
     private Map<String, String> updateCacheSubnetGroupTags(TagResourceRef ref, Map<String, String> tags) {
         synchronized (lockFor("sng:" + ref.id())) {
-            CacheSubnetGroup group = subnetGroups.get(ref.id()).orElseThrow(() ->
+            CacheSubnetGroup group = findSubnetGroup(ref.id()).orElseThrow(() ->
                     new AwsException("CacheSubnetGroupNotFoundFault", "Cache subnet group " + ref.id() + " not found.", 400));
             requireResourceArn(regionResolver.buildArn("elasticache", regionResolver.getRegion(),
                     ElastiCacheResourceType.SUBNET_GROUP.prefix() + ref.id()).toString(), ref.resourceArn(),
@@ -3485,7 +3484,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
 
     private Map<String, String> removeCacheSubnetGroupTags(TagResourceRef ref, List<String> tagKeys) {
         synchronized (lockFor("sng:" + ref.id())) {
-            CacheSubnetGroup group = subnetGroups.get(ref.id()).orElseThrow(() ->
+            CacheSubnetGroup group = findSubnetGroup(ref.id()).orElseThrow(() ->
                     new AwsException("CacheSubnetGroupNotFoundFault", "Cache subnet group " + ref.id() + " not found.", 400));
             requireResourceArn(regionResolver.buildArn("elasticache", regionResolver.getRegion(),
                     ElastiCacheResourceType.SUBNET_GROUP.prefix() + ref.id()).toString(), ref.resourceArn(),
@@ -3543,7 +3542,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
 
     private static void requireResourceArn(String actualArn, String requestedArn, String errorCode, String id,
                                            int httpStatus) {
-        if (actualArn == null || !actualArn.equalsIgnoreCase(requestedArn)) {
+        if (actualArn == null || !actualArn.equals(requestedArn)) {
             throw new AwsException(errorCode, "Resource " + id + " not found.", httpStatus);
         }
     }
@@ -3583,8 +3582,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         return users.get(userId);
     }
 
+    /** The request's Region's user by that id, or the account's built-in default user, which every Region has. */
     public ElastiCacheUser getUser(String userId) {
-        return findUser(userId).orElseThrow(() ->
+        return findUser(userId).filter(this::isOfRequestRegion).orElseThrow(() ->
                 new AwsException("UserNotFound", "User " + userId + " not found.", 404));
     }
 
@@ -3609,8 +3609,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     /**
      * Replication groups, cache clusters (including Memcached ones, which DescribeCacheClusters lists too), users and
      * user groups are stored per account; like AWS, the Describe* listings only show the requesting Region's
-     * ({@link RegionResolver#inRequestRegion}). The getters stay unscoped: credential lookups, restore and validation
-     * run outside a request.
+     * ({@link RegionResolver#inRequestRegion}), and the getters find no other Region's. Sign-ins and restores, which run
+     * outside a request, read the stores themselves.
      *
      * <p>{@code user} as the request's Region lists it, or empty when it is another Region's. AWS has the built-in
      * default user in every Region; Floci seeds one per account, so it is listed in every Region, with that
@@ -3618,7 +3618,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
      */
     private Optional<ElastiCacheUser> inRequestRegion(ElastiCacheUser user) {
         if (!DEFAULT_USER_ID.equals(user.getUserId())) {
-            return regionResolver.inRequestRegion(user.getArn()) ? Optional.of(user) : Optional.empty();
+            return Optional.of(user).filter(this::isOfRequestRegion);
         }
         String arn = regionResolver.buildArn("elasticache", regionResolver.getRegion(), ElastiCacheResourceType.USER.prefix() + DEFAULT_USER_ID);
         if (arn.equals(user.getArn())) {
@@ -3629,6 +3629,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         regional.setTags(user.getTags());
         regional.setArn(arn);
         return Optional.of(regional);
+    }
+
+    private boolean isOfRequestRegion(ElastiCacheUser user) {
+        return DEFAULT_USER_ID.equals(user.getUserId()) || regionResolver.inRequestRegion(user.getArn());
     }
 
     /**
@@ -3733,9 +3737,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     }
 
     public void deleteUser(String userId) {
-        if (findUser(userId).isEmpty()) {
-            throw new AwsException("UserNotFound", "User " + userId + " not found.", 404);
-        }
+        getUser(userId);
         requireNotBuiltInDefault(userId, "deleted");
         synchronized (userGroupLock) {
             users.delete(userId);
@@ -3786,16 +3788,17 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     }
 
     public ElastiCacheUserGroup getUserGroup(String userGroupId) {
-        return userGroups.get(normalizeUserGroupId(userGroupId)).orElseThrow(() -> userGroupNotFound(userGroupId));
+        return findUserGroup(userGroupId).orElseThrow(() -> userGroupNotFound(userGroupId));
+    }
+
+    private Optional<ElastiCacheUserGroup> findUserGroup(String userGroupId) {
+        return userGroups.get(normalizeUserGroupId(userGroupId))
+                .filter(userGroup -> regionResolver.inRequestRegion(userGroup.getArn()));
     }
 
     public Collection<ElastiCacheUserGroup> listUserGroups(String filterUserGroupId) {
         if (filterUserGroupId != null && !filterUserGroupId.isBlank()) {
-            ElastiCacheUserGroup userGroup = getUserGroup(filterUserGroupId);
-            if (!regionResolver.inRequestRegion(userGroup.getArn())) {
-                throw userGroupNotFound(filterUserGroupId);
-            }
-            return List.of(userGroup);
+            return List.of(getUserGroup(filterUserGroupId));
         }
         return userGroups.scan(k -> true).stream().filter(g -> regionResolver.inRequestRegion(g.getArn())).toList();
     }
@@ -4408,6 +4411,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                         "Cache subnet group " + name + " already exists.", 400);
             }
             CacheSubnetGroup group = buildSubnetGroup(name, description, subnetIds);
+            group.setRegion(regionResolver.getRegion());
             if (tags != null && !tags.isEmpty()) {
                 group.setTags(tags);
             }
@@ -4419,9 +4423,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
 
     public List<CacheSubnetGroup> describeCacheSubnetGroups(String name) {
         if (name == null || name.isBlank()) {
-            return subnetGroups.scan(key -> true);
+            return subnetGroups.scan(key -> true).stream()
+                    .filter(group -> inRequestRegion(group, regionResolver)).toList();
         }
-        return List.of(subnetGroups.get(name)
+        return List.of(findSubnetGroup(name)
                 .orElseThrow(() -> new AwsException("CacheSubnetGroupNotFoundFault",
                         "Cache subnet group " + name + " not found.", 400)));
     }
@@ -4436,7 +4441,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                                                    Map<String, String> tags) {
         validateSubnetGroupName(name);
         synchronized (lockFor("sng:" + name)) {
-            CacheSubnetGroup existing = subnetGroups.get(name)
+            CacheSubnetGroup existing = findSubnetGroup(name)
                     .orElseThrow(() -> new AwsException("CacheSubnetGroupNotFoundFault",
                             "Cache subnet group " + name + " not found.", 400));
             String effectiveDescription = description == null ? existing.getDescription() : description;
@@ -4450,6 +4455,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             } else {
                 updated = buildSubnetGroup(name, effectiveDescription, subnetIds);
             }
+            updated.setRegion(regionResolver.getRegion());
             updated.setTags(tags != null ? tags : existing.getTags());
             subnetGroups.put(name, updated);
             return updated;
@@ -4459,7 +4465,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     public void deleteCacheSubnetGroup(String name) {
         validateSubnetGroupName(name);
         synchronized (lockFor("sng:" + name)) {
-            if (subnetGroups.get(name).isEmpty()) {
+            if (findSubnetGroup(name).isEmpty()) {
                 throw new AwsException("CacheSubnetGroupNotFoundFault",
                         "Cache Subnet Group " + name + " does not exist.", 400);
             }

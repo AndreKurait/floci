@@ -138,6 +138,11 @@ without authentication relays these commands to the engine as sent.
 `DeleteReplicationGroup` also deletes the group's CloudWatch
 [resource metrics configuration](cloudwatch.md#resource-metrics-configuration), as AWS does.
 
+Replication groups, cache clusters, snapshots, users, user groups, subnet groups and parameter groups belong to
+the Region they were created in: a request signed for another Region neither finds nor changes them. The
+built-in `default` user is in every Region. Apart from parameter groups and serverless caches, a name is taken
+once per account in Floci, where AWS takes it once per Region.
+
 ### Serverless caches and user groups
 
 `CreateServerlessCache`, `DescribeServerlessCaches`, `ModifyServerlessCache` and
@@ -366,8 +371,8 @@ subnet group by its `CacheSubnetGroupName`, a snapshot by its `SnapshotName`, a 
 a user group by its `UserGroupId` (and, for `ModifyUserGroup`, each user its `UserIdsToAdd` and
 `UserIdsToRemove` name) and a serverless cache by its `ServerlessCacheName`, each as
 `arn:aws:elasticache:<region>:<account>:<type>:<name>`, the ARN ElastiCache mints. The tagging
-calls are checked on the resource whose ARN their `ResourceName` gives. A Describe action naming no
-resource is checked on `*`.
+calls are checked on the resource whose ARN their `ResourceName` gives, and find it by that whole ARN
+alone. A Describe action naming no resource is checked on `*`.
 
 A user whose authentication mode is IAM signs in only when the credential that signed its token may
 connect, as the ElastiCache guide says: "The IAM identity needs an associated policy to grant the

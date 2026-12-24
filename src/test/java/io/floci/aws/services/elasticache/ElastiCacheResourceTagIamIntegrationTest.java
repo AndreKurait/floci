@@ -90,32 +90,37 @@ class ElastiCacheResourceTagIamIntegrationTest {
     }
 
     /**
-     * ElastiCache's handlers find a user by its id whatever Region a request is signed for, so IAM checks that user
-     * with its tags: a Deny on {@code team=red} refuses a delete of the red user signed for another Region.
+     * A user is its own Region's, so a request signed for another Region neither changes nor deletes it: a caller denied
+     * both on the user's ARN gets no way round that by asking there.
      */
     @Test
-    void aUserNamedFromAnotherRegionIsCheckedWithItsTags() {
+    void aUserIsNotReachedFromAnotherRegion() {
         String admin = auth(ACCOUNT, REGION, "elasticache");
         String id = "red-" + suffix();
         query("CreateUser", admin).formParam("UserId", id).formParam("UserName", id)
                 .formParam("Engine", "redis").formParam("AccessString", "on ~* +@all")
                 .formParam("AuthenticationMode.Type", "password")
                 .formParam("AuthenticationMode.Passwords.member.1", "password-0123456789")
-                .formParam("Tags.Tag.1.Key", "team").formParam("Tags.Tag.1.Value", "red")
                 .when().post("/").then().statusCode(200);
         cleanup.register(() -> query("DeleteUser", admin).formParam("UserId", id).when().post("/"));
         String name = "tags-" + suffix();
         String iam = auth(ACCOUNT, REGION, "iam");
         UserCredentials user = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), iam, name);
-        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iam, name, "not-red", """
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iam, name, "not-the-user", """
                 {"Version":"2012-10-17","Statement":[
-                {"Effect":"Allow","Action":"elasticache:DeleteUser","Resource":"*"},
-                {"Effect":"Deny","Action":"elasticache:DeleteUser","Resource":"*",
-                 "Condition":{"StringEquals":{"aws:ResourceTag/team":"red"}}}]}""");
+                {"Effect":"Allow","Action":"elasticache:*","Resource":"*"},
+                {"Effect":"Deny","Action":"elasticache:*",
+                 "Resource":"arn:aws:elasticache:%s:%s:user:%s"}]}""".formatted(REGION, ACCOUNT, id));
 
-        query("DeleteUser", auth(user.accessKeyId(), "eu-west-1", "elasticache")).formParam("UserId", id)
-                .when().post("/").then()
-                .statusCode(403).body(containsString("not authorized to perform: elasticache:DeleteUser"));
+        for (String action : List.of("ModifyUser", "DeleteUser")) {
+            query(action, auth(user.accessKeyId(), REGION, "elasticache")).formParam("UserId", id)
+                    .formParam("AccessString", "off").when().post("/").then().statusCode(403);
+            query(action, auth(user.accessKeyId(), "eu-west-1", "elasticache")).formParam("UserId", id)
+                    .formParam("AccessString", "off").when().post("/").then()
+                    .statusCode(404).body(containsString("<Code>UserNotFound</Code>"));
+        }
+        query("DescribeUsers", admin).formParam("UserId", id).when().post("/").then().statusCode(200)
+                .body(containsString("<AccessString>on ~* +@all</AccessString>"));
     }
 
     /**

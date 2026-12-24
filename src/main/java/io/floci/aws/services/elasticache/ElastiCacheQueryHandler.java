@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticache;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
@@ -665,17 +666,11 @@ public class ElastiCacheQueryHandler {
         try {
             // Cache clusters are stored per account; like AWS, only the request's Region's are listed.
             List<ElastiCacheService.MemberCacheCluster> members = service.listMemberCacheClusters(filterId);
-            List<CacheCluster> clusterList = new ArrayList<>(service.findCacheClusters(filterId).stream()
-                    .filter(c -> regionResolver.inRequestRegion(c.getArn())).toList());
+            List<CacheCluster> clusterList = new ArrayList<>(service.findCacheClusters(filterId));
             // The Memcached lookup is the one that raises CacheClusterNotFound for an unknown id,
             // which is the right answer only once no other source has answered.
             if (!filtered || (members.isEmpty() && clusterList.isEmpty())) {
-                memcachedService.listCacheClusters(filterId).stream()
-                        .filter(c -> regionResolver.inRequestRegion(c.getArn()))
-                        .forEach(clusterList::add);
-                if (filtered && clusterList.isEmpty()) {
-                    throw new AwsException("CacheClusterNotFound", "Cache cluster " + filterId + " not found.", 404);
-                }
+                clusterList.addAll(memcachedService.listCacheClusters(filterId));
             }
             XmlBuilder xml = new XmlBuilder().start("CacheClusters");
             for (CacheCluster c : clusterList) {
@@ -1056,6 +1051,10 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                         "The resource ARN does not belong to the caller's account.", 400);
             }
 
+            if (ArnResourcePrefix.forStem(ElastiCacheResourceType.values(), arn[5]) == null) {
+                throw ElastiCacheTagResourceArn.invalid(resourceName);
+            }
+
             Map<String, String> tags = Map.of();
             if (ElastiCacheResourceType.SERVERLESS_CACHE.stem().equals(arn[5])) {
                 tags = serverlessHandler.getTags(arn[6]);
@@ -1063,7 +1062,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             if (ElastiCacheResourceType.REPLICATION_GROUP.stem().equals(arn[5])) {
                 // the store keys groups by id alone; the record must be the one the ARN names
                 ReplicationGroup group = service.getReplicationGroup(arn[6]);
-                if (group.getArn() != null && !group.getArn().equalsIgnoreCase(resourceName)) {
+                if (group.getArn() != null && !group.getArn().equals(resourceName)) {
                     throw new AwsException("ReplicationGroupNotFoundFault",
                             "Replication group " + arn[6] + " not found.", 404);
                 }
@@ -1074,14 +1073,14 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                 if (cluster != null) {
                     // Same shape as the replicationgroup arm: the store keys clusters by id
                     // alone, so the record found must also be the one this ARN names.
-                    if (cluster.getArn() != null && !cluster.getArn().equalsIgnoreCase(resourceName)) {
+                    if (cluster.getArn() != null && !cluster.getArn().equals(resourceName)) {
                         throw new AwsException("CacheClusterNotFound",
                                 "Cache cluster " + arn[6] + " not found.", 404);
                     }
                     tags = cluster.getTags();
                 } else if (service.listMemberCacheClusters(arn[6]).isEmpty()) {
                     CacheCluster mcCluster = memcachedService.getCacheCluster(arn[6]);
-                    if (mcCluster.getArn() != null && !mcCluster.getArn().equalsIgnoreCase(resourceName)) {
+                    if (mcCluster.getArn() != null && !mcCluster.getArn().equals(resourceName)) {
                         throw new AwsException("CacheClusterNotFound",
                                 "Cache cluster " + arn[6] + " not found.", 404);
                     }
@@ -1099,21 +1098,21 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             }
             if (ElastiCacheResourceType.USER.stem().equals(arn[5])) {
                 ElastiCacheUser user = service.getUser(arn[6]);
-                if (user.getArn() != null && !user.getArn().equalsIgnoreCase(resourceName)) {
+                if (user.getArn() != null && !user.getArn().equals(resourceName)) {
                     throw new AwsException("UserNotFound", "User " + arn[6] + " not found.", 404);
                 }
                 tags = user.getTags();
             }
             if (ElastiCacheResourceType.SNAPSHOT.stem().equals(arn[5])) {
                 ElastiCacheSnapshot snapshot = service.getSnapshot(arn[6]);
-                if (snapshot.getArn() != null && !snapshot.getArn().equalsIgnoreCase(resourceName)) {
+                if (snapshot.getArn() != null && !snapshot.getArn().equals(resourceName)) {
                     throw new AwsException("SnapshotNotFoundFault", "Snapshot " + arn[6] + " not found.", 404);
                 }
                 tags = snapshot.getTags();
             }
             if (ElastiCacheResourceType.USER_GROUP.stem().equals(arn[5])) {
                 ElastiCacheUserGroup userGroup = service.getUserGroup(arn[6]);
-                if (userGroup.getArn() != null && !userGroup.getArn().equalsIgnoreCase(resourceName)) {
+                if (userGroup.getArn() != null && !userGroup.getArn().equals(resourceName)) {
                     throw new AwsException("UserGroupNotFound", "User group " + arn[6] + " not found.", 404);
                 }
                 tags = userGroup.getTags();

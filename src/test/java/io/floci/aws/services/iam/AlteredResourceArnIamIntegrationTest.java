@@ -239,6 +239,40 @@ class AlteredResourceArnIamIntegrationTest {
                 .path("ListTagsForResourceResponse.ListTagsForResourceResult").toString());
     }
 
+    @Test
+    void anElastiCacheResourceAnswersToItsOwnArnAlone() {
+        int port = endpoint.getPort();
+        String name = "altered-" + suffix();
+        String user = elastiCache(port, ACCOUNT, "CreateUser", "UserId", name, "UserName", name, "Engine", "redis",
+                "AccessString", "on ~* +@all", "AuthenticationMode.Type", "no-password-required", "Tags.Tag.1.Key",
+                "team", "Tags.Tag.1.Value", "blue").then().statusCode(200).extract()
+                .path("CreateUserResponse.CreateUserResult.ARN");
+        cleanup.register(() -> elastiCache(port, ACCOUNT, "DeleteUser", "UserId", name));
+        elastiCache(port, ACCOUNT, "CreateCacheParameterGroup", "CacheParameterGroupName", name,
+                "CacheParameterGroupFamily", "redis7", "Description", "tagged", "Tags.Tag.1.Key", "team",
+                "Tags.Tag.1.Value", "blue").then().statusCode(200);
+        cleanup.register(() -> elastiCache(port, ACCOUNT, "DeleteCacheParameterGroup", "CacheParameterGroupName",
+                name));
+        String group = "arn:aws:elasticache:" + REGION + ":" + ACCOUNT + ":parametergroup:" + name;
+        List<Call> calls = List.of(
+                new Call("ListTagsForResource",
+                        (key, arn) -> elastiCache(port, key, "ListTagsForResource", "ResourceName", arn)),
+                new Call("AddTagsToResource", (key, arn) -> elastiCache(port, key, "AddTagsToResource",
+                        "ResourceName", arn, "Tags.Tag.1.Key", "team", "Tags.Tag.1.Value", "red")),
+                new Call("RemoveTagsFromResource", (key, arn) -> elastiCache(port, key, "RemoveTagsFromResource",
+                        "ResourceName", arn, "TagKeys.member.1", "team")));
+
+        for (String resource : List.of(user, group)) {
+            assertAnswersToItsArnAlone("elasticache", resource, calls, () -> elastiCache(port, ACCOUNT,
+                    "ListTagsForResource", "ResourceName", resource).then().statusCode(200).extract()
+                    .path("ListTagsForResourceResponse.ListTagsForResourceResult").toString());
+        }
+    }
+
+    private static Response elastiCache(int port, String accessKeyId, String action, String... parameters) {
+        return QueryRequests.request(accessKeyId, "elasticache", action, parameters).port(port).post("/");
+    }
+
     private static Response docDb(int port, String accessKeyId, String action, String... parameters) {
         return QueryRequests.request(accessKeyId, "docdb", action, parameters).port(port).post("/");
     }

@@ -5,6 +5,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -12,6 +13,7 @@ public class CacheSubnetGroup {
 
     private String name;
     private String description;
+    private String region;
     /** Taken from the subnets, which is where AWS gets it: a group cannot span VPCs. */
     private String vpcId;
     /** Subnet id to availability zone, in the order the subnets were given. */
@@ -34,6 +36,13 @@ public class CacheSubnetGroup {
 
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
+
+    /** The group's Region; for a group saved before Floci kept it, the one its subnets' zones are in, if known. */
+    public String getRegion() {
+        return region != null ? region : subnetAvailabilityZones.values().stream()
+                .filter(Objects::nonNull).findFirst().map(zone -> zone.replaceFirst("^(\\D+\\d+).*", "$1")).orElse(null);
+    }
+    public void setRegion(String region) { this.region = region; }
 
     public String getVpcId() { return vpcId; }
     public void setVpcId(String vpcId) { this.vpcId = vpcId; }

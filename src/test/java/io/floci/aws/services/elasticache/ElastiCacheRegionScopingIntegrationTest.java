@@ -9,10 +9,12 @@ import org.junit.jupiter.api.Test;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Replication groups, cache clusters, users, user groups and cache parameter groups are Regional on AWS: one
- * created in a Region of an account is listed, and found by its id, only from that Region of that account. Each case
+ * Replication groups, cache clusters, users, user groups, cache subnet groups and cache parameter groups are Regional
+ * on AWS: one created in a Region of an account is listed, found by its id and changed only from that Region of that
+ * account. Each case
  * creates the resource in {@link #HOME} of {@link #ACCOUNT} and checks the unfiltered listing and the id filter from
  * there, from {@link #OTHER_REGION} of the same account, and from {@link #HOME} of {@link #OTHER_ACCOUNT}.
  */
@@ -31,6 +33,12 @@ class ElastiCacheRegionScopingIntegrationTest {
         try {
             // Each Region also holds the built-in "default" user, so look for this user's element.
             assertRegional("DescribeUsers", "UserId", user, "<UserId>" + user + "</UserId>");
+            assertRefusedElsewhere("ModifyUser", "UserId", user, "AccessString", "off");
+            assertRefusedElsewhere("DeleteUser", "UserId", user);
+            assertRefusedElsewhere("CreateUserGroup", "UserGroupId", "region-scoped-foreign-member", "Engine", "redis",
+                    "UserIds.member.1", "default", "UserIds.member.2", user);
+            send(ACCOUNT, HOME, "DescribeUsers", "UserId", user).then().statusCode(200)
+                    .body(containsString("<AccessString>on ~* +@all</AccessString>"));
         } finally {
             send(ACCOUNT, HOME, "DeleteUser", "UserId", user).then().statusCode(200);
         }
@@ -69,6 +77,9 @@ class ElastiCacheRegionScopingIntegrationTest {
                     "UserIds.member.1", member).then().statusCode(200);
             try {
                 assertRegional("DescribeUserGroups", "UserGroupId", group, "<UserGroupId>" + group + "</UserGroupId>");
+                assertRefusedElsewhere("ModifyUserGroup", "UserGroupId", group, "UserIdsToAdd.member.1", "default",
+                        "UserIdsToRemove.member.1", member);
+                assertRefusedElsewhere("DeleteUserGroup", "UserGroupId", group);
             } finally {
                 send(ACCOUNT, HOME, "DeleteUserGroup", "UserGroupId", group).then().statusCode(200);
             }
@@ -89,6 +100,9 @@ class ElastiCacheRegionScopingIntegrationTest {
             String member = group + "-001";
             assertRegional("DescribeCacheClusters", "CacheClusterId", member,
                     "<CacheClusterId>" + member + "</CacheClusterId>");
+            assertRefusedElsewhere("ModifyReplicationGroup", "ReplicationGroupId", group,
+                    "ReplicationGroupDescription", "changed");
+            assertRefusedElsewhere("DeleteReplicationGroup", "ReplicationGroupId", group);
         } finally {
             send(ACCOUNT, HOME, "DeleteReplicationGroup", "ReplicationGroupId", group).then().statusCode(200);
         }
@@ -132,12 +146,41 @@ class ElastiCacheRegionScopingIntegrationTest {
         }
     }
 
+    @Test
+    void cacheSubnetGroupIsOnlyVisibleInItsRegionAndAccount() {
+        String name = "region-scoped-subnets";
+        String vpc = ec2("CreateVpc", "CidrBlock", "10.84.0.0/16").then().statusCode(200).extract()
+                .path("CreateVpcResponse.vpc.vpcId");
+        String subnet = ec2("CreateSubnet", "VpcId", vpc, "CidrBlock", "10.84.1.0/24").then().statusCode(200)
+                .extract().path("CreateSubnetResponse.subnet.subnetId");
+        send(ACCOUNT, HOME, "CreateCacheSubnetGroup", "CacheSubnetGroupName", name, "CacheSubnetGroupDescription",
+                "scoped", "SubnetIds.SubnetIdentifier.1", subnet).then().statusCode(200);
+        try {
+            assertRefusedElsewhere("DescribeCacheSubnetGroups", "CacheSubnetGroupName", name);
+            assertRefusedElsewhere("ModifyCacheSubnetGroup", "CacheSubnetGroupName", name,
+                    "CacheSubnetGroupDescription", "changed");
+            assertRefusedElsewhere("DeleteCacheSubnetGroup", "CacheSubnetGroupName", name);
+            assertRefusedElsewhere("CreateReplicationGroup", "ReplicationGroupId", "region-scoped-placed",
+                    "ReplicationGroupDescription", "placed", "CacheSubnetGroupName", name);
+            send(ACCOUNT, OTHER_REGION, "DescribeCacheSubnetGroups").then().statusCode(200)
+                    .body(not(containsString(name)));
+            send(ACCOUNT, HOME, "DescribeCacheSubnetGroups").then().statusCode(200)
+                    .body(containsString("<CacheSubnetGroupName>" + name + "</CacheSubnetGroupName>"))
+                    .body(containsString("<CacheSubnetGroupDescription>scoped</CacheSubnetGroupDescription>"));
+        } finally {
+            send(ACCOUNT, HOME, "DeleteCacheSubnetGroup", "CacheSubnetGroupName", name).then().statusCode(200);
+            ec2("DeleteSubnet", "SubnetId", subnet);
+            ec2("DeleteVpc", "VpcId", vpc);
+        }
+    }
+
     private static void assertCacheClusterIsRegional(String cluster, String engine) {
         send(ACCOUNT, HOME, "CreateCacheCluster", "CacheClusterId", cluster, "Engine", engine,
                 "NumCacheNodes", "1", "CacheNodeType", "cache.t3.micro").then().statusCode(200);
         try {
             assertRegional("DescribeCacheClusters", "CacheClusterId", cluster,
                     "<CacheClusterId>" + cluster + "</CacheClusterId>");
+            assertRefusedElsewhere("DeleteCacheCluster", "CacheClusterId", cluster);
         } finally {
             send(ACCOUNT, HOME, "DeleteCacheCluster", "CacheClusterId", cluster).then().statusCode(200);
         }
@@ -157,6 +200,15 @@ class ElastiCacheRegionScopingIntegrationTest {
         }
     }
 
+    /** The change is refused, as naming what is not there, in another Region and in another account. */
+    private static void assertRefusedElsewhere(String action, String... params) {
+        for (String[] elsewhere : new String[][] {{ACCOUNT, OTHER_REGION}, {OTHER_ACCOUNT, HOME}}) {
+            Response response = send(elsewhere[0], elsewhere[1], action, params);
+            response.then().body(containsString("NotFound"));
+            assertEquals(4, response.statusCode() / 100, action);
+        }
+    }
+
     private static void createUser(String userId, String userName) {
         send(ACCOUNT, HOME, "CreateUser", "UserId", userId, "UserName", userName, "Engine", "redis",
                 "AccessString", "on ~* +@all", "AuthenticationMode.Type", "no-password-required")
@@ -166,6 +218,10 @@ class ElastiCacheRegionScopingIntegrationTest {
     /** An ElastiCache Query request from {@code region} of {@code account}, with {@code params} as name/value pairs. */
     private static Response send(String account, String region, String action, String... params) {
         return QueryRequests.request(account, region, "elasticache", action, params).when().post("/");
+    }
+
+    private static Response ec2(String action, String... params) {
+        return QueryRequests.request(ACCOUNT, HOME, "ec2", action, params).when().post("/");
     }
 
     private static void requireDocker() throws InterruptedException {

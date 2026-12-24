@@ -273,7 +273,7 @@ public class ElastiCacheServerlessService implements Resettable {
         // The handlers find a cache by its name in lower case, whatever case a request spells it in.
         String name = resource.substring(ElastiCacheResourceType.SERVERLESS_CACHE.prefix().length()).toLowerCase(Locale.ROOT);
         return AccountAwareStorageBackend.readInAccount(caches, parsed.accountId(), key(parsed.region(), name))
-                .filter(cache -> arn.equalsIgnoreCase(cache.getArn()))
+                .filter(cache -> arn.equals(cache.getArn()))
                 .map(ServerlessCache::getTags)
                 .orElse(Map.of());
     }
@@ -378,7 +378,7 @@ public class ElastiCacheServerlessService implements Resettable {
     }
 
     private static void requireResourceArn(String actualArn, String requestedArn, String id) {
-        if (actualArn == null || !actualArn.equalsIgnoreCase(requestedArn)) {
+        if (actualArn == null || !actualArn.equals(requestedArn)) {
             throw new AwsException("ServerlessCacheNotFoundFault",
                     "Serverless cache " + id + " not found.", 404);
         }
