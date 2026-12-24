@@ -2,6 +2,8 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -58,6 +60,15 @@ class AslExecutorRecaseKeysTest {
         assertEquals("terraform", first.path("command").get(0).asString());
         assertEquals("TF_VAR_x", first.path("environment").get(0).path("name").asString());
         assertEquals("1", first.path("environment").get(0).path("value").asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"Cluster\": \"sent\", \"cluster\": \"other\", \"Overrides\": {\"Cpu\": \"sent\", \"cpu\": \"other\"}}",
+            "{\"cluster\": \"other\", \"Cluster\": \"sent\", \"Overrides\": {\"cpu\": \"other\", \"Cpu\": \"sent\"}}"})
+    void pascalToCamel_takesThePascalCaseMemberOfTwoSpellings(String parameters) throws Exception {
+        assertEquals(mapper.readTree("{\"cluster\": \"sent\", \"overrides\": {\"cpu\": \"sent\"}}"),
+                AslExecutor.recaseKeys(mapper, mapper.readTree(parameters), false));
     }
 
     @Test

@@ -2884,16 +2884,19 @@ public class AslExecutor {
     private JsonNode invokeEcsRunTask(String mode, JsonNode input, String region, String executionArn,
                                       long executionDeadlineNanos, long taskDeadlineNanos,
                                       Consumer<JsonNode> jobSubmitted, CancelGuard cancels) throws Exception {
-        String taskDefinition = JsonNodes.asText(input.path("TaskDefinition"), null);
+        // The parameters in the lowerCamelCase of the data-plane API, as the ECS handler's parsers read them. It is the
+        // request TaskPermissions checks, so the task runs what its role was checked on.
+        JsonNode parameters = recaseKeys(objectMapper, input, false);
+        String taskDefinition = JsonNodes.asText(parameters.path("taskDefinition"), null);
         if (taskDefinition == null || taskDefinition.isBlank()) {
             throw new FailStateException("States.TaskFailed",
                     "TaskDefinition is required for the ecs:runTask integration");
         }
-        String cluster = input.hasNonNull("Cluster") ? JsonNodes.asText(input.path("Cluster")) : null;
-        int count = JsonNodes.asInt(input.path("Count"), 1);
+        String cluster = parameters.hasNonNull("cluster") ? JsonNodes.asText(parameters.path("cluster")) : null;
+        int count = JsonNodes.asInt(parameters.path("count"), 1);
 
         LaunchType launchType = null;
-        String launchTypeRaw = JsonNodes.asText(input.path("LaunchType"), null);
+        String launchTypeRaw = JsonNodes.asText(parameters.path("launchType"), null);
         if (launchTypeRaw != null && !launchTypeRaw.isBlank()) {
             try {
                 launchType = LaunchType.valueOf(launchTypeRaw);
@@ -2901,26 +2904,23 @@ public class AslExecutor {
                 throw new FailStateException("States.TaskFailed", "Unsupported LaunchType: " + launchTypeRaw);
             }
         }
-        String group = JsonNodes.asText(input.path("Group"), null);
-        String startedBy = JsonNodes.asText(input.path("StartedBy"), null);
+        String group = JsonNodes.asText(parameters.path("group"), null);
+        String startedBy = JsonNodes.asText(parameters.path("startedBy"), null);
 
-        // Parameters are PascalCase; the ECS handler's parsers expect the camelCase of the
-        // data-plane API, so recase each sub-tree before reusing them.
-        JsonNode overridesNode = recaseKeys(objectMapper,
-                input.path("Overrides").path("ContainerOverrides"), false);
-        List<ContainerOverride> overrides = ecsJsonHandler.parseContainerOverrides(overridesNode);
+        List<ContainerOverride> overrides = ecsJsonHandler.parseContainerOverrides(
+                parameters.path("overrides").path("containerOverrides"));
 
         // NetworkConfiguration (awsvpc) is threaded through so it is not dropped at the boundary;
         // awsvpc ENI attachments themselves are not emulated in the local mock profile.
-        JsonNode networkConfigNode = recaseKeys(objectMapper, input.path("NetworkConfiguration"), false);
-        NetworkConfiguration networkConfiguration = ecsJsonHandler.parseNetworkConfiguration(networkConfigNode);
+        NetworkConfiguration networkConfiguration = ecsJsonHandler.parseNetworkConfiguration(
+                parameters.path("networkConfiguration"));
 
         RunTaskRequest request = EcsService.runTaskRequest(cluster, taskDefinition, count, launchType, group,
                 startedBy, overrides, networkConfiguration);
         List<EcsTask> launched;
         try {
             // The tags are authorized as a direct RunTask's are (TaskPermissions), so they tag the tasks as its do.
-            ecsJsonHandler.readRunTaskTagging(recaseKeys(objectMapper, input, false), request);
+            ecsJsonHandler.readRunTaskTagging(parameters, request);
             launched = ecsService.runTask(request, region);
         } catch (AwsException e) {
             throw new FailStateException("ECS." + e.getErrorCode(), e.getMessage());
@@ -3203,6 +3203,10 @@ public class AslExecutor {
      * recased. Step Functions optimized service integrations use PascalCase member names
      * while Floci's ECS wire handlers use the lowerCamelCase of the data-plane API.
      *
+     * <p>Of a member given in both spellings, the one to recase is taken, whichever comes first: "Parameters in Step
+     * Functions are expressed in PascalCase, even if the native service API is in camelCase". An integration that reads
+     * a parameter in PascalCase so reads the value a check of the recased request reads.
+     *
      * @param upperFirst true to map lowerCamelCase → PascalCase (results handed back to the
      *                   state machine); false to map PascalCase → lowerCamelCase (parameters
      *                   handed to the ECS handlers).
@@ -3226,7 +3230,11 @@ public class AslExecutor {
             Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> e = fields.next();
-                out.set(recaseKey(e.getKey(), upperFirst), verbatim.contains(e.getKey())
+                String recased = recaseKey(e.getKey(), upperFirst);
+                if (recased.equals(e.getKey()) && out.has(recased)) {
+                    continue;
+                }
+                out.set(recased, verbatim.contains(e.getKey())
                         ? e.getValue().deepCopy() : recaseKeys(mapper, e.getValue(), upperFirst, verbatim));
             }
             return out;

@@ -1204,6 +1204,10 @@ table, such as the cluster a `runTask` runs on as `ecs:cluster` and the role an 
 `ExecutionRoleArn`, as `elasticmapreduce:ExecutionRoleArn`, beside `iam:PassedToService`, the tag keys and
 `ecs:CreateAction` above. With enforcement off nothing here is evaluated.
 
+A `runTask`, a nested execution and an `aws-sdk:sfn:` task given a parameter in both PascalCase and lowerCamelCase take
+the PascalCase one, the spelling the [guide](https://docs.aws.amazon.com/step-functions/latest/dg/supported-services-awssdk.html)
+gives parameters, and are checked on it. What AWS answers such a task has not been verified.
+
 ## Control tasks under IAM enforcement
 
 With `floci.services.iam.enforcement-enabled`, these tasks are authorized like the

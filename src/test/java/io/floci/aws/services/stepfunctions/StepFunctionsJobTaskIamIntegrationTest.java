@@ -552,6 +552,56 @@ class StepFunctionsJobTaskIamIntegrationTest {
         assertEquals(1, runningTasks(cluster).size());
     }
 
+    /**
+     * A runTask naming its task definition and its cluster in each spelling runs the PascalCase ones, as "parameters in
+     * Step Functions are expressed in PascalCase", and is checked on them.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRunTaskIsCheckedOnWhatItRuns(boolean pascalCaseFirst) throws Exception {
+        String family = family();
+        String cluster = ecsCluster();
+        String otherFamily = family();
+        String otherCluster = ecsCluster();
+        Map<String, Object> pascalCase = Map.of("Cluster", cluster, "TaskDefinition", family);
+        Map<String, Object> arguments = new LinkedHashMap<>(pascalCaseFirst ? pascalCase : Map.of());
+        arguments.putAll(Map.of("cluster", otherCluster, "taskDefinition", otherFamily));
+        arguments.putAll(pascalCase);
+        Map<String, Object> task = task("ecs:runTask", arguments);
+
+        for (String policy : List.of(allowedOnCluster(otherFamily, otherCluster), allowedOnCluster(family, otherCluster),
+                allowedOnCluster(otherFamily, cluster))) {
+            assertFailed(terminal(start(machine(task, role(STATES_TRUST, policy)), "{}")), "ECS.AccessDeniedException");
+        }
+        assertEquals(List.of(), runningTasks(cluster));
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST, allowedOnCluster(family, cluster))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertTrue(allowed.jsonPath().getString("output").contains(taskDefinitionArn(family, 1)), allowed.asString());
+        assertEquals(1, runningTasks(cluster).size());
+        assertEquals(List.of(), runningTasks(otherCluster));
+    }
+
+    /** A cluster a runTask names in lowerCamelCase alone is the one it is checked with and the one it runs on. */
+    @Test
+    void aRunTaskRunsOnTheClusterItIsCheckedWith() throws Exception {
+        String family = family();
+        String cluster = ecsCluster();
+        Map<String, Object> task = task("ecs:runTask", Map.of("cluster", cluster, "TaskDefinition", family));
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST, allowedOnCluster(family, cluster))), "{}"));
+
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertEquals(1, runningTasks(cluster).size());
+    }
+
+    /** {@code ecs:RunTask} on the family's first revision, on {@code cluster} alone. */
+    private static String allowedOnCluster(String family, String cluster) {
+        return policy(List.of(Map.of("Effect", "Allow", "Action", List.of("ecs:RunTask"),
+                "Resource", List.of(taskDefinitionArn(family, 1)), "Condition", Map.of("ArnEquals", Map.of("ecs:cluster",
+                        "arn:aws:ecs:" + REGION + ":" + ACCOUNT + ":cluster/" + cluster)))));
+    }
+
     /** {@code ecs:RunTask} on the family's first revision, with a Deny of it on {@code cluster}. */
     private static String deniedOnCluster(String family, String cluster) {
         return policy(List.of(

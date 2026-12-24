@@ -12,6 +12,7 @@ import io.floci.aws.testing.StepFunctionsTestClient;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.awaitility.core.ConditionFactory;
@@ -805,6 +806,65 @@ class StepFunctionsControlTaskIamIntegrationTest {
         assertFailed(terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
                         role(STATES_TRUST, allow(openSuffix, "secretsmanager:DescribeSecret"))), "{}")),
                 "SecretsManager.ResourceNotFoundException");
+    }
+
+    static Stream<Arguments> startsNamingTwoMachines() {
+        return Stream.of("states:startExecution", "states:startExecution.sync:2", "aws-sdk:sfn:startExecution",
+                        "aws-sdk:sfn:startSyncExecution")
+                .flatMap(integration -> Stream.of(true, false)
+                        .flatMap(credentials -> Stream.of(true, false)
+                                .map(pascalCaseFirst -> Arguments.of(integration, credentials, pascalCaseFirst))));
+    }
+
+    /**
+     * A task naming a state machine in each spelling of the member starts the PascalCase one, as "parameters in Step
+     * Functions are expressed in PascalCase", and is checked on it, whichever role its calls run as.
+     */
+    @ParameterizedTest
+    @MethodSource("startsNamingTwoMachines")
+    void aStartIsCheckedOnTheMachineItStarts(String integration, boolean credentials, boolean pascalCaseFirst)
+            throws Exception {
+        Target started = target(integration);
+        Target other = target(integration);
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        if (pascalCaseFirst) {
+            arguments.put("StateMachineArn", started.resourceArn());
+        }
+        arguments.put("stateMachineArn", other.resourceArn());
+        arguments.put("StateMachineArn", started.resourceArn());
+
+        JsonPath refused = startChild(integration, arguments, other.grant(), credentials);
+        assertEquals("FAILED", refused.getString("status"), refused.prettify());
+        assertEquals(startRefusal(started, credentials), refused.getString("error"), refused.prettify());
+        started.notReached().check();
+
+        JsonPath allowed = startChild(integration, arguments, started.grant(), credentials);
+        assertEquals("SUCCEEDED", allowed.getString("status"), allowed.prettify());
+        String name = started.resourceArn().substring(started.resourceArn().lastIndexOf(':') + 1);
+        assertTrue(allowed.getString("output").contains(name), allowed.prettify());
+        started.reached().check();
+        other.notReached().check();
+    }
+
+    /** The error a refused start fails its task with, which the {@code Credentials} role's refusal names otherwise. */
+    private static String startRefusal(Target target, boolean credentials) {
+        if (!credentials) {
+            return target.error();
+        }
+        return target.integration().startsWith("aws-sdk:") ? "Sfn.SfnException"
+                : "StepFunctions.AWSStepFunctionsException";
+    }
+
+    /** Runs a task starting the state machine {@code arguments} name, whose calls run as a role with {@code policy}. */
+    private JsonPath startChild(String integration, Map<String, ?> arguments, String policy, boolean credentials)
+            throws Exception {
+        Map<String, Object> task = new LinkedHashMap<>(Map.of("Type", "Task",
+                "Resource", "arn:aws:states:::" + integration, "Parameters", arguments, "End", true));
+        String executionRole = role(STATES_TRUST, credentials ? ASSUME : policy);
+        if (credentials) {
+            task.put("Credentials", Map.of("RoleArn", role(trusting(executionRole), policy)));
+        }
+        return terminal(start(machine("sfn-control-" + UUID.randomUUID(), task, executionRole), "{}")).jsonPath();
     }
 
     private Target target(String integration) throws Exception {
