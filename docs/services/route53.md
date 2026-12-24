@@ -113,8 +113,27 @@ unset for automatic container DNS only.
 - **TTL and Negative Answers**: Answers carry the record set's `TTL`. A chased `CNAME` chain is flattened to `A` records, so it answers with the shortest TTL in the chain; an alias answers with its target's TTL, and an alias or `CNAME` to a name outside the private zones answers with at most 60 seconds, since Floci cannot see that target's TTL. A name absent from the zone receives NXDOMAIN; a name that exists without the requested record type (only `TXT`, for example, or only records beneath it) receives NOERROR with no answers. A private `CNAME` chain preserves that distinction from its target, including after the target is created or deleted. A wildcard record such as `*.example.internal` answers only when neither the name nor an ancestor closer than the wildcard exists, so a record at `api.team.example.internal` keeps the wildcard from answering for `team.example.internal` or anything beneath it.
 - **Zone Visibility and Fallthrough**: The querying managed workload identifies the caller account, region and VPC. Private answers, including aliases and CNAMEs, use only zones associated with that VPC. Association filtering happens before choosing the most specific zone. An unknown or unassociated caller uses public DNS; an associated private zone with no matching record answers negatively without falling back to public records. Association and disassociation changes apply to subsequent queries. Cloud Map uses the same backing-zone visibility rules.
 - **Resolver Rule Precedence**: A Route 53 Resolver rule associated with the querying container's VPC takes precedence over a private hosted zone that matches the same name, as it does in AWS: the query is forwarded to the rule's targets instead of answered from the zone. See [Route 53 Resolver](route53resolver.md#resolver-rules-and-dns-resolution).
-- **Zero-Restart Propagation**: Record changes via `ChangeResourceRecordSets` take effect immediately without restarts.
+- **Zero-Restart Propagation**: Record changes via `ChangeResourceRecordSets` take effect immediately without restarts. A deleted name can still answer for its TTL, see [A deleted name in the resolver's cache](#a-deleted-name-in-the-resolvers-cache).
 - **Kubernetes and external-dns Compatibility**: In-cluster controllers like `external-dns` provisioning Route 53 private records for Services or Ingresses are immediately resolvable.
+
+### A deleted name in the resolver's cache
+
+On AWS the resolver of a VPC "caches queries that originate in your VPCs, and responds from the cache whenever possible"
+([Resolver query logging](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-query-logs.html)), so a name
+that has been deleted still answers for up to its TTL. A service that looks once more at what it is deleting relies on that.
+With `FLOCI_DNS_RESOLVER_CACHE=true`, which the [`aws` profile](../configuration/fidelity.md) sets, Floci answers so, too:
+
+- A name that was asked for goes on getting its last answer once it is gone, until the TTL of that answer has passed. The
+  TTL in it is what is left of that time. An alias has the TTL of its target, 60 seconds for a load balancer.
+- The clients of a VPC share what its resolver was asked, and so do all clients in no VPC. On AWS not every instance of a VPC
+  gets a cached answer that another one asked for, so do not rely on it there.
+- A name that nobody asked for within its TTL is gone at once. A new or changed record answers at once, and that a name does
+  not exist is never kept.
+- It holds for every name that Floci answers from a resource: records of hosted zones, load balancers, databases, Cloud Map
+  services. What a Resolver rule forwards or DNS Firewall blocks is not answered from there.
+
+Whether that is on or not, an answer to a client in a VPC has the flags of its resolver: recursion is available (`ra`), and
+it is not authoritative (no `aa`).
 
 ## Public Authoritative DNS
 

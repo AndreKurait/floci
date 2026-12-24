@@ -19,6 +19,7 @@ The profile sets:
 | `floci.network.vpc-routing.enabled` | `FLOCI_NETWORK_VPC_ROUTING_ENABLED` | `true` |
 | `floci.network.vpc-routing.public-aws-api` | `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API` | `true` |
 | `floci.dns.spoof-aws-endpoints` | `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` | `true` |
+| `floci.dns.resolver-cache` | `FLOCI_DNS_RESOLVER_CACHE` | `true` |
 | `floci.tls.enabled` | `FLOCI_TLS_ENABLED` | `true` |
 | `floci.services.iam.enforcement-enabled` | `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` | `true` |
 | `floci.services.iam.issued-session-verification-enabled` | `FLOCI_SERVICES_IAM_ISSUED_SESSION_VERIFICATION_ENABLED` | `true` |

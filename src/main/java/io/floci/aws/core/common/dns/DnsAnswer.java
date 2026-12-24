@@ -69,6 +69,11 @@ public record DnsAnswer(List<DnsRecord> records, int ttlSeconds, boolean nameExi
         return new DnsAnswer(records, ttlSeconds, nameExists, authority, responseCode, true);
     }
 
+    /** The same answer from a resolver's cache: with the seconds left of its TTL, and by no zone's authority. */
+    DnsAnswer fromCache(int secondsLeft) {
+        return new DnsAnswer(records, secondsLeft, nameExists, null, responseCode, upstream);
+    }
+
     /** An owned public query whose type, routing policy, or zone identity cannot be served. */
     public static DnsAnswer refused() {
         return new DnsAnswer(List.of(), DEFAULT_TTL_SECONDS, true, null, REFUSED);
