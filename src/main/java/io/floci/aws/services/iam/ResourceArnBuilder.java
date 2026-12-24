@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PassedRoleLookups;
@@ -9,6 +10,7 @@ import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -200,13 +202,16 @@ public class ResourceArnBuilder {
         return Map.copyOf(merged);
     }
 
-    /** The registered reader of the namespace's path labels; null when there is none. */
+    /**
+     * The registered reader of the namespace's path labels; null when there is none, a reader naming no namespace
+     * serving none.
+     */
     private RequestPathLabels requestPathLabels(String namespace) {
         if (requestPathLabels == null || requestPathLabels.isUnsatisfied()) {
             return null;
         }
         for (RequestPathLabels read : requestPathLabels) {
-            if (read.namespace().equals(namespace)) {
+            if (namespace != null && namespace.equals(read.namespace())) {
                 return read;
             }
         }
@@ -239,6 +244,15 @@ public class ResourceArnBuilder {
     /** As {@link #requestChecks(String, JsonNode, String, String, String)}, {@code roles} finding the roles it passes. */
     public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
                                                    String accountId, PassedRoleLookups roles) {
+        return requestChecks(operation, SentRequest.json(request), partition, region, accountId, roles);
+    }
+
+    /**
+     * As {@link #requestChecks(String, JsonNode, String, String, String, PassedRoleLookups)}, for a JSON request or a
+     * Query request's form ({@link SentRequest}).
+     */
+    public List<RequestChecks.Check> requestChecks(String operation, SentRequest request, String partition,
+                                                   String region, String accountId, PassedRoleLookups roles) {
         return RequestChecks.of(operation, request, partition, region, accountId,
                 storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles);
     }
@@ -261,13 +275,16 @@ public class ResourceArnBuilder {
         return stored != null && stored.reachedInItsAccount(arn, accountId);
     }
 
-    /** The registered finder of the namespace's stored ARNs; null when there is none. */
+    /**
+     * The registered finder of the namespace's stored ARNs; null when there is none, a finder naming no namespace
+     * serving none.
+     */
     public StoredResourceArns storedResourceArns(String namespace) {
         if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
             return null;
         }
         for (StoredResourceArns stored : storedResourceArns) {
-            if (stored.namespace().equals(namespace)) {
+            if (namespace != null && namespace.equals(stored.namespace())) {
                 return stored;
             }
         }
@@ -304,6 +321,9 @@ public class ResourceArnBuilder {
         Object cached = ctx.getProperty("floci.bufferedJsonBody");
         if (cached instanceof JsonNode node) {
             return node;
+        }
+        if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
+            return null;
         }
         InputStream in = ctx.getEntityStream();
         if (in == null) {

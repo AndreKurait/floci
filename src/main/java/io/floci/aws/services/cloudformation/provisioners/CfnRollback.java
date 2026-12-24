@@ -111,7 +111,7 @@ public final class CfnRollback {
     public static final String SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR = "__FlociSnsPriorInlineSubscriptions";
 
     /**
-     * What an update that adopted an existing SNS topic changed on it: the topic ARN and region, the
+     * What an SNS topic adoption or in-place key update changed: the topic ARN and region, the
      * attributes it wrote with their prior values (null when absent) and the ARNs of the inline
      * subscriptions it created, so a failed stack update can put the topic back. Written and spent
      * by {@code SnsCfnProvisioner}.
@@ -222,6 +222,9 @@ public final class CfnRollback {
      */
     public static final String APIGW_AUTHORIZER_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayAuthorizerUpdateSnapshot";
 
+    /** The complete API Gateway method before an in-place CloudFormation update rewrites it. */
+    public static final String APIGW_METHOD_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayMethodUpdateSnapshot";
+
     /**
      * The deployment id and description an API Gateway stage carried before an in-place update, the
      * stage an update created because the prior was gone, or the old API of a stage a RestApiId change
@@ -260,6 +263,12 @@ public final class CfnRollback {
      * them back. Written and spent by {@code EcrCfnProvisioner}.
      */
     public static final String ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRepositoryUpdateSnapshot";
+
+    /**
+     * An ECR repository's {@code EmptyOnDelete}, kept for the stack delete, which no longer has the
+     * template's properties. It describes the live repository, so a revert puts the prior value back.
+     */
+    public static final String ECR_EMPTY_ON_DELETE_ATTR = "__FlociEcrEmptyOnDelete";
 
     /**
      * Holds the description, event pattern and retention an EventBridge archive carried before an
@@ -317,6 +326,45 @@ public final class CfnRollback {
      * {@code rollbackUpdate}.
      */
     public static final String LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR = "__FlociLambdaWebUpdateSnapshot";
+
+    /**
+     * Holds the resource-based policy document a Lambda function, version, or alias carried
+     * before an update wrote over it, in place or as a replacement's new target, so a failed stack
+     * update can put it back. Written by
+     * {@code LambdaResourcePolicyCfnProvisioner} before its update call and spent by its
+     * {@code rollbackUpdate}.
+     */
+    public static final String LAMBDA_RESOURCE_POLICY_UPDATE_SNAPSHOT_ATTR =
+            "__FlociLambdaResourcePolicyUpdateSnapshot";
+
+    /**
+     * What a create overwrote on an entity that existed before the stack took it over, so deleting
+     * the resource as the rollback of that create can put it back instead of removing it.
+     * {@link #commitCreate} drops it when the stack create or update, or the Cloud Control create,
+     * that created the resource commits, so a later delete deletes. Written by
+     * {@code LambdaResourcePolicyCfnProvisioner}.
+     */
+    public static final String CREATE_UNDO_SNAPSHOT_ATTR = "__FlociCreateUndoSnapshot";
+
+    /**
+     * Holds what an update that kept an IAM managed policy changed on it: the document of the
+     * default version it replaced, the principals it attached and detached with their IDs, and the
+     * targets the stack recorded before, so a failed stack update can put them back. Written by
+     * {@code IamManagedPolicyCfnProvisioner} once its update is applied and spent by its
+     * {@code rollbackUpdate}, retained across a failed put back.
+     */
+    public static final String MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociManagedPolicyUpdateSnapshot";
+
+    /**
+     * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
+     * create or update that completed, or a Cloud Control create that succeeded. A delete after
+     * that is a delete, not the rollback of the create.
+     */
+    public static void commitCreate(StackResource resource) {
+        if (resource != null && resource.getAttributes() != null) {
+            resource.getAttributes().remove(CREATE_UNDO_SNAPSHOT_ATTR);
+        }
+    }
 
     /**
      * Holds what an update did to an EC2 flow log, so a failed stack update can undo it: the tag
@@ -461,6 +509,13 @@ public final class CfnRollback {
      * nested stack, whose other attributes are outputs.
      */
     public static final String USES_ATTR_PREFIX = "__FlociUses";
+
+    /**
+     * Holds what an update did to the inline policies of an {@code AWS::IAM::Policy}: the documents each
+     * touched principal had before and after it, or none, and the attributes the resource had before, so a failed stack update can put them back. Written by {@code IamPolicyCfnProvisioner} after its
+     * last IAM call, or when its own undo did not complete, and spent by its {@code rollbackUpdate}.
+     */
+    public static final String INLINE_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociInlinePolicyUpdateSnapshot";
 
     /**
      * Holds the tags, stream setting and time-to-live setting a DynamoDB table carried before an

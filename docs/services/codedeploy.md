@@ -20,7 +20,7 @@ Floci implements the CodeDeploy API — stored-state management for applications
 | `CreateApplication` | Supports `computePlatform`: `Server`, `Lambda`, `ECS` |
 | `GetApplication` | Returns application metadata |
 | `UpdateApplication` | Renames an application |
-| `DeleteApplication` | Removes application and all its deployment groups |
+| `DeleteApplication` | Removes application and all its deployment groups; succeeds when the application does not exist |
 | `ListApplications` | Lists application names with `nextToken` continuation |
 | `BatchGetApplications` | Returns info for multiple applications |
 
@@ -42,7 +42,7 @@ existing application storage and region visibility.
 | `CreateDeploymentGroup` | Stores group config; supports `ecsServices` and `loadBalancerInfo` for ECS blue/green; deployment config defaults to `CodeDeployDefault.OneAtATime` |
 | `GetDeploymentGroup` | Returns group metadata |
 | `UpdateDeploymentGroup` | Partial update; supports rename via `newDeploymentGroupName` |
-| `DeleteDeploymentGroup` | Returns `hooksNotCleanedUp: []` |
+| `DeleteDeploymentGroup` | Returns `hooksNotCleanedUp: []`; succeeds when the group or its application does not exist |
 | `ListDeploymentGroups` | Returns the group names of an application with `nextToken` continuation |
 | `BatchGetDeploymentGroups` | Returns info for multiple groups |
 
@@ -64,7 +64,7 @@ and ignored: the stack does not run a first deployment.
 |---|---|
 | `CreateDeploymentConfig` | Creates a custom config; names starting with `CodeDeployDefault.` are rejected |
 | `GetDeploymentConfig` | Returns config including built-ins |
-| `DeleteDeploymentConfig` | Custom configs only; built-ins cannot be deleted |
+| `DeleteDeploymentConfig` | Custom configs only; built-ins cannot be deleted; succeeds when the config does not exist |
 | `ListDeploymentConfigs` | Returns configs including all 17 pre-seeded built-ins, with `nextToken` continuation |
 
 CloudFormation provisions `AWS::CodeDeploy::DeploymentConfig` through these
@@ -106,13 +106,13 @@ Stack deletion removes the owned configuration.
 
 | Operation | Notes |
 |---|---|
-| `RegisterOnPremisesInstance` | Registers an instance name with an IAM session or user ARN |
-| `DeregisterOnPremisesInstance` | Marks an instance as `Deregistered` while retaining its registration record |
-| `GetOnPremisesInstance` | Returns registration information for one instance |
-| `BatchGetOnPremisesInstances` | Returns registration information for named instances |
+| `RegisterOnPremisesInstance` | Registers an instance name with an IAM session or user ARN; a blank name raises `InstanceNameRequiredException`, a name with invalid characters or starting with `i-` raises `InvalidInstanceNameException`, and a name that is already registered raises `InstanceNameAlreadyRegisteredException` |
+| `DeregisterOnPremisesInstance` | Purges the instance record: Get then raises `InstanceNotRegisteredException`, neither status filter lists it, and re-registering mints a new `instanceArn` with no tags; repeating the call on a gone instance succeeds |
+| `GetOnPremisesInstance` | Returns registration information for one instance; names are validated as in `RegisterOnPremisesInstance` |
+| `BatchGetOnPremisesInstances` | Returns registration information for named instances; unknown names are omitted, more than 100 names raise `BatchLimitExceededException`, and names are validated as in `RegisterOnPremisesInstance` |
 | `ListOnPremisesInstances` | Lists registered names, optionally filtered by status or tags, with `nextToken` continuation |
-| `AddTagsToOnPremisesInstances` | Adds or replaces tags by key on named instances |
-| `RemoveTagsFromOnPremisesInstances` | Removes matching tag keys from named instances |
+| `AddTagsToOnPremisesInstances` | Adds or replaces tags by key on named instances; an unregistered name raises `InstanceNotRegisteredException` |
+| `RemoveTagsFromOnPremisesInstances` | Removes matching tag keys from named instances; an unregistered name raises `InstanceNotRegisteredException` |
 
 ## Pre-seeded Built-in Deployment Configs
 
@@ -146,13 +146,13 @@ The following 17 configurations are always available (matching real AWS):
 For `computePlatform: ECS`, `CreateDeployment` performs a full blue/green traffic shift against a real ECS service and ELB v2 listener:
 
 1. Parses the AppSpec (JSON, `revisionType: AppSpecContent`) to extract the target task definition, container name, and port
-2. Creates a **green task set** on the ECS service (via `CreateTaskSet`) pointing to the new task definition
+2. Creates a **green task set** on the ECS service (via `CreateTaskSet`) pointing to the new task definition, registered in the green target group. For a service that uses the `CODE_DEPLOY` deployment controller it also starts the task set's tasks, and the deployment fails if they do not all run. The service's own scheduler leaves them alone until the task set is primary
 3. Runs lifecycle hook Lambdas in order: `BeforeInstall` → (install) → `AfterInstall` → `BeforeAllowTraffic` → (traffic shift) → `AfterAllowTraffic`
 4. **Traffic shift** — atomically updates the ELB v2 listener's default forward rule:
    - `ECSAllAtOnce`: immediately shifts 100% of traffic to the green target group
    - `ECSCanary*`: shifts the canary percentage first, waits a short interval (capped at 5 s in emulator), then shifts to 100%
    - `ECSLinear*`: shifts traffic in equal increments (capped at 2 s per step in emulator)
-5. Promotes the green task set to **PRIMARY** on the ECS service and deletes the original blue task set
+5. Promotes the green task set to **PRIMARY** on the ECS service, which then takes the green task set's task definition and target group, and deletes the original blue task set. The service's scheduler stops the blue tasks once the green ones run. A green task set that is not promoted is deleted, and its tasks stop, after any listener that already shifted is moved back. The two target groups of the pair swap roles with every deployment: the replacement uses the one the service is not serving from
 6. Marks the deployment `Succeeded`; if any lifecycle hook reports `Failed`, the deployment is marked `Failed`
 
 **Compute platform resolution**: `computePlatform` is set on the Application at creation time. The deployment group inherits it — you do not pass `computePlatform` to `CreateDeploymentGroup`.
