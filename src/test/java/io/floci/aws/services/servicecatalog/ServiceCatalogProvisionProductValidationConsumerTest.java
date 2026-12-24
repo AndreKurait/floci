@@ -1,8 +1,10 @@
 package io.floci.aws.services.servicecatalog;
 
+import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -25,6 +27,9 @@ import static org.hamcrest.Matchers.not;
 @QuarkusTest
 class ServiceCatalogProvisionProductValidationConsumerTest {
 
+    private static final OrganizationsFixture ORGANIZATIONS = new OrganizationsFixture();
+    /** The account the calls below are signed for: an access key ID that names no account means the default one. */
+    private static final String ACCOUNT = "000000000000";
     private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/servicecatalog/aws4_request";
@@ -52,9 +57,15 @@ class ServiceCatalogProvisionProductValidationConsumerTest {
         return call("AWSOrganizationsV20161128.", action, body);
     }
 
-    /** The organization is shared across the service-catalog suite; creating it twice is expected to fail. */
+    /** The tests here share the organization; creating it twice is expected to fail. */
     private static void ensureOrganization() {
-        organizations("CreateOrganization", "{\"FeatureSet\":\"ALL\"}");
+        ORGANIZATIONS.request(ACCOUNT, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}").post("/");
+    }
+
+    /** Other classes create an organization in the same account. */
+    @AfterAll
+    static void deleteTheOrganization() {
+        ORGANIZATIONS.cleanup();
     }
 
     private static void assertNoAccountWithEmail(String email) {
