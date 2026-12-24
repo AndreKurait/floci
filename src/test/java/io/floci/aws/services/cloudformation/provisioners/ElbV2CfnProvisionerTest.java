@@ -1068,6 +1068,10 @@ class ElbV2CfnProvisionerTest {
         when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(existing));
+        doAnswer(invocation -> {
+            existing.setAvailabilityZones(loadBalancerOn("web", subnets).getAvailabilityZones());
+            return null;
+        }).when(elb).setSubnets(REGION, LB_ARN, List.of(subnets));
         ObjectNode props = mapper.createObjectNode().put("Name", "web");
         ArrayNode subnetList = props.putArray("Subnets");
         for (String subnet : subnets) {

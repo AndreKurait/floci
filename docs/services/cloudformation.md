@@ -113,6 +113,10 @@ the load balancer's health checks still determine whether it can serve traffic.
 creation and update. Attributes omitted by an update retain their current values.
 A failed stack update restores only the attributes changed by that update,
 preserving changes to other attributes.
+An update of `Subnets`, `SubnetMappings` or `SecurityGroups` changes them in place, as
+[AWS documents](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticloadbalancingv2-loadbalancer.html),
+and a failed update puts back both. A template that no longer names any leaves the load balancer those it has. A
+Network Load Balancer created without security groups takes none later, so an update that gives it one fails.
 `EnablePrefixForIpv6SourceNat` is stored with the load balancer and returned by `DescribeLoadBalancers`, and
 `on` is refused unless the load balancer's IP address type is `dualstack`. Floci does not use the prefix for
 source NAT. An update that drops the property puts a load balancer that has it on back to `off`, the default, and a
@@ -756,9 +760,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   its `SubnetMappings` and its `SecurityGroups`, a Lambda function with its `Layers` and with the `SubnetIds` and
   `SecurityGroupIds` of its `VpcConfig`, and an OpenSearch domain with those of its `VPCOptions`. A list counts entry by
   entry however the template gives it, as text or by `Fn::Split` too.
-- An update that moves a load balancer to other subnets, gives a Classic one other security groups, or gives a Lambda
-  function other subnets, security groups or layers is checked with those before anything is changed:
-  `elasticloadbalancing:SetSubnets`, for a Classic one `AttachLoadBalancerToSubnets` with the subnets it adds and
+- An update that gives a load balancer other subnets or security groups, or a Lambda function other subnets, security
+  groups or layers, is checked with those before anything is changed: `elasticloadbalancing:SetSubnets` and
+  `SetSecurityGroups`, for a Classic one `AttachLoadBalancerToSubnets` with the subnets it adds and
   `ApplySecurityGroupsToLoadBalancer`, and `lambda:UpdateFunctionConfiguration`. Its rollback is checked with those it
   puts back. An update of anything else does not ask about them.
 - The tags of the template are `aws:RequestTag` keys of a create, and a tag that neither the template nor the stack has

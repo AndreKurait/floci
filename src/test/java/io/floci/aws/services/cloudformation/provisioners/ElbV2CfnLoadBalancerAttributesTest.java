@@ -154,9 +154,10 @@ class ElbV2CfnLoadBalancerAttributesTest {
     }
 
     @Test
-    void failedUpdateTrackingCarriesAttributeAndSubnetSnapshotsForRetry() {
+    void failedUpdateTrackingCarriesAttributeSubnetAndSecurityGroupSnapshotsForRetry() {
         resource.getAttributes().put(SNAPSHOT, "{\"key\":\"before\"}");
         resource.getAttributes().put(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR, "subnet-before");
+        resource.getAttributes().put(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR, "sg-before");
         resource.setStatus("UPDATE_FAILED");
         ElbV2CfnProvisioner provisioner = new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked());
         assertTrue(provisioner.requiresUpdateRecovery(resource));

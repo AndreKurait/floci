@@ -222,6 +222,25 @@ class ElbV2ServiceTest {
         assertEquals("vpc-a", lb.getVpcId());
     }
 
+    /** The groups go back although the subnets cannot, and only the subnets are owed to another attempt. */
+    @Test
+    void rollbackRestoresTheSecurityGroupsWhenThePriorSubnetsAreMissing() {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "rollback-groups", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-new"), Map.of());
+        List<String> prior = List.of("subnet-a", "subnet-gone");
+        when(ec2Service.describeSubnets(REGION, prior, Map.of())).thenReturn(List.of(subnet("subnet-a", REGION + "a")));
+        StackResource resource = subnetRollbackResource(lb, prior);
+        resource.getAttributes().put(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR, "sg-old,sg-older");
+
+        assertThrows(AwsException.class,
+                () -> new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked()).rollbackUpdate(resource));
+
+        assertEquals(List.of("sg-old", "sg-older"), lb.getSecurityGroups());
+        assertFalse(resource.getAttributes()
+                .containsKey(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(resource.getAttributes().containsKey(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR));
+    }
+
     private static StackResource subnetRollbackResource(LoadBalancer lb, List<String> subnets) {
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::ElasticLoadBalancingV2::LoadBalancer");

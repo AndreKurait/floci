@@ -62,6 +62,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String LISTENER_RULE = "AWS::ElasticLoadBalancingV2::ListenerRule";
     private static final String LISTENER_CERTIFICATE = "AWS::ElasticLoadBalancingV2::ListenerCertificate";
     private static final String SET_SUBNETS = "elasticloadbalancing:SetSubnets";
+    private static final String SET_SECURITY_GROUPS = "elasticloadbalancing:SetSecurityGroups";
     private static final String ADD_CERTIFICATES = "elasticloadbalancing:AddListenerCertificates";
     private static final String REMOVE_CERTIFICATES = "elasticloadbalancing:RemoveListenerCertificates";
     private static final String READ_POOL_CLIENT = "cognito-idp:DescribeUserPoolClient";
@@ -80,6 +81,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String TAGS_UPDATE_SNAPSHOT_ATTR = "__FlociElbV2TagsUpdateSnapshot";
     /** Prefixes one uses attribute per subnet a load balancer is on, numbered from 1. */
     private static final String USED_SUBNET_ATTR_PREFIX = CfnRollback.USES_ATTR_PREFIX + "Subnet.";
+    /** As {@link #USED_SUBNET_ATTR_PREFIX}, one per security group. */
+    private static final String USED_GROUP_ATTR_PREFIX = CfnRollback.USES_ATTR_PREFIX + "SecurityGroup.";
     /**
      * The {@code Targets} the template declared at the last successful provision of a target group, a
      * JSON array of {@code {id, port, availabilityZone}}. An update deregisters only the targets this
@@ -96,6 +99,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> UPDATE_SNAPSHOTS = List.of(
             CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
@@ -263,7 +267,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 CfnRollback.LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR,
-                CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR)) {
+                CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR)) {
             String snapshot = attempted.getAttributes().get(attribute);
             if (snapshot != null) {
                 previous.getAttributes().put(attribute, snapshot);
@@ -280,7 +285,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     /**
      * A replacement is undone through the cleanup record, and a target group's record of its declared
      * targets goes back with it, even when deleting the replacement fails. Without a cleanup record, a
-     * load balancer is moved back to the subnets an update took it off, and a target group gets back
+     * load balancer gets back the subnets and security groups an update took it off, and a target group
      * the registrations and health settings the update changed. A listener certificate resource gets
      * back the certificates the update changed on its listener. A listener without a record was
      * modified in place, and gets back its settings, attributes and tags, and such a rule its
@@ -328,9 +333,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back what an update changed on a kept load balancer: the attributes, and the subnets it
-     * was moved off. Both are tried, and a failure of either propagates once the other has run, as
-     * for a target group.
+     * Puts back what an update changed on a kept load balancer: the attributes, and the subnets and
+     * security groups it was moved off. All are tried, and a failure of one propagates once the others
+     * have run, as for a target group.
      */
     private boolean restorePriorLoadBalancer(StackResource resource) {
         RuntimeException failure = null;
@@ -343,7 +348,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             failure = e;
         }
         try {
-            restorePriorSubnets(resource);
+            restorePriorNetwork(resource);
         } catch (RuntimeException e) {
             if (failure == null) {
                 failure = e;
@@ -440,17 +445,32 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * A failed move back propagates, so the engine reports its reason rather than an unimplemented
      * rollback, and the snapshot stays until a move back succeeds.
      */
-    private boolean restorePriorSubnets(StackResource resource) {
+    private void restorePriorNetwork(StackResource resource) {
+        restoreEach(() -> restorePriorSubnets(resource), () -> restorePriorSecurityGroups(resource));
+    }
+
+    private void restorePriorSubnets(StackResource resource) {
         String prior = resource.getAttributes().get(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR);
         if (prior == null) {
-            return true;
+            return;
         }
         String arn = resource.getPhysicalId();
         List<String> priorSubnets = prior.isEmpty() ? List.of() : List.of(prior.split(","));
         elbV2Service.restoreSubnetSnapshot(AwsArnUtils.parse(arn).region(), arn, priorSubnets);
-        recordUsedSubnets(resource, priorSubnets);
+        recordUses(resource, USED_SUBNET_ATTR_PREFIX, priorSubnets);
         resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR);
-        return true;
+    }
+
+    private void restorePriorSecurityGroups(StackResource resource) {
+        String prior = resource.getAttributes().get(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR);
+        if (prior == null) {
+            return;
+        }
+        String arn = resource.getPhysicalId();
+        List<String> priorGroups = prior.isEmpty() ? List.of() : List.of(prior.split(","));
+        elbV2Service.restoreSecurityGroups(AwsArnUtils.parse(arn).region(), arn, priorGroups);
+        recordUses(resource, USED_GROUP_ATTR_PREFIX, priorGroups);
+        resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR);
     }
 
     /**
@@ -477,21 +497,19 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             ctx.requireCreate(r, props);
         }
         LoadBalancer lb;
-        List<String> onSubnets;
         boolean created;
         try {
             lb = elbV2Service.createLoadBalancer(ctx.region(), name, scheme, type, ipAddressType,
                     subnets, securityGroups, tags);
-            onSubnets = subnetIds(lb);
             created = !ctx.reusesPriorEntity(lb.getLoadBalancerArn());
         } catch (AwsException e) {
             if (!"DuplicateLoadBalancerName".equals(e.getErrorCode())) {
                 throw e;
             }
             lb = elbV2Service.describeLoadBalancers(ctx.region(), null, List.of(name), null, null).get(0);
-            onSubnets = ctx.reusesPriorEntity(lb.getLoadBalancerArn())
-                    ? moveToTemplateSubnets(r, lb, subnets, ctx)
-                    : subnetIds(lb);
+            if (ctx.reusesPriorEntity(lb.getLoadBalancerArn())) {
+                moveToTemplateNetwork(r, lb, subnets, securityGroups, ctx);
+            }
             created = false;
         }
 
@@ -501,11 +519,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("CanonicalHostedZoneID", lb.getCanonicalHostedZoneId());
         r.getAttributes().put("LoadBalancerName", lb.getLoadBalancerName());
         r.getAttributes().put("LoadBalancerFullName", loadBalancerFullName(lb.getLoadBalancerArn()));
-        recordUsedSubnets(r, onSubnets);
-        loadBalancerAttributes.apply(r, declaredAttributes, ctx, created, () -> restorePriorSubnets(r));
+        recordUses(r, USED_SUBNET_ATTR_PREFIX, subnetIds(lb));
+        recordUses(r, USED_GROUP_ATTR_PREFIX, securityGroupIds(lb));
+        loadBalancerAttributes.apply(r, declaredAttributes, ctx, created, () -> restorePriorNetwork(r));
         loadBalancerSourceNat.apply(r, declaredSourceNat, ctx, created, () -> {
             loadBalancerAttributes.restore(r);
-            restorePriorSubnets(r);
+            restorePriorNetwork(r);
         });
         reconcileTags(r, tags, ctx);
     }
@@ -548,15 +567,19 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         return lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList();
     }
 
+    private static List<String> securityGroupIds(LoadBalancer lb) {
+        return lb.getSecurityGroups() == null ? List.of() : List.copyOf(lb.getSecurityGroups());
+    }
+
     /**
-     * Records the subnets the balancer is on as uses attributes. EC2 refuses to delete a subnet a
-     * load balancer still uses, and once the template no longer names the balancer, as when an
-     * update removes it together with a subnet it is on, these are what orders it before them.
+     * Records the subnets or the security groups the balancer is on as uses attributes. EC2 refuses to
+     * delete one a load balancer still uses, and once the template no longer names the balancer, as when
+     * an update removes it together with a subnet it is on, these are what orders it before them.
      */
-    private static void recordUsedSubnets(StackResource r, List<String> subnetIds) {
-        r.getAttributes().keySet().removeIf(key -> key.startsWith(USED_SUBNET_ATTR_PREFIX));
-        for (int i = 0; i < subnetIds.size(); i++) {
-            r.getAttributes().put(USED_SUBNET_ATTR_PREFIX + (i + 1), subnetIds.get(i));
+    private static void recordUses(StackResource r, String prefix, List<String> ids) {
+        r.getAttributes().keySet().removeIf(key -> key.startsWith(prefix));
+        for (int i = 0; i < ids.size(); i++) {
+            r.getAttributes().put(prefix + (i + 1), ids.get(i));
         }
     }
 
@@ -592,28 +615,50 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * {@code Subnets} and {@code SubnetMappings} are not create-only, so an update that keeps the
-     * balancer moves it onto the template's subnets in place, as SetSubnets does. That also releases
-     * the subnets it leaves, which EC2 refuses to delete while a load balancer still uses them, so the
-     * update cleanup can delete a subnet the template dropped or replaced. The prior list is kept for
-     * a rollback. Returns the subnets the balancer is on afterwards.
+     * {@code Subnets}, {@code SubnetMappings} and {@code SecurityGroups} are not create-only, so an update
+     * that keeps the balancer moves it onto the template's in place, as SetSubnets and SetSecurityGroups do,
+     * once the caller may make both requests. That also releases the subnets and groups it leaves, which EC2
+     * refuses to delete while a load balancer still uses them, so the update cleanup can delete one the
+     * template dropped or replaced. The prior lists are kept for a rollback, from before each request, as one can
+     * fail after it moved the balancer. A template that names none leaves the balancer where it is.
      */
-    private List<String> moveToTemplateSubnets(StackResource r, LoadBalancer lb, List<String> subnets,
-                                               ProvisionContext ctx) {
-        List<String> current = subnetIds(lb);
-        if (subnets.isEmpty() || Set.copyOf(subnets).equals(Set.copyOf(current))) {
-            return current;
+    private void moveToTemplateNetwork(StackResource r, LoadBalancer lb, List<String> subnets,
+                                       List<String> securityGroups, ProvisionContext ctx) {
+        String arn = lb.getLoadBalancerArn();
+        List<String> onSubnets = subnetIds(lb);
+        List<String> inGroups = securityGroupIds(lb);
+        boolean moves = changes(onSubnets, subnets);
+        boolean regroups = changes(inGroups, securityGroups);
+        if (moves) {
+            ctx.requireUpdateCall(r, SET_SUBNETS, networkRequest(arn, "Subnets", subnets));
         }
-        ctx.requireUpdateCall(r, SET_SUBNETS, subnetsRequest(lb, subnets));
-        ctx.undoneBy(r, SET_SUBNETS, subnetsRequest(lb, current));
-        elbV2Service.setSubnets(ctx.region(), lb.getLoadBalancerArn(), subnets);
-        r.getAttributes().put(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR, String.join(",", current));
-        return subnets;
+        if (regroups) {
+            ctx.requireUpdateCall(r, SET_SECURITY_GROUPS, networkRequest(arn, "SecurityGroups", securityGroups));
+        }
+        r.setPhysicalId(arn);
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorNetwork(r), () -> {
+            if (moves) {
+                ctx.undoneBy(r, SET_SUBNETS, networkRequest(arn, "Subnets", onSubnets));
+                r.getAttributes().put(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
+                        String.join(",", onSubnets));
+                elbV2Service.setSubnets(ctx.region(), arn, subnets);
+            }
+            if (regroups) {
+                ctx.undoneBy(r, SET_SECURITY_GROUPS, networkRequest(arn, "SecurityGroups", inGroups));
+                r.getAttributes().put(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR,
+                        String.join(",", inGroups));
+                elbV2Service.setSecurityGroups(ctx.region(), arn, securityGroups);
+            }
+        });
     }
 
-    private static ObjectNode subnetsRequest(LoadBalancer lb, List<String> subnets) {
-        return MAPPER.createObjectNode().put("LoadBalancerArn", lb.getLoadBalancerArn())
-                .set("Subnets", MAPPER.valueToTree(subnets));
+    private static boolean changes(List<String> current, List<String> declared) {
+        return !declared.isEmpty() && !Set.copyOf(declared).equals(Set.copyOf(current));
+    }
+
+    private static ObjectNode networkRequest(String loadBalancerArn, String member, List<String> ids) {
+        return MAPPER.createObjectNode().put("LoadBalancerArn", loadBalancerArn)
+                .set(member, MAPPER.valueToTree(ids));
     }
 
     /**

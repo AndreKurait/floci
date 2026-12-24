@@ -241,7 +241,8 @@ class CloudFormationHandlerAccessIntegrationTest {
         String second = Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT);
         String closed = Ec2Service.defaultSubnetId("us-east-1", "c", ACCOUNT);
         String group = Ec2Service.defaultSecurityGroupId("us-east-1", ACCOUNT);
-        String closedGroup = securityGroup();
+        String closedGroup = securityGroup("closed");
+        String otherGroup = securityGroup("other");
         grantStatements(statement("Allow", "cloudformation:*", "*") + ","
                 + statement("Allow", "elasticloadbalancing:*", "*") + """
                 ,{"Effect": "Deny", "Action": "elasticloadbalancing:*", "Resource": "*",
@@ -267,8 +268,22 @@ class CloudFormationHandlerAccessIntegrationTest {
             assertEquals(Set.of(open), subnets.get());
             CfnStackWaits.updateStack(deployer, stack, application(onBoth.formatted(open, second)), "UPDATE_COMPLETE");
             assertEquals(Set.of(open, second), subnets.get());
+            CfnStackWaits.deleteStack(root, stack);
+
+            String grouped = "\"Subnets\": [\"%s\", \"%s\"], \"SecurityGroups\": [\"%s\"]";
+            Supplier<List<String>> groups = () -> balancers.describeLoadBalancers(request -> request.names(stack))
+                    .loadBalancers().getFirst().securityGroups();
+            CfnStackWaits.createStack(deployer, stack, application(grouped.formatted(open, second, group)),
+                    "CREATE_COMPLETE");
+            CfnStackWaits.updateStack(deployer, stack, application(grouped.formatted(open, second, closedGroup)),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertReason("UPDATE_FAILED", "elasticloadbalancing:SetSecurityGroups");
+            assertEquals(List.of(group), groups.get());
+            CfnStackWaits.updateStack(deployer, stack, application(grouped.formatted(open, second, otherGroup)),
+                    "UPDATE_COMPLETE");
+            assertEquals(List.of(otherGroup), groups.get());
+            CfnStackWaits.deleteStack(root, stack);
         }
-        CfnStackWaits.deleteStack(root, stack);
 
         String network = "\"Subnets\": [\"%s\"], \"SecurityGroups\": [\"%s\"]";
         try (ElasticLoadBalancingClient balancers = AwsTestClients.create(ElasticLoadBalancingClient.builder(),
@@ -288,6 +303,33 @@ class CloudFormationHandlerAccessIntegrationTest {
             assertEquals(List.of(open, group), held.get());
             CfnStackWaits.updateStack(deployer, stack, classic(network.formatted(second, group)), "UPDATE_COMPLETE");
             assertEquals(List.of(second, group), held.get());
+        }
+    }
+
+    /** An update that leaves the groups alone does not ask about them, and a rollback asks for those it gives back. */
+    @Test
+    void aLoadBalancerGetsItsGroupsBackOnlyFromACallerWhoMayGiveThem() {
+        String closedGroup = securityGroup("closed");
+        String otherGroup = securityGroup("other");
+        grantStatements(statement("Allow", "cloudformation:*", "*") + ","
+                + statement("Allow", "elasticloadbalancing:*", "*") + """
+                ,{"Effect": "Deny", "Action": "elasticloadbalancing:*", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"elasticloadbalancing:SecurityGroup": "%s"}}}"""
+                .formatted(closedGroup));
+        String of = "\"Type\": \"network\", \"Subnets\": [\"" + Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT)
+                + "\"], \"SecurityGroups\": [\"%s\"]";
+        CfnStackWaits.createStack(root, stack, application(of.formatted(closedGroup)), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, application(of.formatted(closedGroup) + """
+                , "LoadBalancerAttributes": [{"Key": "deletion_protection.enabled", "Value": "false"}]"""),
+                "UPDATE_COMPLETE");
+
+        CfnStackWaits.updateStack(deployer, stack, application(of.formatted(otherGroup))
+                .replace("}}}}", "}}" + CfnStackWaits.failingResourceAfter("Set") + "}}"), "UPDATE_ROLLBACK_FAILED");
+
+        try (ElasticLoadBalancingV2Client balancers = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(),
+                "test", Region.US_EAST_1)) {
+            assertEquals(List.of(otherGroup), balancers.describeLoadBalancers(request -> request.names(stack))
+                    .loadBalancers().getFirst().securityGroups());
         }
     }
 
@@ -340,9 +382,9 @@ class CloudFormationHandlerAccessIntegrationTest {
                 subnet, Ec2Service.defaultSecurityGroupId("us-east-1", ACCOUNT));
     }
 
-    private String securityGroup() {
+    private String securityGroup(String name) {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
-            String id = ec2.createSecurityGroup(request -> request.groupName(stack).description("closed")
+            String id = ec2.createSecurityGroup(request -> request.groupName(stack + "-" + name).description(name)
                     .vpcId(Ec2Service.defaultVpcId("us-east-1", ACCOUNT))).groupId();
             cleanup.register(() -> {
                 try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {

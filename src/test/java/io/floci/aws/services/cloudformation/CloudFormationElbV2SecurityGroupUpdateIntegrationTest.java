@@ -1,0 +1,214 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.SecurityGroup;
+import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.AvailabilityZone;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
+
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Stack updates that change the security groups of an ELBv2 load balancer. The
+ * <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticloadbalancingv2-loadbalancer.html">
+ * resource reference</a> gives {@code SecurityGroups} as updated without interruption, so the balancer keeps its ARN.
+ */
+@QuarkusTest
+class CloudFormationElbV2SecurityGroupUpdateIntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final String A = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+    private static final String B = Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT);
+    private static final String C = Ec2Service.defaultSubnetId("us-east-1", "c", ACCOUNT);
+
+    private final String stack = "lb-groups-" + Long.toString(System.nanoTime(), 36);
+    private CloudFormationClient stacks;
+    private ElasticLoadBalancingV2Client balancers;
+    private Ec2Client ec2;
+
+    @BeforeEach
+    void connect() {
+        stacks = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        balancers = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), "test", Region.US_EAST_1);
+        ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
+    }
+
+    @AfterEach
+    void deleteTheStack() {
+        try {
+            CfnStackWaits.deleteStack(stacks, stack);
+            assertEquals(Set.of(), stackGroups());
+        } finally {
+            stacks.close();
+            balancers.close();
+            ec2.close();
+        }
+    }
+
+    /** The balancer leaves the dropped group before the cleanup deletes it, which EC2 refuses for a group in use. */
+    @Test
+    void anUpdateGivesTheLoadBalancerTheGroupsOfTheTemplate() {
+        String arn = created(template("application", List.of("First"), List.of(A, B), ref("First")));
+        assertEquals(Set.of("First"), groups());
+
+        assertEquals(arn, updated(template("application", List.of("First", "Second"), List.of(A, B),
+                ref("First") + ", " + ref("Second")), "UPDATE_COMPLETE"));
+        assertEquals(Set.of("First", "Second"), groups());
+
+        assertEquals(arn, updated(template("application", List.of("Second"), List.of(A, B), ref("Second")),
+                "UPDATE_COMPLETE"));
+        assertEquals(Set.of("Second"), groups());
+        assertEquals(Set.of("Second"), stackGroups());
+
+        assertEquals(arn, updated(template("application", List.of("Second"), List.of(A, B), ""), "UPDATE_COMPLETE"));
+        assertEquals(Set.of("Second"), groups());
+    }
+
+    /** An earlier update made the group after the balancer, and the template that named its groups is gone. */
+    @Test
+    void anUpdateThatRemovesTheLoadBalancerAndItsGroupDeletesTheLoadBalancerFirst() {
+        created(template("application", List.of("First"), List.of(A, B), ref("First")));
+        updated(template("application", List.of("First", "Second"), List.of(A, B), ref("Second")), "UPDATE_COMPLETE");
+
+        CfnStackWaits.updateStack(stacks, stack, "{\"Resources\": {" + group("First") + "}}", "UPDATE_COMPLETE");
+
+        assertEquals(List.of("Balancer", "Second"), stacks.describeStackEvents(request -> request.stackName(stack))
+                .stackEvents().reversed().stream()
+                .filter(event -> "DELETE_COMPLETE".equals(event.resourceStatusAsString()))
+                .map(StackEvent::logicalResourceId).toList());
+        assertEquals(Set.of("First"), stackGroups());
+    }
+
+    @Test
+    void aFailedUpdatePutsTheSubnetsAndGroupsBack() {
+        created(template("application", List.of("First"), List.of(A, B), ref("First")));
+
+        updated(failing(template("application", List.of("First", "Second"), List.of(A, C), ref("Second"))),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(Set.of("First"), groups());
+        assertEquals(Set.of(A, B), subnets());
+        assertEquals(Set.of("First"), stackGroups());
+    }
+
+    /** SetSecurityGroups takes no empty list, and the rollback has to leave the balancer without groups all the same. */
+    @Test
+    void aFailedUpdateTakesTheGroupsFromALoadBalancerThatHadNone() {
+        created(template("application", List.of(), List.of(A, B), ""));
+
+        updated(failing(template("application", List.of("First"), List.of(A, B), ref("First"))),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(Set.of(), groups());
+        assertEquals(Set.of(), stackGroups());
+    }
+
+    /** The subnets are moved first, so the refusal of the groups has to move them back. */
+    @Test
+    void aNetworkLoadBalancerCreatedWithoutGroupsTakesNone() {
+        created(template("network", List.of(), List.of(A), ""));
+
+        updated(template("network", List.of("First"), List.of(A, B), ref("First")), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertTrue(stacks.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .anyMatch(event -> "Balancer".equals(event.logicalResourceId())
+                        && String.valueOf(event.resourceStatusReason()).contains("You cannot set security groups on a"
+                                + " Network Load Balancer which was created without any security groups.")));
+        assertEquals(Set.of(), groups());
+        assertEquals(Set.of(A), subnets());
+    }
+
+    @Test
+    void aNetworkLoadBalancerCreatedWithAGroupTakesAnother() {
+        String arn = created(template("network", List.of("First"), List.of(A), ref("First")));
+
+        assertEquals(arn, updated(template("network", List.of("Second"), List.of(A, B), ref("Second")),
+                "UPDATE_COMPLETE"));
+
+        assertEquals(Set.of("Second"), groups());
+        assertEquals(Set.of(A, B), subnets());
+        assertEquals(Set.of("Second"), stackGroups());
+    }
+
+    /** A balancer with {@code groups}, in a stack that also makes the named groups. */
+    private String template(String type, List<String> made, List<String> subnets, String groups) {
+        return """
+                {"Resources": {%s
+                "Balancer": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {
+                  "Name": "%s", "Type": "%s", "Scheme": "internal", "Subnets": ["%s"]%s}}},
+                "Outputs": {"Arn": {"Value": {"Ref": "Balancer"}}}}""".formatted(
+                made.stream().map(name -> group(name) + ",").collect(Collectors.joining()), stack, type,
+                String.join("\", \"", subnets), groups.isEmpty() ? "" : ", \"SecurityGroups\": [" + groups + "]");
+    }
+
+    /** A group of the default VPC. */
+    private String group(String name) {
+        return """
+                "%s": {"Type": "AWS::EC2::SecurityGroup", "Properties": {
+                  "GroupName": "%s-%s", "GroupDescription": "%s", "VpcId": "%s"}}""".formatted(name, stack, name,
+                name, Ec2Service.defaultVpcId("us-east-1", ACCOUNT));
+    }
+
+    private static String ref(String name) {
+        return "{\"Ref\": \"" + name + "\"}";
+    }
+
+    private static String failing(String template) {
+        return template.replace("}}},\n\"Outputs\"",
+                "}}" + CfnStackWaits.failingResourceAfter("Balancer") + "},\n\"Outputs\"");
+    }
+
+    private String created(String template) {
+        return arn(CfnStackWaits.createStack(stacks, stack, template, "CREATE_COMPLETE"));
+    }
+
+    private String updated(String template, String status) {
+        return arn(CfnStackWaits.updateStack(stacks, stack, template, status));
+    }
+
+    private static String arn(Stack stack) {
+        return CfnStackWaits.output(stack, "Arn");
+    }
+
+    /** The logical names of the groups the balancer has. */
+    private Set<String> groups() {
+        List<String> ids = balancer().securityGroups();
+        return ids.isEmpty() ? Set.of() : ec2.describeSecurityGroups(request -> request.groupIds(ids))
+                .securityGroups().stream().map(this::logicalName).collect(Collectors.toSet());
+    }
+
+    /** Those of the groups the stack has. */
+    private Set<String> stackGroups() {
+        return ec2.describeSecurityGroups().securityGroups().stream()
+                .filter(group -> group.groupName().startsWith(stack + "-"))
+                .map(this::logicalName).collect(Collectors.toSet());
+    }
+
+    private String logicalName(SecurityGroup group) {
+        return group.groupName().substring(stack.length() + 1);
+    }
+
+    private Set<String> subnets() {
+        return balancer().availabilityZones().stream().map(AvailabilityZone::subnetId).collect(Collectors.toSet());
+    }
+
+    private LoadBalancer balancer() {
+        return balancers.describeLoadBalancers(request -> request.names(stack)).loadBalancers().getFirst();
+    }
+}
