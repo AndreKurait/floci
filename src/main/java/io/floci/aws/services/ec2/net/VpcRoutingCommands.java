@@ -448,6 +448,11 @@ final class VpcRoutingCommands {
      * that of an instance which has just started, takes {@code controlAddress}, on whose network Docker gave that
      * address out, and keeps it: by the route that comes a moment later its packets would leave with an address that
      * the VPC does not have, and no gateway would take them, however often they are sent again.
+     *
+     * <p>The kernel asks this chain about the first packet of each connection that it does not know. The last rule of
+     * the namespace's egress chain drops what has no route yet, before the kernel keeps the connection, so the repeat
+     * that goes by the new route is a first packet again. No namespace is made without {@code controlAddress}, an IPv4
+     * address, and its device is never the VPC's: each Docker network has one of its own.
      */
     static String vpcSource(String privateAddress, String controlAddress, String privateDevice) {
         String internal = VpcRouteSelection.ipv4(privateAddress);
