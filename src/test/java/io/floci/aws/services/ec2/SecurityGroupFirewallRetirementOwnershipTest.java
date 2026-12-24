@@ -27,6 +27,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -38,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
@@ -95,7 +97,7 @@ class SecurityGroupFirewallRetirementOwnershipTest {
             assertFalse(helperExists.get(), "A live namespace must retain its public address");
             addressOwned.set(false);
             return null;
-        }).when(routing).unregister("eni-a");
+        }).when(routing).unregisterAll(eq(List.of("eni-a")), any());
 
         retirement(batch).run();
 
@@ -116,11 +118,11 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         IllegalStateException removalError = new IllegalStateException("Namespace removal failed");
         doThrow(removalError).doNothing().when(lifecycle).removeIfExistsStrict("helper-old");
         assertSame(removalError, assertThrows(IllegalStateException.class, retirement(batch)::run));
-        verify(routing, never()).unregister("eni-a");
+        verify(routing, never()).unregisterAll(any(), any());
 
         retirement(batch).run();
         verify(lifecycle, times(2)).removeIfExistsStrict("helper-old");
-        verify(routing).unregister("eni-a");
+        verify(routing).unregisterAll(eq(List.of("eni-a")), any());
         assertTrue(journal.helpers().isEmpty());
     }
 
@@ -151,7 +153,7 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         assertTrue(peerRefreshes.isEmpty());
         assertTrue(manager.vpcForClient("172.18.0.2").isPresent());
         verify(lifecycle, never()).removeIfExistsStrict("helper-old");
-        verify(routing, never()).unregister("eni-a");
+        verify(routing, never()).unregisterAll(any(), any());
     }
 
     @ParameterizedTest
@@ -163,12 +165,12 @@ class SecurityGroupFirewallRetirementOwnershipTest {
 
         assertThrows(IllegalStateException.class, retirement(batch)::run);
 
-        verify(routing, never()).unregister("eni-a");
+        verify(routing, never()).unregisterAll(any(), any());
         assertEquals(List.of("helper-old"), journal.helpers());
 
         retirement(batch).run();
 
-        verify(routing).unregister("eni-a");
+        verify(routing).unregisterAll(eq(List.of("eni-a")), any());
         assertTrue(journal.helpers().isEmpty());
     }
 
@@ -183,7 +185,7 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         doAnswer(ignored -> {
             routeOwner.set(null);
             return null;
-        }).when(routing).unregister("eni-a");
+        }).when(routing).unregisterAll(eq(List.of("eni-a")), any());
         register("helper-old", "172.18.0.2");
         doAnswer(ignored -> {
             register("helper-new", "172.18.0.3");
@@ -196,6 +198,42 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         assertTrue(manager.vpcForClient("172.18.0.3").isPresent());
         assertEquals(List.of("helper-new"), journal.helpers());
         verify(lifecycle, never()).removeIfExistsStrict("helper-new");
+    }
+
+    /** What starts is admitted with the firewall's monitor, and a routing pass takes its time. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void routesAreGivenUpWithoutTheFirewallsMonitor(boolean batch) {
+        register("helper-old", "172.18.0.2");
+        AtomicBoolean asked = new AtomicBoolean();
+        doAnswer(ignored -> {
+            assertFalse(Thread.holdsLock(manager));
+            asked.set(true);
+            return null;
+        }).when(routing).unregisterAll(eq(List.of("eni-a")), any());
+
+        retirement(batch).run();
+
+        assertTrue(asked.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aReplacementRegisteredWhileTheRoutingIsBusyKeepsItsRoutes(boolean batch) {
+        register("helper-old", "172.18.0.2");
+        List<Boolean> left = new ArrayList<>();
+        doAnswer(invocation -> {
+            Predicate<String> leaves = invocation.getArgument(1);
+            left.add(leaves.test("eni-a"));
+            register("helper-new", "172.18.0.3");
+            left.add(leaves.test("eni-a"));
+            return null;
+        }).when(routing).unregisterAll(eq(List.of("eni-a")), any());
+
+        retirement(batch).run();
+
+        assertEquals(List.of(true, false), left);
+        assertTrue(manager.vpcForClient("172.18.0.3").isPresent());
     }
 
     @ParameterizedTest
@@ -212,7 +250,7 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         doAnswer(ignored -> {
             publicAddresses.set(Set.of());
             return null;
-        }).when(routing).unregister("eni-a");
+        }).when(routing).unregisterAll(eq(List.of("eni-a")), any());
         doAnswer(ignored -> {
             if (withdrawDuringRemoval) {
                 publicAddresses.set(Set.of());
@@ -243,7 +281,7 @@ class SecurityGroupFirewallRetirementOwnershipTest {
                 throw new IllegalStateException("Routing reconciliation failed");
             }
             return null;
-        }).when(routing).unregister("eni-a");
+        }).when(routing).unregisterAll(eq(List.of("eni-a")), any());
 
         assertThrows(IllegalStateException.class, retirement(batch)::run);
         retirement(batch).run();
