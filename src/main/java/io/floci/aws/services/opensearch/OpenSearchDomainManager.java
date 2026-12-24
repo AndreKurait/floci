@@ -345,9 +345,9 @@ public class OpenSearchDomainManager {
     }
 
     /**
-     * Removes a deleted domain's container, by the ID its record names and under its name in either form, and
-     * releases its host port: for a delete the startup restore finishes. Each removal is confirmed with Docker, so
-     * this throws while Docker keeps the container, and the record still names it.
+     * Removes a deleted domain's container, by the ID its record names and, where this Floci created it, under its
+     * name in either form, and releases its host port: for a delete the startup restore finishes. Each removal is
+     * confirmed with Docker, so this throws while Docker keeps the container, and the record still names it.
      */
     public void removeDomainContainers(Domain domain) {
         securityFronts.stop(domain);
@@ -355,12 +355,8 @@ public class OpenSearchDomainManager {
             lifecycleManager.removeIfExistsStrict(domain.getContainerId());
             running.remove(domain.getContainerId());
         }
-        String containerName = containerName(domain);
-        lifecycleManager.removeIfExistsStrict(containerName);
-        String legacyName = ContainerStorageHelper.legacyDockerName(config, containerName);
-        if (!legacyName.equals(containerName)) {
-            lifecycleManager.removeIfExistsStrict(legacyName);
-        }
+        ContainerStorageHelper.ownContainerIds(config, lifecycleManager, containerName(domain), "opensearch")
+                .forEach(lifecycleManager::removeIfExistsStrict);
         domain.setContainerId(null);
         if (domain.getHostPort() != null) {
             portAllocator.release(domain.getHostPort());
@@ -388,7 +384,7 @@ public class OpenSearchDomainManager {
         }
         // A record without a readable ARN gives no name to look under.
         if (AwsArnUtils.isArn(domain.getArn())) {
-            ContainerStorageHelper.adoptableContainerIds(config, lifecycleManager, containerName(domain), "opensearch")
+            ContainerStorageHelper.ownContainerIds(config, lifecycleManager, containerName(domain), "opensearch")
                     .forEach(unrecorded -> lifecycleManager.stopAndRemoveStrict(unrecorded, null));
         }
         if (!keepsOperatorStorage(domain)) {

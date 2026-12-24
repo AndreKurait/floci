@@ -2518,6 +2518,16 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         return Optional.ofNullable(inspectAcceptedId(name, createdByFloci, labels -> notCreatedByFlociMessage(name, labels)));
     }
 
+    /**
+     * As {@link #flociCreatedContainerId}, for a removal: a container {@code createdByFloci} does not accept, such as
+     * one of another Floci on the same Docker daemon, is logged and left alone, as nothing of this Floci's holds the
+     * name then. While Docker does not say what holds it, the caller still fails.
+     */
+    public Optional<String> ownContainerId(String name, Predicate<Map<String, String>> createdByFloci) {
+        return Optional.ofNullable(inspectHolderId(name, createdByFloci,
+                labels -> LOG.infov("Left the container {0} alone: this Floci did not create it", name)));
+    }
+
     private void removeInspectedStrict(String name, boolean removeAnonymousVolumes,
                                        Predicate<Map<String, String>> accepted,
                                        Function<Map<String, String>, String> refusal) {
@@ -2530,6 +2540,14 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     /** The ID of the container holding {@code name} when {@code accepted} takes its labels; null when none does. */
     private String inspectAcceptedId(String name, Predicate<Map<String, String>> accepted,
                                      Function<Map<String, String>, String> refusal) {
+        return inspectHolderId(name, accepted, labels -> {
+            throw new IllegalStateException(refusal.apply(labels));
+        });
+    }
+
+    /** As {@link #inspectAcceptedId}, but a refused container goes to {@code onAnother}: null unless that throws. */
+    private String inspectHolderId(String name, Predicate<Map<String, String>> accepted,
+                                   Consumer<Map<String, String>> onAnother) {
         InspectContainerResponse inspected;
         try {
             inspected = dockerClient.inspectContainerCmd(name).exec();
@@ -2539,10 +2557,13 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         } catch (Exception e) {
             throw new IllegalStateException("Failed to inspect stale container " + name, e);
         }
-        Map<String, String> labels = inspected == null || inspected.getConfig() == null
-                ? null : inspected.getConfig().getLabels();
+        if (inspected == null || inspected.getConfig() == null) {
+            throw new IllegalStateException("Docker does not say what the container " + name + " is");
+        }
+        Map<String, String> labels = inspected.getConfig().getLabels();
         if (labels == null || !accepted.test(labels)) {
-            throw new IllegalStateException(refusal.apply(labels));
+            onAnother.accept(labels);
+            return null;
         }
         String containerId = inspected.getId();
         if (containerId == null || containerId.isBlank()) {

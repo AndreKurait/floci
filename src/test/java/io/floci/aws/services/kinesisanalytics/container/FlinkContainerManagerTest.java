@@ -533,11 +533,11 @@ class FlinkContainerManagerTest {
         when(lifecycleManager.isDockerReachable()).thenReturn(true);
         String name = "floci-aws-kinesisanalytics-arn-aws-kinesisanalytics-us-west-2-000000000000-application-ready";
         ArgumentCaptor<Predicate<Map<String, String>>> labels = ArgumentCaptor.forClass(Predicate.class);
-        when(lifecycleManager.flociCreatedContainerId(eq(name + "-tm"), labels.capture()))
+        when(lifecycleManager.ownContainerId(eq(name + "-tm"), labels.capture()))
                 .thenReturn(Optional.of("left-tm"));
-        when(lifecycleManager.flociCreatedContainerId(eq(name.replace("floci-aws-", "floci-") + "-tm"), any()))
+        when(lifecycleManager.ownContainerId(eq(name.replace("floci-aws-", "floci-") + "-tm"), any()))
                 .thenReturn(Optional.of("legacy-tm"));
-        when(lifecycleManager.flociCreatedContainerId(eq(name), any())).thenReturn(Optional.of("left-jm"));
+        when(lifecycleManager.ownContainerId(eq(name), any())).thenReturn(Optional.of("left-jm"));
 
         manager.removeApplication(application("ready"));
 

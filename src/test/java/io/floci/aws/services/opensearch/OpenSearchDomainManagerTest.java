@@ -2,6 +2,9 @@ package io.floci.aws.services.opensearch;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
@@ -10,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.Domain;
@@ -1054,21 +1058,23 @@ class OpenSearchDomainManagerTest {
         verify(lifecycleManager, never()).adopt(eq("late-id"), any(), any());
     }
 
-    /** A deleted domain's container goes by its ID and under both name forms, each removal confirmed. */
+    /** A deleted domain's container goes by its ID, and so does this Floci's under each name form, all confirmed. */
     @Test
     void removingADeletedDomainsContainersConfirmsEach() {
         Domain domain = domain("000000000000", "us-east-1");
         domain.setContainerId("old-id");
         domain.setHostPort(9405);
+        String current = ContainerStorageHelper.resourceName(config, "opensearch", null,
+                "000000000000-us-east-1-my-domain");
+        when(lifecycleManager.ownContainerId(eq(current), any())).thenReturn(Optional.of("current"));
+        when(lifecycleManager.ownContainerId(eq(ContainerStorageHelper.legacyDockerName(config, current)), any()))
+                .thenReturn(Optional.of("legacy"));
 
         manager.removeDomainContainers(domain);
 
-        String current = ContainerStorageHelper.resourceName(config, "opensearch", null,
-                "000000000000-us-east-1-my-domain");
         ArgumentCaptor<String> removed = ArgumentCaptor.forClass(String.class);
         verify(lifecycleManager, times(3)).removeIfExistsStrict(removed.capture());
-        assertEquals(List.of("old-id", current, ContainerStorageHelper.legacyDockerName(config, current)),
-                removed.getAllValues());
+        assertEquals(List.of("old-id", "current", "legacy"), removed.getAllValues());
         verify(portAllocator).release(9405);
         assertNull(domain.getContainerId());
         assertNull(domain.getHostPort());
@@ -1117,10 +1123,10 @@ class OpenSearchDomainManagerTest {
     @SuppressWarnings("unchecked")
     void aRemovedDomainsContainerIsLookedForByItsNameAndItsLabels() {
         ArgumentCaptor<Predicate<Map<String, String>>> labels = ArgumentCaptor.forClass(Predicate.class);
-        when(lifecycleManager.flociCreatedContainerId(
+        when(lifecycleManager.ownContainerId(
                 eq("floci-aws-opensearch-000000000000-us-east-1-my-domain"), labels.capture()))
                 .thenReturn(Optional.of("unrecorded"));
-        when(lifecycleManager.flociCreatedContainerId(
+        when(lifecycleManager.ownContainerId(
                 eq("floci-opensearch-000000000000-us-east-1-my-domain"), any())).thenReturn(Optional.of("legacy"));
         Domain domain = domain("000000000000", "us-east-1");
         domain.setContainerId("recorded");
@@ -1141,8 +1147,38 @@ class OpenSearchDomainManagerTest {
 
         domain.setArn("unreadable");
         manager.removeDomainForReset(domain);
-        verify(lifecycleManager, times(2)).flociCreatedContainerId(anyString(), any());
+        verify(lifecycleManager, times(2)).ownContainerId(anyString(), any());
         verify(lifecycleManager, times(2)).stopAndRemoveStrict("recorded", null);
+    }
+
+    // Catches: a delete or a reset that another Floci's container under the domain's older name fails for good, or that
+    // removes that container.
+    @Test
+    void anotherFlocisContainerUnderTheOlderNameStaysAndHoldsNothingUp() {
+        String older = "floci-opensearch-000000000000-us-east-1-my-domain";
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(docker.inspectContainerCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
+        when(docker.inspectVolumeCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
+        InspectContainerCmd olderProbe = mock(InspectContainerCmd.class);
+        InspectContainerResponse anothers = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(anothers.getConfig().getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "opensearch",
+                ContainerStorageHelper.OWNER_LABEL, "another-floci"));
+        when(docker.inspectContainerCmd(older)).thenReturn(olderProbe);
+        when(olderProbe.exec()).thenReturn(anothers);
+        OpenSearchDomainManager onSharedDaemon = new OpenSearchDomainManager(mock(ContainerBuilder.class),
+                new ContainerLifecycleManager(docker, docker, mock(ImageCacheService.class), containerDetector, config),
+                containerDetector, portAllocator, securityFronts, config);
+        Domain domain = domain("000000000000", "us-east-1");
+
+        String left = "Left the container " + older + " alone: this Floci did not create it";
+        for (Consumer<Domain> removal : List.<Consumer<Domain>>of(onSharedDaemon::removeDomainContainers,
+                onSharedDaemon::removeDomain, onSharedDaemon::removeDomainForReset)) {
+            assertEquals(List.of(left), LogCapture.formattedFromThisThread(ContainerLifecycleManager.class,
+                    () -> removal.accept(domain)).stream().filter(line -> line.contains("container")).toList());
+        }
+
+        verify(docker, never()).stopContainerCmd(anyString());
+        verify(docker, never()).removeContainerCmd(anyString());
     }
 
     // Catches: storage the operator named removed by a reset.

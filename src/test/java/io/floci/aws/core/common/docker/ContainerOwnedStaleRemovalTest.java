@@ -16,9 +16,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -296,6 +298,29 @@ class ContainerOwnedStaleRemovalTest {
 
             assertSame(failure, error.getCause());
             verify(docker, never()).removeContainerCmd(anyString());
+        }
+
+        /** What a delete or a reset removes by name: an unlabelled or another Floci's container is passed over. */
+        @Test
+        void aRemovalPassesOverAnothersContainerButNotOneDockerSaysNothingOf() {
+            doReturn(labelled(CURRENT_ID, Map.of())).when(unscopedCurrentProbe).exec();
+            doReturn(labelled(LEGACY_ID, Map.of(FlociLabels.SERVICE, "eks", FlociLabels.OWNER, "4567")))
+                    .when(unscopedLegacyProbe).exec();
+            assertEquals(List.of(), ownContainerIds());
+
+            doReturn(labelled(CURRENT_ID, Map.of(FlociLabels.SERVICE, "eks", FlociLabels.OWNER, OWNER)))
+                    .when(unscopedCurrentProbe).exec();
+            doReturn(labelled(LEGACY_ID, Map.of(FlociLabels.SERVICE, "eks"))).when(unscopedLegacyProbe).exec();
+            assertEquals(List.of(CURRENT_ID, LEGACY_ID), ownContainerIds());
+
+            doReturn(mock(InspectContainerResponse.class)).when(unscopedLegacyProbe).exec();
+            assertThrows(IllegalStateException.class, this::ownContainerIds);
+            doThrow(new DockerException("inspection unavailable", 500)).when(unscopedLegacyProbe).exec();
+            assertThrows(IllegalStateException.class, this::ownContainerIds);
+        }
+
+        private List<String> ownContainerIds() {
+            return ContainerStorageHelper.ownContainerIds(config, manager, UNSCOPED_CURRENT, "eks");
         }
 
         @Test

@@ -473,22 +473,32 @@ public final class ContainerStorageHelper {
             ContainerLifecycleManager lifecycleManager,
             String name,
             String service) {
-        String namespace = resourceNamespace(config);
-        String owner = ownerIdentity(config);
-        return lifecycleManager.flociCreatedContainerId(name, labels -> service.equals(labels.get(SERVICE_LABEL))
-                && (labelValue(labels, OWNER_LABEL) == null || CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, owner))
-                && (namespace.isBlank() || namespace.equals(labels.get(FlociLabels.RESOURCE_NAMESPACE))));
+        return lifecycleManager.flociCreatedContainerId(name, adoptable(config, service));
     }
 
-    /** The containers {@link #adoptableContainerId} finds under {@code name} and its legacy {@code floci-} form. */
-    public static List<String> adoptableContainerIds(
+    /**
+     * The IDs of this Floci's containers under {@code name} and its legacy {@code floci-} form, by the rule of
+     * {@link #adoptableContainerId}, for their removal. A name another's container holds is passed over instead, by
+     * {@link ContainerLifecycleManager#ownContainerId}, so it neither goes nor keeps this Floci's resource.
+     */
+    public static List<String> ownContainerIds(
             EmulatorConfig config,
             ContainerLifecycleManager lifecycleManager,
             String name,
             String service) {
+        Predicate<Map<String, String>> own = adoptable(config, service);
         return Stream.of(name, legacyDockerName(config, name)).distinct()
-                .flatMap(form -> adoptableContainerId(config, lifecycleManager, form, service).stream())
+                .flatMap(form -> lifecycleManager.ownContainerId(form, own).stream())
                 .toList();
+    }
+
+    private static Predicate<Map<String, String>> adoptable(EmulatorConfig config, String service) {
+        String namespace = resourceNamespace(config);
+        String owner = ownerIdentity(config);
+        return labels -> service.equals(labels.get(SERVICE_LABEL))
+                && (labelValue(labels, OWNER_LABEL) == null
+                || CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, owner))
+                && (namespace.isBlank() || namespace.equals(labels.get(FlociLabels.RESOURCE_NAMESPACE)));
     }
 
     /** With a namespace, that namespace; without one, Floci's service label and this owner. */
