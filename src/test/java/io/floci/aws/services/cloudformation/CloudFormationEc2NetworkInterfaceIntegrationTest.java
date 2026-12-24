@@ -41,7 +41,7 @@ class CloudFormationEc2NetworkInterfaceIntegrationTest {
             + "],\"Tags\":[{\"Key\":\"stage\",\"Value\":\"old\"},"
             + "{\"Key\":\"dropped\",\"Value\":\"x\"}]";
     private static final String AFTER = ADDRESSES + "\"Description\":\"after\",\"GroupSet\":[{\"Ref\":\"Two\"}],"
-            + "\"Ipv6Addresses\":[" + ipv6("::11") + "," + ipv6(":0:0:0:12") + "],"
+            + "\"Ipv6Addresses\":[" + ipv6("::11") + "," + ipv6("::0:12") + "],"
             + "\"Tags\":[{\"Key\":\"stage\",\"Value\":\"new\"}]";
 
     private final String stackName = "cfn-eni-" + UUID.randomUUID();
