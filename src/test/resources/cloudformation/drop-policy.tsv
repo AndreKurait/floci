@@ -136,6 +136,7 @@ AWS::EC2::EIP	Tags	clear	only the keys the stack wrote
 AWS::EC2::EgressOnlyInternetGateway	Tags	clear	only the keys the stack wrote
 AWS::EC2::EgressOnlyInternetGateway	VpcId	create-only	a drop is refused
 AWS::EC2::Instance	AvailabilityZone	create-only	a drop differs from the declared value, so the instance is replaced
+AWS::EC2::Instance	BlockDeviceMappings	keep:read only when an instance launches
 AWS::EC2::Instance	IamInstanceProfile	clear	the profile is disassociated, unless a launch template still supplies one, which takes its place
 AWS::EC2::Instance	ImageId	create-only	a drop is read as no preference and the instance is kept, unless a launch template still supplies a different image, which replaces it
 AWS::EC2::Instance	InstanceType	default:t3.micro	when no launch template supplies a type
@@ -166,6 +167,7 @@ AWS::EC2::PrefixList	Tags	clear	only the keys the stack wrote
 AWS::EC2::RouteTable	Tags	clear	only the keys the stack wrote
 AWS::EC2::RouteTable	VpcId	create-only	a drop is refused
 AWS::EC2::Subnet	AvailabilityZone	create-only	a drop is read as no preference and the subnet is kept
+AWS::EC2::Subnet	AvailabilityZoneId	create-only	a drop is read as no preference and the subnet is kept
 AWS::EC2::Subnet	CidrBlock	create-only	a drop never matches the stored block, so the subnet is replaced
 AWS::EC2::Subnet	MapPublicIpOnLaunch	default:false
 AWS::EC2::Subnet	Tags	clear	only the keys the stack wrote
@@ -201,6 +203,11 @@ AWS::Lambda::Alias	FunctionVersion	keep:the update skips a null, so the stored v
 AWS::Lambda::Alias	Name	create-only	a drop fails: the provisioner requires it
 AWS::Lambda::Alias	ProvisionedConcurrencyConfig	clear	the alias's allocation is deleted; one set outside a stack that never declared it stays
 AWS::Lambda::Alias	RoutingConfig	clear	an empty map removes the weights, also when the template never declared it, so weights set outside the stack go
+AWS::Logs::LogGroup	KmsKeyId	clear	disassociates the key; a key the stack never declared is kept
+AWS::Logs::LogGroup	LogGroupClass	keep:a class change is refused, an omitted class is STANDARD
+AWS::Logs::LogGroup	LogGroupName	default:generated name
+AWS::Logs::LogGroup	RetentionInDays	clear	the retention policy is deleted, so events never expire
+AWS::Logs::LogGroup	Tags	clear	the tags the template no longer lists are removed
 AWS::SES::ConfigurationSet	ArchivingOptions	clear	GetConfigurationSet reads back no ArchivingOptions
 AWS::SES::ConfigurationSet	DeliveryOptions	clear	TlsPolicy, SendingPoolName and MaxDeliverySeconds read back absent; a SharedPoolDeliveryMode set outside the stack stays
 AWS::SES::ConfigurationSet	Name	create-only
@@ -214,6 +221,7 @@ AWS::SNS::Topic	ContentBasedDeduplication	default:false	on a FIFO topic
 AWS::SNS::Topic	DisplayName	clear	a declared-then-dropped name goes back to the empty value GetTopicAttributes reports; one the stack never declared is left alone
 AWS::SNS::Topic	FifoThroughputScope	default:Topic	on a FIFO topic
 AWS::SNS::Topic	FifoTopic	create-only
+AWS::SNS::Topic	KmsMasterKeyId	clear	remove the attribute only when the stack drops the key on the same topic
 AWS::SNS::Topic	MaximumMessageSize	default:262144	only where the topic carried the attribute
 AWS::SNS::Topic	Subscription	clear	the inline subscriptions the stack created are unsubscribed
 AWS::SNS::Topic	TopicName	create-only

@@ -1200,7 +1200,11 @@ class IamPassRoleEnforcementIntegrationTest {
      */
     @Test
     void aCloudControlRequestNamingARoleNeedsPassRoleOnItForCloudFormation() {
-        String role = role("cloudcontrol");
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
+                "cloudcontrol-" + suffix(), """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                          "Principal":{"Service":"cloudformation.amazonaws.com"},"Action":"sts:AssumeRole"}]}""",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + allow("s3:*", "*") + "]}");
         User user = user("passrole-cloudcontrol");
         String list = "{\"TypeName\":\"AWS::S3::Bucket\",\"RoleArn\":\"" + role + "\"}";
         String actions = allow("cloudformation:ListResources", "*");
@@ -1482,10 +1486,12 @@ class IamPassRoleEnforcementIntegrationTest {
                 + "{\"namespaceName\":\"%s\",\"snapshotNamePrefix\":\"nightly\"}}}")
                 .formatted(action, namespace, role, namespace);
         String updateAction = "{\"scheduledActionName\":\"%s\",\"roleArn\":\"%s\"}".formatted(action, role);
+        // A scheduled action whose target creates a snapshot needs redshift-serverless:CreateSnapshot too.
         String actions = allow("redshift-serverless:CreateNamespace", "*") + ","
                 + allow("redshift-serverless:UpdateNamespace", "*") + ","
                 + allow("redshift-serverless:CreateScheduledAction", "*") + ","
-                + allow("redshift-serverless:UpdateScheduledAction", "*");
+                + allow("redshift-serverless:UpdateScheduledAction", "*") + ","
+                + allow("redshift-serverless:CreateSnapshot", "*");
 
         // A grant to pass the role to Redshift does not cover Redshift Serverless.
         user.policy(actions + "," + passRole(role, REDSHIFT));

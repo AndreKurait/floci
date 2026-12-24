@@ -86,15 +86,36 @@ the last attempt's request, with matching context attributes. A Step Functions
 execution is named with the execution id.
 
 `CreateSchedule` and `UpdateSchedule` reject a non-JSON `Input` for Lambda,
-Step Functions, and EventBridge targets with a `ValidationException`, as AWS
-does. A blank `Input`, or one with text after the JSON value such as
-`{} garbage`, is rejected the same way. SQS and SNS targets accept any text,
-and the `Input` of a universal (`aws-sdk`) target is only checked when the
-schedule is invoked.
+Step Functions, EventBridge and ECS targets with a `ValidationException` that names
+the line and column, as AWS does. The whole text is read, so `{} garbage` is rejected,
+while a blank `Input` or several values such as `{} {}` are accepted. SQS and SNS
+targets accept any text. The first value of an ECS target's `Input` must also convert to
+the RunTask `overrides`, so an unknown member, a value of the wrong type or a blank
+`Input` is rejected.
+
+A universal (`aws-sdk`) target is checked as on AWS. It needs an `Input` that is JSON
+and holds every member the action requires. Unknown services and actions, actions that
+only read, such as `sqs:receiveMessage`, and a `lambda:invoke` whose `InvocationType` is
+not `Event` are refused with a `ValidationException`. Unknown members and members of the
+wrong type are not refused.
 
 Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sns:publish`,
-`sqs:sendMessage`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement`; any
-other action fails when the schedule fires. `sqs:sendMessage` sends `Input` to SQS as a `SendMessage`
+`sqs:sendMessage`, `lambda:invoke`, `sfn:startExecution`, `cloudwatch:putMetricData`,
+`sns:tagResource`, `batch:tagResource`, `fis:tagResource`, `fis:startExperiment`,
+`cloudfront:createInvalidation`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement`; any
+other action fails when the schedule fires. `lambda:invoke` invokes the function asynchronously with
+`Payload` as the event. A `Payload` that is not JSON fails with the same `InvalidRequestContentException` as a
+direct `Invoke`, before the function is looked up. `sfn:startExecution` starts the execution named `Name`,
+or a UUID when `Name` is absent.
+`cloudwatch:putMetricData` puts the metric data as a `PutMetricData` request. A failure carries the
+target service's error code and message. With IAM enforcement on, each call must be allowed to the
+schedule's `RoleArn` as the same request made directly would be. A refusal carries the target service's
+access denied code (`AuthorizationError` for SNS, `AccessDenied` for SQS, CloudWatch and CloudFront,
+`AccessDeniedException` for the others) and is not retried. A role that does not trust
+`scheduler.amazonaws.com` makes no call and leaves nothing in the dead-letter queue.
+`sns:tagResource`, `batch:tagResource` and `fis:tagResource` tag the resource named by `ResourceArn` with `Tags`. `fis:startExperiment` starts an experiment from
+`ExperimentTemplateId`. `cloudfront:createInvalidation` creates the `InvalidationBatch` on `DistributionId`.
+`sqs:sendMessage` sends `Input` to SQS as a `SendMessage`
 request, so SQS checks it as it checks any `SendMessage` request. A refused request is a failed delivery that
 carries the SQS error code and message. The Redshift Data targets take the Data API request
 as `Input` (PascalCase) and run the SQL against a provisioned cluster (`ClusterIdentifier`) or a
