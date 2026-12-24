@@ -45,11 +45,11 @@ WORKDIR /app
 # as MY_API_URL=https://example.com then fails with "Unable to retrieve https://…", and a hook that
 # backgrounds its calls loses that silently. AWS CLI v2 dropped the behaviour, so this only shows up
 # in the image, never when the same script is run from a host with v2.
-RUN mkdir -p /app/data /etc/floci/aws \
+RUN mkdir -p /app/data /app/packages /etc/floci/aws \
     && printf '[default]\nendpoint_url = http://localhost:4566\ncli_follow_urlparam = false\n' > /etc/floci/aws/config \
     && chown 1001:root /app \
     && chmod "g+rwX" /app \
-    && chown 1001:root /app/data
+    && chown 1001:root /app/data /app/packages
 
 COPY --from=build /build/target/quarkus-app/ quarkus-app/
 RUN chown -R 1001:root /app/quarkus-app

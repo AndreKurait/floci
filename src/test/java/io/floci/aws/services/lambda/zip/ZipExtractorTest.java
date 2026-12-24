@@ -70,6 +70,15 @@ class ZipExtractorTest {
         return rawZip(entries);
     }
 
+    // Catches: a function that mounts its unpacked package and may not run the bootstrap in it (exit status 126).
+    @Test
+    void everyFileCanBeRunByTheFunctionThatMountsIt(@TempDir Path target) throws IOException {
+        extractor.extractTo(zipWithEntries("bootstrap", "bin/tool"), target);
+        for (String file : List.of("bootstrap", "bin/tool", "bin")) {
+            assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(target.resolve(file))));
+        }
+    }
+
     @Test
     void extractsBackslashEntriesAsLiteralFilename(@TempDir Path target) throws IOException {
         // PowerShell 5 Compress-Archive writes '\' separators (issue #1198).
