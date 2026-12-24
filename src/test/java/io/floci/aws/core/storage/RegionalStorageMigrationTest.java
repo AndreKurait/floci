@@ -616,6 +616,23 @@ class RegionalStorageMigrationTest {
         assertEquals(before, files(dataset()));
     }
 
+    /** A record written after the factory's last flush is in the files once its dataset is shut down. */
+    @ParameterizedTest
+    @CsvSource({"persistent, data.json", "hybrid, data.json", "wal, data-snapshot.json"})
+    void shuttingADatasetDownWritesItsLastRecord(String mode, String file) throws IOException {
+        StorageFactory factory = StorageFactories.open(directory, mode, ACCOUNT);
+        try {
+            AccountAwareStorageBackend<String> dataset =
+                    factory.createRegional("appconfig", FILE, TYPE, WriteProfile.DEFAULT, "us-east-1");
+            factory.flushAll();
+            store(factory, "us-east-1").put("item", "last-record");
+            assertInstanceOf(StorageWorkerLifecycle.class, dataset).shutdown();
+            assertTrue(Files.readString(dataset().resolve(readyGeneration()).resolve(file)).contains("last-record"));
+        } finally {
+            factory.releaseDataDirectory();
+        }
+    }
+
     private static Map<Path, String> files(Path root) throws IOException {
         Map<Path, String> contents = new HashMap<>();
         try (Stream<Path> paths = Files.walk(root)) {
