@@ -441,7 +441,8 @@ worker of its own on EMR Serverless (see **Executors** below).
   `--conf`) that is in Floci's S3 is unpacked into the container's working directory, `/home/hadoop` in the
   release's image, before the driver starts, under the name that follows its `#`, or else its file's
   name: a `.jar` or `.zip` is unzipped, a `.tar.gz`, `.tgz` or `.tar` untarred, and any other file copied,
-  as Spark unpacks one. So the user guide's Python virtual environment runs as it is written there:
+  as Spark unpacks one. With IAM enforcement on, the archives are read with the run's own credentials, and one they
+  may not read fails the run. So the user guide's Python virtual environment runs as it is written there:
 
   ```
   --conf spark.archives=s3://amzn-s3-demo-bucket/EXAMPLE-PREFIX/pyspark_venv.tar.gz#environment
@@ -487,7 +488,9 @@ worker of its own on EMR Serverless (see **Executors** below).
   `SPARK_DRIVER/` for a `STREAMING` run, or a `BATCH` run whose `retryPolicy` allows more than one
   attempt, on release 7.1.0 or later, each attempt's logs under its own number. A cancelled run's logs hold what its driver wrote until it was
   stopped. Logs that cannot be written, to a bucket that does not exist say, leave the run as it
-  ended.
+  ended. With IAM enforcement on they are written with the run's own credentials, so its execution role, and the
+  run's `executionIamPolicy` if it has one, have to allow
+  [`s3:PutObject` on the log bucket](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/logging.html).
 * **CloudWatch Logs**: with CloudWatch logging enabled, the run's `cloudWatchLoggingConfiguration` or
   else the application's (`"enabled": false` at the run turns it off), the driver's standard output and
   error go line by line, while it runs, to the log streams `<prefix>/applications/<applicationId>/jobs/<jobRunId>/SPARK_DRIVER/stdout`
@@ -569,8 +572,7 @@ application's `imageConfiguration`; a `TezTask` image is not used, as Tez's task
 * **Mandatory Hive properties**: Floci does not refuse a Hive run without `hive.exec.scratchdir` or `hive.metastore.warehouse.dir`. Hive then keeps its scratch files and its managed tables' data in the container, which go with it.
 * **Unsourced errors**: AWS documents neither the error for a run submitted to an application whose auto-start is off nor the one for a run on a terminated application; Floci answers both with `ValidationException`. The same holds for a `BATCH` timeout outside 1 to 10080 minutes on `emr-7.11.0` or later (`ValidationException`) and for `GetJobRun` naming an attempt a run never made (`ResourceNotFoundException`), both in Floci's own wording. A run needs a `jobDriver`, as every `JobRun` carries one, and `jobDriver` is a union, so a run without a driver, or with one that sets both `sparkSubmit` and `hive` or neither, is refused with `ValidationException` too, in Floci's own wording.
 * **Archives**: only the archives of `spark.archives` that are in S3 are unpacked into the driver's working
-  directory; Spark alone unpacks the others, into its own files folder. Floci reads an archive itself,
-  whatever the execution role may read, though Spark's own read of it uses the role's credentials.
+  directory; Spark alone unpacks the others, into its own files folder.
 * **Custom images**: Floci does not check an `imageUri` against the model's pattern, which would refuse the repository URIs Floci's own ECR hands out, nor that the image was built from its release's base image (AWS refuses one that was not from `emr-7.14.0` and `emr-spark-8.1.0` on), nor the image's size. An image that cannot be pulled fails the run, not the request that names it. An image's digest is resolved as the application starts where its `applicationLevelDigestResolution` is true, or left unset on EMR 7.13 or earlier, as the user guide's table has it, and AWS's "Custom images are resolved to a digest at application start; that digest is used for all jobs until the application restarts": the application's image configuration gets the digest of the image in Floci's ECR as its `resolvedImageDigest`, and each run pulls the image by it until the application starts again; a stopped application reports none. An image outside ECR, one in another account's repository (Floci does not check that the application may pull it), or one Floci's ECR does not hold or cannot read without Docker, has no digest to read and is resolved for each run, as every image is from 7.14 on; any other answer from Floci's ECR fails `StartApplication` with `InternalServerException`; such a run's digest comes from its attempt's own pull (see **Image** above), and a job run's image configurations carry no `applicationLevelDigestResolution`.
 * **Not emulated**: the "EMR Serverless Application State Change", "EMR Serverless Job Run Retry" and "EMR Serverless Job Resource Utilization Update" events, the `PENDING` state before scheduling, the account's limit of 2000 `QUEUED` runs, a session's `totalResourceUtilization` and `billedResourceUtilization`, and a Hive run's (see **Resource utilization**), and Flex capacity (`flexExecution` is kept and given back only).
 * **Instant Start/Stop**: Floci marks the application `STARTED` or `STOPPED` immediately without provisioning actual compute capacity in the background.

@@ -89,6 +89,8 @@ final class EmrServiceFixture {
         final List<Yarn> yarns = new ArrayList<>();
         // Each cluster and S3 folder its YARN applications' logs were put in.
         final List<List<String>> containerLogs = new ArrayList<>();
+        // The role each of those was put there as.
+        final List<String> containerLogRoles = new ArrayList<>();
         // Floci's address on a cluster's network, which a node running YARN gives its executors.
         static final String FLOCI_ON_NETWORK = "http://floci:4566";
         // Whether a cluster's primary node has a network of its own, as with a docker-network that is not shared.
@@ -296,8 +298,10 @@ final class EmrServiceFixture {
         }
 
         @Override
-        public void archiveContainerLogs(String clusterId, String accountId, String region, String logFolder) {
+        public void archiveContainerLogs(String clusterId, String instanceRole, String accountId, String region,
+                                         String logFolder) {
             containerLogs.add(List.of(clusterId, logFolder));
+            containerLogRoles.add(instanceRole);
         }
 
         @Override

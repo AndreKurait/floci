@@ -1,6 +1,7 @@
 package io.floci.aws.services.emrserverless;
 
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 
 import java.time.Duration;
@@ -123,6 +124,14 @@ public interface SparkJobRunner {
         /** The managed policies that scope the run's credentials as {@link #sessionPolicy()} does; empty for none. */
         default List<String> sessionPolicyArns() {
             return List.of();
+        }
+
+        /**
+         * The role the run's logs are written to S3 as, where that is not its own: an EMR step's are archived by its
+         * cluster's instances, whatever role the step runs as. Null for the run's own session.
+         */
+        default ServiceRole logRole() {
+            return null;
         }
     }
 

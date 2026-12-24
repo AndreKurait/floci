@@ -18,6 +18,7 @@ import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
@@ -3113,6 +3114,51 @@ class EmrServiceContainerStepsTest {
         assertEquals("arn:aws:iam::" + ACCOUNT + ":role/step", runner.jobs.get(1).executionRole());
     }
 
+    // The cluster's instances archive its logs, so a step's are not written as the runtime role it runs as.
+    @Test
+    void aStepsLogsAreWrittenAsTheInstanceProfilesRoleWhateverTheStepRunsAs() {
+        String instanceRole = "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2";
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn(instanceRole);
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrStep runtime = sparkStep("runtime", "CONTINUE");
+        runtime.setExecutionRoleArn("arn:aws:iam::" + ACCOUNT + ":role/step");
+        EmrCluster requested = cluster("log-roles", true, sparkStep("profile", "CONTINUE"), runtime);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        requested.setLogUri("s3://logs/emr/");
+
+        withIam.service.runJobFlow(requested, REGION);
+        withIam.runStepThread();
+        withIam.runStepThread();
+
+        ServiceRole archives = new ServiceRole(instanceRole, ACCOUNT, "ec2.amazonaws.com",
+                "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/" + EmrService.ec2InstanceId(1));
+        assertEquals(List.of(archives, archives), runner.logRoles);
+        assertEquals(List.of(instanceRole, instanceRole), withIam.clusterStorage.containerLogRoles);
+        // And those of a node a resize removes.
+        assertEquals(instanceRole, withIam.clusterStorage.yarns.getFirst().logRole());
+    }
+
+    @Test
+    void aStepOfAClusterWithoutAnInstanceProfileHasNoRoleToWriteItsLogsAs() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("no-profile", true, sparkStep("report", "CONTINUE"));
+        requested.setLogUri("s3://logs/emr/");
+        service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // Not the run's own session, and refused where IAM is enforced.
+        assertNull(runner.logRoles.getFirst().arn());
+        assertNull(fixture.clusterStorage.containerLogRoles.getFirst());
+    }
+
     @Test
     void aStepWhoseRoleTheClusterMayNotHaveFailsWithoutRunning() {
         String instanceRole = "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2";
@@ -4173,6 +4219,8 @@ class EmrServiceContainerStepsTest {
 
     private static final class FakeRunner implements SparkJobRunner {
         final List<Job> jobs = new ArrayList<>();
+        // The role each run's logs are written as, null for the run's own.
+        final List<ServiceRole> logRoles = new ArrayList<>();
         final Set<String> stopped = new HashSet<>();
         // Runs sent SIGTERM: a driver that ignores it runs on.
         final Set<String> interrupted = new HashSet<>();
@@ -4185,6 +4233,7 @@ class EmrServiceContainerStepsTest {
         @Override
         public Outcome run(Job job, Progress progress) {
             jobs.add(job);
+            logRoles.add(progress.logRole());
             // As the Docker runner, a stop counts only for a run in progress, so a cancel before then is read here.
             if (progress.cancelled() || stopped.contains(job.runId())) {
                 return Outcome.halted();

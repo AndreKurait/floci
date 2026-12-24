@@ -1441,10 +1441,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   security configuration one. What has such a role fails without starting: a step ends `FAILED`, and bootstrap actions
   end their cluster with `BOOTSTRAP_FAILURE`. AWS does not document what EMR answers, so the reason's wording is IAM's
   for a refused `sts:AssumeRole`, or Floci's. The cluster's `ServiceRole` is not asked, as nothing in Floci acts as it.
-  A bootstrap action's script in S3 is read as the role of the instance profile, and the action's logs are written as
-  it, so under enforcement the role needs `s3:GetObject` on the script and
+  A bootstrap action's script in S3 is read as the role of the instance profile, and the logs of the actions, the
+  steps, whatever runtime role a step runs as, and the YARN containers are written as it, so under enforcement the role
+  needs `s3:GetObject` on the script and
   [`s3:PutObject` under the `LogUri`](https://docs.aws.amazon.com/emr/latest/ManagementGuide/emr-iam-role-for-ec2.html).
-  A script it may not read ends the cluster with `BOOTSTRAP_FAILURE`, as one that is not there does.
+  A script it may not read ends the cluster with `BOOTSTRAP_FAILURE`, as one that is not there does; logs it may not
+  write leave the step as it ended.
   Not yet: with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an `ExecutionRoleArn` of another account gets no
   session, and the step fails without starting, though EMR's API reference has "The runtime role can be a
   cross-account IAM role".

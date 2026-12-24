@@ -31,7 +31,7 @@ import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -750,7 +750,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     private final EmrRoleTrust roleTrust;
     private final CurrentContainerNetworkResolver currentContainer;
     private final EmulatorConfig config;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
     private final Duration hdfsStartTimeout;
     private final LongSupplier nanoTime;
     // The subnet of each cluster's own network, once read (see clusterSubnet).
@@ -771,9 +771,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     public EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                              LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
                              EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer,
-                             EmulatorConfig config, S3Service s3Service, EmrMetadataRelays relays) {
+                             EmulatorConfig config, ServiceRoleS3Access s3Access, EmrMetadataRelays relays) {
         this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
-                s3Service, HDFS_START_TIMEOUT, System::nanoTime,
+                s3Access, HDFS_START_TIMEOUT, System::nanoTime,
                 Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-decommission-", 0).factory()),
                 DECOMMISSION_POLL, relays);
     }
@@ -781,34 +781,34 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
                       EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
-                      S3Service s3Service, Duration hdfsStartTimeout, LongSupplier nanoTime) {
+                      ServiceRoleS3Access s3Access, Duration hdfsStartTimeout, LongSupplier nanoTime) {
         this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
-                s3Service, hdfsStartTimeout, nanoTime, Runnable::run, Duration.ZERO);
+                s3Access, hdfsStartTimeout, nanoTime, Runnable::run, Duration.ZERO);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
                       EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
-                      S3Service s3Service, Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
-                      Duration decommissionPoll) {
+                      ServiceRoleS3Access s3Access, Duration hdfsStartTimeout, LongSupplier nanoTime,
+                      Executor decommissions, Duration decommissionPoll) {
         this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
-                s3Service, hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, null);
+                s3Access, hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, null);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
                       EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
-                      S3Service s3Service, Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
-                      Duration decommissionPoll, EmrMetadataRelays relays) {
+                      ServiceRoleS3Access s3Access, Duration hdfsStartTimeout, LongSupplier nanoTime,
+                      Executor decommissions, Duration decommissionPoll, EmrMetadataRelays relays) {
         this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
-                s3Service, hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays, Pause.SLEEP);
+                s3Access, hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays, Pause.SLEEP);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
                       EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
-                      S3Service s3Service, Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
-                      Duration decommissionPoll, EmrMetadataRelays relays, Pause pause) {
+                      ServiceRoleS3Access s3Access, Duration hdfsStartTimeout, LongSupplier nanoTime,
+                      Executor decommissions, Duration decommissionPoll, EmrMetadataRelays relays, Pause pause) {
         this.relays = relays;
         this.decommissions = decommissions;
         this.decommissionPoll = decommissionPoll;
@@ -819,7 +819,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         this.roleTrust = Objects.requireNonNull(roleTrust, "roleTrust");
         this.currentContainer = currentContainer;
         this.config = config;
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
         this.hdfsStartTimeout = hdfsStartTimeout;
         this.nanoTime = nanoTime;
         this.pause = pause;
@@ -854,8 +854,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     }
 
     @Override
-    public void archiveContainerLogs(String clusterId, String accountId, String region, String logFolder) {
-        archiveNodeLogs(clusterId, hdfsName(clusterId), accountId, region, logFolder);
+    public void archiveContainerLogs(String clusterId, String instanceRole, String accountId, String region,
+                                     String logFolder) {
+        archiveNodeLogs(clusterId, hdfsName(clusterId), instanceRole, accountId, region, logFolder);
         Collection<String> nodes;
         try {
             nodes = nodeContainers(clusterId).keySet();
@@ -865,22 +866,23 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             return;
         }
         for (String node : nodes) {
-            archiveNodeLogs(clusterId, node, accountId, region, logFolder);
+            archiveNodeLogs(clusterId, node, instanceRole, accountId, region, logFolder);
         }
     }
 
-    private void archiveNodeLogs(String clusterId, String name, String accountId, String region, String logFolder) {
+    private void archiveNodeLogs(String clusterId, String name, String instanceRole, String accountId, String region,
+                                 String logFolder) {
         Map<String, Long> archived = archivedLogs.computeIfAbsent(name, node -> new ConcurrentHashMap<>());
         // One step's end at a time for a node, so of two reading a log that is still growing the later is written last.
         synchronized (archived) {
             try {
                 S3Uri folder = S3Uri.parseAnyScheme(logFolder);
                 if (lifecycleManager.probeContainer(name) == ContainerLiveness.NOT_RUNNING) {
-                    archiveStoppedNodeLogs(name, archived, accountId, region, folder);
+                    archiveStoppedNodeLogs(name, archived, instanceRole, accountId, region, folder);
                     return;
                 }
                 for (String log : changedLogs(name, archived)) {
-                    archiveLog(name, log, archived, accountId, region, folder);
+                    archiveLog(name, log, archived, instanceRole, accountId, region, folder);
                 }
             } catch (IOException | RuntimeException e) {
                 LOG.warnv(e, "Could not write the container logs of EMR cluster {0} to {1}: {2}", clusterId, logFolder,
@@ -914,8 +916,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     // A stopped node answers no command, a decommissioned one among them, whose NodeManager exits once it is, which
     // ends its container, but Docker still copies its files: the whole folder, as this is the last look at a node that
     // goes.
-    private void archiveStoppedNodeLogs(String name, Map<String, Long> archived, String accountId, String region,
-                                        S3Uri folder) throws IOException {
+    private void archiveStoppedNodeLogs(String name, Map<String, Long> archived, String instanceRole, String accountId,
+                                        String region, S3Uri folder) throws IOException {
         try (InputStream archive = lifecycleManager.getDockerClient().copyArchiveFromContainerCmd(name, YARN_LOGS)
                 .exec(); TarArchiveInputStream entries = new TarArchiveInputStream(archive)) {
             TarArchiveEntry entry;
@@ -927,21 +929,23 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                 }
                 String log = path[1] + "/" + path[2] + "/" + path[3];
                 if (!Objects.equals(archived.get(log), entry.getSize())) {
-                    putContainerLog(entries, accountId, region, folder.bucket(), folder.key() + log + ".gz");
+                    putContainerLog(entries, instanceRole, accountId, region, folder.bucket(),
+                            folder.key() + log + ".gz");
                     archived.put(log, entry.getSize());
                 }
             }
         }
     }
 
-    private void archiveLog(String name, String log, Map<String, Long> archived, String accountId, String region,
-                            S3Uri folder) throws IOException {
+    private void archiveLog(String name, String log, Map<String, Long> archived, String instanceRole, String accountId,
+                            String region, S3Uri folder) throws IOException {
         try (InputStream archive = lifecycleManager.getDockerClient()
                 .copyArchiveFromContainerCmd(name, YARN_LOGS + "/" + log).exec();
                 TarArchiveInputStream entries = new TarArchiveInputStream(archive)) {
             TarArchiveEntry entry = entries.getNextEntry();
             if (entry != null && entry.isFile()) {
-                putContainerLog(entries, accountId, region, folder.bucket(), folder.key() + log + ".gz");
+                putContainerLog(entries, instanceRole, accountId, region, folder.bucket(),
+                        folder.key() + log + ".gz");
                 // The size Docker gave, which the next look compares, as the log may have grown since it was listed.
                 archived.put(log, entry.getSize());
             }
@@ -949,15 +953,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     }
 
     // Spooled to a file while it is gzipped, as a container's log can be larger than memory should hold.
-    private void putContainerLog(InputStream log, String accountId, String region, String bucket, String key)
-            throws IOException {
+    private void putContainerLog(InputStream log, String instanceRole, String accountId, String region, String bucket,
+                                 String key) throws IOException {
         Path spool = Files.createTempFile("floci-emr-container-log", ".gz");
         try {
             try (OutputStream gzip = new GZIPOutputStream(Files.newOutputStream(spool))) {
                 log.transferTo(gzip);
             }
             try (InputStream gzipped = Files.newInputStream(spool)) {
-                EmrServerlessSparkRunner.putLog(s3Service, accountId, region, bucket, key, gzipped);
+                s3Access.write(EmrRoleTrust.instanceRole(instanceRole, accountId, region), region, bucket, key,
+                        gzipped, EmrServerlessSparkRunner.GZIP);
             }
         } finally {
             Files.deleteIfExists(spool);
@@ -1625,8 +1630,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     // tried again on the next round.
     private boolean removeDecommissioned(NodeRequest request, String name) {
         if (request.yarn().logFolder() != null && runningNodes.contains(name)) {
-            archiveNodeLogs(request.clusterId(), name, request.accountId(), request.region(),
-                    request.yarn().logFolder());
+            archiveNodeLogs(request.clusterId(), name, request.yarn().logRole(), request.accountId(),
+                    request.region(), request.yarn().logFolder());
         }
         if (!removeNode(name, true)) {
             LOG.warnv("Docker kept node {0} of EMR cluster {1} or its data, which the next round removes",

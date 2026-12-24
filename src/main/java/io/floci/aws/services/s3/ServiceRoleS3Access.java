@@ -7,10 +7,13 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -22,6 +25,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
@@ -113,6 +117,52 @@ public class ServiceRoleS3Access {
         });
     }
 
+    /**
+     * The object {@code key} of {@code bucket} without its content, for a workload of {@code accountId} that runs with
+     * {@code session}, the credentials of its role: as the workload's own request would be, the call is decided by the
+     * session, with the session policies it is scoped by. Under IAM enforcement a null session is refused.
+     */
+    public S3Object head(SessionCreds session, String accountId, String region, String bucket, String key) {
+        return as(session, accountId, region, "s3:GetObject", bucket, key, () -> s3.headObject(bucket, key));
+    }
+
+    /** As {@link #head}, the object with its content still to be read, which the caller closes. */
+    public S3Service.ObjectRead open(SessionCreds session, String accountId, String region, String bucket,
+                                     String key) {
+        return as(session, accountId, region, "s3:GetObject", bucket, key, () -> s3.openObject(bucket, key, null));
+    }
+
+    /** Writes {@code data} as the object {@code key} of {@code bucket}, for a workload as {@link #head} reads. */
+    public void write(SessionCreds session, String accountId, String region, String bucket, String key,
+                      InputStream data, String contentType) {
+        as(session, accountId, region, "s3:PutObject", bucket, key,
+                () -> s3.putObjectFromStream(bucket, key, data, contentType, Map.of()));
+    }
+
+    private <T> T as(SessionCreds session, String accountId, String region, String action, String bucket, String key,
+                     Supplier<T> call) {
+        return RequestScopes.callAsService(accountId, region, () -> {
+            if (!enforced()) {
+                return call.get();
+            }
+            CallerContext policies = session == null ? null : iam.resolveCallerContext(session.accessKeyId());
+            Optional<CallerArns> caller = session == null ? Optional.empty()
+                    : iam.resolveCallerArns(session.accessKeyId());
+            if (policies == null || caller.isEmpty()) {
+                throw denied("There is no session of a role to use Amazon S3 as.");
+            }
+            String object = S3ResourceArns.object(s3.bucketPartition(bucket), bucket, key);
+            roleAccess.sessionRefusal(policies, caller.get(), action, object, region,
+                    resourceKeys("s3:PutObject".equals(action) ? Map.of()
+                            : conditions.objectVersionConditions(action, object, null), action, object), null)
+                    .ifPresent(refusal -> {
+                        throw denied(refusal);
+                    });
+            // S3 asks AWS KMS for the object's key as the session too.
+            return RequestScopes.callAsCredential(accountId, session.accessKeyId(), call);
+        });
+    }
+
     /** Refuses the very request the write is, with the encryption it names. */
     private void requireWrite(ServiceRole role, String region, String bucket, String key, String kmsKeyId) {
         if (!enforced()) {
@@ -160,11 +210,15 @@ public class ServiceRoleS3Access {
 
     private void require(ServiceRole role, String action, String resource, String region,
                          Map<String, List<String>> requestKeys) {
-        roleAccess.refusal(role.arn(), action, resource, region,
-                conditions.withResourceContext(requestKeys == null ? Map.of() : requestKeys, action, resource))
+        roleAccess.refusal(role.arn(), action, resource, region, resourceKeys(requestKeys, action, resource))
                 .ifPresent(refusal -> {
                     throw denied(refusal);
                 });
+    }
+
+    private Map<String, List<String>> resourceKeys(Map<String, List<String>> requestKeys, String action,
+                                                   String resource) {
+        return conditions.withResourceContext(requestKeys == null ? Map.of() : requestKeys, action, resource);
     }
 
     /** The role as the session S3 asks AWS KMS for the key of an object as: a role no request is signed by. */

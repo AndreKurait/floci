@@ -26,16 +26,19 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.UnenforcedS3Access;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -108,6 +111,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
@@ -139,6 +144,7 @@ class EmrServerlessSparkRunnerTest {
     private final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
     private final SparkJobRunner.Progress progress = mock(SparkJobRunner.Progress.class);
     private final S3Service s3 = mock(S3Service.class);
+    private ServiceRoleS3Access s3Access = UnenforcedS3Access.over(s3);
     // What the runner put in S3 by bucket and key, read during each put.
     private final Map<String, byte[]> put = new HashMap<>();
     private final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
@@ -1115,6 +1121,39 @@ class EmrServerlessSparkRunnerTest {
                 outcome.failure());
         verify(lifecycle, never()).startCreated(anyString(), any());
         verify(lifecycle).stopAndRemove("driver", null, 0);
+    }
+
+    @Test
+    void anArchiveItsRoleMayNotReadFailsTheRunAndNeverStartsItsDriver() {
+        s3Access = mock(ServiceRoleS3Access.class);
+        SessionCreds session = new SessionCreds("ASIARUN", "secret", "token");
+        when(s3Access.head(session, "123456789012", "eu-west-1", "bucket", "envs/theirs.tar.gz"))
+                .thenThrow(new AwsException("AccessDenied", "not authorized to perform: s3:GetObject", 403));
+
+        SparkJobRunner.Outcome outcome = runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS), giving(session)).run(
+                archiveJob(List.of("s3://bucket/envs/theirs.tar.gz#environment")), progress);
+
+        assertEquals("Could not read the archive s3://bucket/envs/theirs.tar.gz: not authorized to perform: "
+                + "s3:GetObject", outcome.failure());
+        verify(lifecycle, never()).startCreated(anyString(), any());
+        verifyNoInteractions(s3);
+    }
+
+    @Test
+    void anArchiveIsStreamedInAsTheRunsSession() {
+        s3Access = mock(ServiceRoleS3Access.class);
+        SessionCreds session = new SessionCreds("ASIARUN", "secret", "token");
+        S3Object object = new S3Object("bucket", "envs/ours.tar.gz", bytes("ours"), "application/gzip", null);
+        when(s3Access.open(session, "123456789012", "eu-west-1", "bucket", "envs/ours.tar.gz"))
+                .thenAnswer(read -> new S3Service.ObjectRead(object, new ByteArrayInputStream(object.getData())));
+        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        Map<String, String> copied = copiedIn(copy);
+        EmrServerlessSparkRunner runner = runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS), giving(session));
+        when(docker.copyArchiveToContainerCmd("driver")).thenReturn(copy);
+
+        runner.run(archiveJob(List.of("s3://bucket/envs/ours.tar.gz#environment")), progress);
+
+        assertEquals(Map.of("tmp/floci-archives/1/ours.tar.gz", "ours"), copied);
     }
 
     @Test
@@ -2626,6 +2665,47 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aRunsLogsAreWrittenAsItsSession() {
+        s3Access = mock(ServiceRoleS3Access.class);
+        SessionCreds session = new SessionCreds("ASIARUN", "secret", "token");
+        EmrServerlessSparkRunner runner = runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS), giving(session));
+        driverWrote(new Frame(StreamType.STDOUT, bytes("done\n")));
+
+        runner.run(job("s3://logs/emr/j-1/steps/s-1/"), progress);
+
+        for (String log : List.of("stdout.gz", "stderr.gz")) {
+            verify(s3Access).write(eq(session), eq("123456789012"), eq("eu-west-1"), eq("logs"),
+                    eq("emr/j-1/steps/s-1/" + log), any(InputStream.class), eq("application/x-gzip"));
+        }
+        verifyNoMoreInteractions(s3Access);
+    }
+
+    @Test
+    void aRunsLogsAreWrittenAsTheRoleItsServiceNamesForThem() {
+        s3Access = mock(ServiceRoleS3Access.class);
+        ServiceRole instances = new ServiceRole("arn:aws:iam::123456789012:role/emr-ec2", "123456789012",
+                "ec2.amazonaws.com", "arn:aws:ec2:eu-west-1:123456789012:instance/i-1");
+        when(progress.logRole()).thenReturn(instances);
+        EmrServerlessSparkRunner runner = runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS),
+                giving(new SessionCreds("ASIARUN", "secret", "token")));
+        driverWrote(new Frame(StreamType.STDOUT, bytes("done\n")));
+
+        runner.run(job("s3://logs/emr/j-1/steps/s-1/"), progress);
+
+        for (String log : List.of("stdout.gz", "stderr.gz")) {
+            verify(s3Access).write(eq(instances), eq("eu-west-1"), eq("logs"), eq("emr/j-1/steps/s-1/" + log),
+                    any(InputStream.class), eq("application/x-gzip"));
+        }
+        verifyNoMoreInteractions(s3Access);
+    }
+
+    private static LambdaExecutionRoleCredentials giving(SessionCreds session) {
+        LambdaExecutionRoleCredentials credentials = mock(LambdaExecutionRoleCredentials.class);
+        when(credentials.forRole(any(), any(), any(), any(), any())).thenReturn(Optional.of(session));
+        return credentials;
+    }
+
+    @Test
     void aLogFolderInAHadoopSchemeIsInTheSameBucket() throws IOException {
         EmrServerlessSparkRunner runner = runner();
         driverWrote(new Frame(StreamType.STDOUT, bytes("done\n")));
@@ -2977,7 +3057,7 @@ class EmrServerlessSparkRunnerTest {
         // An image pulled only when missing is there, by its own name.
         when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.PREFER_CACHED), isNull()))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
-        return new EmrServerlessSparkRunner(builder, lifecycle, logStreamer, awsEnv, credentials, roles, s3, ecr,
+        return new EmrServerlessSparkRunner(builder, lifecycle, logStreamer, awsEnv, credentials, roles, s3Access, ecr,
                 config, new MutableClock(), Duration.ZERO, pulls);
     }
 

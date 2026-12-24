@@ -3,8 +3,10 @@ package io.floci.aws.services.s3;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -15,6 +17,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -26,7 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Under IAM enforcement a service lists, reads and writes a customer's S3 objects as the role it was given, which has
- * to trust the service for the resource it works for and to allow the very bucket, prefix, object and version.
+ * to trust the service for the resource it works for and to allow the very bucket, prefix, object and version; and,
+ * for a workload that has a session of its role, as that session, with the session policies it is scoped by.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -50,12 +55,16 @@ class ServiceRoleS3AccessIntegrationTest {
     @Inject
     KmsService kms;
 
+    @Inject
+    LambdaExecutionRoleCredentials credentials;
+
     private final String name = "service-role-s3-" + System.nanoTime();
     private final String bucketArn = "arn:aws:s3:::" + name;
     private final String jobArn = "arn:aws:sagemaker:" + REGION + ":" + ACCOUNT + ":training-job/" + name;
     private final ServiceRole role =
             new ServiceRole("arn:aws:iam::" + ACCOUNT + ":role/" + name, ACCOUNT, SERVICE, jobArn);
     private String firstVersion;
+    private int sessions;
 
     @BeforeEach
     void setUp() {
@@ -172,6 +181,75 @@ class ServiceRoleS3AccessIntegrationTest {
         }
     }
 
+    @Test
+    void aWorkloadsSessionUsesOnlyObjectsItsRoleAndItsSessionPolicyBothAllow() throws IOException {
+        allow("s3:*", bucketArn + "/input/*", "{}");
+        SessionCreds session = session(allowing("s3:*", bucketArn + "/input/data"));
+
+        assertEquals("input/data", access.head(session, ACCOUNT, REGION, name, "input/data").getKey());
+        assertArrayEquals(SECOND, content(session, "input/data"));
+        assertWritten(session, "input/data");
+
+        s3.putObject(name, "input/other", FIRST, "text/plain", Map.of());
+        assertRefused("s3:GetObject", () -> access.head(session, ACCOUNT, REGION, name, "input/other"));
+        assertRefused("s3:GetObject", () -> content(session, "input/other"));
+        assertRefused("s3:PutObject", () -> write(session, "input/other"));
+        assertArrayEquals(FIRST, s3.getObject(name, "input/other").getData());
+
+        allow("s3:*", bucketArn + "/input/other", "{}");
+        assertRefused("s3:GetObject", () -> access.head(session, ACCOUNT, REGION, name, "input/data"));
+        assertRefused("s3:GetObject", () -> content(session, "input/data"));
+        assertRefused("s3:PutObject", () -> write(session, "input/data"));
+    }
+
+    @Test
+    void aWorkloadsSessionPolicyDecidesTheUseOfAnObjectsKeyToo() throws IOException {
+        String key = kms.createKey(name, REGION).getArn();
+        s3.putBucketEncryption(name, """
+                <ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault>
+                <SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>%s</KMSMasterKeyID>
+                </ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>""".formatted(key));
+        allow("*", "*", "{}");
+        assertWritten(session(null), "input/encrypted");
+
+        SessionCreds withoutTheKey = session(allowing("s3:*", "*"));
+        assertRefused("kms:Decrypt", () -> content(withoutTheKey, "input/encrypted"));
+        assertRefused("kms:GenerateDataKey", () -> write(withoutTheKey, "output/encrypted"));
+        assertEquals(List.of(), s3.listObjects(name, "output/", null, 10));
+    }
+
+    @Test
+    void aWorkloadWithoutASessionOrPastItsEndUsesNothing() {
+        allow("s3:*", "*", "{}");
+        SessionCreds ended = session(null);
+        credentials.unregister(ACCOUNT, ended.accessKeyId());
+
+        for (SessionCreds none : new SessionCreds[] {null, ended}) {
+            assertRefused("no session of a role", () -> access.head(none, ACCOUNT, REGION, name, "input/data"));
+            assertRefused("no session of a role", () -> content(none, "input/data"));
+            assertRefused("no session of a role", () -> write(none, "output/log"));
+        }
+    }
+
+    private SessionCreds session(String sessionPolicy) {
+        return credentials.forRole(role.arn(), ACCOUNT, "run-" + sessions++, sessionPolicy, List.of()).orElseThrow();
+    }
+
+    private byte[] content(SessionCreds session, String key) throws IOException {
+        try (S3Service.ObjectRead read = access.open(session, ACCOUNT, REGION, name, key)) {
+            return read.body().readAllBytes();
+        }
+    }
+
+    private void write(SessionCreds session, String key) {
+        access.write(session, ACCOUNT, REGION, name, key, new ByteArrayInputStream(FIRST), "text/plain");
+    }
+
+    private void assertWritten(SessionCreds session, String key) throws IOException {
+        write(session, key);
+        assertArrayEquals(FIRST, content(session, key));
+    }
+
     private void assertNotTrusted() {
         for (Executable call : List.<Executable>of(
                 () -> access.read(role, REGION, name, "input/data", null),
@@ -191,6 +269,12 @@ class ServiceRoleS3AccessIntegrationTest {
         iam.putRolePolicy(name, "Objects", """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"%s","Resource":"%s",
                  "Condition":%s}]}""".formatted(action, resource, condition));
+    }
+
+    private static String allowing(String action, String resource) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"%s","Resource":"%s"}]}"""
+                .formatted(action, resource);
     }
 
     private static String trust(String service, String source) {

@@ -198,7 +198,10 @@ wrapper with `FLOCI_SERVICES_EMRCONTAINERS_RUNNER_MODE=docker` (see [Docker](../
 * **Logs**: the driver's output always goes to Floci's log, and to the run's `monitoringConfiguration`
   destinations as the development guide lays them out. With an `s3MonitoringConfiguration`, its `stdout.gz`
   and `stderr.gz` go to `<logUri>/<virtual-cluster-id>/jobs/<job-id>/containers/<spark-application-id>/spark-<job-id>-driver/`
-  once the run ends, where EMR on EKS uploads them as it runs. With a `cloudWatchMonitoringConfiguration`,
+  once the run ends, where EMR on EKS uploads them as it runs. With IAM enforcement on they are written with the run's
+  own credentials, so its execution role has to allow
+  [`s3:PutObject` on the log bucket](https://docs.aws.amazon.com/emr/latest/EMR-on-EKS-DevelopmentGuide/emr-eks-jobs-s3.html);
+  logs it may not write leave the run as it ended. With a `cloudWatchMonitoringConfiguration`,
   its standard output and standard error go, as the driver writes them, to the streams
   `<logStreamNamePrefix>/<virtual-cluster-id>/jobs/<job-id>/containers/<spark-application-id>/spark-<job-id>-driver/stdout`
   and `.../stderr` in its `logGroupName`, the group and streams created if they do not exist; without a prefix a

@@ -46,14 +46,17 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
+import io.floci.aws.testing.UnenforcedS3Access;
 import io.floci.core.docker.ContainerTeardown;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -128,6 +131,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** A cluster's storage: Docker volumes, and its HDFS in a container of its own, on its primary node. */
@@ -173,14 +177,19 @@ class EmrClusterStorageTest {
     private final LambdaExecutionRoleCredentials roleCredentials = mock(LambdaExecutionRoleCredentials.class);
     private final EmrRoleTrust roleTrust = mock(EmrRoleTrust.class);
     private final CurrentContainerNetworkResolver currentContainer = mock(CurrentContainerNetworkResolver.class);
+    private static final String INSTANCE_ROLE = "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole";
+    // The role as the cluster's primary node, an EC2 instance, has it.
+    private static final ServiceRole ARCHIVES = new ServiceRole(INSTANCE_ROLE, "123456789012", "ec2.amazonaws.com",
+            "arn:aws:ec2:us-east-1:123456789012:instance/" + EmrService.ec2InstanceId(1));
     private final S3Service s3 = mock(S3Service.class);
+    private final ServiceRoleS3Access s3Access = UnenforcedS3Access.over(s3);
     private final EmrClusterStorage storage = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
-            roleCredentials, roleTrust, currentContainer, config, s3, Duration.ofSeconds(120), System::nanoTime);
+            roleCredentials, roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120), System::nanoTime);
     // A storage whose clock moves on five seconds each time it is read, so Trino's ten seconds of answering pass
     // at once. It does not sleep between its looks either: its clock, not the wall's, is what they wait on.
     private final AtomicLong fiveSecondTicks = new AtomicLong();
     private final EmrClusterStorage ticking = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
-            roleCredentials, roleTrust, currentContainer, config, s3, Duration.ofSeconds(120),
+            roleCredentials, roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120),
             () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, null,
             interval -> { });
     private final String hdfsName = ContainerStorageHelper.dockerName(config, "emr-j-1-hdfs");
@@ -215,7 +224,7 @@ class EmrClusterStorageTest {
     @Test
     void outsideATestEachLookAtAStartingHdfsOrEngineWaitsBySleeping() throws InterruptedException {
         EmrClusterStorage injected = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
-                roleTrust, currentContainer, config, s3, null);
+                roleTrust, currentContainer, config, s3Access, null);
         assertSame(EmrClusterStorage.Pause.SLEEP, injected.pause());
         assertSame(EmrClusterStorage.Pause.SLEEP, storage.pause());
         long start = System.nanoTime();
@@ -660,7 +669,7 @@ class EmrClusterStorageTest {
         // Ten seconds on each reading, so the thread sees the NameNode's dead-node interval pass.
         AtomicLong clock = new AtomicLong();
         EmrClusterStorage ticking = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
-                roleTrust, currentContainer, config, s3, Duration.ofSeconds(120),
+                roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120),
                 () -> clock.getAndAdd(Duration.ofSeconds(10).toNanos()), Runnable::run, Duration.ZERO);
         nodesStart(coreName, taskName);
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
@@ -714,7 +723,7 @@ class EmrClusterStorageTest {
     void aNodeNotDecommissionedInTimeGoesAnyway() {
         AtomicLong clock = new AtomicLong();
         EmrClusterStorage ticking = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
-                roleTrust, currentContainer, config, s3, Duration.ofSeconds(120),
+                roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120),
                 () -> clock.getAndAdd(Duration.ofHours(2).toNanos()), Runnable::run, Duration.ZERO);
         nodesStart(coreName, taskName);
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
@@ -733,7 +742,7 @@ class EmrClusterStorageTest {
         // A minute on each reading, so the rounds go by.
         AtomicLong clock = new AtomicLong();
         EmrClusterStorage ticking = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
-                roleTrust, currentContainer, config, s3, Duration.ofSeconds(120),
+                roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120),
                 () -> clock.getAndAdd(Duration.ofMinutes(1).toNanos()), Runnable::run, Duration.ZERO);
         nodesStart(coreName, taskName);
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
@@ -768,7 +777,7 @@ class EmrClusterStorageTest {
     void aNodeDockerCannotTellTheStateOfIsAskedAgainRatherThanTakenAsGone() {
         AtomicLong clock = new AtomicLong();
         EmrClusterStorage ticking = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
-                roleTrust, currentContainer, config, s3, Duration.ofSeconds(120),
+                roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120),
                 () -> clock.getAndAdd(Duration.ofMinutes(30).toNanos()), Runnable::run, Duration.ZERO);
         nodesStart(coreName, taskName);
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
@@ -794,7 +803,7 @@ class EmrClusterStorageTest {
     void aCoreNodeThatStopsBeforeHdfsMovedItsBlocksStartsAgainOnItsData() {
         AtomicLong clock = new AtomicLong();
         EmrClusterStorage ticking = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
-                roleTrust, currentContainer, config, s3, Duration.ofSeconds(120),
+                roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120),
                 () -> clock.getAndAdd(Duration.ofMinutes(30).toNanos()), Runnable::run, Duration.ZERO);
         nodesStart(coreName, taskName);
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
@@ -820,7 +829,7 @@ class EmrClusterStorageTest {
     void aCoreNodeThatStopsWhileItLeavesStartsAgainFromTheImageItRan() {
         AtomicLong clock = new AtomicLong();
         EmrClusterStorage ticking = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
-                roleTrust, currentContainer, config, s3, Duration.ofSeconds(120),
+                roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120),
                 () -> clock.getAndAdd(Duration.ofMinutes(30).toNanos()), Runnable::run, Duration.ZERO);
         nodesStart(coreName, taskName);
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
@@ -1413,7 +1422,7 @@ class EmrClusterStorageTest {
         EmrClusterStorage enforcing = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
                 new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), roleTrust,
                 currentContainer,
-                config, s3,
+                config, s3Access,
                 Duration.ofSeconds(120), System::nanoTime);
 
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
@@ -1432,7 +1441,7 @@ class EmrClusterStorageTest {
         EmrClusterStorage enforcing = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
                 new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), roleTrust,
                 currentContainer,
-                config, s3,
+                config, s3Access,
                 Duration.ofSeconds(120), System::nanoTime);
 
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
@@ -1945,7 +1954,7 @@ class EmrClusterStorageTest {
 
     private EmrClusterStorage withRelays(EmrMetadataRelays relays) {
         return new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials, roleTrust,
-                currentContainer, config, s3, Duration.ofSeconds(120), System::nanoTime, Runnable::run,
+                currentContainer, config, s3Access, Duration.ofSeconds(120), System::nanoTime, Runnable::run,
                 Duration.ZERO, relays);
     }
 
@@ -1967,8 +1976,10 @@ class EmrClusterStorageTest {
         when(copy.exec()).thenAnswer(reading -> new ByteArrayInputStream(logs));
         when(docker.copyArchiveFromContainerCmd(taskName, "/mnt/yarn/logs")).thenReturn(copy);
 
-        storage.archiveContainerLogs("j-1", "123456789012", "us-east-1", "s3://logs/j-1/containers/");
-        storage.archiveContainerLogs("j-1", "123456789012", "us-east-1", "s3://logs/j-1/containers/");
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
+                "s3://logs/j-1/containers/");
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
+                "s3://logs/j-1/containers/");
 
         verify(s3, times(1)).putObjectFromStream(eq("logs"),
                 eq("j-1/containers/application_1_0001/container_1_0001_01_000002/stdout.gz"), any(), anyString(), any());
@@ -1981,7 +1992,7 @@ class EmrClusterStorageTest {
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(docker.copyArchiveFromContainerCmd(hdfsName, "/mnt/yarn/logs")).thenThrow(new NotFoundException("none"));
 
-        assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", "123456789012", "us-east-1",
+        assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
                 "s3://logs/j-1/containers/"));
     }
 
@@ -1991,7 +2002,7 @@ class EmrClusterStorageTest {
         when(docker.copyArchiveFromContainerCmd(hdfsName, "/mnt/yarn/logs")).thenThrow(new NotFoundException("none"));
         when(docker.listContainersCmd()).thenThrow(new IllegalStateException("Docker went away"));
 
-        assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", "123456789012", "us-east-1",
+        assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
                 "s3://logs/j-1/containers/"));
     }
 
@@ -2003,9 +2014,57 @@ class EmrClusterStorageTest {
         nodeLogs(coreName, Map.of("application_1_0001/container_1_0001_01_000001/stdout", "from core"));
         nodeLogs(taskName, Map.of("application_1_0001/container_1_0001_01_000002/stdout", "from task"));
 
-        storage.archiveContainerLogs("j-1", "123456789012", "us-east-1", "s3://logs/j-1/containers/");
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
+                "s3://logs/j-1/containers/");
 
         verify(s3, times(2)).putObjectFromStream(anyString(), anyString(), any(), anyString(), any());
+    }
+
+    // Those of a running node and of a stopped one, whose NodeManager ended.
+    @Test
+    void containerLogsAreWrittenAsTheInstanceProfilesRole() throws IOException {
+        ServiceRoleS3Access access = mock(ServiceRoleS3Access.class);
+        EmrClusterStorage storage = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
+                roleTrust, currentContainer, config, access, Duration.ofSeconds(120), System::nanoTime);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "exited", IMAGE, TASK_HOST, false));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
+        nodeLogs(coreName, Map.of("application_1_0001/container_1_0001_01_000001/stdout", "from core"));
+        when(lifecycle.probeContainer(taskName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        byte[] logs = tar(Map.of("logs/application_1_0001/container_1_0001_01_000002/stdout", "from task"));
+        CopyArchiveFromContainerCmd copy = mock(CopyArchiveFromContainerCmd.class);
+        when(copy.exec()).thenAnswer(reading -> new ByteArrayInputStream(logs));
+        when(docker.copyArchiveFromContainerCmd(taskName, "/mnt/yarn/logs")).thenReturn(copy);
+
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1", "s3://logs/j-1/containers/");
+
+        for (String container : List.of("container_1_0001_01_000001", "container_1_0001_01_000002")) {
+            verify(access).write(eq(ARCHIVES), eq("us-east-1"), eq("logs"),
+                    eq("j-1/containers/application_1_0001/" + container + "/stdout.gz"), any(InputStream.class),
+                    eq("application/x-gzip"));
+        }
+        verifyNoInteractions(s3);
+    }
+
+    @Test
+    void aDecommissionedNodesContainerLogsAreWrittenAsTheInstanceProfilesRoleToo() throws IOException {
+        ServiceRoleS3Access access = mock(ServiceRoleS3Access.class);
+        EmrClusterStorage storage = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
+                roleTrust, currentContainer, config, access, Duration.ofSeconds(120), System::nanoTime);
+        nodesStart(coreName, taskName);
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> TWO_NODES.withLogRole(INSTANCE_ROLE), NOT_STOPPED);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "running", IMAGE, TASK_HOST, false));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
+        nodeLogs(taskName, Map.of("application_1_0001/container_1_0001_01_000002/stdout", "from task"));
+
+        storage.resize("j-1", () -> CORE_ONLY.withLogRole(INSTANCE_ROLE));
+
+        verify(access).write(eq(ARCHIVES), eq("us-east-1"), eq("logs"),
+                eq("j-1/containers/application_1_0001/container_1_0001_01_000002/stdout.gz"), any(InputStream.class),
+                eq("application/x-gzip"));
+        verifyNoInteractions(s3);
     }
 
     @Test
@@ -2724,8 +2783,10 @@ class EmrClusterStorageTest {
                     return null;
                 });
 
-        storage.archiveContainerLogs("j-1", "123456789012", "us-east-1", "s3://logs/emr/j-1/containers/");
-        storage.archiveContainerLogs("j-1", "123456789012", "us-east-1", "s3://logs/emr/j-1/containers/");
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
+                "s3://logs/emr/j-1/containers/");
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
+                "s3://logs/emr/j-1/containers/");
 
         String key = "emr/j-1/containers/application_1_0001/container_1_0001_01_000001/stdout.gz=";
         assertEquals(List.of(key + "Pi is roughly 3.14"), put);
@@ -2733,7 +2794,8 @@ class EmrClusterStorageTest {
 
         // A log that has grown goes again.
         nodeLogs(Map.of(container + "stdout", "Pi is roughly 3.1415"));
-        storage.archiveContainerLogs("j-1", "123456789012", "us-east-1", "s3://logs/emr/j-1/containers/");
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
+                "s3://logs/emr/j-1/containers/");
 
         assertEquals(List.of(key + "Pi is roughly 3.14", key + "Pi is roughly 3.1415"), put);
     }
@@ -2743,14 +2805,16 @@ class EmrClusterStorageTest {
         String earlier = "application_1_0001/container_1_0001_01_000001/stdout";
         String later = "application_1_0002/container_1_0002_01_000001/stdout";
         List<List<String>> listings = nodeLogs(Map.of(earlier, "one"));
-        storage.archiveContainerLogs("j-1", "123456789012", "us-east-1", "s3://logs/j-1/containers/");
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
+                "s3://logs/j-1/containers/");
         // A primary node whose core nodes run the NodeManagers has no such folder, which is none to list and no
         // failure.
         assertEquals(List.of(List.of("bash", "-c", "[ ! -d /mnt/yarn/logs ] || exec find /mnt/yarn/logs -mindepth 3"
                 + " -maxdepth 3 -type f -printf '%s %P\\n'")), listings);
 
         nodeLogs(Map.of(earlier, "one", later, "two"));
-        storage.archiveContainerLogs("j-1", "123456789012", "us-east-1", "s3://logs/j-1/containers/");
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
+                "s3://logs/j-1/containers/");
 
         verify(docker).copyArchiveFromContainerCmd(hdfsName, "/mnt/yarn/logs/" + earlier);
         verify(docker).copyArchiveFromContainerCmd(hdfsName, "/mnt/yarn/logs/" + later);
@@ -2770,12 +2834,13 @@ class EmrClusterStorageTest {
         AtomicReference<Thread> second = new AtomicReference<>();
         ExecutorService steps = Executors.newFixedThreadPool(2);
         try {
-            Future<?> first = steps.submit(() -> storage.archiveContainerLogs("j-1", "123456789012", "us-east-1",
-                    "s3://logs/j-1/containers/"));
+            Future<?> first = steps.submit(() -> storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012",
+                    "us-east-1", "s3://logs/j-1/containers/"));
             assertTrue(uploading.await(10, TimeUnit.SECONDS));
             Future<?> later = steps.submit(() -> {
                 second.set(Thread.currentThread());
-                storage.archiveContainerLogs("j-1", "123456789012", "us-east-1", "s3://logs/j-1/containers/");
+                storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
+                        "s3://logs/j-1/containers/");
             });
 
             awaitBlocked(second);
@@ -2793,9 +2858,11 @@ class EmrClusterStorageTest {
     void aRemovedNodesContainerLogsAreForgotten() throws IOException {
         nodeLogs(Map.of("application_1_0001/container_1_0001_01_000001/stdout", "out"));
 
-        storage.archiveContainerLogs("j-1", "123456789012", "us-east-1", "s3://logs/j-1/containers/");
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
+                "s3://logs/j-1/containers/");
         storage.remove("j-1");
-        storage.archiveContainerLogs("j-1", "123456789012", "us-east-1", "s3://logs/j-1/containers/");
+        storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
+                "s3://logs/j-1/containers/");
 
         verify(s3, times(2)).putObjectFromStream(anyString(), anyString(), any(), anyString(), any());
     }
@@ -2806,7 +2873,7 @@ class EmrClusterStorageTest {
         String log = "application_1_0001/container_1_0001_01_000001/stdout";
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 1L, "3 " + log + "\n", "find: no such folder");
 
-        assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", "123456789012", "us-east-1",
+        assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
                 "s3://logs/emr/j-1/containers/"));
 
         verify(docker, never()).copyArchiveFromContainerCmd(hdfsName, "/mnt/yarn/logs/" + log);
@@ -2818,7 +2885,7 @@ class EmrClusterStorageTest {
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "3 " + log + "\n", "");
         when(docker.copyArchiveFromContainerCmd(hdfsName, "/mnt/yarn/logs/" + log)).thenThrow(new NotFoundException("gone"));
 
-        assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", "123456789012", "us-east-1",
+        assertDoesNotThrow(() -> storage.archiveContainerLogs("j-1", INSTANCE_ROLE, "123456789012", "us-east-1",
                 "s3://logs/emr/j-1/containers/"));
 
         verify(s3, never()).putObjectFromStream(anyString(), anyString(), any(), anyString(), any());
@@ -3089,7 +3156,7 @@ class EmrClusterStorageTest {
         when(relays.give("j-1", instances.get("1-1"))).thenReturn("169.254.0.2");
         when(relays.serves("j-1")).thenReturn(true);
         EmrClusterStorage relayed = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
-                roleTrust, currentContainer, config, s3, Duration.ofSeconds(120),
+                roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120),
                 () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, relays);
         relayed.identify("j-1", instances::get);
 
@@ -3241,7 +3308,7 @@ class EmrClusterStorageTest {
         when(relays.give("j-1", core)).thenReturn("169.254.0.2");
         when(relays.serves("j-1")).thenReturn(true);
         EmrClusterStorage storage = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
-                roleTrust, currentContainer, config, s3, Duration.ofSeconds(120),
+                roleTrust, currentContainer, config, s3Access, Duration.ofSeconds(120),
                 () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, relays);
         storage.identify("j-1", Map.of("1-1", core)::get);
         AtomicReference<List<ClusterStorage.Node>> nodes = new AtomicReference<>(List.of(CORE_NODE));
@@ -4255,7 +4322,7 @@ class EmrClusterStorageTest {
         AtomicLong clock = new AtomicLong();
         long timeout = Duration.ofMinutes(2).toNanos();
         EmrClusterStorage timed = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
-                roleCredentials, roleTrust, currentContainer, config, s3, Duration.ofMinutes(2),
+                roleCredentials, roleTrust, currentContainer, config, s3Access, Duration.ofMinutes(2),
                 clock::get);
         // The first step starts it; the second, which waited for it, finds it running.
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING, ContainerLiveness.RUNNING);
@@ -4826,7 +4893,7 @@ class EmrClusterStorageTest {
     // Its decommissioning queued on {@code queued}, each round {@code poll} after the one before.
     private EmrClusterStorage queuingDecommissions(List<Runnable> queued, Duration poll) {
         return new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials, roleTrust,
-                currentContainer, config, s3, Duration.ofSeconds(120), System::nanoTime, queued::add, poll);
+                currentContainer, config, s3Access, Duration.ofSeconds(120), System::nanoTime, queued::add, poll);
     }
 
     // The files, by their paths in the archive, as Docker archives a folder.
@@ -4872,7 +4939,7 @@ class EmrClusterStorageTest {
     // The real start timeout and the real wait between looks, on the timeline of time: a wait moves it on.
     private EmrClusterStorage onTimeline(TestTime time) {
         return new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials, roleTrust,
-                currentContainer, config, s3, EmrClusterStorage.HDFS_START_TIMEOUT, time::nanoTime, Runnable::run,
+                currentContainer, config, s3Access, EmrClusterStorage.HDFS_START_TIMEOUT, time::nanoTime, Runnable::run,
                 Duration.ZERO, null,
                 time::sleepAdvancing);
     }

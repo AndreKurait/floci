@@ -44,6 +44,7 @@ import io.floci.aws.services.emrserverless.SparkConnectSession;
 import io.floci.aws.services.emrserverless.SparkConnectSessionOwner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
@@ -4261,7 +4262,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             failure = refusal;
         } else {
             SparkJobRunner.Outcome outcome;
-            StepProgress progress = new StepProgress(launch);
+            StepProgress progress = new StepProgress(launch, instanceRole);
             ClusterPreparation preparation = new ClusterPreparation(launch.clusterId(), launch.accountId(),
                     launch.region(), releaseImage, hdfs, primary, instanceRole);
             try {
@@ -4293,8 +4294,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 // node.
                 if (containerLogs != null && progress.driverStarted
                         && teardownsOf(launch.accountId()) == launch.teardownsBefore()) {
-                    clusterStorage.archiveContainerLogs(launch.clusterId(), launch.accountId(), launch.region(),
-                            containerLogs);
+                    clusterStorage.archiveContainerLogs(launch.clusterId(), instanceRole, launch.accountId(),
+                            launch.region(), containerLogs);
                 }
                 RequestScopes.runAs(launch.accountId(), launch.region(), () -> run(() -> driverStopped(launch)));
                 return;
@@ -4302,8 +4303,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             // Before the step ends, so its cluster-mode driver's output is there once it has: only the client's is in
             // its own stdout and stderr, as on EMR.
             if (containerLogs != null && outcome.failure() == null) {
-                clusterStorage.archiveContainerLogs(launch.clusterId(), launch.accountId(), launch.region(),
-                        containerLogs);
+                clusterStorage.archiveContainerLogs(launch.clusterId(), instanceRole, launch.accountId(),
+                        launch.region(), containerLogs);
             }
             failure = failureOf(job, outcome);
         }
@@ -4607,6 +4608,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return nodeManager.withHadoopFolder(EmrReleaseImages.hadoopFolder(cluster.getReleaseLabel()))
                 .onNodes(nodes, (int) Math.max(1, Math.min(replication(cluster), coreNodes)),
                         EmrSparkSteps.nodeLogFolder(cluster))
+                .withLogRole(instanceProfileRole(cluster, regionResolver.getAccountId()))
                 .withPrimaryWorking(primaryWorks(cluster, coreNodes))
                 .withSparkHistory(EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Spark"))
                 .withHistories(timeline, timeline && tezImage
@@ -5615,11 +5617,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final class StepProgress implements SparkJobRunner.Progress {
 
         private final StepLaunch launch;
+        private final String instanceRole;
         // Whether the step's driver has started, so it may have left an application's logs on the cluster's nodes.
         private volatile boolean driverStarted;
 
-        StepProgress(StepLaunch launch) {
+        StepProgress(StepLaunch launch, String instanceRole) {
             this.launch = launch;
+            this.instanceRole = instanceRole;
+        }
+
+        @Override
+        public ServiceRole logRole() {
+            return EmrRoleTrust.instanceRole(instanceRole, launch.accountId(), launch.region());
         }
 
         @Override

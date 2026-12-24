@@ -126,10 +126,11 @@ public interface ClusterStorage {
     /**
      * Puts the logs of the YARN applications on {@code clusterId}'s nodes in {@code logFolder}, an S3 folder
      * ending in a slash, each container's files gzipped in {@code <application>/<container>/}, those already there
-     * and unchanged left as they are. Logs that cannot be read or written leave the step as it ended, and are only
-     * logged.
+     * and unchanged left as they are. They are written as {@code instanceRole}, the role of the cluster's EC2 instance
+     * profile, null for none. Logs that cannot be read or written leave the step as it ended, and are only logged.
      */
-    void archiveContainerLogs(String clusterId, String accountId, String region, String logFolder);
+    void archiveContainerLogs(String clusterId, String instanceRole, String accountId, String region,
+                              String logFolder);
 
     /**
      * Hive's metastore service on a cluster's primary node, which reaches S3 as the cluster's EC2 instance profile's
@@ -197,23 +198,24 @@ public interface ClusterStorage {
      * the primary node too when it {@code primaryWorks}, each offering its containers {@code memoryMb} of memory and
      * {@code vcores} virtual cores, which run its steps' Spark executors; the folder of the nodes' image holding the
      * Hadoop their daemons run from, or null for the image's own; the copies of a block its HDFS keeps; the S3
-     * folder its applications' logs go in, or null; whether its primary node runs a Spark History Server, as on a
-     * cluster with Spark; whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
+     * folder its applications' logs go in, or null; the role they are written there as, its cluster's EC2 instance
+     * profile's, or null for none; whether its primary node runs a Spark History Server, as on a cluster with Spark;
+     * whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
      * one with Tez; the HBase its nodes run, null for none; and the Flink history server its primary node runs, as on a
      * cluster with Floci's Flink, null for none. A primary node that works runs a DataNode as well.
      */
     record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, String logFolder,
-                boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi, Hbase hbase,
-                FlinkHistory flinkHistory) {
+                String logRole, boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi,
+                Hbase hbase, FlinkHistory flinkHistory) {
 
         Yarn(int memoryMb, int vcores) {
-            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false, null, null);
+            this(memoryMb, vcores, null, List.of(), 1, null, null, true, false, false, false, null, null);
         }
 
         /** This YARN with its daemons run from the Hadoop in {@code folder}. */
         Yarn withHadoopFolder(String folder) {
-            return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory);
+            return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory);
         }
 
         /**
@@ -221,38 +223,44 @@ public interface ClusterStorage {
          * primary node working when none of them is a core node.
          */
         Yarn onNodes(List<Node> workers, int copies, String folder) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder,
+            return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder, logRole,
                     workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi, hbase, flinkHistory);
+        }
+
+        /** This YARN with its applications' logs written as {@code role}, null for none. */
+        Yarn withLogRole(String role) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, role, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory);
         }
 
         /** This YARN with its primary node running a DataNode and a NodeManager, or not. */
         Yarn withPrimaryWorking(boolean works) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, works, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, works,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory);
         }
 
         /** This YARN with its primary node running the YARN timeline server, and the Tez UI, or not. */
         Yarn withHistories(boolean timeline, boolean tez) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timeline, tez, hbase, flinkHistory);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timeline, tez, hbase, flinkHistory);
         }
 
         /** This YARN with its primary node running a Spark History Server, or not. */
         Yarn withSparkHistory(boolean runs) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, runs,
-                    timelineServer, tezUi, hbase, flinkHistory);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    runs, timelineServer, tezUi, hbase, flinkHistory);
         }
 
         /** This YARN with its nodes running {@code with}, HBase, or none where that is null. */
         Yarn withHbase(Hbase with) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, with, flinkHistory);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, with, flinkHistory);
         }
 
         /** This YARN with its primary node running {@code with}, Flink's history server, or none where that is null. */
         Yarn withFlinkHistory(FlinkHistory with) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, with);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, with);
         }
     }
 

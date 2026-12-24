@@ -12,7 +12,6 @@ import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.XmlBuilder;
@@ -33,9 +32,11 @@ import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.LabelAliases;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -45,7 +46,6 @@ import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
 
 import java.io.BufferedOutputStream;
-import java.io.ByteArrayInputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -575,7 +575,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private static final String DOUBLE_QUOTE_ESCAPES = "\"\\$`\n";
     // How often a running driver is looked at, as Batch's runner looks at its jobs.
     private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
-    private static final String GZIP = "application/x-gzip";
+    /** The content type of the gzipped logs EMR writes to S3. */
+    public static final String GZIP = "application/x-gzip";
     private static final String EMR_SERVERLESS = "emr-serverless";
     // How long reading an ended driver's output may take; Docker's log rotation bounds its size.
     private static final Duration LOG_READ_TIMEOUT = Duration.ofSeconds(60);
@@ -601,7 +602,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private final LaunchedContainerAwsEnv awsEnv;
     private final LambdaExecutionRoleCredentials roleCredentials;
     private final ServiceRoleAuthorizer roles;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
     private final EcrRegistryManager ecrRegistryManager;
     private final EcrWorkloadImagePull imagePulls;
     private final EmulatorConfig config;
@@ -612,42 +613,43 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     public EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                     ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
                                     LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
-                                    S3Service s3Service, EcrRegistryManager ecrRegistryManager, EmulatorConfig config,
-                                    Clock clock, EcrWorkloadImagePull imagePulls) {
-        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Service,
+                                    ServiceRoleS3Access s3Access, EcrRegistryManager ecrRegistryManager,
+                                    EmulatorConfig config, Clock clock, EcrWorkloadImagePull imagePulls) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Access,
                 ecrRegistryManager, config, clock, POLL_INTERVAL, imagePulls);
     }
 
     public EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                     ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
                                     LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
-                                    S3Service s3Service, EcrRegistryManager ecrRegistryManager, EmulatorConfig config,
-                                    Clock clock) {
-        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Service,
+                                    ServiceRoleS3Access s3Access, EcrRegistryManager ecrRegistryManager,
+                                    EmulatorConfig config, Clock clock) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Access,
                 ecrRegistryManager, config, clock, POLL_INTERVAL, null);
     }
 
     EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                              ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
                              LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
-                             S3Service s3Service, EcrRegistryManager ecrRegistryManager, EmulatorConfig config,
-                             Clock clock, Duration pollInterval) {
-        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Service,
+                             ServiceRoleS3Access s3Access, EcrRegistryManager ecrRegistryManager,
+                             EmulatorConfig config, Clock clock, Duration pollInterval) {
+        this(containerBuilder, lifecycleManager, logStreamer, awsEnv, roleCredentials, roles, s3Access,
                 ecrRegistryManager, config, clock, pollInterval, null);
     }
 
     EmrServerlessSparkRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                              ContainerLogStreamer logStreamer, LaunchedContainerAwsEnv awsEnv,
                              LambdaExecutionRoleCredentials roleCredentials, ServiceRoleAuthorizer roles,
-                             S3Service s3Service, EcrRegistryManager ecrRegistryManager, EmulatorConfig config,
-                             Clock clock, Duration pollInterval, EcrWorkloadImagePull imagePulls) {
+                             ServiceRoleS3Access s3Access, EcrRegistryManager ecrRegistryManager,
+                             EmulatorConfig config, Clock clock, Duration pollInterval,
+                             EcrWorkloadImagePull imagePulls) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.awsEnv = awsEnv;
         this.roleCredentials = roleCredentials;
         this.roles = Objects.requireNonNull(roles, "roles");
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
         this.ecrRegistryManager = ecrRegistryManager;
         this.imagePulls = imagePulls;
         this.config = config;
@@ -829,7 +831,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             // in is read now, before the driver starts; one before an archive or while it streams in puts in no
             // more of them.
             BooleanSupplier stopped = () -> launch.stopRequested() || progress.cancelled();
-            putArchives(job, archives, containerId, stopped);
+            putArchives(job, credentials.orElse(null), archives, containerId, stopped);
             if (stopped.getAsBoolean()) {
                 return Outcome.halted();
             }
@@ -855,7 +857,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                         capacity, System::nanoTime);
             }
             Outcome outcome = awaitEnd(containerId, job, launch, progress, executors);
-            writeLogs(job, launch);
+            writeLogs(job, credentials.orElse(null), progress.logRole(), launch);
             return outcome;
         } catch (InterruptedException e) {
             // Floci is shutting down: its teardown stops the driver.
@@ -1124,34 +1126,6 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     }
 
     /**
-     * Puts a process's gzipped standard output and error at {@code stdout.gz} and {@code stderr.gz} in
-     * {@code folder}, an S3 folder ending in a slash, in any of the Hadoop schemes, as {@code accountId} in
-     * {@code region}.
-     */
-    public static void putLogs(S3Service s3Service, String accountId, String region, String folder, byte[] stdout,
-                               byte[] stderr) {
-        putLogs(s3Service, accountId, region, folder, new ByteArrayInputStream(stdout),
-                new ByteArrayInputStream(stderr));
-    }
-
-    /** As the other {@code putLogs} does, with each file read from a stream, so it need not be held in memory. */
-    public static void putLogs(S3Service s3Service, String accountId, String region, String folder,
-                               InputStream stdout, InputStream stderr) {
-        S3Uri location = S3Uri.parseAnyScheme(folder);
-        RequestScopes.runAs(accountId, region, () -> {
-            s3Service.putObjectFromStream(location.bucket(), location.key() + "stdout.gz", stdout, GZIP, Map.of());
-            s3Service.putObjectFromStream(location.bucket(), location.key() + "stderr.gz", stderr, GZIP, Map.of());
-        });
-    }
-
-    /** Puts one gzipped log, read from {@code gzipped}, at {@code key} in {@code bucket}, as {@code accountId}. */
-    public static void putLog(S3Service s3Service, String accountId, String region, String bucket, String key,
-                              InputStream gzipped) {
-        RequestScopes.runAs(accountId, region,
-                () -> s3Service.putObjectFromStream(bucket, key, gzipped, GZIP, Map.of()));
-    }
-
-    /**
      * The image a release's Spark runs use: {@code imageTemplate}, with {@code %s} standing for the release
      * label, or, when it is null, the release's public EMR Serverless image.
      */
@@ -1392,19 +1366,19 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
 
     /**
      * Puts each archive in the created container, for its entrypoint to unpack: read from Floci's S3 as the run's
-     * account and streamed in, so Floci holds little of it however large it is. One that cannot be read fails
-     * the run, naming it. Once the run is {@code stopped}, no other archive is put in, and the one streaming in
-     * stops, leaving run() to read the stop.
+     * {@code session}, as the driver would read it, and streamed in, so Floci holds little of it however large it is.
+     * One that cannot be read fails the run, naming it. Once the run is {@code stopped}, no other archive is put in,
+     * and the one streaming in stops, leaving run() to read the stop.
      */
-    private void putArchives(Job job, List<Archive> archives, String containerId, BooleanSupplier stopped) {
+    private void putArchives(Job job, SessionCreds session, List<Archive> archives, String containerId,
+                             BooleanSupplier stopped) {
         for (Archive archive : archives) {
             if (stopped.getAsBoolean()) {
                 return;
             }
             S3Uri location = archive.location();
             try {
-                RequestScopes.runAs(job.accountId(), job.region(),
-                        () -> s3Service.headObject(location.bucket(), location.key()));
+                s3Access.head(session, job.accountId(), job.region(), location.bucket(), location.key());
             } catch (AwsException e) {
                 throw new IllegalArgumentException(
                         "Could not read the archive " + archive.path() + ": " + e.getMessage(), e);
@@ -1413,8 +1387,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 // Extracted at the root, the entry is the file's path without its leading slash.
                 RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/", archive.path(),
                         out -> {
-                            try (S3Service.ObjectRead read = RequestScopes.callAs(job.accountId(), job.region(),
-                                    () -> s3Service.openObject(location.bucket(), location.key(), null));
+                            try (S3Service.ObjectRead read = s3Access.open(session, job.accountId(), job.region(),
+                                    location.bucket(), location.key());
                                  TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
                                 TarArchiveEntry entry = new TarArchiveEntry(archive.file().substring(1));
                                 entry.setSize(read.object().getSize());
@@ -2225,14 +2199,24 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return Outcome.halted();
     }
 
+    private void putLog(Job job, SessionCreds session, ServiceRole logRole, String bucket, String key,
+                        InputStream gzipped) {
+        if (logRole != null) {
+            s3Access.write(logRole, job.region(), bucket, key, gzipped, GZIP);
+        } else {
+            s3Access.write(session, job.accountId(), job.region(), bucket, key, gzipped, GZIP);
+        }
+    }
+
     /**
      * Writes the ended driver's standard output and error, each gzipped, to {@code stdout.gz} and
      * {@code stderr.gz} in the job's log folder, while its container is still the run's. A driver a cancel or
      * its timeout ended is still running, so it is stopped first, and then changes nothing more and leaves
-     * all it wrote; run() removes it after. One Floci's teardown took leaves nothing. Logs that cannot be
-     * written, to a bucket that does not exist say, leave the run as it ended.
+     * all it wrote; run() removes it after. One Floci's teardown took leaves nothing. They are written as
+     * {@code logRole}, or, when it is null, as the run's {@code session}. Logs that cannot be written, to a bucket that
+     * does not exist or that the role may not write to say, leave the run as it ended.
      */
-    private void writeLogs(Job job, ContainerLaunches.Launch launch) {
+    private void writeLogs(Job job, SessionCreds session, ServiceRole logRole, ContainerLaunches.Launch launch) {
         String containerId = launch.container();
         if (job.logFolder() == null || containerId == null) {
             return;
@@ -2255,7 +2239,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             try (InputStream stdout = output.gzipped(StreamType.STDOUT);
                  InputStream stderr = output.gzipped(StreamType.STDERR)) {
-                putLogs(s3Service, job.accountId(), job.region(), job.logFolder(), stdout, stderr);
+                S3Uri folder = S3Uri.parseAnyScheme(job.logFolder());
+                putLog(job, session, logRole, folder.bucket(), folder.key() + "stdout.gz", stdout);
+                putLog(job, session, logRole, folder.bucket(), folder.key() + "stderr.gz", stderr);
             }
         } catch (InterruptedException e) {
             // Floci is shutting down: the run ends as its driver did, without its logs.
