@@ -144,8 +144,14 @@ public class Ec2ContainerManager {
             "systemd.mask=getty-static.service");
     /** Exit code the sshd install probe uses for "sshd is present but scp is not". See startSshd. */
     static final int SSH_CLIENT_MISSING_EXIT_CODE = 2;
-    private static final int LAUNCH_CORE_THREADS = 4;
-    private static final int LAUNCH_MAX_THREADS = 8;
+    /**
+     * The fewest and the most launches, starts and terminations at once; between them their number follows the CPUs. With
+     * more than that they only wait for each other: the kernel moves one network interface at a time.
+     */
+    private static final int LAUNCH_THREADS_MIN = 4;
+    private static final int LAUNCH_THREADS_MAX = 16;
+    /** As many run once their queue is full. */
+    private static final int LAUNCH_THREADS_FULL_QUEUE = 8;
     private static final int LAUNCH_QUEUE_CAPACITY = 64;
     // ponytail: a fixed cap on concurrent post-start guest setups; a start beyond it skips the setup.
     private static final int GUEST_SETUP_CONCURRENCY = 16;
@@ -815,9 +821,14 @@ public class Ec2ContainerManager {
     }
 
     static ExecutorService createLaunchExecutor() {
+        return createLaunchExecutor(Runtime.getRuntime().availableProcessors());
+    }
+
+    static ThreadPoolExecutor createLaunchExecutor(int cpus) {
+        int threads = Math.clamp(cpus, LAUNCH_THREADS_MIN, LAUNCH_THREADS_MAX);
         return new ThreadPoolExecutor(
-                LAUNCH_CORE_THREADS,
-                LAUNCH_MAX_THREADS,
+                threads,
+                Math.max(threads, LAUNCH_THREADS_FULL_QUEUE),
                 60L,
                 TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(LAUNCH_QUEUE_CAPACITY),

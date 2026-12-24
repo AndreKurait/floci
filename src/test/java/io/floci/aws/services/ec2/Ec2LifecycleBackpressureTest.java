@@ -22,6 +22,8 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.time.Duration;
 import java.util.List;
@@ -40,6 +42,32 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class Ec2LifecycleBackpressureTest {
+
+    @ParameterizedTest
+    @CsvSource({"1, 4", "4, 4", "12, 12", "96, 16"})
+    void asManyLaunchesRunAtOnceAsThereAreCpusFromFourToSixteen(int cpus, int atOnce) throws InterruptedException {
+        CountDownLatch running = new CountDownLatch(atOnce);
+        CountDownLatch release = new CountDownLatch(1);
+        try (ThreadPoolExecutor launches = Ec2ContainerManager.createLaunchExecutor(cpus)) {
+            try {
+                for (int launch = 0; launch <= atOnce; launch++) {
+                    launches.execute(() -> {
+                        running.countDown();
+                        try {
+                            release.await();
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    });
+                }
+                assertTrue(running.await(10, TimeUnit.SECONDS));
+                assertEquals(1, launches.getQueue().size(), "one more waits");
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
     @Test
     void pendingNativeRebootCompletesWhileEveryLaunchWorkerAndQueueSlotIsOccupied() throws Exception {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 1, TimeUnit.SECONDS,
