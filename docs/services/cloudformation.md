@@ -533,6 +533,11 @@ An `AWS::CloudTrail::Trail` needs `cloudtrail:StartLogging` or `cloudtrail:StopL
 it, and an `AWS::CloudFront::Function` with `AutoPublish: true` needs `cloudfront:PublishFunction` for its create and
 every update that changes it. Without them nothing of the resource changes.
 
+An `AWS::ElasticLoadBalancingV2::Listener` or `AWS::ElasticLoadBalancingV2::ListenerRule` with an
+`authenticate-cognito` action needs `cognito-idp:DescribeUserPoolClient` on the action's user pool for its create and
+every update that changes `DefaultActions` or `Actions`, as the same
+[Elastic Load Balancing request](elb.md) made directly does.
+
 A document the template keeps in Amazon S3, `BodyS3Location` of an `AWS::ApiGateway::RestApi` or
 `AWS::ApiGatewayV2::Api`, `DefinitionS3Location` of an `AWS::StepFunctions::StateMachine` or
 `AWS::AppSync::GraphQLSchema`, or the code and mapping templates of an `AWS::AppSync::Resolver` or

@@ -46,6 +46,7 @@ class CloudFormationRecordAccessIntegrationTest extends CloudFormationEnforcemen
     private static final String CHANGE = "route53:ChangeResourceRecordSets";
     private static final String ADD = "elasticloadbalancing:AddListenerCertificates";
     private static final String REMOVE = "elasticloadbalancing:RemoveListenerCertificates";
+    private static final String READ_CLIENT = "cognito-idp:DescribeUserPoolClient";
 
     private final String domain = "zone-" + suffix + ".test";
     private Route53Client route53;
@@ -162,6 +163,59 @@ class CloudFormationRecordAccessIntegrationTest extends CloudFormationEnforcemen
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"Listener", "ListenerRule"})
+    void aSignInWithAUserPoolIsSetUpOnlyByWhoMayReadItsClient(String kind) {
+        boolean rule = "ListenerRule".equals(kind);
+        String create = "elasticloadbalancing:Create" + (rule ? "Rule" : "Listener");
+        String modify = "elasticloadbalancing:Modify" + (rule ? "Rule" : "Listener");
+        try (ElasticLoadBalancingV2Client elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), account,
+                Region.US_EAST_1, baseUri);
+             AcmClient acm = AwsTestClients.create(AcmClient.builder(), account, Region.US_EAST_1, baseUri);
+             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1, baseUri)) {
+            String certificate = certificate(acm, "main");
+            String listener = listener(elb, ec2, certificate);
+            String on = rule ? listener : elb.describeListeners(request -> request.listenerArns(listener)).listeners()
+                    .getFirst().loadBalancerArn();
+
+            assertCreateRefused(caller(STACKS_ONLY, allow(create), readsClientOf("two")),
+                    signIn(kind, on, certificate, "one", 8443), READ_CLIENT, pool("one"));
+            assertEquals(1, rule ? elb.describeRules(request -> request.listenerArn(on)).rules().size()
+                    : elb.describeListeners(request -> request.loadBalancerArn(on)).listeners().size());
+            deleteStack(root);
+            deploy("CreateStack", caller(STACKS_ONLY, allow(create), readsClientOf("one")),
+                    signIn(kind, on, certificate, "one", 8443), "CREATE_COMPLETE");
+
+            assertUpdateRefused(signIn(kind, on, certificate, "two", 8443), READ_CLIENT, allow(modify),
+                    readsClientOf("one"));
+            deploy("UpdateStack", caller(STACKS_ONLY, allow(modify, "elasticloadbalancing:SetRulePriorities")),
+                    signIn(kind, on, certificate, "one", 8444), "UPDATE_COMPLETE");
+            deploy("UpdateStack", caller(STACKS_ONLY, allow(modify), readsClientOf("two")),
+                    signIn(kind, on, certificate, "two", 8444), "UPDATE_COMPLETE");
+        }
+        deleteStack(root);
+    }
+
+    @Test
+    void aRuleGetsItsFormerSignInBackByWhoMayNotReadItsClient() {
+        try (ElasticLoadBalancingV2Client elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), account,
+                Region.US_EAST_1, baseUri);
+             AcmClient acm = AwsTestClients.create(AcmClient.builder(), account, Region.US_EAST_1, baseUri);
+             Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1, baseUri)) {
+            String listener = listener(elb, ec2, certificate(acm, "main"));
+            deploy("CreateStack", root, signIn("ListenerRule", listener, null, "one", 1), "CREATE_COMPLETE");
+
+            String failing = signIn("ListenerRule", listener, null, "two", 1).replaceFirst("\\}\\}$",
+                    ",\"Refused\":{\"Type\":\"AWS::SSM::Parameter\",\"DependsOn\":\"Resource\","
+                            + "\"Properties\":{\"Type\":\"String\",\"Value\":\"x\"}}}}");
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("elasticloadbalancing:ModifyRule"), readsClientOf("two")),
+                    failing, "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("is not authorized to perform: ssm:PutParameter"));
+        }
+        deleteStack(root);
+    }
+
     /** Floci changes the table itself and does not call the function the resource names, so the stack is asked. */
     @Test
     void aReplicaIsAddedAndRemovedOnlyByWhoMayChangeTheTable() {
@@ -257,6 +311,27 @@ class CloudFormationRecordAccessIntegrationTest extends CloudFormationEnforcemen
                 .defaultActions(action -> action.type(ActionTypeEnum.FIXED_RESPONSE)
                         .fixedResponseConfig(response -> response.statusCode("200")))).listeners().getFirst()
                 .listenerArn();
+    }
+
+    /** A listener or rule that signs users in with the user pool, {@code number} being its port or priority. */
+    private String signIn(String kind, String on, String certificate, String pool, int number) {
+        String actions = "Actions\":[{\"Type\":\"authenticate-cognito\",\"Order\":1,"
+                + "\"AuthenticateCognitoConfig\":{\"UserPoolArn\":\"" + pool(pool) + "\","
+                + "\"UserPoolClientId\":\"client\",\"UserPoolDomain\":\"domain\"}},"
+                + "{\"Type\":\"fixed-response\",\"Order\":2,\"FixedResponseConfig\":{\"StatusCode\":\"200\"}}]";
+        return resource("AWS::ElasticLoadBalancingV2::" + kind, "ListenerRule".equals(kind)
+                ? "\"ListenerArn\":\"" + on + "\",\"Priority\":" + number + ",\"Conditions\":[{"
+                        + "\"Field\":\"path-pattern\",\"Values\":[\"/x\"]}],\"" + actions
+                : "\"LoadBalancerArn\":\"" + on + "\",\"Port\":" + number + ",\"Protocol\":\"HTTPS\","
+                        + "\"Certificates\":[{\"CertificateArn\":\"" + certificate + "\"}],\"Default" + actions);
+    }
+
+    private String pool(String name) {
+        return "arn:aws:cognito-idp:us-east-1:" + account + ":userpool/us-east-1_" + name;
+    }
+
+    private String readsClientOf(String pool) {
+        return statement("Allow", READ_CLIENT, pool(pool));
     }
 
     private static String subnet(Ec2Client ec2, String vpc, String cidr, String zone) {

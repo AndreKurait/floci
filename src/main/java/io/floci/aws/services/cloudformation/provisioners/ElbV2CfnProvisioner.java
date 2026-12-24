@@ -60,6 +60,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String LISTENER_CERTIFICATE = "AWS::ElasticLoadBalancingV2::ListenerCertificate";
     private static final String ADD_CERTIFICATES = "elasticloadbalancing:AddListenerCertificates";
     private static final String REMOVE_CERTIFICATES = "elasticloadbalancing:RemoveListenerCertificates";
+    private static final String READ_POOL_CLIENT = "cognito-idp:DescribeUserPoolClient";
     /**
      * Each listener certificate physical id's record, a JSON object of physical id to its Region, the
      * certificates it declares and the ones it added to its listener. A delete removes exactly the
@@ -869,10 +870,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
         Listener listener;
         if (prior != null && (lbArn == null || lbArn.equals(prior.getLoadBalancerArn()))) {
+            requireChangedSignIn("elasticloadbalancing:ModifyListener", "DefaultActions", r, props, ctx);
             listener = elbV2Service.modifyListener(ctx.region(), ctx.priorPhysicalId(), protocol, port, sslPolicy,
                     certificates, defaultActions, alpnPolicy);
         } else {
             ctx.requireCreate(r, props);
+            requireSignIn("elasticloadbalancing:CreateListener", "DefaultActions", props, ctx);
             listener = elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy, certificates,
                     defaultActions, alpnPolicy, tags);
         }
@@ -900,6 +903,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         Rule rule;
         Rule prior = ctx.isUpdate() ? priorRule(ctx) : null;
         if (prior != null && (listenerArn == null || listenerArn.equals(prior.getListenerArn()))) {
+            requireChangedSignIn("elasticloadbalancing:ModifyRule", "Actions", r, props, ctx);
             String priorPriority = prior.getPriority();
             boolean reprioritised = !String.valueOf(priority).equals(priorPriority);
             if (reprioritised) {
@@ -915,6 +919,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             }
         } else {
             ctx.requireCreate(r, props);
+            requireSignIn("elasticloadbalancing:CreateRule", "Actions", props, ctx);
             rule = elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, tags);
         }
 
@@ -922,6 +927,26 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("RuleArn", rule.getRuleArn());
         r.getAttributes().put("IsDefault", String.valueOf(rule.isDefault()));
         reconcileTags(r, tags, ctx);
+    }
+
+    /** As {@link #requireSignIn}, for an update that changes the actions; the rollback that undoes it is not asked. */
+    private void requireChangedSignIn(String operation, String property, StackResource r, JsonNode props,
+                                      ProvisionContext ctx) {
+        if (!ctx.restoresPrevious() && !ctx.leaves(r.getResourceType(), props, property)) {
+            requireSignIn(operation, property, props, ctx);
+        }
+    }
+
+    /**
+     * Requires what {@code operation} needs for the user pools its actions sign users in with, as the same request made
+     * directly does. The check of the handler ({@link CfnHandlerWork}) asks for the operation's own action.
+     */
+    private void requireSignIn(String operation, String property, JsonNode props, ProvisionContext ctx) {
+        if (props != null && props.has(property)) {
+            ObjectNode request = MAPPER.createObjectNode();
+            request.set(property, ctx.engine().resolveNode(props.get(property)));
+            access.requireAction(READ_POOL_CLIENT, operation, request, ctx.region());
+        }
     }
 
     /**
