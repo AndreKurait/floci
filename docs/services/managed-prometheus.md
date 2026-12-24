@@ -816,7 +816,9 @@ actions from what the guide documents of them.
   APIs can be used for workspace sharing. You can add non-Prometheus-compatible APIs to the policy,
   but they will be ignored." Those are the sixteen the guide's Prometheus-compatible APIs page
   lists, so any other action in the policy, a control plane one or `aps:PreviewAnomalyDetector`, is
-  ignored. A
+  ignored. As AMP's [launch of resource-based
+  policies](https://aws.amazon.com/about-aws/whats-new/2025/08/amazon-managed-service-prometheus-resource-policies/)
+  has them "allow-list non-workspace owner to perform any actions using Prometheus-compatible APIs", a
   caller of another account reaches one of the APIs of a workspace when its own policies allow the
   API and the workspace's policy grants it to the caller, and then reaches that workspace's tenant
   alone; an explicit `Deny` in either refuses it, one conditioned on `aws:ResourceTag/<key>`
