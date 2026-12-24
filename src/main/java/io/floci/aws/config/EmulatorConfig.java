@@ -4028,6 +4028,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean mock();
 
         /**
+         * Publishes the AWS/ECS metrics CPUUtilization and MemoryUtilization of the services with running tasks, to
+         * CloudWatch once a minute. A scaling policy on them changes the number of tasks then, as on AWS. When off,
+         * nobody reads what the containers use.
+         * Env: FLOCI_SERVICES_ECS_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
+
+        /**
          * Publish {@code awsvpc} task ports on the Docker host so local host processes can
          * reach them. Uses stable host ports unless {@code dynamic-awsvpc-host-ports} is enabled.
          */

@@ -893,6 +893,22 @@ Known differences from AWS:
 - `SubmitTaskStateChange` / `SubmitContainerStateChange` remain ACK-only; Floci drives
   the task lifecycle itself rather than via agent submissions.
 
+#### Service utilization metrics
+
+Each service with a running task publishes `CPUUtilization` and `MemoryUtilization` to `AWS/ECS` once a minute, in
+percent, with the dimensions `ClusterName` and `ServiceName`. A sample is one task: how much of what its task definition
+reserves its containers use. So `Average` is the use of the service, and `Minimum` and `Maximum` are those of its least and
+its most busy task.
+
+- The reservation is the task's `cpu` and `memory`, and without those the sum of its containers'. A container's
+  `memoryReservation` counts before its `memory`.
+- The CPU is what the containers used since the minute before, so a new task has a sample from its second minute on. With a
+  `cpu` for the whole task it ends at 100. A task that reserves no CPU has none.
+- A target tracking or step scaling policy on these metrics changes the service's number of tasks, as on AWS. See
+  [Application Auto Scaling](applicationautoscaling.md).
+- `FLOCI_SERVICES_ECS_CLOUDWATCH_METRICS_ENABLED=false` switches them off. In mock mode there is nothing to measure. The
+  metrics of whole clusters (`ClusterName` alone) are not published.
+
 #### Container Insights metrics
 
 A service on a cluster whose own `containerInsights` setting is `enabled` or `enhanced`, set

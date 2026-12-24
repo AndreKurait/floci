@@ -1263,7 +1263,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /** A task-level {@code memory} is MiB as a plain number, or a {@code "1GB"}-style string. */
-    private static Integer parseTaskMemoryMb(String memory) {
+    public static Integer parseTaskMemoryMb(String memory) {
         if (memory == null || memory.isBlank()) {
             return null;
         }
@@ -1280,7 +1280,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /** A task-level {@code cpu} is CPU units as a plain number, or a {@code "0.5vCPU"}-style string. */
-    private static Integer parseTaskCpuUnits(String cpu) {
+    public static Integer parseTaskCpuUnits(String cpu) {
         if (cpu == null || cpu.isBlank()) {
             return null;
         }
