@@ -16686,6 +16686,37 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return matches.isEmpty() ? null : matches.getFirst();
     }
 
+    /**
+     * The ARN, which ends in its name, of the key pair {@code keyPairId} names, held in the caller's account and
+     * Region, a pre-multi-account one the default account's, read in place without changing it; empty for an id it
+     * does not hold, under which {@link #deleteKeyPair} deletes nothing, and for a key pair stored before a name was
+     * required, which has none.
+     */
+    Optional<String> keyPairArn(String region, String keyPairId) {
+        String account = callerAccountId();
+        return heldKeyPairs(account, region).filter(held -> keyPairId.equals(held.getKeyPairId())).findFirst()
+                .map(KeyPair::getKeyName).filter(name -> !name.isBlank())
+                .map(name -> AwsArnUtils.Arn.of("ec2", region, account,
+                        Ec2ResourceType.KEY_PAIR.prefix() + name).toString());
+    }
+
+    /**
+     * The id of the key pair {@code account} holds in the Region that the end of an ARN names: its name, as the
+     * Service Reference gives the ARN, or else its id. The name goes first: a key pair may be named as another's id.
+     * Read as {@link #keyPairArn} reads.
+     */
+    Optional<String> keyPairId(String account, String region, String nameOrId) {
+        List<KeyPair> held = heldKeyPairs(account, region).toList();
+        return held.stream().filter(keyPair -> nameOrId.equals(keyPair.getKeyName())).findFirst()
+                .or(() -> held.stream().filter(keyPair -> nameOrId.equals(keyPair.getKeyPairId())).findFirst())
+                .map(KeyPair::getKeyPairId);
+    }
+
+    private Stream<KeyPair> heldKeyPairs(String account, String region) {
+        return AccountAwareStorageBackend.readAllInAccount(keyPairs, account, k -> true).stream()
+                .filter(held -> region.equals(held.getRegion()));
+    }
+
     public KeyPair importKeyPair(String region, String keyName, String publicKeyMaterial) {
         ensureDefaultResources(region);
         requireKeyName(keyName);
@@ -28586,6 +28617,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return switch (type) {
             case "transit-gateway-attachment" -> holdsVpcAttachment(region, id) || findPeeringAttachment(id)
                     .filter(owned -> isPartyTo(owned.attachment(), callerAccountId(), region)).isPresent();
+            case "key-pair" -> keyPairId(callerAccountId(), region, id).isPresent();
             case "vpc-endpoint" -> vpcEndpoints.get(key(region, id)).isPresent();
             case "vpc-endpoint-service" -> privateLinkServices != null && privateLinkServices.isResolvable()
                     && privateLinkServices.get().owns(region, id);

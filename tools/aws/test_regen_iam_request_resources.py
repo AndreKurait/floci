@@ -2206,6 +2206,38 @@ def test_a_type_whose_arn_is_all_an_id_its_service_mints_is_found_by_its_documen
     assert len(r.derive(document, tmp_path)) == 1
 
 
+def test_a_type_named_by_an_optional_name_or_an_optional_id_is_found_by_the_id_first(isolated, tmp_path):
+    documents = [reference("svc", {"DeletePair": ["key-pair"], "DeleteNamed": ["key-pair"],
+                                   "CreatePair": ["key-pair"]},
+                           {"key-pair": "arn:${Partition}:svc:${Region}:${Account}:key-pair/${KeyPairName}"})]
+    members = {"KeyName": "String", "KeyPairId": "String"}
+    found = model({"DeletePair": members, "DeleteNamed": members, "CreatePair": members})
+    for operation in ("DeletePair", "DeleteNamed", "CreatePair"):
+        given = found["shapes"][operation + "In"]["members"]
+        given["KeyName"]["documentation"] = "<p>The name of the key pair.</p>"
+        given["KeyPairId"]["documentation"] = "<p>The ID of the key pair.</p>"
+    found["shapes"]["DeleteNamedIn"]["required"] = ["KeyName"]
+    write_models(tmp_path, {"svc": found})
+    document = r.build(documents, "test", tmp_path, "botocore test")
+    assert r.validate(with_apis_named(document)) == [] and r.derive(document, tmp_path) == []
+    operations = document["operations"]
+    # EC2's DeleteKeyPair names its key pair by either, and by the id alone where it gives both.
+    by_id = {"type": "key-pair", "fill": {}, "find": ["KeyPairId"]}
+    assert without_apis(operations["svc:DeletePair"]["resources"]) == [
+        {"type": "key-pair", "fill": {"KeyPairName": "KeyName"}, "when": {"KeyPairId": [None]}}, by_id]
+    # A request that must give the name is not named by the id instead, nor is what a create makes.
+    for operation in ("svc:DeleteNamed", "svc:CreatePair"):
+        assert by_id not in without_apis(operations[operation]["resources"])
+
+
+def test_the_vendored_table_checks_a_key_pair_delete_on_the_key_pair_its_name_or_its_id_names():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    assert table["ec2:DeleteKeyPair"]["resources"] == [
+        {"type": "key-pair", "fill": {"KeyPairName": "KeyName"}, "when": {"KeyPairId": [None]},
+         "apis": ["ec2/2016-11-15"]},
+        {"type": "key-pair", "fill": {}, "find": ["KeyPairId"], "apis": ["ec2/2016-11-15"]}]
+
+
 def test_a_member_naming_a_resource_of_no_type_names_what_its_record_says_it_runs_on_through_it(isolated, tmp_path):
     documents = [reference("svc", {"Run": ["cluster", "group"], "RunOnGroup": ["group"], "RunOnCluster": ["cluster"],
                                    "ListSessions": []},

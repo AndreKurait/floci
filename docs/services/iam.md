@@ -5370,6 +5370,12 @@ floci populates:
   `logs:DeleteRetentionPolicy` use the owning log group's tags.
   EC2 security-group deletion and authorize/revoke ingress/egress requests read the
   current tags of the group named by `GroupId`, including revocations that also name rule IDs.
+- A key pair's name or its id: a key pair's ARN ends in its name (`key-pair/${KeyPairName}`), and `DeleteKeyPair` names
+  the key pair by its `KeyName` or by its `KeyPairId`, both optional. It is checked on the key pair that the id names,
+  which EC2 finds in the caller's account and Region, and on the one that `KeyName` names where the request gives no
+  id, as the handler deletes it. An id that names no key pair is checked on `key-pair/*`, and nothing is deleted. A
+  condition on a key pair's tags (`aws:ResourceTag/<key>`, `ec2:ResourceTag/<key>`) reads the tags of the key pair the
+  ARN names, on `RunInstances` too.
 - What an association links: `ReplaceIamInstanceProfileAssociation` and `DisassociateIamInstanceProfile` name the
   association by its `AssociationId`, not the `instance` the Service Reference requires, and botocore answers for each
   the `IamInstanceProfileAssociation` record that id names, which holds the instance's `InstanceId`.

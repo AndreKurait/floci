@@ -1546,6 +1546,86 @@ class IamRequestResourceEnforcementIntegrationTest {
         replaceAcl(user, association, acl).statusCode(200);
     }
 
+    /**
+     * DeleteKeyPair names its key pair by its {@code KeyName}, which its ARN ends in, or by its {@code KeyPairId}, and
+     * deletes the one the id names where it gives both. It is checked on that key pair either way, so a deny on its ARN
+     * holds, a grant on it is enough, and a grant on another refuses it.
+     */
+    @Test
+    void aKeyPairDeleteIsCheckedOnTheKeyPairItsNameOrItsIdNames() {
+        String arns = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":key-pair/";
+        String action = "ec2:DeleteKeyPair";
+        String kept = "res-kept-" + suffix();
+        String keptId = keyPair(kept, "ops");
+        String named = "res-named-" + suffix();
+        keyPair(named, "ops");
+        String identified = "res-identified-" + suffix();
+        String identifiedId = keyPair(identified, "ops");
+        User user = user("res-key-pair");
+
+        user.policy(allowOn(action, "*") + "," + denyOn(action, arns + kept));
+        refused(deleteKeyPair(user, Map.of("KeyName", kept)), action);
+        refused(deleteKeyPair(user, Map.of("KeyName", kept, "KeyPairId", "")), action);
+        refused(deleteKeyPair(user, Map.of("KeyPairId", keptId)), action);
+        refused(deleteKeyPair(user, Map.of("KeyName", named, "KeyPairId", keptId)), action);
+        refused(user.query("ec2", "DeleteKeyPair").formParam("Version", "2014-09-01").formParam("KeyPairId", keptId)
+                .post("/").then(), action);
+
+        user.policy(allowOn(action, arns + named) + "," + allowOn(action, arns + identified));
+        refused(deleteKeyPair(user, Map.of("KeyName", kept)), action);
+        refused(deleteKeyPair(user, Map.of("KeyPairId", keptId)), action);
+        refused(deleteKeyPair(user, Map.of("KeyName", named, "KeyPairId", keptId)), action);
+        // An id naming no key pair leaves the ARN open, which no grant on one key pair covers.
+        refused(deleteKeyPair(user, Map.of("KeyPairId", "key-0123456789abcdef0")), action);
+        deleteKeyPair(user, Map.of("KeyName", named)).statusCode(200);
+        deleteKeyPair(user, Map.of("KeyPairId", identifiedId)).statusCode(200)
+                .body("DeleteKeyPairResponse.keyPairId", equalTo(identifiedId));
+
+        adminEc2("DescribeKeyPairs").formParam("KeyPairId.1", keptId).post("/").then().statusCode(200)
+                .body("DescribeKeyPairsResponse.keySet.item.keyName", equalTo(kept));
+    }
+
+    /**
+     * A condition on a key pair's tags reads those of the key pair the request deletes, named by its name or by its id:
+     * not those of the key pair whose id another took as its name.
+     */
+    @Test
+    void aKeyPairDeleteReadsTheTagsOfTheKeyPairItDeletes() {
+        String action = "ec2:DeleteKeyPair";
+        String byName = "res-data-" + suffix();
+        String taggedId = keyPair(byName, "data");
+        String byId = keyPair("res-data-" + suffix(), "data");
+        String other = "res-ops-" + suffix();
+        String otherId = keyPair(other, "ops");
+        keyPair(taggedId, "ops");
+        User user = user("res-key-pair-tag");
+        for (String key : List.of("aws:ResourceTag/team", "ec2:ResourceTag/team")) {
+            user.policy("{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"arn:aws:ec2:" + REGION + ":"
+                    + ACCOUNT + ":key-pair/*\",\"Condition\":{\"StringEquals\":{\"" + key + "\":\"data\"}}}");
+            refused(deleteKeyPair(user, Map.of("KeyName", other)), action);
+            refused(deleteKeyPair(user, Map.of("KeyPairId", otherId)), action);
+        }
+        refused(deleteKeyPair(user, Map.of("KeyPairId", "key-0123456789abcdef0")), action);
+        refused(deleteKeyPair(user, Map.of("KeyName", taggedId)), action);
+        deleteKeyPair(user, Map.of("KeyName", byName)).statusCode(200);
+        deleteKeyPair(user, Map.of("KeyPairId", byId)).statusCode(200);
+    }
+
+    /** A key pair named {@code name}, tagged {@code team}, which an administrator makes, deleted after the test. */
+    private String keyPair(String name, String team) {
+        String id = adminEc2("CreateKeyPair").formParam("KeyName", name)
+                .formParam("TagSpecification.1.ResourceType", "key-pair")
+                .formParam("TagSpecification.1.Tag.1.Key", "team")
+                .formParam("TagSpecification.1.Tag.1.Value", team).post("/").then().statusCode(200).extract()
+                .path("CreateKeyPairResponse.keyPairId");
+        cleanup.register(() -> adminEc2("DeleteKeyPair").formParam("KeyPairId", id).post("/").then().statusCode(200));
+        return id;
+    }
+
+    private static ValidatableResponse deleteKeyPair(User user, Map<String, String> named) {
+        return user.query("ec2", "DeleteKeyPair").formParam("Version", "2016-11-15").formParams(named).post("/").then();
+    }
+
     private static RequestSpecification adminEc2(String action) {
         return admin("ec2").formParam("Action", action).formParam("Version", "2016-11-15");
     }

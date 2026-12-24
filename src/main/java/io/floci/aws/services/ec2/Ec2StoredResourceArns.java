@@ -26,8 +26,8 @@ import java.util.Optional;
 import java.util.stream.IntStream;
 
 /**
- * Resolves EC2 names, attachments, and IAM instance profile and network ACL associations, the VPC a request reaches
- * through the peering connection it names, and reads the tags of the resource an ARN names.
+ * Resolves EC2 names, key pair ids, attachments, and IAM instance profile and network ACL associations, the VPC a
+ * request reaches through the peering connection it names, and reads the tags of the resource an ARN names.
  */
 @ApplicationScoped
 public class Ec2StoredResourceArns implements StoredResourceArns {
@@ -61,15 +61,23 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         }
         String account = arn.accountId().isEmpty() ? regionResolver.getAccountId() : arn.accountId();
         String region = arn.region().isEmpty() ? regionResolver.getRegion() : arn.region();
+        if (Ec2ResourceType.KEY_PAIR.stem().equals(parts[0])) {
+            // Its ARN ends in its name, which may read as another type's id, and its tags are kept under its id.
+            return ec2.keyPairId(account, region, parts[1]).map(id -> tags(ec2.resourceTags(account, region, id)))
+                    .orElse(Map.of());
+        }
         if (Ec2ResourceType.INSTANCE.stem().equals(parts[0]) || parts[1].startsWith("i-")) {
             AwsArnUtils.Arn resolved = AwsArnUtils.Arn.of("ec2", region, account, arn.resource());
             return arn.partition().equals(resolved.partition())
                     ? ec2.storedInstanceTags(resolved.toString()) : Map.of();
         }
-        Map<String, String> tags = new LinkedHashMap<>();
         // The ARN of an IPAM, of its scopes and of its pools names no Region.
-        List<Tag> held = arn.region().isEmpty() && parts[0].startsWith("ipam")
-                ? ec2.tagsInAnyRegion(account, parts[1]) : ec2.resourceTags(account, region, parts[1]);
+        return tags(arn.region().isEmpty() && parts[0].startsWith("ipam")
+                ? ec2.tagsInAnyRegion(account, parts[1]) : ec2.resourceTags(account, region, parts[1]));
+    }
+
+    private static Map<String, String> tags(List<Tag> held) {
+        Map<String, String> tags = new LinkedHashMap<>();
         for (Tag tag : held) {
             tags.put(tag.getKey(), tag.getValue() == null ? "" : tag.getValue());
         }
@@ -153,7 +161,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
      * As {@link #findByMembers(String, List, String)}, and the instance an IAM instance profile association links,
      * which ReplaceIamInstanceProfileAssociation and DisassociateIamInstanceProfile name by its {@code AssociationId},
      * and the subnet a network ACL association links, which ReplaceNetworkAclAssociation names so, as EC2 holds each
-     * for the caller; none for an association it does not hold, which the handler refuses.
+     * for the caller; none for an association it does not hold, which the handler refuses. And the key pair a
+     * {@code KeyPairId} names, whose ARN ends in its name (DeleteKeyPair).
      */
     @Override
     public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
@@ -163,6 +172,10 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         }
         if (association && "subnet".equals(type)) {
             return ec2.networkAclAssociationSubnetArn(region, names.getFirst());
+        }
+        if (List.of("KeyPairId").equals(members) && names.size() == 1
+                && Ec2ResourceType.KEY_PAIR.stem().equals(type)) {
+            return ec2.keyPairArn(region, names.getFirst());
         }
         return findByMembers(type, names, region);
     }

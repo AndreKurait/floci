@@ -9718,6 +9718,60 @@ class Ec2ServiceTest {
         assertTrue(service.describeKeyPairs("us-east-1", List.of(), List.of()).isEmpty());
     }
 
+    /**
+     * DeleteKeyPair's {@code KeyPairId} finds the ARN of the key pair the caller holds under it in the request's
+     * Region, which ends in the key pair's name, and none for an id it does not hold there.
+     */
+    @Test
+    void aKeyPairsIdFindsItsArnInTheCallersAccountAndRegion() {
+        RequestContext context = new RequestContext();
+        context.setAccountId("000000000000");
+        Ec2Service service = mockedVpcNetworkService(context, Map.of(), null);
+        KeyPair web = service.createKeyPair("us-east-1", "web");
+        String region = "us-east-1";
+        Ec2StoredResourceArns stored = new Ec2StoredResourceArns(service, new RegionResolver(region, "000000000000"));
+        BiFunction<String, String, Optional<String>> found = (id, in) -> stored.findByMembers("key-pair",
+                List.of("KeyPairId"), List.of(id), in);
+
+        assertEquals(Optional.of("arn:aws:ec2:us-east-1:000000000000:key-pair/web"),
+                found.apply(web.getKeyPairId(), region));
+        assertEquals(Optional.empty(), found.apply(web.getKeyPairId(), "us-west-2"));
+        assertEquals(Optional.empty(), found.apply("key-0123456789abcdef0", region));
+        assertEquals(Optional.empty(), found.apply("web", region));
+        context.setAccountId("111122223333");
+        assertEquals(Optional.empty(), found.apply(web.getKeyPairId(), region));
+        context.setAccountId("000000000000");
+        // A key pair stored before a name was required has none for an ARN to end in.
+        web.setKeyName(null);
+        assertEquals(Optional.empty(), found.apply(web.getKeyPairId(), region));
+    }
+
+    /** The tags of the key pair an ARN names are those kept under its id, whatever other key pair its name reads as. */
+    @Test
+    void aKeyPairsArnReadsTheTagsOfTheKeyPairItNames() {
+        String region = "us-east-1";
+        Ec2Service service = mockModeService();
+        KeyPair web = service.createKeyPair(region, "web");
+        KeyPair namedAsWebsId = service.createKeyPair(region, web.getKeyPairId());
+        KeyPair namedAsAnInstance = service.createKeyPair(region, "i-0123456789abcdef0");
+        service.createTags(region, List.of(web.getKeyPairId()), List.of(new Tag("team", "web")));
+        service.createTags(region, List.of(namedAsWebsId.getKeyPairId()), List.of(new Tag("team", "other")));
+        service.createTags(region, List.of(namedAsAnInstance.getKeyPairId()), List.of(new Tag("team", "third")));
+        Ec2StoredResourceArns stored = new Ec2StoredResourceArns(service, new RegionResolver(region, "000000000000"));
+        String arns = "arn:aws:ec2:us-east-1:000000000000:key-pair/";
+
+        assertEquals(Map.of("team", "web"), stored.storedTags(arns + "web"));
+        assertEquals(Map.of("team", "other"), stored.storedTags(arns + web.getKeyPairId()));
+        assertEquals(Map.of("team", "other"), stored.storedTags(arns + namedAsWebsId.getKeyPairId()));
+        assertEquals(Map.of("team", "third"), stored.storedTags(arns + "i-0123456789abcdef0"));
+        assertEquals(Map.of(), stored.storedTags(arns.replace("000000000000", "111122223333") + "web"));
+        assertEquals(Map.of(), stored.storedTags(arns.replace("us-east-1", "us-west-2") + "web"));
+
+        KeyPair untagged = service.createKeyPair(region, "untagged");
+        assertEquals(Optional.of(true), stored.holds(arns + untagged.getKeyName()));
+        assertEquals(Optional.empty(), stored.holds(arns + "absent"));
+    }
+
     @Test
     void importKeyPairRejectsDuplicateKeyName() {
         Ec2Service service = mockModeService();

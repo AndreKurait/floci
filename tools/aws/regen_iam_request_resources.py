@@ -412,7 +412,9 @@ whose ARN is all an id its service mints is named by the members its service fin
 documents as its key ("Scalable targets are uniquely identified by the combination of resource ID, scalable
 dimension, and namespace"), or else a name of it where no request of the namespace gives the id (a Redshift
 Serverless namespace by its `namespaceName`), and the reader asks the service for the ARN they find, or else checks
-the ARN with its id open, as for a create. An id of a nested record also finds the containing resource and the
+the ARN with its id open, as for a create. A type whose ARN ends in a name a request may give, or give the id its
+service finds it by instead, both optional (EC2's DeleteKeyPair, a `KeyName` or a `KeyPairId`), is found by the id
+where the request gives one, and else filled by the name. An id of a nested record also finds the containing resource and the
 resource ids held beside it: a NetworkInterface's Attachment holds AttachmentId beside InstanceId. Each selected
 reference type is found by that id, with the same typed caller fallback when no stored record exists. A member
 naming a resource the reference gives no type, whose botocore
@@ -3094,6 +3096,16 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
                 resources.append({"type": kind, "fill": {variable: path}})
                 if selecting:
                     resources += exclusive_name_find(models, name, kind, formats, facts, path)
+            continue
+        # Two optional members, one holding the name the ARN ends in and one the id its service finds it by: the id
+        # names it where the request gives one, else the name. EC2's DeleteKeyPair takes a `KeyName` or a `KeyPairId`.
+        if current is None and not creating and len(variables) == 1 \
+                and sorted(how for how, _ in candidates) == ["fill", "find"] \
+                and optional_members(models, name) >= {path for _, path in candidates} \
+                and kind_of(dict(candidates)["find"]) == "id":
+            paths = dict(candidates)
+            resources += [{"type": kind, "fill": {variable: paths["fill"]}, "when": {paths["find"]: [None]}},
+                          {"type": kind, "fill": {}, "find": [paths["find"]]}]
             continue
         if len(candidates) != 1:
             continue
