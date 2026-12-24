@@ -85,7 +85,14 @@ class CloudFormationMskIamIntegrationTest {
             assertReason(owner, stack, ASSOCIATE);
             assertEquals(Set.of(one), secrets(KAFKA, cluster));
 
+            CfnStackWaits.updateStack(caller, stack,
+                    association(CfnStackWaits.failingResourceAfter("Associated"), cluster), "UPDATE_ROLLBACK_FAILED");
+            assertEquals(Set.of(), secrets(KAFKA, cluster));
             allow(iam, user, ASSOCIATE);
+            caller.continueUpdateRollback(request -> request.stackName(stack));
+            CfnStackWaits.awaitStatus(owner, stack, "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(Set.of(one), secrets(KAFKA, cluster));
+
             caller.deleteStack(request -> request.stackName(stack));
             CfnStackWaits.awaitStatus(owner, stack, "DELETE_FAILED");
             assertEquals(Set.of(one), secrets(KAFKA, cluster));

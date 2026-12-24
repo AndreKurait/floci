@@ -64,6 +64,12 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
         return Set.of(CLUSTER, SERVERLESS_CLUSTER, CONFIGURATION, SCRAM_SECRETS);
     }
 
+    /** A secret the cluster has already needs no permission, and only the cluster says which it has. */
+    @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return SCRAM_SECRETS.equals(resourceType);
+    }
+
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         boolean stub = begin(r, ctx);
@@ -212,7 +218,14 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
     private static void requireSecrets(StackResource r, String operation, String cluster, List<String> secrets,
                                        ProvisionContext ctx) {
         if (!secrets.isEmpty()) {
-            ctx.requireCall(r, operation, secretsRequest(cluster, secrets));
+            ctx.requireUpdateCall(r, operation, secretsRequest(cluster, secrets));
+        }
+    }
+
+    /** The same for what a rollback or a delete changes. */
+    private void requireSecrets(String operation, String cluster, List<String> secrets, String region) {
+        if (!secrets.isEmpty()) {
+            access.require(operation, secretsRequest(cluster, secrets), region);
         }
     }
 
@@ -270,7 +283,13 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
         switch (resourceType) {
             case CLUSTER -> converge(physicalId, MAPPER.convertValue(held, ClusterSettings.class));
             case CONFIGURATION -> msk.restoreConfiguration(MAPPER.convertValue(held, MskConfiguration.class));
-            default -> secretsBecome(physicalId, held.valueStream().map(JsonNode::stringValue).toList());
+            default -> {
+                List<String> before = held.valueStream().map(JsonNode::stringValue).toList();
+                List<String> now = scramSecrets.associatedSecrets(physicalId);
+                requireSecrets(DISASSOCIATE, physicalId, without(now, before), region);
+                requireSecrets(ASSOCIATE, physicalId, without(before, now), region);
+                secretsBecome(physicalId, before);
+            }
         }
     }
 
@@ -300,10 +319,7 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
         }
         CfnDeletes.safeDelete(resourceType, physicalId, () -> {
             if (SCRAM_SECRETS.equals(resourceType)) {
-                List<String> held = scramSecrets.associatedSecrets(physicalId);
-                if (!held.isEmpty()) {
-                    access.require(DISASSOCIATE, secretsRequest(physicalId, held), region);
-                }
+                requireSecrets(DISASSOCIATE, physicalId, scramSecrets.associatedSecrets(physicalId), region);
                 secretsBecome(physicalId, List.of());
             } else {
                 msk.deleteCluster(physicalId);

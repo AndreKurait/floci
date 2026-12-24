@@ -410,8 +410,8 @@ template drops stay. `ServerProperties` is the text of the properties, and anoth
 `BatchScramSecret` adds the secrets in its list to those the cluster has, and a changed list becomes all the cluster
 has. Its delete takes every secret off the cluster, while a rollback puts back those the cluster had. With IAM enforcement
 on, the stack's role, or who runs the stack operation, needs `kafka:BatchAssociateScramSecret` and
-`kafka:BatchDisassociateScramSecret` for that, as in the direct calls. The keys a cluster names are not checked, as in
-`CreateCluster`. The other `AWS::MSK` types do nothing yet.
+`kafka:BatchDisassociateScramSecret` for the secrets it adds and takes away, in a rollback too, as in the direct calls.
+The keys a cluster names are not checked, as in `CreateCluster`. The other `AWS::MSK` types do nothing yet.
 
 ## Examples
 
