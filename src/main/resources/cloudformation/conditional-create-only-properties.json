@@ -2,6 +2,9 @@
   "AWS::RDS::DBCluster": [
     "AvailabilityZones"
   ],
+  "AWS::Route53Resolver::ResolverRule": [
+    "DomainName"
+  ],
   "AWS::SES::ConfigurationSetEventDestination": [
     "EventDestination/Name"
   ]

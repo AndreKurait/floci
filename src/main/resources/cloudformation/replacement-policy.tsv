@@ -333,6 +333,10 @@ AWS::Route53::HealthCheck	provisioner
 AWS::Route53::HostedZone	own:Recreating a missing zone changes its id without displacing a zone.
 AWS::Route53::RecordSet	own:Rollback restores the prior record in its hosted zone.
 AWS::Route53::RecordSetGroup	own:A zone move keeps the group Ref and records all prior records for cleanup.
+AWS::Route53Resolver::ResolverDNSSECConfig	engine
+AWS::Route53Resolver::ResolverEndpoint	engine
+AWS::Route53Resolver::ResolverRule	engine
+AWS::Route53Resolver::ResolverRuleAssociation	engine
 AWS::S3::Bucket	own:Rollback preserves a bucket the account already owned.
 AWS::S3::BucketPolicy	engine
 AWS::S3Tables::Namespace	own:A change to a create-only name is refused, so the provisioner never replaces the resource.

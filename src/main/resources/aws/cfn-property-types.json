@@ -87,6 +87,10 @@
     "AWS::Neptune::DBSubnetGroup": "AWS::Neptune::DBSubnetGroup",
     "AWS::ObservabilityAdmin::TelemetryEnrichment": "AWS::ObservabilityAdmin::TelemetryEnrichment",
     "AWS::OpenSearchService::Domain": "AWS::OpenSearchService::Domain",
+    "AWS::Route53Resolver::ResolverDNSSECConfig": "AWS::Route53Resolver::ResolverDNSSECConfig",
+    "AWS::Route53Resolver::ResolverEndpoint": "AWS::Route53Resolver::ResolverEndpoint",
+    "AWS::Route53Resolver::ResolverRule": "AWS::Route53Resolver::ResolverRule",
+    "AWS::Route53Resolver::ResolverRuleAssociation": "AWS::Route53Resolver::ResolverRuleAssociation",
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
     "AWS::SSM::PatchBaseline": "AWS::SSM::PatchBaseline",
@@ -10380,6 +10384,200 @@
       "members": {
         "AvailabilityZoneCount": "Integer"
       }
+    },
+    "AWS::Route53Resolver::ResolverDNSSECConfig": {
+      "type": "structure",
+      "members": {
+        "Id": "AWS::Route53Resolver::ResolverDNSSECConfig.Id",
+        "OwnerId": "AWS::Route53Resolver::ResolverDNSSECConfig.OwnerId",
+        "ResourceId": "AWS::Route53Resolver::ResolverDNSSECConfig.ResourceId",
+        "ValidationStatus": "String"
+      }
+    },
+    "AWS::Route53Resolver::ResolverDNSSECConfig.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::ResolverDNSSECConfig.OwnerId": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 32
+    },
+    "AWS::Route53Resolver::ResolverDNSSECConfig.ResourceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::ResolverEndpoint": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "Direction": "String",
+        "HostVPCId": "String",
+        "IpAddressCount": "String",
+        "IpAddresses": "AWS::Route53Resolver::ResolverEndpoint.IpAddresses",
+        "Name": "String",
+        "OutpostArn": "String",
+        "PreferredInstanceType": "String",
+        "TargetNameServerMetricsEnabled": "Boolean",
+        "RniEnhancedMetricsEnabled": "Boolean",
+        "Dns64Enabled": "Boolean",
+        "Ipv6InternetAccessEnabled": "Boolean",
+        "Protocols": "AWS::Route53Resolver::ResolverEndpoint.Protocols",
+        "ResolverEndpointId": "String",
+        "ResolverEndpointType": "String",
+        "SecurityGroupIds": "AWS::Route53Resolver::ResolverEndpoint.SecurityGroupIds",
+        "Tags": "AWS::Route53Resolver::ResolverEndpoint.Tags"
+      },
+      "required": [
+        "Direction",
+        "IpAddresses",
+        "SecurityGroupIds"
+      ]
+    },
+    "AWS::Route53Resolver::ResolverEndpoint.IpAddresses": {
+      "type": "list",
+      "member": "AWS::Route53Resolver::ResolverEndpoint/IpAddressRequest",
+      "uniqueItems": false
+    },
+    "AWS::Route53Resolver::ResolverEndpoint.Protocols": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Route53Resolver::ResolverEndpoint.SecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Route53Resolver::ResolverEndpoint.Tags": {
+      "type": "list",
+      "member": "AWS::Route53Resolver::ResolverEndpoint/Tag",
+      "uniqueItems": false
+    },
+    "AWS::Route53Resolver::ResolverEndpoint/IpAddressRequest": {
+      "type": "structure",
+      "members": {
+        "Ip": "String",
+        "Ipv6": "String",
+        "SubnetId": "String"
+      },
+      "required": [
+        "SubnetId"
+      ]
+    },
+    "AWS::Route53Resolver::ResolverEndpoint/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Route53Resolver::ResolverRule": {
+      "type": "structure",
+      "members": {
+        "ResolverEndpointId": "AWS::Route53Resolver::ResolverRule.ResolverEndpointId",
+        "DomainName": "AWS::Route53Resolver::ResolverRule.DomainName",
+        "Name": "AWS::Route53Resolver::ResolverRule.Name",
+        "RuleType": "String",
+        "DelegationRecord": "AWS::Route53Resolver::ResolverRule.DelegationRecord",
+        "Tags": "AWS::Route53Resolver::ResolverRule.Tags",
+        "TargetIps": "AWS::Route53Resolver::ResolverRule.TargetIps",
+        "Arn": "String",
+        "ResolverRuleId": "String"
+      },
+      "required": [
+        "RuleType"
+      ]
+    },
+    "AWS::Route53Resolver::ResolverRule.DelegationRecord": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::Route53Resolver::ResolverRule.DomainName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::Route53Resolver::ResolverRule.Name": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::ResolverRule.ResolverEndpointId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::ResolverRule.Tags": {
+      "type": "list",
+      "member": "AWS::Route53Resolver::ResolverRule/Tag",
+      "uniqueItems": false
+    },
+    "AWS::Route53Resolver::ResolverRule.TargetIps": {
+      "type": "list",
+      "member": "AWS::Route53Resolver::ResolverRule/TargetAddress",
+      "uniqueItems": false
+    },
+    "AWS::Route53Resolver::ResolverRule/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Route53Resolver::ResolverRule/Tag.Key",
+        "Value": "AWS::Route53Resolver::ResolverRule/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::Route53Resolver::ResolverRule/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Route53Resolver::ResolverRule/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Route53Resolver::ResolverRule/TargetAddress": {
+      "type": "structure",
+      "members": {
+        "Ip": "String",
+        "Ipv6": "String",
+        "Port": "AWS::Route53Resolver::ResolverRule/TargetAddress.Port",
+        "Protocol": "String",
+        "ServerNameIndication": "AWS::Route53Resolver::ResolverRule/TargetAddress.ServerNameIndication"
+      }
+    },
+    "AWS::Route53Resolver::ResolverRule/TargetAddress.Port": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 65535
+    },
+    "AWS::Route53Resolver::ResolverRule/TargetAddress.ServerNameIndication": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255
+    },
+    "AWS::Route53Resolver::ResolverRuleAssociation": {
+      "type": "structure",
+      "members": {
+        "VPCId": "String",
+        "ResolverRuleId": "String",
+        "ResolverRuleAssociationId": "String",
+        "Name": "String"
+      },
+      "required": [
+        "VPCId",
+        "ResolverRuleId"
+      ]
     },
     "AWS::SES::ConfigurationSetEventDestination": {
       "type": "structure",

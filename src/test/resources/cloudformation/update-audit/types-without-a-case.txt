@@ -168,6 +168,8 @@ AWS::Redshift::EventSubscription
 AWS::RedshiftServerless::Namespace
 AWS::RedshiftServerless::Workgroup
 AWS::Route53::HealthCheck
+AWS::Route53Resolver::ResolverDNSSECConfig
+AWS::Route53Resolver::ResolverRuleAssociation
 AWS::S3Tables::Namespace
 AWS::S3Vectors::Index
 AWS::S3Vectors::VectorBucket

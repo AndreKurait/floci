@@ -202,6 +202,7 @@ import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscripti
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Route53ResolverCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3TablesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3VectorsCfnProvisioner;
@@ -329,6 +330,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSharedSnapshots;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService;
 import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53resolver.Route53ResolverService;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.S3TablesService;
@@ -669,6 +671,8 @@ final class CfnProvisionerFixture {
             discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
                     mock(AthenaJsonHandler.class)));
             discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class)));
+            discovered.add(new Route53ResolverCfnProvisioner(mock(Route53ResolverService.class),
+                    mock(RegionResolver.class)));
             discovered.add(new BudgetsCfnProvisioner(mock(BudgetsService.class), mock(BudgetsJsonHandler.class),
                     mock(RegionResolver.class)));
             discovered.add(new NeptuneCfnProvisioner(mock(NeptuneService.class)));

@@ -1107,6 +1107,18 @@
     "a": {"DestinationProperties": {"DestinationArn": "arn:aws:s3:::@{BucketA}", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/one"}},
     "b": {"DestinationProperties": {"DestinationArn": "arn:aws:s3:::@{BucketB}", "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/two"}}
   },
+  "ResolverEndpoint": {
+    "type": "AWS::Route53Resolver::ResolverEndpoint",
+    "fixed": {"Direction": "OUTBOUND", "SecurityGroupIds": ["@{SgA}"]},
+    "a": {"Name": "one", "IpAddresses": [{"SubnetId": "@{SubnetA}"}, {"SubnetId": "@{SubnetB}"}], "Protocols": ["Do53"], "ResolverEndpointType": "IPV4", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Name": "two", "IpAddresses": [{"SubnetId": "@{SubnetB}"}, {"SubnetId": "@{SubnetC}"}], "Protocols": ["Do53", "DoH"], "ResolverEndpointType": "DUALSTACK", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "ResolverRule": {
+    "type": "AWS::Route53Resolver::ResolverRule",
+    "fixed": {"RuleType": "FORWARD", "DomainName": "example.com"},
+    "a": {"Name": "one", "ResolverEndpointId": "rslvr-out-one", "TargetIps": [{"Ip": "192.0.2.1", "Port": "53"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Name": "two", "ResolverEndpointId": "rslvr-out-two", "TargetIps": [{"Ip": "192.0.2.2", "Port": "5353"}, {"Ip": "192.0.2.3"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

@@ -1582,6 +1582,23 @@
     "HostedZoneName",
     "HostedZoneId"
   ],
+  "AWS::Route53Resolver::ResolverDNSSECConfig": [
+    "ResourceId"
+  ],
+  "AWS::Route53Resolver::ResolverEndpoint": [
+    "Direction",
+    "OutpostArn",
+    "PreferredInstanceType",
+    "SecurityGroupIds"
+  ],
+  "AWS::Route53Resolver::ResolverRule": [
+    "RuleType"
+  ],
+  "AWS::Route53Resolver::ResolverRuleAssociation": [
+    "Name",
+    "ResolverRuleId",
+    "VPCId"
+  ],
   "AWS::S3::Bucket": [
     "BucketName",
     "BucketNamePrefix",

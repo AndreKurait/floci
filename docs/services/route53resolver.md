@@ -33,6 +33,12 @@
 | `ListTagsForResource` | Lists a resource's tags, paginated by `MaxResults` (default and maximum 100) and `NextToken`. |
 <!-- floci:actions:end -->
 
+## CloudFormation
+
+A stack makes `AWS::Route53Resolver::ResolverEndpoint`, `ResolverRule`, `ResolverRuleAssociation` and
+`ResolverDNSSECConfig`. A forwarding rule applies to the queries of the VPCs it is associated with, as one made by the
+API does. Other `IpAddresses` of an endpoint change it in place. DNS Firewall types are not made.
+
 ## Design notes
 
 The four AWS-managed DNS Firewall domain lists (`AWSManagedDomainsAggregateThreatList`

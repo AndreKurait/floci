@@ -52,9 +52,11 @@ POINTER_PREFIX = "/properties/"
 # Conditional pointers require resource-specific replacement semantics, so only the types whose
 # provisioner replaces on them are listed: None takes every conditional pointer of the type, a set
 # only those paths. SES replaces a destination when its name changes; RDS replaces a DB cluster
-# when its AvailabilityZones change, but not on its other conditional properties.
+# when its AvailabilityZones change, but not on its other conditional properties. Route 53 Resolver
+# replaces a rule for another domain name, which UpdateResolverRule does not take.
 CONDITIONAL_REPLACEMENT_TYPES: dict[str, set[str] | None] = {
     "AWS::RDS::DBCluster": {"AvailabilityZones"},
+    "AWS::Route53Resolver::ResolverRule": None,
     "AWS::SES::ConfigurationSetEventDestination": None,
 }
 

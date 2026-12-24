@@ -250,7 +250,8 @@ class CfnCreateOnlyPropertiesTest {
         try (InputStream in = getClass().getClassLoader()
                 .getResourceAsStream("cloudformation/conditional-create-only-properties.json")) {
             assertEquals(Map.of(type, Set.of("EventDestination/Name"),
-                            "AWS::RDS::DBCluster", Set.of("AvailabilityZones")),
+                            "AWS::RDS::DBCluster", Set.of("AvailabilityZones"),
+                            "AWS::Route53Resolver::ResolverRule", Set.of("DomainName")),
                     mapper.readValue(in, new TypeReference<Map<String, Set<String>>>() {}));
         }
     }

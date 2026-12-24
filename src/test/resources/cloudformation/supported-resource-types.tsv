@@ -333,6 +333,10 @@ AWS::Route53::HealthCheck	Route53CfnProvisioner
 AWS::Route53::HostedZone	Route53CfnProvisioner
 AWS::Route53::RecordSet	Route53CfnProvisioner
 AWS::Route53::RecordSetGroup	Route53CfnProvisioner
+AWS::Route53Resolver::ResolverDNSSECConfig	Route53ResolverCfnProvisioner
+AWS::Route53Resolver::ResolverEndpoint	Route53ResolverCfnProvisioner
+AWS::Route53Resolver::ResolverRule	Route53ResolverCfnProvisioner
+AWS::Route53Resolver::ResolverRuleAssociation	Route53ResolverCfnProvisioner
 AWS::S3::Bucket	S3CfnProvisioner
 AWS::S3::BucketPolicy	S3CfnProvisioner
 AWS::S3Tables::Namespace	S3TablesCfnProvisioner

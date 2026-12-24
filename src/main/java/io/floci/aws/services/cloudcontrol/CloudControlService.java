@@ -707,6 +707,9 @@ public class CloudControlService {
             case "AWS::Backup::BackupPlan" -> "BackupPlanId";
             case "AWS::Backup::Framework" -> "FrameworkArn";
             case "AWS::Backup::ReportPlan" -> "ReportPlanArn";
+            case "AWS::Route53Resolver::ResolverEndpoint" -> "ResolverEndpointId";
+            case "AWS::Route53Resolver::ResolverRuleAssociation" -> "ResolverRuleAssociationId";
+            case "AWS::Route53Resolver::ResolverRule" -> "ResolverRuleId";
             default -> "Id";
         };
     }
