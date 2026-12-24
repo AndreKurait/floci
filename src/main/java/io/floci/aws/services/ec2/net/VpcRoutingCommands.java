@@ -442,6 +442,24 @@ final class VpcRoutingCommands {
                 + internal + " snat to " + external + "\n");
     }
 
+    /**
+     * Gives what leaves by the VPC's interface the namespace's VPC address. A connection takes its own address when it
+     * begins, from the route that its destination has then. One to a public address that no route leads to yet, such as
+     * that of an instance which has just started, takes {@code controlAddress}, on whose network Docker gave that
+     * address out, and keeps it: by the route that comes a moment later its packets would leave with an address that
+     * the VPC does not have, and no gateway would take them, however often they are sent again.
+     */
+    static String vpcSource(String privateAddress, String controlAddress, String privateDevice) {
+        String internal = VpcRouteSelection.ipv4(privateAddress);
+        String control = VpcRouteSelection.ipv4(controlAddress);
+        return """
+                add table ip floci_vpc_source
+                add chain ip floci_vpc_source outgoing { type nat hook postrouting priority srcnat; }
+                flush chain ip floci_vpc_source outgoing
+                """ + (internal.equals(control) ? "" : "add rule ip floci_vpc_source outgoing oifname \""
+                + device(privateDevice) + "\" ip saddr " + control + " snat to " + internal + "\n");
+    }
+
     static String publicInstanceSource(String privateAddress, String publicAddress, String publicDevice) {
         return publicInstanceSource(privateAddress, publicAddress, publicDevice,
                 List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS));

@@ -1717,7 +1717,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 nativeAddress.address(), identity.logicalAddress(), publicIngressDevices,
                 VpcFrontendIngress.decisions(vpc, routes, topology.gateways));
         Map<String, String> translatedRoutes = Map.of();
-        StringBuilder translations = new StringBuilder();
+        StringBuilder translations = new StringBuilder(VpcRoutingCommands.vpcSource(identity.logicalAddress(),
+                identity.transportAddress(), endpoint.privateDevice));
         if (endpoint.publicAddress != null && endpoint.publicAddress.separateTransport()) {
             NativePublicAddress address = endpoint.publicAddress;
             translations.append(VpcRoutingCommands.publicInstanceSources(identity.logicalAddress(), address.address(),
