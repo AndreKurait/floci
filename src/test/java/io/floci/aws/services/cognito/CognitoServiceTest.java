@@ -6750,6 +6750,46 @@ class CognitoServiceTest {
         assertEquals(Set.of("sub", "given_name"), getUserAttributeNames(client, "omar", pool));
     }
 
+    private UserPoolClient clientWithLists(UserPool pool, String name, List<String> read, List<String> write) {
+        return service.createUserPoolClient(pool.getId(), name, false, false, List.of(), List.of(),
+                null, List.of(), null, ALL_AUTH_FLOWS, null, null, List.of(), null, read, null, null, null, write,
+                null, null);
+    }
+
+    private void updateClientLists(UserPool pool, UserPoolClient client, List<String> read, List<String> write) {
+        service.updateUserPoolClient(pool.getId(), client.getClientId(), null, null, null, null, null, null, null,
+                null, null, null, null, null, read, null, null, null, write, null, null, null, null);
+    }
+
+    @Test
+    void clientCreateRefusesAnUnknownNameAndAVerificationFlagInItsLists() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ClientNamesPool"), "us-east-1");
+
+        assertEquals("Invalid read attributes specified while creating a client", assertThrows(AwsException.class,
+                () -> clientWithLists(pool, "read-client", List.of("custom:nosuch"), List.of())).getMessage());
+        assertEquals("Invalid write attributes specified while creating a client", assertThrows(AwsException.class,
+                () -> clientWithLists(pool, "flag-client", List.of(), List.of("email_verified"))).getMessage());
+        assertEquals("Invalid write attributes specified while creating a client", assertThrows(AwsException.class,
+                () -> clientWithLists(pool, "unknown-client", List.of(), List.of("custom:nosuch"))).getMessage());
+        assertEquals(List.of("email"), clientWithLists(pool, "named-client", List.of("email"), List.of("email"))
+                .getReadAttributes());
+    }
+
+    @Test
+    void clientUpdateRefusesNewUnknownNamesButKeepsAStoredListItDoesNotChange() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "StoredClientNamesPool"), "us-east-1");
+        UserPoolClient client = clientWithLists(pool, "stored-client", List.of("email"), List.of());
+        client.setReadAttributes(List.of("custom:gone"));
+
+        assertEquals("Invalid read attributes specified while updating a client", assertThrows(AwsException.class,
+                () -> updateClientLists(pool, client, List.of("custom:gone", "custom:new"), null)).getMessage());
+        updateClientLists(pool, client, List.of("custom:gone"), null);
+        assertEquals(List.of("custom:gone"), service.describeUserPoolClient(pool.getId(), client.getClientId())
+                .getReadAttributes());
+        assertEquals("Invalid write attributes specified while updating a client", assertThrows(AwsException.class,
+                () -> updateClientLists(pool, client, null, List.of("email_verified"))).getMessage());
+    }
+
     // =========================================================================
     // SECRET_HASH validation
     // =========================================================================

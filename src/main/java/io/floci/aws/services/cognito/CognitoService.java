@@ -1416,6 +1416,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         validateAuthSessionValidity(authSessionValidity);
         validatePropagateAdditionalUserContextData(enablePropagateAdditionalUserContextData, generateSecret);
         UserPool userPool = describeUserPoolRefusingSilently(userPoolId);
+        requireKnownClientAttributes(userPool, readAttributes, writeAttributes, null, "creating");
         String clientId = clientIdFor(userPool, clientName);
         UserPoolClient client = requestedClientSettings(clientName, allowedOAuthFlowsUserPoolClient,
                 allowedOAuthFlows, allowedOAuthScopes, analyticsConfiguration, callbackURLs, defaultRedirectURI,
@@ -1627,6 +1628,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         validateAuthSessionValidity(authSessionValidity);
         synchronized (poolLock(userPoolId)) {
             UserPoolClient stored = addressedUserPoolClient(userPoolId, clientId);
+            requireKnownClientAttributes(describeUserPool(userPoolId), readAttributes, writeAttributes, stored,
+                    "updating");
             validatePropagateAdditionalUserContextData(enablePropagateAdditionalUserContextData,
                     stored.isGenerateSecret());
             UserPoolClient settings = requestedClientSettings(
@@ -1750,7 +1753,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 ? List.of("COGNITO")
                 : normalizeStringList(supportedIdentityProviders));
         settings.setTokenValidityUnits(copiedTokenValidityUnits);
-        requireNamedWriteAttributes(writeAttributes);
+        requireNamedAttributes(readAttributes, "readAttributes");
+        requireNamedAttributes(writeAttributes, "writeAttributes");
         settings.setWriteAttributes(normalizeStringList(writeAttributes));
         settings.setRefreshTokenRotation(copyObjectMap(refreshTokenRotation));
         settings.setEnableTokenRevocation(enableTokenRevocation != null ? enableTokenRevocation : Boolean.TRUE);
@@ -6922,18 +6926,54 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * AWS refuses a blank name in a client's WriteAttributes when the client is created or updated; the text is AWS's
-     * validation message for a list with an empty member. An unset or empty list is not refused.
+     * A client's read and write lists name the pool's attributes (standard and custom), and a write list cannot name a
+     * verification flag. A name the stored client already lists is not checked again, so an update that keeps a list
+     * still works. Blank names are left to {@link #requireNamedAttributes}. Only the create texts are recorded.
      */
-    private static void requireNamedWriteAttributes(List<String> writeAttributes) {
-        if (writeAttributes == null || writeAttributes.stream().allMatch(name -> name != null && !name.isBlank())) {
+    private static void requireKnownClientAttributes(UserPool pool, List<String> readAttributes,
+                                                     List<String> writeAttributes, UserPoolClient stored,
+                                                     String action) {
+        Set<String> known = CognitoStandardAttributes.merge(pool.getSchemaAttributes()).stream()
+                .map(attribute -> (String) attribute.get("Name"))
+                .collect(Collectors.toSet());
+        for (String name : namesNotIn(readAttributes, stored == null ? null : stored.getReadAttributes())) {
+            if (!known.contains(name) && !"oidc:profile".equals(name)) {
+                throw new AwsException("InvalidParameterException",
+                        "Invalid read attributes specified while " + action + " a client", 400);
+            }
+        }
+        for (String name : namesNotIn(writeAttributes, stored == null ? null : stored.getWriteAttributes())) {
+            boolean verificationFlag = List.of("email_verified", "phone_number_verified").contains(name);
+            if (verificationFlag || (!known.contains(name) && !"oidc:profile".equals(name))) {
+                throw new AwsException("InvalidParameterException",
+                        "Invalid write attributes specified while " + action + " a client", 400);
+            }
+        }
+    }
+
+    private static List<String> namesNotIn(List<String> names, List<String> stored) {
+        if (names == null) {
+            return List.of();
+        }
+        return names.stream()
+                .filter(name -> name != null && !name.isBlank() && (stored == null || !stored.contains(name)))
+                .toList();
+    }
+
+    /**
+     * AWS refuses a blank name in a client's WriteAttributes when the client is created or updated; the text is AWS's
+     * validation message for a list with an empty member, recorded for WriteAttributes only. ReadAttributes takes the
+     * same validation message, unrecorded. An unset or empty list is not refused.
+     */
+    private static void requireNamedAttributes(List<String> names, String member) {
+        if (names == null || names.stream().allMatch(name -> name != null && !name.isBlank())) {
             return;
         }
-        String named = writeAttributes.stream()
+        String named = names.stream()
                 .filter(name -> name != null && !name.isBlank())
                 .collect(Collectors.joining(", "));
         throw new AwsException("InvalidParameterException", "1 validation error detected: Value '[" + named
-                + "]' at 'writeAttributes' failed to satisfy constraint: Member must satisfy constraint: [Member must "
+                + "]' at '" + member + "' failed to satisfy constraint: Member must satisfy constraint: [Member must "
                 + "have length less than or equal to 2048, Member must have length greater than or equal to 1]", 400);
     }
 

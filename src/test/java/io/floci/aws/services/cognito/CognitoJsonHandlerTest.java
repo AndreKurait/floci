@@ -454,6 +454,14 @@ class CognitoJsonHandlerTest {
         assertEquals("InvalidParameterException", created.getErrorCode());
         assertEquals(refusal, created.getMessage());
 
+        ObjectNode readReq = mapper.createObjectNode();
+        readReq.put("UserPoolId", poolId);
+        readReq.put("ClientName", "blank-read-client");
+        readReq.putArray("ReadAttributes").add("");
+        AwsException readRefused = assertThrows(AwsException.class,
+                () -> handler.handle("CreateUserPoolClient", readReq, "us-east-1"));
+        assertEquals(refusal.replace("'writeAttributes'", "'readAttributes'"), readRefused.getMessage());
+
         ObjectNode validReq = mapper.createObjectNode();
         validReq.put("UserPoolId", poolId);
         validReq.put("ClientName", "named-write-client");
