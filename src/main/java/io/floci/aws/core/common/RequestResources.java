@@ -2112,14 +2112,29 @@ public final class RequestResources {
             String value = position.matches() ? bodyValue(ctx, position.group(1).substring(1).split("\\."))
                     : where.startsWith("{") ? labels.get(where.substring(1, where.length() - 1))
                     : where.startsWith("^") ? headerValue(ctx, where.substring(1))
-                    : where.startsWith("<") ? XmlParser.extractFirst(IamConditionContextResolver.sentText(ctx),
-                            where.substring(1, where.length() - 1), null)
+                    : where.startsWith("<") ? elementText(IamConditionContextResolver.sentText(ctx),
+                            where.substring(1, where.length() - 1).split("\\."))
                     : query == null ? null : query.getFirst(where.substring(1));
             if (value != null) {
                 values.put(member, value);
             }
         });
         return values;
+    }
+
+    /**
+     * The text of the first element of the one name, or of the last of several, each held by the one before it, as a
+     * handler reading a structure of its body reads it (CloudFront's {@code DomainControlValidationResource}).
+     */
+    private static String elementText(String xml, String[] names) {
+        if (names.length == 1) {
+            return XmlParser.extractFirst(xml, names[0], null);
+        }
+        XmlParser.XmlElement element = XmlParser.extractElementTree(xml, names[0]);
+        for (int held = 1; held < names.length && element != null; held++) {
+            element = element.child(names[held]);
+        }
+        return element == null || element.text().isEmpty() ? null : element.text();
     }
 
     /** The value of the request's header {@code name}; none for one it does not send, or sends empty. */

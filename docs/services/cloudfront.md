@@ -191,7 +191,7 @@ The service model does not spell every outcome out, so these are Floci's reading
   have their first half hidden (`***************ohWzv1b9It8JABC`, `******112233`), as AWS shows them. An
   unknown tenant is `EntityNotFound` ("The specified distribution tenant doesn't exist."), and an unknown
   distribution `EntityNotFound` ("The specified distribution does not exist."). `Marker` and `MaxItems`
-  page the list.
+  page the list. The call is authorized on the distribution or tenant it names.
 - `AWS::CloudFront::DistributionTenant` updates are declarative: a template that drops
   `ConnectionGroupId` moves the tenant back to the account's default connection group, which is what
   a create without it picks. `ManagedCertificateRequest` requests the managed certificate on create, and on

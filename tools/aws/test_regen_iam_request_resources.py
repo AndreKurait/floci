@@ -358,6 +358,33 @@ def test_a_rest_xml_request_with_every_member_in_its_body_is_read_for_the_string
     assert r.read_resources("svc:DeleteLogConfig", ["log-config"], formats, models) == [by_arn]
 
 
+def test_a_rest_xml_request_names_a_type_by_its_id_in_a_structure_of_such_ids():
+    # CloudFront's ListDomainConflicts.
+    formats = {"site": "arn:${Partition}:svc::${Account}:site/${SiteId}",
+               "site-tenant": "arn:${Partition}:svc::${Account}:site-tenant/${Id}"}
+    def rows(*fields: str, protocol: str = "rest-xml", resources: list[dict] = [], **other: str) -> list[dict]:
+        shapes = {"String": {"type": "string"},
+                  "Holder": {"type": "structure", "members": {field: {"shape": "String"} for field in fields}},
+                  "In": {"type": "structure", "members": {"Domain": {"shape": "String", **other},
+                                                          "Resource": {"shape": "Holder"}}}}
+        given = {"shape": "In", "locationName": "ListClashesRequest"}
+        models = {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": protocol}, "shapes": shapes,
+                          "operations": {"ListClashes": {"input": given}}}}
+        found = r.with_structure_ids(resources, "ListClashes", list(formats), formats, models)
+        located = r.located_members(models, "ListClashes")[0]
+        for row in found:
+            for path in row["fill"].values():
+                assert located.get(path) == f"<ListClashesRequest.{path}>" and r.LOCATED_RE.match(located[path])
+        return found
+    assert rows("SiteId", "SiteTenantId") == [{"type": "site", "fill": {"SiteId": "Resource.SiteId"}},
+                                              {"type": "site-tenant", "fill": {"Id": "Resource.SiteTenantId"}}]
+    # A structure holding anything else says more than what the request is for, a member outside the body names what it
+    # is for, and a JSON body is read by the other rules.
+    assert rows("SiteId", "Comment") == rows("SiteId", "OwnerId") == rows("SiteId", "SiteTenantName") == []
+    assert rows("SiteId", location="uri", locationName="Domain") == rows("SiteId", protocol="rest-json") == []
+    named = [{"type": "site", "fill": {}}]
+    assert r.with_structure_ids(named, "ListClashes", list(formats), formats, {}) == named
+
 
 def test_a_rest_xml_requests_path_member_documented_as_the_types_identifier_names_it():
     # CloudFront's GetManagedCertificateDetails, whose operation is named after no type its action acts on.

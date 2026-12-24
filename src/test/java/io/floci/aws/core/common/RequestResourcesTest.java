@@ -3520,6 +3520,25 @@ class RequestResourcesTest {
         assertEquals(List.of(), realtimeLogConfigs("application/xml", StandardCharsets.UTF_8, ""));
     }
 
+    /** One the table locates in a structure is read from that structure of the request alone, as the handler does. */
+    @Test
+    void aRestXmlRequestsMemberIsReadFromTheStructureTheTableLocatesItIn() {
+        String holder = "<DomainControlValidationResource>%s</DomainControlValidationResource>";
+        assertEquals(List.of("arn:aws:cloudfront::111111111111:distribution/E1"), domainConflicts(
+                "<DistributionId>E0</DistributionId>" + holder.formatted("<DistributionId>E1</DistributionId>")
+                        + holder.formatted("<DistributionId>E2</DistributionId>")));
+        assertEquals(List.of("arn:aws:cloudfront::111111111111:distribution-tenant/dt_1"), domainConflicts(
+                holder.formatted("<DistributionId/><DistributionTenantId>dt_1</DistributionTenantId>")));
+        assertEquals(List.of(), domainConflicts("<DistributionId>E0</DistributionId>" + holder.formatted("")));
+        assertEquals(List.of(), domainConflicts("<Domain>www.example.com</Domain>"));
+    }
+
+    private static List<String> domainConflicts(String elements) {
+        return RequestResources.of("cloudfront:ListDomainConflicts", request("application/xml",
+                ("<ListDomainConflictsRequest>" + elements + "</ListDomainConflictsRequest>")
+                        .getBytes(StandardCharsets.UTF_8)), "aws", "us-east-1", "111111111111");
+    }
+
     private static List<String> realtimeLogConfigs(String mediaType, Charset charset, String elements) {
         ContainerRequestContext request = request(mediaType,
                 ("<DeleteRealtimeLogConfigRequest>" + elements + "</DeleteRealtimeLogConfigRequest>").getBytes(charset));

@@ -33,8 +33,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OperationsCheckedOnEveryResourceTest {
 
     private static final Map<String, String> REVIEWED = Map.ofEntries(
-            entry("cloudfront:ListDomainConflicts", "names its distribution or tenant in a structure of an XML body, "
-                    + "which the table does not read"),
             entry("cloudtrail:StartQuery", "not served: the handler naming it is CloudWatch Logs'"),
             entry("cloudwatch:GetMetricData", "AWS does not require its type, dataset, and a request names none"),
             entry("cloudwatch:ListAlarmMuteRules", "not served: answered as an unknown operation"),

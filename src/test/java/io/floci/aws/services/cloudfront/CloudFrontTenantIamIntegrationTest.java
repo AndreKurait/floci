@@ -18,11 +18,13 @@ import software.amazon.awssdk.services.cloudfront.model.ConnectionGroup;
 import software.amazon.awssdk.services.cloudfront.model.CreateConnectionGroupResponse;
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionResponse;
 import software.amazon.awssdk.services.cloudfront.model.CreateDistributionTenantResponse;
+import software.amazon.awssdk.services.cloudfront.model.DistributionResourceId;
 import software.amazon.awssdk.services.cloudfront.model.DistributionTenant;
 
 import java.net.URI;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -125,6 +127,28 @@ class CloudFrontTenantIamIntegrationTest {
             assertDenied(() -> caller.getConnectionGroup(r -> r.identifier(identifier)));
         }
         assertDenied(() -> caller.getConnectionGroupByRoutingEndpoint(r -> r.routingEndpoint(theirs.routingEndpoint())));
+    }
+
+    /** Neither has a certificate, which CloudFront says once it has let the caller in. */
+    @Test
+    void domainConflictsAreListedForTheDistributionOrTenantTheRequestNames() {
+        DistributionTenant mine = own.distributionTenant();
+        String distributionId = distribution.distribution().id();
+
+        allow("ListDomainConflicts", mine.arn());
+        for (String identifier : List.of(mine.id(), mine.name(), mine.arn())) {
+            assertAwsError("InvalidArgument", 400, () -> conflicts(r -> r.distributionTenantId(identifier)));
+        }
+        assertDenied(() -> conflicts(r -> r.distributionTenantId(other.distributionTenant().id())));
+        assertDenied(() -> conflicts(r -> r.distributionId(distributionId)));
+
+        allow("ListDomainConflicts", distribution.distribution().arn());
+        assertAwsError("InvalidArgument", 400, () -> conflicts(r -> r.distributionId(distributionId)));
+        assertDenied(() -> conflicts(r -> r.distributionTenantId(mine.id())));
+    }
+
+    private void conflicts(Consumer<DistributionResourceId.Builder> named) {
+        caller.listDomainConflicts(r -> r.domain("www.example.com").domainControlValidationResource(named));
     }
 
     private void allow(String actions, String arn) {

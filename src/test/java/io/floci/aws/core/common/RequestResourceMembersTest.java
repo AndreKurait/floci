@@ -1423,13 +1423,13 @@ class RequestResourceMembersTest {
                     Map<String, String> headers = new LinkedHashMap<>();
                     StringBuilder elements = new StringBuilder();
                     given.forEach((member, value) -> {
-                        String where = member.field() == null && !member.list() ? located.get(member.name()) : null;
+                        String where = located.get(member.path());
                         if (where != null && where.startsWith("{")) {
                             labels.put(where.substring(1, where.length() - 1), value);
                         } else if (where != null && where.startsWith("^")) {
                             headers.put(where.substring(1), value);
                         } else if (where != null && where.startsWith("<")) {
-                            elements.append(where).append(value).append("</").append(where.substring(1));
+                            elements.append(element(where, value));
                         } else if (where != null) {
                             query.add(where.substring(1), value);
                         }
@@ -1512,7 +1512,7 @@ class RequestResourceMembersTest {
                 } else if (where != null && where.startsWith("^")) {
                     headers.put(where.substring(1), "x");
                 } else if (where != null && where.startsWith("<")) {
-                    elements.append(where).append("x</").append(where.substring(1));
+                    elements.append(element(where, "x"));
                 } else if (where != null) {
                     query.add(where.substring(1), "x");
                 } else {
@@ -1676,6 +1676,13 @@ class RequestResourceMembersTest {
         return given.entrySet().stream().flatMap(entry -> Stream.of(entry.getKey().name(), entry.getKey().path())
                         .distinct().map(name -> Map.entry(name, entry.getValue())))
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (a, b) -> a));
+    }
+
+    /** The element of an XML body the table locates a member in, {@code <Name>}, in those that hold it. */
+    private static String element(String where, String value) {
+        List<String> names = List.of(where.substring(1, where.length() - 1).split("\\."));
+        return names.stream().map(name -> "<" + name + ">").collect(Collectors.joining()) + value
+                + names.reversed().stream().map(name -> "</" + name + ">").collect(Collectors.joining());
     }
 
     /** Whether every request of its operation names the resource: no member names it and no member's value selects it. */

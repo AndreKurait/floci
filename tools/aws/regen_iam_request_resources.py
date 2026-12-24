@@ -1342,9 +1342,10 @@ LOCATED_ONLY_PROTOCOLS = {"rest-xml"}
 BODY_LOCATIONS = (None, "")
 # Where a REST request carries a member outside its body, as the file writes it: a label of its path, `{Name}`, a
 # parameter of its query, `?name`, or a header, `^Name` (SageMaker Runtime's InvokeEndpoint names the inference
-# component it invokes in `X-Amzn-SageMaker-Inference-Component`); or in which element of an XML body, `<Name>`. A label
-# may hold a hyphen, as API Gateway v2's `/v2/tags/{resource-arn}` does.
-LOCATED_RE = re.compile(r"^(\{[A-Za-z0-9_-]+\}|\?[A-Za-z0-9_.-]+|\^[A-Za-z0-9-]+|<[A-Za-z0-9]+>)$")
+# component it invokes in `X-Amzn-SageMaker-Inference-Component`); or in which element of an XML body, `<Name>`, or
+# `<Root.Holder.Name>` for one that the elements named before it hold. A label may hold a hyphen, as API Gateway v2's
+# `/v2/tags/{resource-arn}` does.
+LOCATED_RE = re.compile(r"^(\{[A-Za-z0-9_-]+\}|\?[A-Za-z0-9_.-]+|\^[A-Za-z0-9-]+|<[A-Za-z0-9]+(\.[A-Za-z0-9]+)*>)$")
 
 
 @functools.lru_cache(maxsize=1 << 18)
@@ -3856,8 +3857,9 @@ def _group_depths(pattern: str) -> Iterator[tuple[int, str, int]]:
 
 def located_members(models: dict[str, dict], operation: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
     """The members of a REST request that its path, its query or its headers carry, holding a string, by name, with
-    where: `{Label}` for a label of its path, `?name` for a parameter of its query, `^Name` for a header. The reader
-    lays them over the request's body under their names, so a resource reads them as it reads a member of the body.
+    where: `{Label}` for a label of its path, `?name` for a parameter of its query, `^Name` for a header, `<Name>` for
+    an element of an XML body (`_element`, `_nested_elements`). The reader lays them over the request's body under their
+    names, so a resource reads them as it reads a member of the body.
 
     A member every client of the operation locates alike is in the first map; one its clients locate apart, or some
     locate and another's read body carries, is in the second, under each client locating it, whose vendored route tells
@@ -3878,6 +3880,8 @@ def located_members(models: dict[str, dict], operation: str) -> tuple[dict[str, 
             if where is None and _reading(model) == "all" and member.get("location") in BODY_LOCATIONS:
                 in_body.setdefault(name, set()).add(client)
             shape = model["shapes"][member["shape"]]
+            if locating:
+                found.update(_nested_elements(model, operation, name))
             if not locating or where is None or (_strings(model, shape) != "" and shape["type"] not in ("integer", "long")):
                 continue
             found[name] = where
@@ -3922,6 +3926,45 @@ def _element(model: dict, operation: str, name: str) -> str | None:
             or model["shapes"][members[name]["shape"]]["type"] != "string":
         return None
     return "<" + members[name].get("locationName", name) + ">"
+
+
+def _nested_elements(model: dict, operation: str, name: str) -> dict[str, str]:
+    """The strings of a structure at the top of a REST-XML request that carries every member in its body, by path, with
+    where the body holds each: `DomainControlValidationResource.DistributionId` in
+    `<ListDomainConflictsRequest.DomainControlValidationResource.DistributionId>`, its elements from the request's own
+    down, as each may be the name of another element too."""
+    given = model["operations"][operation]["input"]
+    members = model["shapes"][given["shape"]]["members"]
+    shape = model["shapes"][members[name]["shape"]]
+    if not LOCATED_ONLY_PROTOCOLS & _protocols(model) or shape["type"] != "structure" or "locationName" not in given \
+            or any(member.get("location") not in BODY_LOCATIONS for member in members.values()):
+        return {}
+    holder = given["locationName"] + "." + members[name].get("locationName", name)
+    return {f"{name}.{field}": f"<{holder}.{ref.get('locationName', field)}>"
+            for field, ref in shape.get("members", {}).items()
+            if _strings(model, model["shapes"][ref["shape"]]) == "" and not ref.get("xmlAttribute")}
+
+
+def with_structure_ids(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                       models: dict[str, dict]) -> list[dict]:
+    """The resources, or, for a REST-XML request that names none another rule reads, each type of the action by its id
+    in a structure whose every member is the id of one, named after it: CloudFront's ListDomainConflicts takes "the
+    standard distribution or distribution tenant" as a `DomainControlValidationResource` of a `DistributionId` or a
+    `DistributionTenantId`. A request naming neither is checked as before."""
+    if resources:
+        return resources
+    ids = {stem(kind): (kind, own[0]) for kind in types if len(own := [
+        variable for variable in VARIABLE_RE.findall(formats.get(kind, "")) if variable not in KNOWN_VARIABLES]) == 1}
+    for model in models.values():
+        if "input" not in model["operations"].get(operation, {}):
+            continue
+        for name, member in model["shapes"][model["operations"][operation]["input"]["shape"]]["members"].items():
+            fields = model["shapes"][member["shape"]].get("members", {})
+            if fields and all(field.endswith("Id") and stem(field) in ids for field in fields) \
+                    and len(_nested_elements(model, operation, name)) == len(fields):
+                return [{"type": ids[stem(field)][0], "fill": {ids[stem(field)][1]: f"{name}.{field}"}}
+                        for field in sorted(fields)]
+    return resources
 
 
 def _strings(model: dict, shape: dict) -> str | None:
@@ -6544,6 +6587,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     resources = with_required_container(resources, formats, required)
     resources = with_required_held(resources, operation, formats, required)
     resources = with_required_source(resources, operation, formats, required, models)
+    resources = with_structure_ids(resources, operation.split(":", 1)[1], types, formats, models)
     resources = with_single_values(resources, known_formats, single_values(models))
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
     # instance's volumes whatever snapshot a mapping names.
@@ -6574,7 +6618,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     if query_lists:
         entry["queryLists"] = query_lists
     shared, apart = located_members(models, operation.split(":", 1)[1])
-    located = {member: where for member, where in shared.items() if member in named}
+    paths = _paths(resources) | _paths(creates) | _paths(makes)
+    located = {member: where for member, where in shared.items() if member in named | paths}
     if located:
         entry["located"] = located
     located_apart = {client: kept for client, found in apart.items()
@@ -13238,10 +13283,10 @@ def validate(document: dict) -> list[str]:
             problems.append(f"{operation} has invalid Query list member names")
         located = entry.get("located", {})
         if not isinstance(located, dict) or not located and "located" in entry or not all(
-                isinstance(member, str) and PATH_RE.match(member) and isinstance(where, str) and LOCATED_RE.match(where)
-                for member, where in located.items()):
+                isinstance(member, str) and BODY_PATH_RE.match(member) and isinstance(where, str)
+                and LOCATED_RE.match(where) for member, where in located.items()):
             problems.append(f"{operation} does not give each member it locates a label of its path, a parameter of "
-                            f"its query or a header")
+                            f"its query, a header or an element of its body")
         apart = entry.get("locatedApart", {})
         if not isinstance(apart, dict) or not apart and "locatedApart" in entry or not all(
                 client_of(client) in REST_CLIENTS and re.fullmatch(r"[a-z0-9][a-z0-9-]*(@\d{4}-\d{2}-\d{2})?", client)
