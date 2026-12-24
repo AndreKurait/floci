@@ -1495,6 +1495,7 @@ class AppSyncCfnProvisionerTest {
     @Test
     void aRestoreThatFailsKeepsTheSnapshotForTheNextAttempt() throws Exception {
         DataSource before = new DataSource();
+        before.setDataSourceArn("arn:ds");
         before.setName("accountDB");
         before.setType(DataSourceType.AMAZON_DYNAMODB);
         when(appSync.getDataSource(API_ID, "accountDB")).thenReturn(before);

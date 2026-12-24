@@ -31,6 +31,7 @@ import tools.jackson.databind.node.StringNode;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,6 +42,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Provisions the AppSync resource types a GraphQL API is deployed from: the API itself, its schema,
@@ -97,6 +100,14 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
 
     /** The service's own "already gone", tolerated on delete and nothing else. */
     private static final String NOT_FOUND = "NotFoundException";
+
+    /** The resource part of the ARN that is a replaced entity's physical id, taken back apart to address it. */
+    private static final Pattern DATA_SOURCE_ARN =
+            Pattern.compile(AppSyncResourceType.DATA_SOURCE.resource("([^/]+)", "([^/]+)"));
+    private static final Pattern FUNCTION_ARN =
+            Pattern.compile(AppSyncResourceType.FUNCTION.resource("([^/]+)", "([^/]+)"));
+    private static final Pattern RESOLVER_ARN =
+            Pattern.compile(AppSyncResourceType.RESOLVER.resource("([^/]+)", "([^/]+)", "([^/]+)"));
 
     /**
      * Properties whose value is a free-form map, not a shape with member names: their keys are data
@@ -202,6 +213,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         r.getAttributes().remove(CfnRollback.APPSYNC_UPDATE_SNAPSHOT_ATTR);
+        ReplacementCleanup.endRollbackRetry(r);
         switch (r.getResourceType()) {
             case GRAPHQL_API -> provisionGraphqlApi(r, props, ctx);
             case GRAPHQL_SCHEMA -> provisionSchema(r, props, ctx);
@@ -346,6 +358,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
     // ── DataSource ───────────────────────────────────────────────────────────
 
     private void provisionDataSource(StackResource r, JsonNode props, ProvisionContext ctx) {
+        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         Map<String, Object> req = camelisedProperties(props, ctx);
         String apiId = requiredApiId(req, DATA_SOURCE);
         String name = str(req.get("name"));
@@ -374,11 +387,13 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("DataSourceArn", ds.getDataSourceArn());
         r.getAttributes().put("Name", ds.getName());
         r.getAttributes().put("ApiId", apiId);
+        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     // ── FunctionConfiguration ────────────────────────────────────────────────
 
     private void provisionFunction(StackResource r, JsonNode props, ProvisionContext ctx) {
+        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         Map<String, Object> req = camelisedProperties(props, ctx);
         String apiId = requiredApiId(req, FUNCTION_CONFIGURATION);
         readTextsFromS3(req, FUNCTION_CONFIGURATION, ctx);
@@ -408,11 +423,13 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put("DataSourceName", fn.getDataSourceName());
         }
         r.getAttributes().put("ApiId", apiId);
+        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     // ── Resolver ─────────────────────────────────────────────────────────────
 
     private void provisionResolver(StackResource r, JsonNode props, ProvisionContext ctx) {
+        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         Map<String, Object> req = camelisedProperties(props, ctx);
         String apiId = requiredApiId(req, RESOLVER);
         readTextsFromS3(req, RESOLVER, ctx);
@@ -448,6 +465,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("TypeName", typeName);
         r.getAttributes().put("FieldName", fieldName);
         r.getAttributes().put("ApiId", apiId);
+        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     // ── ApiKey ───────────────────────────────────────────────────────────────
@@ -483,13 +501,17 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
     // ── Rollback ─────────────────────────────────────────────────────────────
 
     /**
-     * Puts an entity this update changed in place back to the members it had before, and answers
-     * false for one it did not: a resource the failed update created is deleted by the engine, and
-     * a replacement leaves no snapshot. The snapshot is spent only once the restore succeeded, so
-     * a restore that throws keeps it for the next attempt.
+     * Undoes the update of a resource: one that moved to another entity names the prior one again
+     * and has the one it created deleted, and one this update changed in place gets back the members
+     * it had before. Answers false for a resource the update did not touch: one the failed update
+     * created is deleted by the engine. The snapshot is spent only once the restore succeeded, so a
+     * restore that throws keeps it for the next attempt.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (ReplacementCleanup.rollback(resource, this::deleteDisplaced)) {
+            return true;
+        }
         if (!resource.getAttributes().containsKey(CfnRollback.APPSYNC_UPDATE_SNAPSHOT_ATTR)) {
             return false;
         }
@@ -507,15 +529,17 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.APPSYNC_UPDATE_SNAPSHOT_ATTR);
     }
 
+    /** Deletes the entities a committed update moved the resource away from, as CloudFormation's cleanup does. */
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.APPSYNC_UPDATE_SNAPSHOT_ATTR);
-        return UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::deleteDisplaced);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.APPSYNC_UPDATE_SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
     }
 
     /**
@@ -670,6 +694,39 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         CfnDeletes.safeDelete("AppSync " + description, childId, () -> delete.accept(childId), NOT_FOUND);
+    }
+
+    /**
+     * Deletes an entity an update replaced, or a replacement a rollback gives up. Only its ARN is
+     * recorded, so the API id and the name, function id or field come back out of it.
+     */
+    private void deleteDisplaced(String resourceType, String physicalId, String region) {
+        switch (resourceType) {
+            case DATA_SOURCE -> {
+                Matcher parts = arnParts(DATA_SOURCE_ARN, physicalId);
+                CfnDeletes.safeDelete("AppSync data source", parts.group(2),
+                        () -> appSyncService.deleteDataSource(parts.group(1), parts.group(2)), NOT_FOUND);
+            }
+            case FUNCTION_CONFIGURATION -> {
+                Matcher parts = arnParts(FUNCTION_ARN, physicalId);
+                CfnDeletes.safeDelete("AppSync function", parts.group(2),
+                        () -> appSyncService.deleteFunction(parts.group(1), parts.group(2)), NOT_FOUND);
+            }
+            case RESOLVER -> {
+                Matcher parts = arnParts(RESOLVER_ARN, physicalId);
+                CfnDeletes.safeDelete("AppSync resolver", parts.group(3),
+                        () -> appSyncService.deleteResolver(parts.group(1), parts.group(2), parts.group(3)), NOT_FOUND);
+            }
+            default -> throw new IllegalStateException("AppSyncCfnProvisioner replaces no " + resourceType);
+        }
+    }
+
+    private static Matcher arnParts(Pattern pattern, String physicalId) {
+        Matcher parts = pattern.matcher(AwsArnUtils.parse(physicalId).resource());
+        if (!parts.matches()) {
+            throw new IllegalArgumentException("Not the ARN of the AppSync entity expected: " + physicalId);
+        }
+        return parts;
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
