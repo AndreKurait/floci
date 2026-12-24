@@ -56,6 +56,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.DockerPlatforms;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.NamedSubnetVpcs;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
@@ -1393,6 +1394,28 @@ class ContainerLauncherTest {
             verify(lifecycleManager).create(spec.capture(), eq(expectedPlatform));
         }
         assertEquals("registry.example/node:" + expectedImage, spec.getValue().image());
+    }
+
+    /** Java's code runs on any processor, a native program only on its own. */
+    @ParameterizedTest
+    @CsvSource({"java21, true", "provided.al2023, false"})
+    void launchFunction_runsAChosenRuntimeOnTheHostsArchitecture(String runtime, boolean onTheHost) throws Exception {
+        String foreign = "linux/amd64".equals(DockerPlatforms.host()) ? "arm64" : "x86_64";
+        EmulatorConfig.LambdaServiceConfig lambda = config.services().lambda();
+        when(lambda.honourArchitectures()).thenReturn(true);
+        when(lambda.hostArchitectureRuntimes()).thenReturn(Optional.of(List.of("java17", "java21")));
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("host-architecture-fn");
+        fn.setRuntime(runtime);
+        fn.setHandler("example.Handler::handle");
+        fn.setCodeLocalPath(Files.createDirectory(tempDir.resolve("host-architecture-code")).toString());
+        fn.setArchitectures(List.of(foreign));
+
+        launcher.launch(fn);
+
+        assertEquals(onTheHost ? DockerPlatforms.host() : DockerPlatforms.forArchitecture(foreign),
+                captureRealContainerPlatform());
+        assertEquals(List.of(foreign), fn.getArchitectures());
     }
 
     @ParameterizedTest

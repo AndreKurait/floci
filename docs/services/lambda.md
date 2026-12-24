@@ -1242,7 +1242,11 @@ tags the update started from.
     its declared `arm64` or `x86_64` architecture. The Docker host must support
     the selected architecture. Foreign architectures require Docker Desktop or
     host emulation such as `binfmt_misc` with QEMU. Floci does not fall back to
-    the host architecture when this setting is enabled.
+    the host architecture when this setting is enabled. Runtimes named in
+    `FLOCI_SERVICES_LAMBDA_HOST_ARCHITECTURE_RUNTIMES` run on it all the same:
+    Java, Node.js or Python code needs no particular processor unless it brings
+    native libraries, and starts many times faster without the emulator.
+    `GetFunction` still reports the declared architecture.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -1250,6 +1254,7 @@ tags the update started from.
 | `FLOCI_SERVICES_LAMBDA_EPHEMERAL` | `false` | Remove containers after each invocation |
 | `FLOCI_SERVICES_LAMBDA_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Reclaim owned Docker containers from previous runs at startup and retry incomplete cleanup on cold starts; disable when deployments share the same owner identity |
 | `FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES` | `false` | Select each function's declared architecture for Docker image pulls and containers |
+| `FLOCI_SERVICES_LAMBDA_HOST_ARCHITECTURE_RUNTIMES` | *(unset)* | Comma-separated runtimes, such as `java17,java21`, that run on the Docker host's architecture although the setting above is on |
 | `FLOCI_SERVICES_LAMBDA_DEFAULT_MEMORY_MB` | `128` | Default function memory (MB) |
 | `FLOCI_SERVICES_LAMBDA_DEFAULT_TIMEOUT_SECONDS` | `3` | Default function timeout (seconds) |
 | `FLOCI_SERVICES_LAMBDA_DURABLE_SWEEP_ENABLED` | `true` | Fire durable execution timers (waits, step retries, execution timeouts, retention expiry) |
