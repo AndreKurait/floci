@@ -703,7 +703,8 @@ public class IamConditionContextResolver {
      * the resource's type, each value of a list ({@link StoredResourceArns#recordedValues}), and the request condition
      * key table's keys holding the time since a date of the record, of the resource's namespace
      * ({@link ElapsedConditionKeys}), and those holding the ARN of what the resource is associated with
-     * ({@link RequestConditionKeys#associatedKeys}: the function of an event source mapping). Null when the action
+     * ({@link RequestConditionKeys#associatedKeys}: the function of an event source mapping) or what it has where the
+     * request sets none ({@link RequestConditionKeys#recordKeys}: a function URL's auth type). Null when the action
      * takes none, the ARN is of no type a table gives such a key, or the record holds nothing there, which is every
      * resource a request names before the value is set on it. Read for each ARN on its own, as the stored tags are, and
      * {@link #withResourceTags} puts them in that ARN's context.
@@ -723,9 +724,14 @@ public class IamConditionContextResolver {
             RequestConditionKeys.associatedKeys(action).forEach((key, associated) -> {
                 if (associated.own()) {
                     own.put(key, List.of(resource));
-                } else if (associated.recordMember() != null && RequestResourceMembers.table().formats()
-                        .get(namespace).get(associated.recordType()).pattern().matcher(resource).matches()) {
+                } else if (associated.recordMember() != null
+                        && isOfType(namespace, associated.recordType(), resource)) {
                     recordKeys.put(key, associated.recordMember());
+                }
+            });
+            RequestConditionKeys.recordKeys(action).forEach((key, held) -> {
+                if (isOfType(namespace, held.type(), resource)) {
+                    recordKeys.put(key, held.member());
                 }
             });
         }
@@ -737,6 +743,10 @@ public class IamConditionContextResolver {
             own.putAll(recorded);
         }
         return own.isEmpty() ? null : own;
+    }
+
+    private static boolean isOfType(String namespace, String type, String resource) {
+        return RequestResourceMembers.table().formats().get(namespace).get(type).pattern().matcher(resource).matches();
     }
 
     private Map<String, List<String>> recordConditions(String resource, Map<String, IamConditionKeys.Resource> keys,

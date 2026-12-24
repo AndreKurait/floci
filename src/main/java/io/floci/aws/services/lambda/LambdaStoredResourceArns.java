@@ -10,6 +10,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -19,9 +20,8 @@ import java.util.Optional;
  * another account's layer version is read in that account alone, the
  * image the caller's MicroVM runs, which the Service Reference checks an action on a running MicroVM on, the
  * durable execution a callback belongs to, which Lambda authorizes a callback request against, the function an event
- * source mapping invokes, and the tags of a
- * function, an event source mapping, a code signing configuration, a web function, a MicroVM image or a network
- * connector.
+ * source mapping invokes, the auth type of a function's URL, and the tags of a function, an event source mapping, a code
+ * signing configuration, a web function, a MicroVM image or a network connector.
  */
 @ApplicationScoped
 public class LambdaStoredResourceArns implements StoredResourceArns {
@@ -79,13 +79,20 @@ public class LambdaStoredResourceArns implements StoredResourceArns {
         };
     }
 
-    /** The {@code FunctionArn} of an event source mapping, as GetEventSourceMapping answers it. */
+    /**
+     * The {@code FunctionArn} of an event source mapping, as GetEventSourceMapping answers it, and the {@code AuthType}
+     * of the URL of a function or an alias, as GetFunctionUrlConfig does.
+     */
     @Override
     public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
-        return members.contains("FunctionArn")
-                ? functions.mappedFunctionArn(arn).map(function -> Map.of("FunctionArn", List.of(function)))
-                        .orElse(Map.of())
-                : Map.of();
+        Map<String, List<String>> values = new LinkedHashMap<>();
+        if (members.contains("FunctionArn")) {
+            functions.mappedFunctionArn(arn).ifPresent(function -> values.put("FunctionArn", List.of(function)));
+        }
+        if (members.contains("AuthType")) {
+            functions.functionUrlAuthType(arn).ifPresent(authType -> values.put("AuthType", List.of(authType)));
+        }
+        return values;
     }
 
     /**

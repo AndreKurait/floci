@@ -23,8 +23,8 @@ what an invocation is checked for, once for each auth type a URL takes, in a sec
 The same page's governance section says too which request member carries a key of the URL. It lists the actions that
 configure a URL, some setting a parameter of the URL ("lambda:CreateFunctionUrlConfig – Create a function URL and set
 its AuthType"), and the condition keys, some describing what the URL has ("lambda:FunctionUrlAuthType – Defines an enum
-value describing the auth type that your function URL uses"). A key is copied with the operations that set the member
-its words name, joined in camel case as the page writes the member, and both sentences.
+value describing the auth type that your function URL uses"). A key is copied with what it describes, the operations
+that set the member its words name, joined in camel case as the page writes the member, and both sentences.
 
 A section, a sentence or an example whose layout changed is refused rather than read short, so a refresh never drops a
 check. Nothing in the output is written by hand: tools/aws/regen_iam_authorized_actions.py reads the auth types against
@@ -64,7 +64,7 @@ LIST_ITEM_RE = re.compile(r'<li class="listitem">\s*<p>(?P<item>.*?)</p>\s*</li>
 SETS_RE = re.compile(r'^<code class="code">lambda:(?P<operation>[A-Za-z]+)</code> – [^<]* its '
                      r'<code class="code">(?P<member>[A-Za-z]+)</code>\.$')
 DESCRIBES_RE = re.compile(r'^<code class="code">(?P<key>lambda:[A-Za-z]+)</code> – Defines an enum value describing the '
-                          r'(?P<words>[a-z]+(?: [a-z]+)*) that your function URL uses\.')
+                          r'(?P<words>[a-z]+(?: [a-z]+)*) that your (?P<described>function URL) uses\.')
 
 
 def text(fragment: str) -> str:
@@ -141,7 +141,7 @@ def keys(page: str) -> list[dict]:
             raise ValueError(f"the governance section of {PAGE} gives {describes.group('key')} as the "
                              f"{describes.group('words')} of a URL, which no action it lists sets: its wording changed")
         found.append({"key": describes.group("key"), "operations": [operation for operation, _ in setting[member]],
-                      "member": member, "row": text(item), "says": [said for _, said in setting[member]]})
+                      "member": member, "describes": describes.group("described"), "row": text(item), "says": [said for _, said in setting[member]]})
     if not found:
         raise ValueError(f"the governance section of {PAGE} describes no key of a URL that an action sets: its wording "
                          f"changed")

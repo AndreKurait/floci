@@ -5977,6 +5977,22 @@ floci populates:
   A vendored source, `tools/aws/sources/lambda-permissions.json`, written by `tools/aws/fetch_lambda_permissions.py`,
   gives the guide's sentence, and the `associatedKeys` section of `request-condition-keys.json` where each action has
   the key: from a member of its request, from the record of the resource it acts on, or as that resource itself.
+- `lambda:FunctionUrlAuthType`: the auth type of a function URL, `AWS_IAM` or `NONE`. The
+  [Lambda developer guide](https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html) says it "Defines an enum value
+  describing the auth type that your function URL uses".
+  - `CreateFunctionUrlConfig` and `UpdateFunctionUrlConfig` carry the `AuthType` they set, an update that sets none no
+    value, and `AddPermission` its `FunctionUrlAuthType`. `InvokeFunctionUrl` carries the one of the URL it invokes.
+  - `GetFunctionUrlConfig` and `DeleteFunctionUrlConfig` set none and carry the one the URL has, that of the function or
+    of the alias their `Qualifier` names, and no value where there is no URL. The
+    [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_lambda.html)
+    gives the key as the "authorization type specified in request", and as available during both, whose requests
+    specify none, so this is Floci's reading and has not been verified against AWS.
+  - The Service Reference lists the key on `ListFunctionUrlConfigs` and `RemovePermission` too. Neither says which value
+    it has there, so Floci gives them none.
+
+  The guide's sentences are in `tools/aws/sources/lambda-function-url-permissions.json`, written by
+  `tools/aws/fetch_lambda_function_url_permissions.py`, and the `recordKeys` section of `request-condition-keys.json`
+  gives the two actions the member of the function's record holding the value.
 - `apigateway:Request/<Name>`: API Gateway's own keys on what a management call carries, which the Service Reference
   lists on the resource types its HTTP-method actions act on, not on the actions. Each is read from the member a
   request names as the key after `Request/`, as it sends it (`disableExecuteApiEndpoint`, v2's `apiKeyRequired`), in

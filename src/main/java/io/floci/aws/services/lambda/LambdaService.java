@@ -5017,6 +5017,25 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return urlConfig;
     }
 
+    /**
+     * The auth type of the URL of the function, or of its alias, of ARN {@code arn}, the one a request in the account
+     * and Region the ARN names acts on. Empty for any other ARN, or where there is no such function, alias or URL.
+     */
+    public Optional<String> functionUrlAuthType(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] function = parsed.resource().split(":", -1);
+        if (function.length < 2 || function.length > 3 || !LambdaResourceType.FUNCTION.stem().equals(function[0])) {
+            return Optional.empty();
+        }
+        Optional<LambdaUrlConfig> url = function.length == 2 || "$LATEST".equals(function[2])
+                ? functionStore.readForAccount(parsed.accountId(), parsed.region(), function[1], "$LATEST")
+                        .map(LambdaFunction::getUrlConfig)
+                : aliasStore == null ? Optional.empty()
+                        : aliasStore.readForAccount(parsed.accountId(), parsed.region(), function[1], function[2])
+                                .map(LambdaAlias::getUrlConfig);
+        return url.map(LambdaUrlConfig::getAuthType);
+    }
+
     public LambdaUrlConfig updateFunctionUrlConfig(String region, String functionName, String qualifier, Map<String, Object> request) {
         validateFunctionUrlQualifier(qualifier);
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);

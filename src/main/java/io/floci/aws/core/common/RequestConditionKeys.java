@@ -543,6 +543,40 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys {@code action} takes that hold what the resource it is checked on has and that its request gives no
+     * value of ({@code recordKeys}), each with the type of that resource and the member of its record: the auth type of
+     * the function URL {@code lambda:DeleteFunctionUrlConfig} deletes, as {@code lambda:FunctionUrlAuthType}.
+     */
+    static Map<String, RecordKey> recordKeys(String action) {
+        return RecordKeys.BY_ACTION.getOrDefault(action, Map.of());
+    }
+
+    /** The member {@code member} of the record of a resource of type {@code type}, which holds a key's value. */
+    record RecordKey(String type, String member) {}
+
+    /** The {@code recordKeys} section, read once. */
+    private static final class RecordKeys {
+
+        private static final Map<String, Map<String, RecordKey>> BY_ACTION = new LinkedHashMap<>();
+
+        static {
+            TABLE.path("recordKeys").properties().forEach(action -> action.getValue().properties().forEach(key -> {
+                RecordKey held = new RecordKey(JsonNodes.asText(key.getValue().path("type"), null),
+                        JsonNodes.asText(key.getValue().path("member"), null));
+                String namespace = action.getKey().substring(0, action.getKey().indexOf(':'));
+                if (held.member() == null || !RequestResourceMembers.table().formats()
+                        .getOrDefault(namespace, Map.of()).containsKey(held.type())) {
+                    throw new IllegalStateException("The request condition key table gives " + key.getKey() + " of "
+                            + action.getKey() + " no member of the record of a resource");
+                }
+                BY_ACTION.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>()).put(key.getKey(), held);
+            }));
+        }
+
+        private RecordKeys() {}
+    }
+
+    /**
      * The {@code arnKeyResources} section, read once, each entry as the request resources table reads a resource, as
      * the type of another service it names, or as a type and the place of a format holding its ID or the members
      * giving it.

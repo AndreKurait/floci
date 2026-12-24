@@ -100,7 +100,7 @@ def test_each_auth_type_is_copied_with_its_paragraph_its_actions_and_its_example
 def test_a_key_describing_what_a_url_has_is_copied_with_the_operations_setting_the_member_its_words_name():
     assert f.build(page())["keys"] == [
         {"key": "lambda:FunctionUrlAuthType", "operations": ["CreateFunctionUrlConfig", "UpdateFunctionUrlConfig"],
-         "member": "AuthType",
+         "member": "AuthType", "describes": "function URL",
          "row": f"lambda:FunctionUrlAuthType {DASH} Defines an enum value describing the auth type that your function "
                 f"URL uses. The value can be either AWS_IAM or NONE.",
          "says": [f"lambda:CreateFunctionUrlConfig {DASH} Create a function URL and set its AuthType.",

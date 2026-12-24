@@ -769,9 +769,77 @@ def test_the_vendored_table_reads_a_function_url_s_auth_type():
     for action in ("lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"):
         assert document["members"][action] == {"lambda:FunctionUrlAuthType": ["AuthType"]}
     assert document["members"]["lambda:AddPermission"]["lambda:FunctionUrlAuthType"] == ["FunctionUrlAuthType"]
-    # GetFunctionUrlConfig takes the key, and its request carries no auth type.
-    assert "lambda:FunctionUrlAuthType" in document["actions"]["lambda:GetFunctionUrlConfig"]
-    assert "lambda:GetFunctionUrlConfig" not in document["members"]
+    # GetFunctionUrlConfig and DeleteFunctionUrlConfig take the key, and their requests carry no auth type: it is the
+    # one the URL has.
+    held = {"lambda:FunctionUrlAuthType": {"type": "function", "member": "AuthType"}}
+    assert document["recordKeys"] == {"lambda:DeleteFunctionUrlConfig": held, "lambda:GetFunctionUrlConfig": held}
+    for action in document["recordKeys"]:
+        assert "lambda:FunctionUrlAuthType" in document["actions"][action]
+        assert action not in document["members"]
+
+
+def _described_model(**changed) -> dict:
+    """A model of a thing's Create, Get and Delete on one path, and a List on another."""
+    def on(path: str, **spec) -> dict:
+        return {"http": {"requestUri": path}, **spec}
+    operations = {"CreateThing": on("/things/{Name}", input={"shape": "Thing"}, output={"shape": "Thing"}),
+                  "GetThing": on("/things/{Name}", output={"shape": "Thing"}), "DeleteThing": on("/things/{Name}"),
+                  "PingThing": on("/things/{Name}"), "ListThings": on("/things", output={"shape": "Thing"})}
+    return {"metadata": {"protocol": "rest-json"}, "operations": {**operations, **changed}, "shapes": {
+        "Thing": {"type": "structure", "members": {"Mode": {"shape": "String"}}},
+        "Other": {"type": "structure", "members": {"Size": {"shape": "String"}}}, "String": {"type": "string"}}}
+
+
+def test_a_key_describing_what_a_resource_has_is_read_from_its_record_where_the_request_sets_none(monkeypatch, tmp_path):
+    # The function URL page: "Defines an enum value describing the auth type that your function URL uses."
+    import regen_request_condition_keys as r
+    key, setting = "svc:ThingMode", {"CreateThing": "Mode"}
+    monkeypatch.setattr(r, "SERVICES", {"svc": {**r.NO_SERVICE, "models": {key: "svc"}, "described": {key: "thing"},
+                                                "request": {key: setting}}})
+    actions = {f"svc:{operation}": [key] for operation in ("CreateThing", "GetThing", "DeleteThing", "ListThings")}
+
+    def reading(model: dict, types: list[str] = ("cluster",)) -> dict:
+        table = tmp_path / f"{len(list(tmp_path.iterdir()))}"
+        table.mkdir()
+        monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(table, {
+            action: {"types": list(types)} for action in actions}))
+        monkeypatch.setattr(r, "_model", lambda data, client: model)
+        return r.record_keys(actions, tmp_path)
+
+    # Not the operation setting it, one on another path, nor one the reference does not list the key on (PingThing).
+    held = {key: {"type": "cluster", "member": "Mode"}}
+    assert reading(_described_model()) == {"svc:DeleteThing": held, "svc:GetThing": held}
+    with pytest.raises(ValueError, match="svc:DeleteThing takes svc:ThingMode from the thing it is on, but is checked "
+                                         "on no resource type"):
+        reading(_described_model(), [])
+    with pytest.raises(ValueError, match="no operation reading one answers with its Mode"):
+        reading(_described_model(GetThing={"http": {"requestUri": "/things/{Name}"}, "output": {"shape": "Other"}}))
+    # Every request of a protocol without a path of its own is sent to the same one.
+    with pytest.raises(ValueError, match="set at no one path and member"):
+        reading({**_described_model(), "metadata": {"protocol": "json"}})
+    setting["PutThing"] = "Mode"
+    with pytest.raises(ValueError, match="CreateThing, PutThing set at no one path and member"):
+        reading(_described_model(PutThing={"http": {"requestUri": "/thing-modes/{Name}"}}))
+
+
+@pytest.mark.parametrize("entry", [
+    {}, {"lambda:FunctionUrlAuthType": {"type": "function"}}, {"lambda:Principal": {"type": "function", "member": "P"}},
+    {"lambda:FunctionUrlAuthType": {"type": "function", "member": "AuthType", "own": True}},
+    {"lambda:FunctionUrlAuthType": {"type": "function", "member": ["AuthType"]}}])
+def test_a_record_key_is_a_type_and_a_member_of_a_key_the_action_takes(entry):
+    import regen_request_condition_keys as r
+    document = json.loads(OUTPUT.read_text())
+
+    def problems(action: str, given: dict) -> list[str]:
+        return r.validate({**document, "recordKeys": {**document["recordKeys"], action: given}})
+
+    assert any("recordKeys is not" in problem for problem in problems("lambda:GetFunctionUrlConfig", entry))
+    # A request setting the value gives the key itself.
+    held = document["recordKeys"]["lambda:GetFunctionUrlConfig"]
+    assert any("recordKeys is not" in problem for problem in problems("lambda:CreateFunctionUrlConfig", held))
+    unread = {action: keys for action, keys in document["recordKeys"].items() if action != "lambda:GetFunctionUrlConfig"}
+    assert any("do not give lambda:FunctionUrlAuthType the AuthType" in problem
+               for problem in r.validate({**document, "recordKeys": unread}))
 
 
 UNSIGNED = {"authtype": "none", "auth": ["smithy.api#noAuth"]}

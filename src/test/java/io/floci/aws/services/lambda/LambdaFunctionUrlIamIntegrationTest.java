@@ -2,6 +2,8 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -16,6 +18,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -37,8 +41,8 @@ import static org.mockito.Mockito.doReturn;
  * policies or the function's within one account and from both across accounts; under NONE no caller is authenticated
  * and the function's policy has to grant both to everyone. The caller is the one credential the signature names, scoped
  * to Lambda, and another account's root needs the function's policy as any caller of that account does. Configuring a
- * URL carries the auth type the request sets as {@code lambda:FunctionUrlAuthType}. Lambda runs no function here: the
- * invocation is stubbed.
+ * URL carries the auth type the request sets as {@code lambda:FunctionUrlAuthType}, and reading or deleting one the
+ * auth type it has. Lambda runs no function here: the invocation is stubbed.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -246,6 +250,86 @@ class LambdaFunctionUrlIamIntegrationTest {
                 .put("/2021-10-31/functions/{name}/url", name).then().statusCode(403);
         signed(caller.accessKeyId()).body("{\"AuthType\":\"AWS_IAM\",\"InvokeMode\":\"BUFFERED\"}")
                 .put("/2021-10-31/functions/{name}/url", name).then().statusCode(200);
+    }
+
+    /**
+     * A read or a delete sets no auth type and carries the one its URL has: "Defines an enum value describing the auth
+     * type that your function URL uses" (https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html).
+     */
+    @Test
+    void readingOrDeletingAUrlCarriesTheAuthTypeItHas() {
+        String name = function(ACCOUNT);
+        lambda(ACCOUNT).body("{\"Name\":\"live\",\"FunctionVersion\":\"$LATEST\"}")
+                .post("/2015-03-31/functions/{name}/aliases", name).then().statusCode(201);
+        url(ACCOUNT, name, null, "AWS_IAM");
+        url(ACCOUNT, name, "live", "NONE");
+        String any = functionArn(ACCOUNT, name) + "*";
+        String actions = "lambda:*FunctionUrlConfig";
+        String open = "\"Condition\":{\"StringEquals\":{\"lambda:FunctionUrlAuthType\":\"NONE\"}}";
+        UserCredentials allowed = user(ACCOUNT);
+        grant(ACCOUNT, allowed, statement(actions, any, open));
+        UserCredentials denied = user(ACCOUNT);
+        grant(ACCOUNT, denied, statement(actions, any, "") + ","
+                + statement(actions, any, open).replace("Allow", "Deny"));
+
+        urlConfig(allowed, name, "live").statusCode(200).body("AuthType", equalTo("NONE"));
+        urlConfig(allowed, name, null).statusCode(403);
+        urlConfig(denied, name, null).statusCode(200).body("AuthType", equalTo("AWS_IAM"));
+        urlConfig(denied, name, "live").statusCode(403);
+
+        deleteUrl(allowed, name, null).statusCode(403);
+        deleteUrl(denied, name, "live").statusCode(403);
+        // The key follows the URL: an update to NONE lets the one caller delete it and stops the other.
+        lambda(ACCOUNT).body("{\"AuthType\":\"NONE\"}").put("/2021-10-31/functions/{name}/url", name)
+                .then().statusCode(200);
+        urlConfig(denied, name, null).statusCode(403);
+        deleteUrl(denied, name, null).statusCode(403);
+        deleteUrl(allowed, name, null).statusCode(204);
+        deleteUrl(allowed, name, "live").statusCode(204);
+        // Where there is no URL there is no auth type, so only a caller the condition does not decide finds that out.
+        urlConfig(allowed, name, null).statusCode(403);
+        urlConfig(denied, name, null).statusCode(404);
+    }
+
+    /** A stack deletes a URL as its caller, who has to be allowed to delete one of the auth type it has. */
+    @Test
+    void aStackDeletingAUrlCarriesTheAuthTypeItHas() {
+        String name = function(ACCOUNT);
+        String stack = "url-iam-" + UUID.randomUUID();
+        try (CloudFormationClient owner = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
+                Region.of(REGION), endpoint)) {
+            CfnStackWaits.createStack(owner, stack, "{\"Resources\":{\"Url\":{\"Type\":\"AWS::Lambda::Url\","
+                    + "\"Properties\":{\"TargetFunctionArn\":\"" + name + "\",\"AuthType\":\"AWS_IAM\"}}}}",
+                    "CREATE_COMPLETE");
+        }
+        deleteStack(stack, "AWS_IAM", "DELETE_FAILED");
+        lambda(ACCOUNT).get("/2021-10-31/functions/{name}/url", name).then().statusCode(200);
+        deleteStack(stack, "NONE", "DELETE_COMPLETE");
+        lambda(ACCOUNT).get("/2021-10-31/functions/{name}/url", name).then().statusCode(404);
+    }
+
+    /** Deletes the stack as a caller allowed everything but to delete a URL of the auth type {@code denied}. */
+    private void deleteStack(String stack, String denied, String status) {
+        UserCredentials caller = user(ACCOUNT);
+        grant(ACCOUNT, caller, statement("*", "*", "") + "," + statement("lambda:DeleteFunctionUrlConfig", "*",
+                "\"Condition\":{\"StringEquals\":{\"lambda:FunctionUrlAuthType\":\"" + denied + "\"}}")
+                .replace("Allow", "Deny"));
+        try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), caller.accessKeyId(),
+                caller.secretAccessKey(), Region.of(REGION), endpoint)) {
+            String id = client.describeStacks(request -> request.stackName(stack)).stacks().getFirst().stackId();
+            client.deleteStack(request -> request.stackName(stack));
+            CfnStackWaits.awaitStatus(client, id, status);
+        }
+    }
+
+    private ValidatableResponse urlConfig(UserCredentials caller, String name, String qualifier) {
+        return signed(caller.accessKeyId()).queryParams(qualifier == null ? Map.of() : Map.of("Qualifier", qualifier))
+                .get("/2021-10-31/functions/{name}/url", name).then();
+    }
+
+    private ValidatableResponse deleteUrl(UserCredentials caller, String name, String qualifier) {
+        return signed(caller.accessKeyId()).queryParams(qualifier == null ? Map.of() : Map.of("Qualifier", qualifier))
+                .delete("/2021-10-31/functions/{name}/url", name).then();
     }
 
     /** Creates a function in {@code account}, deleted after the test, and returns its name. */

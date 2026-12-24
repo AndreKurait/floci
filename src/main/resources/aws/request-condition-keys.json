@@ -19223,6 +19223,20 @@
       }
     }
   },
+  "recordKeys": {
+    "lambda:DeleteFunctionUrlConfig": {
+      "lambda:FunctionUrlAuthType": {
+        "type": "function",
+        "member": "AuthType"
+      }
+    },
+    "lambda:GetFunctionUrlConfig": {
+      "lambda:FunctionUrlAuthType": {
+        "type": "function",
+        "member": "AuthType"
+      }
+    }
+  },
   "elapsedKeys": {
     "kms:TrailingDaysWithoutKeyUsage": {
       "actions": [

@@ -42,11 +42,12 @@ it. Two readings say which, and where:
     `lambda:Request/WebFunctionAuthType`, the one the request names, and `lambda:Resource/WebFunctionAuthType`, the
     one the endpoint has before the request, read from the stored endpoint. A CreateFunctionUrlConfig or
     UpdateFunctionUrlConfig request is checked with the `AuthType` it sets as `lambda:FunctionUrlAuthType`, which
-    AddPermission's request, named so, carries by name (`page_reads`). An action on an event source mapping is checked
-    with the ARN of the function associated with it as `lambda:FunctionArn`: the one a CreateEventSourceMapping or
-    UpdateEventSourceMapping names in its `FunctionName`, by a name, a partial ARN or an ARN, and the one the mapping
-    has before the request, read from the stored mapping. An action on a function URL's configuration is checked with
-    the function it is on (`associatedKeys`).
+    AddPermission's request, named so, carries by name (`page_reads`), and a GetFunctionUrlConfig or
+    DeleteFunctionUrlConfig request, which sets none, with the one the URL has, read from the stored function or alias
+    (`recordKeys`). An action on an event source mapping is checked with the ARN of the function associated with it as
+    `lambda:FunctionArn`: the one a CreateEventSourceMapping or UpdateEventSourceMapping names in its `FunctionName`,
+    by a name, a partial ARN or an ARN, and the one the mapping has before the request, read from the stored mapping.
+    An action on a function URL's configuration is checked with the function it is on (`associatedKeys`).
   - `route53`: a ChangeResourceRecordSets request is checked with every change's action, record type and record name
     as `route53:ChangeResourceRecordSetsActions`, `...RecordTypes` and `...NormalizedRecordNames`. The names are read
     as `DNSName` members, which Route 53 spells as AWS normalizes them for the key, through the spelling the service
@@ -205,6 +206,8 @@ name looks like (`name`: IoT's `thingName`, whose names may hold colons and star
 checked on (`own`, CreateFunctionUrlConfig's function), or a member of the record of the resource it is checked on
 (`record`, the `FunctionArn` of UpdateEventSourceMapping's `eventSourceMapping`); neither for an action that has it from
 its request alone (`associated_reading`).
+`recordKeys` gives, for each action on what a vendored page's key describes whose request sets no value for it, the type
+of the resource the action is checked on and the member of its record holding the key's value (`record_keys`).
 `keyResourceTypes` gives, for each action, the keys of `actions` the reference lists on some of the resource types
 the action acts on, neither on all of them nor on the action itself, with those types: such a key is in the context
 of a check on a resource of those types alone ("Pay close attention to whether the key is in the same row as a
@@ -283,6 +286,8 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/request-condition-keys.json"
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/"
 SERVICE_NAMESPACES = REPO_ROOT / "src/main/resources/aws/iam-service-namespaces.json"
 FLAT_PROTOCOLS = ("query", "ec2")
+# The protocols whose requests are told apart by their path, which names the resource.
+REST_PROTOCOLS = ("rest-json", "rest-xml")
 # A `<Member>=<value>` part of a key's format, and a member's place in the format the table writes.
 FORMAT_VALUE_RE = re.compile(r"(?P<member>[A-Za-z]+)=<[a-z-]+>")
 FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
@@ -584,10 +589,12 @@ def vendored_service(namespace: str) -> dict:
     AWS's emulator reads, and from the `FromEmailAddress` of a v2 one, which the developer guide gives. A key the page
     says restricts the actions on a resource by what that resource is associated with (`associated`, by key, the
     resource and what it is associated with) holds the ARN of the latter, on each action the reference lists it on
-    (`associated_reading`)."""
+    (`associated_reading`). A key the page says describes what a resource has (`described`, by key, the resource),
+    beside the operations setting it, is read from the resource's record on an action that sets none (`record_keys`)."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
     qualifiers, present, operation_values, forms, headers, api_values, associated = {}, {}, {}, {}, {}, {}, {}
+    described: dict[str, str] = {}
     clients: dict[str, set[str]] = {}
     by_client: dict[str, dict[str, dict]] = {}
     given_by: dict[str, list[str]] = {}
@@ -604,7 +611,7 @@ def vendored_service(namespace: str) -> dict:
                            "since": since, "values": values, "resources": resources, "paths": paths,
                            "qualifiers": qualifiers, "present": present, "operationValues": operation_values,
                            "forms": forms, "headers": headers, "apiValues": api_values, "associated": associated,
-                           "clients": clients, "byClient": by_client}, granted["model"])
+                           "described": described, "clients": clients, "byClient": by_client}, granted["model"])
     for key, pages in sorted(given_by.items()):
         if len(pages) > 1 and not from_members[key]:
             raise ValueError(f"{key} is given by two vendored pages ({', '.join(pages)}), not each reading it from "
@@ -614,7 +621,7 @@ def vendored_service(namespace: str) -> dict:
             "names": names, "prefixes": prefixes, "defaults": defaults, "same": same, "since": since,
             "values": values, "resources": resources, "paths": frozenset(paths), "qualifiers": qualifiers,
             "present": present, "operationValues": operation_values, "forms": forms, "headers": headers,
-            "apiValues": api_values, "associated": associated,
+            "apiValues": api_values, "associated": associated, "described": described,
             "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client}
 
 
@@ -632,8 +639,8 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
                       caller: list, keys_of: dict, readings: dict, model: str) -> None:
     """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give; `readings` holds its
     `names`, `prefixes`, `defaults`, `same`, `since`, `values`, `resources`, `paths`, `qualifiers`, `present`,
-    `operationValues`, `forms`, `headers`, `apiValues`, `associated`, `clients` and `byClient`. An entry is read in the model of the
-    client it names (`client`), else in `model`, the page's."""
+    `operationValues`, `forms`, `headers`, `apiValues`, `associated`, `described`, `clients` and `byClient`. An entry
+    is read in the model of the client it names (`client`), else in `model`, the page's."""
     for entry in document["keys"]:
         client = entry.get("client", model)
         if "request" in entry:
@@ -699,6 +706,8 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
             readings["defaults"][entry["key"]] = {"value": entry.get("default"), "operations": entry["operations"],
                                                   "always": entry.get("always", []),
                                                   "alwaysValue": entry.get("alwaysValue")}
+        if "describes" in entry:
+            readings["described"][entry["key"]] = entry["describes"]
         if "given" in entry:
             readings["values"][entry["key"]] = {"given": entry["given"], "value": entry["value"]}
         if "type" in entry:
@@ -742,7 +751,7 @@ SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SO
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
               "present": {}, "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "associated": {},
-              "clients": {}, "byClient": {}}
+              "described": {}, "clients": {}, "byClient": {}}
 # Account's key names the target Region, while its API member is RegionName.
 # Preserve this supported mapping alongside the generic same-name resolver.
 SERVICES["account"] = {**NO_SERVICE, "models": {"account:TargetRegion": "account"},
@@ -2171,6 +2180,19 @@ def validate(document: dict) -> list[str]:
                     or operation in ("Create", "Update") and arn_resources.get(action) != named:
                 problems.append(f"{action} does not give lambda:FunctionArn the ARN of the function its request names, "
                                 f"where it names one, and of the one its stored mapping has")
+    recorded = document.get("recordKeys", {})
+    if not isinstance(recorded, dict) or any(
+            not isinstance(keys, dict) or not keys or any(
+                key not in actions.get(action, []) or key in members.get(action, {}) or not isinstance(entry, dict)
+                or set(entry) != {"member", "type"} or not all(isinstance(part, str) for part in entry.values())
+                for key, entry in keys.items())
+            for action, keys in recorded.items()):
+        problems.append("recordKeys is not the resource type and the member of its record holding each key that an "
+                        "action takes and its request does not carry")
+    elif any(recorded.get(f"lambda:{operation}FunctionUrlConfig") != {
+            "lambda:FunctionUrlAuthType": {"type": "function", "member": "AuthType"}} for operation in ("Delete", "Get")):
+        problems.append("lambda:GetFunctionUrlConfig and DeleteFunctionUrlConfig do not give lambda:FunctionUrlAuthType "
+                        "the AuthType of the function's URL")
     return problems
 
 
@@ -2894,6 +2916,45 @@ def present_members(actions: dict[str, list[str]], data: Path) -> dict[str, dict
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
 
 
+def record_keys(actions: dict[str, list[str]], data: Path) -> dict[str, dict[str, dict]]:
+    """For each action, the keys a vendored page says describe what a resource has (`described`: "Defines an enum value
+    describing the auth type that your function URL uses") that its request sets no value of, each with the type of the
+    resource the action is checked on and the member of the record holding the value (`type`, `member`). It is an action
+    the reference lists the key on whose operation botocore gives the path of the operations the page says set the
+    member, so on the same URL: GetFunctionUrlConfig, which answers with the `AuthType`, and DeleteFunctionUrlConfig.
+    ListFunctionUrlConfigs, on every URL of a function, and RemovePermission, on a statement of its policy, are on
+    another path, and read none. An operation setting the member at another path than the rest, a path on which none
+    answers with the member, or an action on more than one resource type fails the run."""
+    checked = _request_resources(REQUEST_RESOURCES)["operations"]
+    found: dict[str, dict[str, dict]] = {}
+    for namespace, service in sorted(SERVICES.items()):
+        for key, described in sorted(service["described"].items()):
+            model = _model(data, service["models"][key])
+            operations, shapes = model["operations"], model["shapes"]
+            setting = service["request"][key]
+            paths = {operations[operation]["http"]["requestUri"] for operation in setting}
+            members = set(setting.values())
+            if len(paths) != 1 or len(members) != 1 or model["metadata"]["protocol"] not in REST_PROTOCOLS:
+                raise ValueError(f"{key} describes a {described} that {', '.join(sorted(setting))} set at no one path "
+                                 f"and member: {sorted(paths)}, {sorted(members)}")
+            member = next(iter(members))
+            there = {operation for operation, spec in operations.items() if spec["http"]["requestUri"] in paths}
+            if not any(member in shapes[operations[operation]["output"]["shape"]].get("members", {})
+                       for operation in there - set(setting) if "output" in operations[operation]):
+                raise ValueError(f"{key} describes a {described}, but no operation reading one answers with its "
+                                 f"{member}")
+            for operation in sorted(there - set(setting)):
+                action = f"{namespace}:{operation}"
+                if key not in actions.get(action, ()):
+                    continue
+                types = checked.get(action, {}).get("types", [])
+                if len(types) != 1:
+                    raise ValueError(f"{action} takes {key} from the {described} it is on, but is checked on "
+                                     f"{types or 'no resource type'}")
+                found.setdefault(action, {})[key] = {"type": types[0], "member": member}
+    return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
 def member_headers(actions: dict[str, list[str]], data: Path,
                    clients: dict[str, str] | None = None) -> dict[str, dict[str, dict]]:
     """For each action a vendored source gives the header lines of a raw message holding a key's value where its
@@ -2986,8 +3047,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
     `memberDefaults`, `memberValues`, `apiValues`, `memberNames`, `namePrefixes`, `qualifiers`, `sameResourceKeys`,
-    `presentMembers`, `associatedKeys`, `elapsedKeys` and `uploadKeys` sections botocore and the vendored pages give, and botocore's
-    provenance. `memberApis` gives the APIs a member is read for where another API serves the operation too
+    `presentMembers`, `associatedKeys`, `recordKeys`, `elapsedKeys` and `uploadKeys` sections botocore and the vendored
+    pages give, and botocore's provenance. `memberApis` gives the APIs a member is read for where another API serves the operation too
     (`available_keys`), each its protocol and API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
     members. `memberDefaults` gives the value an action's key takes where its request has none for it, `memberValues`
@@ -2998,8 +3059,9 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     name rather than an ARN (`qualifier_members`), `sameResourceKeys` the keys each part of an operation takes whether
     the operation's parts are checked on the same resource, `presentMembers` the keys holding whether the request has a
     member (`present_members`), `associatedKeys` the keys holding the ARN of what a resource is associated with and
-    where, beside a member of the request, each action has it (`associated_reading`), `elapsedKeys` the keys holding the time since a date of the resource's record
-    (`elapsed_keys`), and `uploadKeys` the keys a part or a completion takes from what its upload recorded
+    where, beside a member of the request, each action has it (`associated_reading`), `recordKeys` the keys holding what
+    the resource an action is on has (`record_keys`), `elapsedKeys` the keys holding the time since a date of the
+    resource's record (`elapsed_keys`), and `uploadKeys` the keys a part or a completion takes from what its upload recorded
     (`upload_keys`)."""
     data, provenance = resolve_botocore_data(botocore_data)
     members, shapes, types, omitted, protocols, inputs, member_apis, read_apis = {}, {}, {}, {}, {}, {}, {}, {}
@@ -3196,6 +3258,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                                                                                  NO_SERVICE)["same"])))},
             "presentMembers": present_members(actions, data),
             "associatedKeys": {action: dict(sorted(keys.items())) for action, keys in sorted(associated.items())},
+            "recordKeys": record_keys(actions, data),
             "elapsedKeys": elapsed_keys(actions, data),
             "uploadKeys": upload_keys(members, actions, data),
             "entryLists": entry_lists(members, data, key_types),

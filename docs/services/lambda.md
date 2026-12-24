@@ -325,7 +325,9 @@ part in authorizing calls to the function:
   `CreateFunctionUrlConfig` and `UpdateFunctionUrlConfig` carry the `AuthType` they set as
   `lambda:FunctionUrlAuthType`, so a policy can allow or deny configuring URLs of one auth type, as
   the guide's examples do. `CreateFunctionUrlConfig` requires `AuthType`, as the Lambda API models
-  it, and a null `AuthType` on `UpdateFunctionUrlConfig` keeps the URL's. The four
+  it, and a null `AuthType` on `UpdateFunctionUrlConfig` keeps the URL's. `GetFunctionUrlConfig` and
+  `DeleteFunctionUrlConfig` set none and carry the one the URL has, or no value where there is no
+  URL (see [IAM](iam.md)). The four
   `...FunctionUrlConfig` actions and those on an event source mapping carry the function as
   `lambda:FunctionArn` (see [IAM](iam.md)).
 - An API Gateway REST API whose `AWS_PROXY` or `AWS` integration names the function invokes it on

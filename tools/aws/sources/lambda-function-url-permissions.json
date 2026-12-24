@@ -2,7 +2,7 @@
   "_source": {
     "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
     "fetcher": "tools/aws/fetch_lambda_function_url_permissions.py",
-    "retrieved": "2026-12-10",
+    "retrieved": "2026-12-24",
     "note": "For each auth type a function URL takes, the guide's paragraph naming the actions an invocation needs and its example resource-based policy's statements, and each key the governance section says describes what a URL has, with the operations setting the member its words name, copied as they stand."
   },
   "authTypes": [
@@ -89,6 +89,7 @@
         "UpdateFunctionUrlConfig"
       ],
       "member": "AuthType",
+      "describes": "function URL",
       "row": "lambda:FunctionUrlAuthType \u2013 Defines an enum value describing the auth type that your function URL uses. The value can be either AWS_IAM or NONE.",
       "says": [
         "lambda:CreateFunctionUrlConfig \u2013 Create a function URL and set its AuthType.",
