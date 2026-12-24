@@ -345,7 +345,8 @@ instance or cluster, on RDS, [DocumentDB](docdb.md) and [Neptune](neptune.md):
   `DBClusterAlreadyExistsFault`, before anything else in the request is done. The old one is free afterwards.
 - The ARN changes, and so does an endpoint [in a VPC](#endpoints-in-a-vpc). The resource ID, the data, the tags and
   the snapshots stay ([Renaming a DB instance](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_RenameInstance.html)).
-- Read replicas, cluster members, custom endpoints, the global cluster and DB proxy targets follow the new name.
+- Read replicas, cluster members, custom endpoints, the global cluster, DB proxy targets and
+  [blue/green deployments](#bluegreen-deployments) follow the new name.
 - A renamed DB instance is rebooted. A renamed cluster keeps running, and its instances keep their endpoints, as an
   outage ["doesn't occur during this change"](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Modifying.html);
   connections open at that moment are closed.
@@ -355,10 +356,10 @@ instance or cluster, on RDS, [DocumentDB](docdb.md) and [Neptune](neptune.md):
   next start. A DB instance that does not come back from its reboot is `failed` under the new name.
 
 The rename is made at once, whether the request sets `ApplyImmediately` or not. These keep the old name: the source
-that a snapshot taken before reports, event subscriptions, blue/green deployments, Application Auto Scaling targets,
-IAM policies and the CloudFormation stack that made the resource. In a template both identifiers can only be set at
-create, so changing one there replaces the resource. The container of a renamed cluster writes its log to the log
-group of the old name until it next starts.
+that a snapshot taken before reports, the tags of the secret that holds a managed master password, event subscriptions,
+Application Auto Scaling targets, IAM policies and the CloudFormation stack that made the resource. In a template both
+identifiers can only be set at create, so changing one there replaces the resource. The container of a renamed cluster
+writes its log to the log group of the old name until it next starts.
 
 ## Cluster settings read-back
 
@@ -1119,7 +1120,10 @@ before the response; `SwitchoverTimeout` is checked against the 30 to 3600 secon
 nothing else to bound. The old instance is not made read only.
 
 Before switchover, a deployment whose blue or green instance has been deleted, or whose green
-instance was promoted, reports `INVALID_CONFIGURATION` and can no longer be switched over.
+instance was promoted, reports `INVALID_CONFIGURATION` and can no longer be switched over. An instance created later
+under the name of a deleted one
+[isn't part of the deployment](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/blue-green-deployments-considerations.html),
+so `DeleteTarget` leaves it alone; one that is [renamed](#renaming) stays part of it.
 `DeleteBlueGreenDeployment` deletes the green instance too with `DeleteTarget`, which is refused
 after switchover; without it the green instance is kept as a standalone instance. The blue
 instance is never touched. A deployment is tagged through its

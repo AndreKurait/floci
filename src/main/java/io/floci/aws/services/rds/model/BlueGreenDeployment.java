@@ -28,6 +28,9 @@ public class BlueGreenDeployment {
     private String blueGreenDeploymentArn;
     private String source;
     private String target;
+    /** The resource IDs of the source and target, which tell them from others that take their names. */
+    private String sourceResourceId;
+    private String targetResourceId;
     private String status;
     private String statusDetails;
     private List<SwitchoverDetail> switchoverDetails = new ArrayList<>();
@@ -52,6 +55,12 @@ public class BlueGreenDeployment {
 
     public String getTarget() { return target; }
     public void setTarget(String target) { this.target = target; }
+
+    public String getSourceResourceId() { return sourceResourceId; }
+    public void setSourceResourceId(String sourceResourceId) { this.sourceResourceId = sourceResourceId; }
+
+    public String getTargetResourceId() { return targetResourceId; }
+    public void setTargetResourceId(String targetResourceId) { this.targetResourceId = targetResourceId; }
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }

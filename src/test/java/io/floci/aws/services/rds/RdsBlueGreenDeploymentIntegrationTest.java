@@ -398,6 +398,73 @@ class RdsBlueGreenDeploymentIntegrationTest {
     }
 
     @Test
+    @Order(8)
+    void anInstanceThatTakesTheNameOfADeletedGreenIsNotPartOfTheDeployment() {
+        String source = find(createInstance("bg-test-reused", "postgres", "16.3", "1"), "DBInstanceArn");
+        XmlPath created = createDeployment("bg-test-reused", source);
+        String id = find(created, "BlueGreenDeploymentIdentifier");
+        String green = find(created, "Target").substring(find(created, "Target").lastIndexOf(':') + 1);
+        query("DeleteDBInstance")
+                .formParam("DBInstanceIdentifier", green)
+                .formParam("SkipFinalSnapshot", "true")
+        .when().post("/").then().statusCode(200);
+        createInstance(green, "postgres", "16.3", "1");
+
+        query("DescribeBlueGreenDeployments")
+                .formParam("BlueGreenDeploymentIdentifier", id)
+        .when().post("/").then().statusCode(200)
+                .body(containsString("<Status>MISSING_TARGET</Status>"));
+        query("DeleteBlueGreenDeployment")
+                .formParam("BlueGreenDeploymentIdentifier", id)
+                .formParam("DeleteTarget", "true")
+        .when().post("/").then().statusCode(200);
+
+        describeInstance(green);
+    }
+
+    @Test
+    @Order(8)
+    void aDeploymentFollowsItsInstancesToTheirNewNames() {
+        String source = find(createInstance("bg-test-old-name", "postgres", "16.3", "1"), "DBInstanceArn");
+        XmlPath created = createDeployment("bg-test-renamed", source);
+        String id = find(created, "BlueGreenDeploymentIdentifier");
+        String target = find(created, "Target");
+        String green = target.substring(target.lastIndexOf(':') + 1);
+
+        rename("bg-test-old-name", "bg-test-new-name");
+        rename(green, "bg-test-new-green");
+        createInstance(green, "postgres", "16.3", "1");
+
+        String newSource = source.replace("bg-test-old-name", "bg-test-new-name");
+        String newTarget = target.replace(green, "bg-test-new-green");
+        query("DescribeBlueGreenDeployments")
+                .formParam("BlueGreenDeploymentIdentifier", id)
+        .when().post("/").then().statusCode(200)
+                .body(containsString("<Source>" + newSource + "</Source>"))
+                .body(containsString("<Target>" + newTarget + "</Target>"))
+                .body(containsString("<SourceMember>" + newSource + "</SourceMember>"))
+                .body(containsString("<TargetMember>" + newTarget + "</TargetMember>"))
+                .body(not(containsString("INVALID_CONFIGURATION")));
+
+        query("DeleteBlueGreenDeployment")
+                .formParam("BlueGreenDeploymentIdentifier", id)
+                .formParam("DeleteTarget", "true")
+        .when().post("/").then().statusCode(200);
+        describeInstance(green);
+        query("DescribeDBInstances")
+                .formParam("DBInstanceIdentifier", "bg-test-new-green")
+        .when().post("/").then().statusCode(404);
+    }
+
+    private static void rename(String id, String name) {
+        query("ModifyDBInstance")
+                .formParam("DBInstanceIdentifier", id)
+                .formParam("NewDBInstanceIdentifier", name)
+                .formParam("ApplyImmediately", "true")
+        .when().post("/").then().statusCode(200);
+    }
+
+    @Test
     @Order(9)
     void clusterSourcesAreNotSupported() {
         String cluster = query("CreateDBCluster")

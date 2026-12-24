@@ -7091,6 +7091,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         renameProxyTargets(rollback, accountId, region, "RDS_INSTANCE", oldId, name, newArn);
         renameReplicatedBackups(rollback, instance, oldId, oldArn);
+        renameInDeployments(rollback, instance, region, oldArn);
         renameTags(rollback, region, oldArn, newArn);
     }
 
@@ -7338,6 +7339,31 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 rollback.change(copy::setDbInstanceArn, oldArn, newArn, store);
             });
         }
+    }
+
+    /** The blue/green deployments of an instance name it by its ARN. */
+    private void renameInDeployments(RenameRollback rollback, DbInstance instance, String region, String oldArn) {
+        String newArn = instance.getDbInstanceArn();
+        for (BlueGreenDeployment deployment : blueGreenDeployments.scan(
+                key -> key.startsWith(blueGreenDeploymentKey(region, "")))) {
+            String source = deployment.getSource();
+            String target = deployment.getTarget();
+            boolean blue = oldArn.equals(source) && hasResourceId(instance, deployment.getSourceResourceId());
+            boolean green = oldArn.equals(target) && hasResourceId(instance, deployment.getTargetResourceId());
+            if (blue || green) {
+                rollback.onFailure(() -> nameMembers(region, deployment, source, target));
+                nameMembers(region, deployment, blue ? newArn : source, green ? newArn : target);
+            }
+        }
+    }
+
+    private void nameMembers(String region, BlueGreenDeployment deployment, String source, String target) {
+        deployment.setSource(source);
+        deployment.setTarget(target);
+        deployment.setSwitchoverDetails(deployment.getSwitchoverDetails().stream()
+                .map(pair -> new BlueGreenDeployment.SwitchoverDetail(source, target, pair.getStatus())).toList());
+        blueGreenDeployments.put(blueGreenDeploymentKey(region, deployment.getBlueGreenDeploymentIdentifier()),
+                deployment);
     }
 
     /**
@@ -16293,6 +16319,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             deployment.setBlueGreenDeploymentArn(regionResolver.buildArn("rds", region, RdsResourceType.BLUE_GREEN_DEPLOYMENT.resource(id)));
             deployment.setSource(blue.getDbInstanceArn());
             deployment.setTarget(green.getDbInstanceArn());
+            deployment.setSourceResourceId(blue.getDbiResourceId());
+            deployment.setTargetResourceId(green.getDbiResourceId());
             deployment.setStatus(BlueGreenDeployment.AVAILABLE);
             deployment.getSwitchoverDetails().add(new BlueGreenDeployment.SwitchoverDetail(
                     blue.getDbInstanceArn(), green.getDbInstanceArn(), BlueGreenDeployment.AVAILABLE));
@@ -16442,7 +16470,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     + deployment.getBlueGreenDeploymentIdentifier() + " has switched over.", 400);
         }
         if (!switchedOver) {
-            DbInstance green = findInstanceByArnOrNull(currentAccountId(), effectiveRegion, deployment.getTarget());
+            DbInstance green = findDeploymentInstance(currentAccountId(), effectiveRegion, deployment.getTarget(),
+                    deployment.getTargetResourceId());
             if (green != null) {
                 if (Boolean.TRUE.equals(deleteTarget)) {
                     deleteDbInstance(green.getDbInstanceIdentifier(), effectiveRegion);
@@ -16520,8 +16549,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return deployment;
         }
         String accountId = currentAccountId();
-        DbInstance blue = findInstanceByArnOrNull(accountId, region, deployment.getSource());
-        DbInstance green = findInstanceByArnOrNull(accountId, region, deployment.getTarget());
+        DbInstance blue = findDeploymentInstance(accountId, region, deployment.getSource(),
+                deployment.getSourceResourceId());
+        DbInstance green = findDeploymentInstance(accountId, region, deployment.getTarget(),
+                deployment.getTargetResourceId());
         String memberStatus = blue == null ? "MISSING_SOURCE"
                 : green == null ? "MISSING_TARGET"
                 : !blue.getDbInstanceIdentifier().equals(green.getReadReplicaSourceDbInstanceIdentifier())
@@ -16721,6 +16752,20 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String id = AwsArnUtils.afterLastColon(arn);
         DbInstance instance = findInstanceForScope(accountId, region, id);
         return instance != null && arn.equals(instance.getDbInstanceArn()) ? instance : null;
+    }
+
+    /**
+     * An instance of a blue/green deployment, or null when it is gone: one that has its name and ARN now but another
+     * resource ID isn't part of the deployment, as the RDS user guide says.
+     */
+    private DbInstance findDeploymentInstance(String accountId, String region, String arn, String resourceId) {
+        DbInstance instance = findInstanceByArnOrNull(accountId, region, arn);
+        return instance != null && hasResourceId(instance, resourceId) ? instance : null;
+    }
+
+    /** Whether the instance has {@code resourceId}, which deployments of earlier versions don't record. */
+    private static boolean hasResourceId(DbInstance instance, String resourceId) {
+        return resourceId == null || resourceId.equals(instance.getDbiResourceId());
     }
 
     private BlueGreenDeployment findBlueGreenDeploymentByName(String region, String name) {
