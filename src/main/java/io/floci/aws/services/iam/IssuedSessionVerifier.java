@@ -15,11 +15,13 @@ import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -82,10 +84,10 @@ public class IssuedSessionVerifier {
             return "IssuedSessionSnapshot[redacted]";
         }
 
-        Identity verified(String correlation) {
+        Identity verified(String correlation, Instant expiration) {
             return new Identity(correlation, "Verify", kind, account, origin, roleArn, roleId,
-                    sessionName, principalArn, principalId, Objects.toString(expiry, null), policyPresent, null, ecsServiceArn,
-                    sessionPolicy, sessionPolicyArns);
+                    sessionName, principalArn, principalId, Objects.toString(expiration, null), policyPresent, null,
+                    ecsServiceArn, sessionPolicy, sessionPolicyArns);
         }
 
         Identity lookedUp(String correlation, Instant expiration, boolean includeAccessKey) {
@@ -101,7 +103,7 @@ public class IssuedSessionVerifier {
         Snapshot session = initial.getFirst();
         verifyProof(session, request, clock, 900, 300, true);
         require(initial.equals(signers(request.get("accessKeyId"))));
-        return session.verified(request.get("correlationId"));
+        return session.verified(request.get("correlationId"), stated(session.expiry()));
     }
 
     /** The session of a role that signs with this key, else the IAM user that does. */
@@ -178,7 +180,16 @@ public class IssuedSessionVerifier {
         }
         Instant expiry = initial.stream().map(Snapshot::expiry).min(Comparator.naturalOrder()).orElseThrow();
         require(initial.equals(snapshots(selector, request.get(selector), accountId)));
-        return first.lookedUp(request.get("correlationId"), expiry, selector.equals("accessKeyId"));
+        return first.lookedUp(request.get("correlationId"), stated(expiry), selector.equals("accessKeyId"));
+    }
+
+    /**
+     * The end that an answer names for a session: its own, or, for one that lasts as long as its workload, an hour from
+     * now, so that nobody relies on it for longer without asking again.
+     */
+    Instant stated(Instant expiry) {
+        return Instant.MAX.equals(expiry)
+                ? clock.instant().plus(Duration.ofHours(1)).truncatedTo(ChronoUnit.SECONDS) : expiry;
     }
 
     static boolean validSelector(String selector, String value) {
@@ -247,6 +258,7 @@ public class IssuedSessionVerifier {
     Snapshot snapshot(SessionCredential session, boolean lambdaRoot) {
         boolean ec2 = !lambdaRoot && session.getEc2InstanceId() != null;
         boolean ecs = !lambdaRoot && session.getEcsTaskArn() != null;
+        boolean workload = !lambdaRoot && session.isAssumedForWorkload();
         if ((ec2 || ecs) && (session.isAssumeRoleIssued() || session.isLambdaExecutionRole()
                 || session.getLambdaParentSession() != null)) {
             return null;
@@ -255,13 +267,13 @@ public class IssuedSessionVerifier {
             return null;
         }
         if (lambdaRoot ? !session.isLambdaExecutionRole() || session.getLambdaExecution() == null
-                : !ec2 && !ecs && (!session.isAssumeRoleIssued() || session.isLambdaExecutionRole())) {
+                : !ec2 && !ecs && !workload && (!session.isAssumeRoleIssued() || session.isLambdaExecutionRole())) {
             return null;
         }
         String sessionName = ec2 ? session.getEc2InstanceId() : session.getRoleSessionName();
         if ((lambdaRoot && (session.getEc2InstanceId() != null || session.getEcsTaskArn() != null))
                 || session.getPresignedAction() != null || session.getIssuerArn() != null
-                || (!lambdaRoot && session.getExpiration() == null)
+                || (!lambdaRoot && !workload && session.getExpiration() == null)
                 || (session.getExpiration() != null && !session.getExpiration().isAfter(clock.instant()))
                 || !nonempty(session.getSecretAccessKey()) || !nonempty(session.getSessionToken())
                 || !nonempty(session.getRoleArn()) || !nonempty(sessionName)

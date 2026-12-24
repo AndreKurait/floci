@@ -6927,7 +6927,9 @@ apply their own authorization and inspect current public IAM policies and
 permissions boundaries.
 
 Normal AssumeRole sessions, EC2 instance-profile sessions and ECS task-role sessions issued in this
-process qualify.
+process qualify. So does the session of a role that a service assumed for a job of yours, an EMR Serverless, EMR or Glue
+one's, as an `ASSUMED_ROLE` with the job as its session name. It lasts as long as the job, so its `expiresAt` is one
+hour from the answer. A Lambda function's own session has [an endpoint of its own](#local-lambda-execution-identity).
 An EC2 response keeps its distinct kind, instance ID as session name, and instance-profile
 principal ID. The stored EC2 role ID and origin account must match the current IAM role.
 Instance identity-role credentials do not qualify. EC2 sessions are removed when the instance
