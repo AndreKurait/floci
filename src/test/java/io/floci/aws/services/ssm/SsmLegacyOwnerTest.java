@@ -30,9 +30,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * A parameter or service setting saved before stores kept accounts apart sits under a bare key. The service gives it to
- * the account its ARN names and to no other, and to the default account when the ARN names no usable account. A
- * parameter's history names no account and goes with its parameter.
+ * A parameter saved before stores kept accounts apart sits under a bare key. The service gives it to the account its
+ * ARN names and to no other, and to the default account when the ARN names no usable account. A parameter's history
+ * names no account and goes with its parameter. Service settings were first saved after stores kept accounts apart,
+ * so none sits under a bare key.
  */
 class SsmLegacyOwnerTest {
 
@@ -43,19 +44,17 @@ class SsmLegacyOwnerTest {
     private static final List<String> OTHERS_FIRST = List.of(OTHER, OWNER, DEFAULT_ACCOUNT);
     private static final String NAME = "/legacy/param";
     private static final String KEY = REGION + "::" + NAME;
-    private static final String SETTING = "/ssm/managed-instance/activation-tier";
 
     private final AtomicReference<String> caller = new AtomicReference<>(DEFAULT_ACCOUNT);
     private final InMemoryStorage<String, Parameter> rawParameters = new InMemoryStorage<>();
     private final InMemoryStorage<String, List<ParameterHistory>> rawHistories = new InMemoryStorage<>();
-    private final InMemoryStorage<String, ServiceSetting> rawSettings = new InMemoryStorage<>();
     private final Instance<RequestContext> requests = requestsFrom(caller);
     private final AccountAwareStorageBackend<Parameter> parameters =
             new AccountAwareStorageBackend<>(rawParameters, requests, DEFAULT_ACCOUNT);
     private final AccountAwareStorageBackend<List<ParameterHistory>> histories =
             new AccountAwareStorageBackend<>(rawHistories, requests, DEFAULT_ACCOUNT);
     private final AccountAwareStorageBackend<ServiceSetting> settings =
-            new AccountAwareStorageBackend<>(rawSettings, requests, DEFAULT_ACCOUNT);
+            AccountAwareStorageBackend.inMemory(DEFAULT_ACCOUNT);
     private final Parameter parameter = parameterOf(OWNER);
 
     @SuppressWarnings("unchecked")
@@ -92,12 +91,6 @@ class SsmLegacyOwnerTest {
 
     private static List<String> values(List<ParameterHistory> history) {
         return history.stream().map(ParameterHistory::getValue).toList();
-    }
-
-    private static ServiceSetting settingOf(String account) {
-        SsmService scratch = scratchFor(account);
-        scratch.updateServiceSetting(SETTING, "advanced", REGION);
-        return scratch.getServiceSetting(SETTING, REGION);
     }
 
     private static Parameter copyWithArn(Parameter from, String arn) {
@@ -296,42 +289,5 @@ class SsmLegacyOwnerTest {
         caller.set(DEFAULT_ACCOUNT);
         assertEquals(List.of("unowned"), values(histories.get(KEY).orElseThrow()));
         assertEquals(List.of("alone"), values(histories.get(alone).orElseThrow()));
-    }
-
-    @Test
-    void aLegacyServiceSettingGoesToTheAccountItsArnNamesAndToNoOtherAccount() {
-        ServiceSetting setting = settingOf(OWNER);
-        String settingKey = OWNER + "::" + REGION + "::" + SETTING;
-        rawSettings.put(settingKey, setting);
-
-        SsmService service = start();
-
-        caller.set(OTHER);
-        ServiceSetting asOther = service.getServiceSetting(SETTING, REGION);
-        caller.set(OWNER);
-        ServiceSetting asOwner = service.getServiceSetting(SETTING, REGION);
-        assertAll(
-                () -> assertEquals(Set.of(OWNER + "/" + settingKey), rawSettings.keys()),
-                () -> assertEquals("Default", asOther.getStatus()),
-                () -> assertEquals("Customized", asOwner.getStatus()),
-                () -> assertEquals("advanced", asOwner.getSettingValue()));
-    }
-
-    @Test
-    void aLegacyServiceSettingPlantedAfterStartIsReadByTheAccountItsArnNamesAndByNoOther() {
-        ServiceSetting setting = settingOf(OWNER);
-        SsmService service = start();
-        rawSettings.put(OWNER + "::" + REGION + "::" + SETTING, setting);
-        rawSettings.put(OTHER + "::" + REGION + "::" + SETTING, setting);
-
-        caller.set(OTHER);
-        ServiceSetting asOther = service.getServiceSetting(SETTING, REGION);
-        caller.set(OWNER);
-        ServiceSetting asOwner = service.getServiceSetting(SETTING, REGION);
-
-        assertAll(
-                () -> assertEquals("Default", asOther.getStatus()),
-                () -> assertEquals("Customized", asOwner.getStatus()),
-                () -> assertTrue(rawSettings.keys().contains(OTHER + "::" + REGION + "::" + SETTING)));
     }
 }

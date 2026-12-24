@@ -301,17 +301,16 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     }
 
     /**
-     * A parameter or service setting saved before accounts kept their own, under a key with no account prefix, belongs
-     * to the account its ARN names. A parameter's history carries no ARN and goes with its parameter, before it, so a
-     * stop between the two leaves the parameter to say whose the rest is. History without such a parameter, documents
-     * and associations stay the default account's.
+     * A parameter saved before accounts kept their own, under a key with no account prefix, belongs to the account its
+     * ARN names. A parameter's history carries no ARN and goes with its parameter, before it, so a stop between the two
+     * leaves the parameter to say whose the rest is. History without such a parameter, documents and associations
+     * stay the default account's. Service settings were first saved after accounts kept their own, so none is without
+     * one.
      */
     private void registerLegacyOwners() {
         Function<Parameter, String> owner = parameter -> AwsArnUtils.accountOrDefault(parameter.getArn(), null);
         AccountAwareStorageBackend.moveLegacyFollowers(parameterStore, owner, historyStore, (key, parameter) -> key);
         AccountAwareStorageBackend.registerLegacyOwner(parameterStore, owner);
-        AccountAwareStorageBackend.registerLegacyOwner(serviceSettingStore,
-                setting -> AwsArnUtils.accountOrDefault(setting.getArn(), null));
     }
 
     /**
