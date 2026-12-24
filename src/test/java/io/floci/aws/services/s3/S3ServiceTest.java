@@ -622,6 +622,16 @@ class S3ServiceTest {
         assertEquals("InvalidBucketName", ex.getErrorCode());
     }
 
+    /** "Bucket names must not end with the suffix -s3alias. This suffix is reserved for access point alias names." */
+    @Test
+    void createBucketRejectsTheNameOfAnAccessPointAlias() {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> s3Service.createBucket("reports-s3alias", "us-east-1"));
+
+        assertEquals("InvalidBucketName", ex.getErrorCode());
+        assertFalse(s3Service.ownsBucket("reports-s3alias"));
+    }
+
     @Test
     void bucketStoredWithoutARegionIsInTheDefaultRegion() {
         // A bucket persisted before buckets recorded their Region is in the default one, as

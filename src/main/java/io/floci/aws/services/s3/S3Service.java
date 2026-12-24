@@ -1088,6 +1088,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                                 String grantFullControl, String grantReadAcp, String grantWriteAcp,
                                 boolean internal, boolean serviceOwned, Map<String, String> tags) {
         requirePathSafeBucketName(bucketName);
+        if (bucketName.toLowerCase(Locale.ROOT).endsWith(S3AccessPointService.ALIAS_SUFFIX)) {
+            throw new AwsException("InvalidBucketName", "The specified bucket is not valid.", 400);
+        }
         String ownership = requestedOwnership == null ? "BucketOwnerEnforced" : requestedOwnership;
         if (!OBJECT_OWNERSHIP_VALUES.contains(ownership)) {
             throw new AwsException("InvalidArgument", "Invalid x-amz-object-ownership value: " + ownership, 400);
