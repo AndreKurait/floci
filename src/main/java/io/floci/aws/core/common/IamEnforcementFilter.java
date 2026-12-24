@@ -418,10 +418,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         String action = resolvedOperation.action();
         boolean documentedRoute = IamActionRegistry.takenByDocumentedRoute(credentialScope, ctx);
-        if (documentedRoute) {
-            // Another API's request (Glue's Iceberg REST endpoint takes Apache Iceberg's) carries none of the
-            // operation's members in its body, so none is read from it: not its resources, condition keys, tags or
-            // roles. Its route may still locate some in its own path or query (S3 Tables' {prefix}).
+        if (documentedRoute || RequestResources.routedAtItsGuidesEndpoint(resolvedOperation.operation(), ctx)) {
+            // Another API's request (Glue's Iceberg REST endpoint takes Apache Iceberg's, CloudWatch's OTLP endpoint
+            // OpenTelemetry's) carries none of the operation's members in its body, so none is read from it: not its
+            // resources, condition keys, tags or roles. Its route may still locate some in its own path or query (S3
+            // Tables' {prefix}).
             IamConditionContextResolver.readNoMembers(ctx);
         }
         if (servesRestXml(credentialScope)) {

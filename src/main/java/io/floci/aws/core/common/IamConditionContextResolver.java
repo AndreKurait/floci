@@ -4611,8 +4611,9 @@ public class IamConditionContextResolver {
     /**
      * Has every reader of the request's members read none from it: its JSON body reads as one naming nothing, and its
      * form, its raw body and a Query request's parameters as absent. A request a route AWS documents outside botocore
-     * takes is another API's, so a member its body gives was added by the caller, naming a resource or giving a
-     * condition key a value its handler never acts on.
+     * takes, or an endpoint a guide gives a path of its own ({@link RequestResources#routedAtItsGuidesEndpoint}), is
+     * another API's, so a member its body gives was added by the caller, naming a resource or giving a condition key a
+     * value its handler never acts on.
      */
     static void readNoMembers(ContainerRequestContext ctx) {
         ctx.setProperty(NO_MEMBERS, Boolean.TRUE);

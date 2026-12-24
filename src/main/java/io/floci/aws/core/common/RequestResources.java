@@ -2077,6 +2077,21 @@ public final class RequestResources {
     }
 
     /**
+     * Whether the request is routed at an endpoint of {@code operation} that its service's guide gives a path of its
+     * own, as the rows read for a {@code route} say: CloudWatch's OTLP endpoint, whose request is OpenTelemetry's and
+     * has none of PutMetricData's members.
+     */
+    static boolean routedAtItsGuidesEndpoint(String operation, ContainerRequestContext ctx) {
+        List<RequestResourceMembers.Resource> resources = operation == null ? null
+                : RequestResourceMembers.table().operations().get(operation);
+        if (resources == null || resources.stream().allMatch(resource -> resource.route() == null)) {
+            return false;
+        }
+        String path = IamActionRegistry.matchedPath(ctx);
+        return resources.stream().anyMatch(resource -> resource.route() != null && resource.route().equals(path));
+    }
+
+    /**
      * The resources that apply to a request routed at {@code path}: one with a {@code route} applies only to a request
      * routed at that path, which the router matched it on and no member of its body can change, and so to no call
      * that is not an HTTP request of its own ({@code path} null), as a state machine's task to its integrated service.

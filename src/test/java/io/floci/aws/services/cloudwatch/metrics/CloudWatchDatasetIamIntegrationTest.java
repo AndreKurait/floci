@@ -75,6 +75,46 @@ class CloudWatchDatasetIamIntegrationTest {
     }
 
     /**
+     * An OTLP request publishes to no CloudWatch namespace, so it carries no {@code cloudwatch:namespace}, whatever
+     * members its body has and however its path is written. The user guide denies OTLP ingestion with a
+     * {@code StringEquals} on the key and allows it with {@code StringEqualsIfExists} ("Using condition keys to limit
+     * access to CloudWatch namespaces").
+     */
+    @Test
+    void otlpMetricsCarryNoNamespace() {
+        AwsRequestSigner equals = signer(userWith("otlp-ns-", namespaceIs("StringEquals")));
+        AwsRequestSigner ifExists = signer(userWith("otlp-ns-if-", namespaceIs("StringEqualsIfExists")));
+        for (String body : List.of("{}", "{\"Namespace\":\"Dataset/Test\"}", "{\"Namespace\":\"Dataset/Other\"}",
+                "{\"resourceMetrics\":[],\"Namespace\":\"Dataset/Test\"}")) {
+            for (String path : List.of("/v1/metrics", "/v1/metrics/", "/v1/metrics;v=1", "/v1;v=1/metrics",
+                    "/v1/%6detrics")) {
+                otlp(equals, path, body).statusCode(403).body("code", equalTo(7));
+                otlp(ifExists, path, body).statusCode(200);
+            }
+        }
+
+        // Nor does it carry the keys of a metric the operator set a prefix for.
+        AwsRequestSigner prefixed = signer(userWith("otlp-ns-own-", """
+                {"Effect":"Allow","Action":"cloudwatch:PutMetricData","Resource":"*",
+                 "Condition":{"StringEquals":{"example:namespace":"Dataset/Test"}}}"""));
+        otlp(prefixed, "/v1/metrics", """
+                {"Namespace":"Dataset/Test","MetricData":[{"MetricName":"m","Value":1}]}""").statusCode(403);
+        classic(prefixed, "Dataset/Test").statusCode(200);
+
+        // The classic PutMetricData is held to the namespace by both.
+        for (AwsRequestSigner caller : List.of(equals, ifExists)) {
+            classic(caller, "Dataset/Test").statusCode(200);
+            classic(caller, "Dataset/Other").statusCode(403).body(containsString("cloudwatch:PutMetricData"));
+        }
+    }
+
+    private static String namespaceIs(String operator) {
+        return """
+                {"Effect":"Allow","Action":"cloudwatch:PutMetricData","Resource":"*",
+                 "Condition":{"%s":{"cloudwatch:namespace":"Dataset/Test"}}}""".formatted(operator);
+    }
+
+    /**
      * A scraper writing to CloudWatch sends OTLP signed as its service-linked role, which
      * {@code AmazonPrometheusScraperServiceRolePolicy} allows {@code cloudwatch:PutMetricData} on
      * {@code arn:aws:cloudwatch:*:*:dataset/*} alone, where the principal's account is the resource's.
@@ -123,13 +163,22 @@ class CloudWatchDatasetIamIntegrationTest {
     }
 
     private static ValidatableResponse otlp(AwsRequestSigner signer) {
-        return given().filter(signer).contentType("application/json").body("{}").post("/v1/metrics").then();
+        return otlp(signer, "/v1/metrics", "{}");
+    }
+
+    private static ValidatableResponse otlp(AwsRequestSigner signer, String path, String body) {
+        return given().urlEncodingEnabled(false).filter(signer).contentType("application/json").body(body).post(path)
+                .then();
     }
 
     private static ValidatableResponse classic(AwsRequestSigner signer) {
+        return classic(signer, "Dataset/Test");
+    }
+
+    private static ValidatableResponse classic(AwsRequestSigner signer, String namespace) {
         return given().filter(signer).contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "PutMetricData").formParam("Version", "2010-08-01")
-                .formParam("Namespace", "Dataset/Test").formParam("MetricData.member.1.MetricName", "m")
+                .formParam("Namespace", namespace).formParam("MetricData.member.1.MetricName", "m")
                 .formParam("MetricData.member.1.Value", "1").post("/").then();
     }
 
@@ -152,12 +201,16 @@ class CloudWatchDatasetIamIntegrationTest {
     }
 
     private UserCredentials user(String prefix, String resource, String... actions) {
-        String name = prefix + suffix();
-        UserCredentials keys = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), name);
         List<String> statements = new ArrayList<>();
         for (String action : actions) {
             statements.add(EnforcementFixtures.statement("Allow", action, resource));
         }
+        return userWith(prefix, statements.toArray(String[]::new));
+    }
+
+    private UserCredentials userWith(String prefix, String... statements) {
+        String name = prefix + suffix();
+        UserCredentials keys = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), name);
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), name, "grant",
                 "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}");
         return keys;

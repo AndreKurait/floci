@@ -784,8 +784,11 @@ permission on the account's dataset in the request's Region,
 to this endpoint as a `PutMetricData` event on that dataset ("CloudWatch data events in CloudTrail"),
 and says the default dataset is the only supported one. A policy granting `dataset/*`, as a scraper's
 service-linked role has, allows it. The classic `PutMetricData` of the Query API, which the guide logs
-on a metric rather than a dataset, is still checked on `*`. Bearer-token authentication for this
-endpoint is not implemented.
+on a metric rather than a dataset, is still checked on `*`. An OTLP request publishes to no CloudWatch
+namespace, so it carries no `cloudwatch:namespace`, and IAM reads no condition key from its body: as the
+[user guide](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/iam-cw-condition-keys-namespace.html)
+says, a statement allowing `PutMetricData` with a `StringEquals` on that key allows no OTLP ingestion, and one with
+`StringEqualsIfExists` does. Bearer-token authentication for this endpoint is not implemented.
 
 JSON 1.0 `PutMetricData` accepts `Content-Encoding: gzip`, as documented in the
 [AWS API reference](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricData.html).
