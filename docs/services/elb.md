@@ -794,8 +794,10 @@ sockets and retires its previous node relays without deleting the configured lis
 
 An internal Network Load Balancer has protected frontends too. For a client in the load balancer's own VPC, its name
 and a Route 53 alias of it answer the private addresses of those frontends once every listener is ready there, and its
-security groups, if it has any, decide who connects. For any other client its name still answers Floci's address, and an
-alias of it is refused.
+security groups, if it has any, decide who connects. Until then both answer no address there: while the load balancer is
+`provisioning` or `failed`, while it has no TCP or TLS listener, and as long as it has a listener on port 1080, which
+the frontends use themselves. For any other client its name still answers Floci's address, and an alias of it is
+refused.
 
 A client in a VPC whose network namespace has none of the VPC's routes, such as a `bridge` mode ECS task, cannot reach
 those private addresses. A load balancer's own name answers it as it answers a client outside any VPC.

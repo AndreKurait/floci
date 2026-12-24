@@ -24,6 +24,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -59,6 +60,7 @@ class DeclaredNativeAlbAliasRoutingTest {
         when(config.port()).thenReturn(4566);
         SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
         when(firewall.enabled()).thenReturn(true);
+        when(firewall.hasVpcRoutes(anyString())).thenReturn(true);
         VpcNetworkManager networks = mock(VpcNetworkManager.class);
         when(networks.enabled()).thenReturn(true);
         VpcRoutingManager routing = mock(VpcRoutingManager.class);
@@ -212,5 +214,21 @@ class DeclaredNativeAlbAliasRoutingTest {
             }
         });
         assertEquals(DnsAnswer.refused(), dns.resolvePublicAliasTarget(HOST, TARGET, ZONE, 1, ORIGIN).orElseThrow());
+    }
+
+    @Test
+    void anInternalNetworkBalancersNameNeverLeadsItsOwnVpcToFlociWhileItsNodesDoNotServe() {
+        String name = "owned.elb." + EmbeddedDnsServer.DEFAULT_SUFFIX;
+        target.setType("network");
+        ElbV2DnsOwnerFixture.targets(service, name, target);
+        EmbeddedDnsServer server = new EmbeddedDnsServer(List.of(), records, List.of(),
+                List.of(client -> client.startsWith("10.174.") ? Optional.of(OWNER) : Optional.empty()));
+
+        assertEquals(List.of("10.174.1.8", "10.174.2.8"),
+                server.planQuery(name, "10.174.3.7", CONTROL, 1).answer().orElseThrow().addresses());
+        ElbV2DnsOwnerFixture.frontendAddresses(frontends, target, OWNER, List.of());
+        assertEquals(DnsAnswer.noData(), server.planQuery(name, "10.174.3.7", CONTROL, 1).answer().orElseThrow());
+        assertEquals(List.of(CONTROL),
+                server.planQuery(name, "172.18.0.9", CONTROL, 1).answer().orElseThrow().addresses());
     }
 }

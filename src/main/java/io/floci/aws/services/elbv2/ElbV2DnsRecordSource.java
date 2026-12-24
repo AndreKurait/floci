@@ -115,8 +115,8 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
 
     /**
      * What a load balancer's own name answers from its frontends. An internal network load balancer's answers only a
-     * client in its VPC, with the private addresses AWS gives it; its name keeps Floci's address for everyone else,
-     * and for its VPC too until its frontends serve every listener.
+     * client in its VPC, with the private addresses AWS gives it, and with none until its frontends serve every
+     * listener: Floci's address does not apply its security groups. Everyone else keeps getting Floci's address.
      */
     private Optional<DnsAnswer> frontendNameAnswer(LoadBalancer target, int type, ClientVpc origin,
                                                    Supplier<Optional<String>> listenerAddress) {
@@ -126,8 +126,7 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
         if (type != 1 || inVpc(target) || !internalNetworkFrontend(target, origin)) {
             return Optional.empty();
         }
-        List<String> nodes = networks.frontendAddresses(target, origin);
-        return nodes.isEmpty() ? Optional.empty() : Optional.of(DnsAnswer.records(nodes, 60));
+        return Optional.of(ownedFrontendAnswer(target, type, origin));
     }
 
     /** Whether the load balancer has nodes of its own from {@code addresses-in-vpc}, which its names answer first. */

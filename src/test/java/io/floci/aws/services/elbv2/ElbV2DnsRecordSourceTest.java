@@ -217,10 +217,34 @@ class ElbV2DnsRecordSourceTest {
         assertEquals(nodes, nativeSource.resolve("owned.elb.example", 1, owner), "It has nodes without security groups too");
         assertEquals(nodes, nativeSource.resolveAliasTarget("owned.elb.example", "OWNED", 1, owner));
 
-        when(networks.frontendAddresses(target, owner)).thenReturn(List.of());
-        assertEquals(Optional.empty(), nativeSource.resolve("owned.elb.example", 1, owner),
-                "Its name keeps Floci's address until its frontends serve every listener");
         verifyNoInteractions(dns);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anInternalNetworkBalancerHasNoAddressInItsOwnVpcWhileItsNodesDoNotServe(boolean awsNames) {
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        when(networks.frontendsEnabled()).thenReturn(true);
+        when(networks.hasVpcRoutes("10.0.3.7")).thenReturn(true);
+        when(service.awsDnsNames()).thenReturn(awsNames);
+        when(dns.getServerIp()).thenReturn(Optional.of("192.0.2.8"));
+        ElbV2DnsRecordSource nativeSource = new ElbV2DnsRecordSource(service, dns, null, networks);
+        target.setType("network");
+        target.setScheme("internal");
+        target.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-west-2:111111111111:loadbalancer/net/owned/1");
+        target.setRegion("us-west-2");
+        target.setVpcId("vpc-owned");
+        ClientVpc owner = new ClientVpc("111111111111", "us-west-2", "vpc-owned");
+        Optional<DnsAnswer> none = Optional.of(DnsAnswer.noData());
+
+        assertEquals(none, nativeSource.resolve("owned.elb.example", 1, owner));
+        assertEquals(none, nativeSource.resolve("owned.elb.example", 1, owner, "10.0.3.7"));
+        assertEquals(none, nativeSource.resolveAuthoritative("owned.elb.example", 1, owner));
+        assertEquals(none, nativeSource.resolveAuthoritative("owned.elb.example", 1, "192.0.2.10", owner));
+        assertEquals(none, nativeSource.resolveAuthoritative("owned.elb.example", 1, "192.0.2.10", owner, "10.0.3.7"));
+        assertEquals(none, nativeSource.resolveAliasTarget("owned.elb.example", "OWNED", 1, owner));
+        assertEquals(awsNames ? Optional.of(DnsAnswer.records(List.of("192.0.2.10"), DnsAnswer.DEFAULT_TTL_SECONDS))
+                : Optional.empty(), nativeSource.resolveAuthoritative("owned.elb.example", 1, "192.0.2.10", null));
     }
 
     @ParameterizedTest
