@@ -49,14 +49,17 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -201,6 +204,11 @@ class EcsTaskRoleCredentialsServerListenersTest {
 
     @Test
     void aNewerReadOfFlociNetworksIsMadeOnlyOnceTheOlderOneIsApplied() throws Exception {
+        CompletableFuture<Void> closed = new CompletableFuture<>();
+        Vertx watching = spy(vertx);
+        doAnswer(invocation -> closing((HttpServer) invocation.callRealMethod(), closed))
+                .when(watching).createHttpServer();
+        server = serverOn(watching);
         when(detector.isRunningInContainer()).thenReturn(true);
         when(bridge.resolve()).thenReturn(Optional.empty());
         when(currentContainer.resolveListenerAddresses()).thenReturn(Map.of());
@@ -232,7 +240,17 @@ class EcsTaskRoleCredentialsServerListenersTest {
 
         assertTrue(olderApplied.get(), "the newer read is made only once the older one is applied");
         assertEquals(Set.of("127.0.0.1"), server.listenAddresses(), "the newer read is applied last");
+        // The older read's listener may still be binding when it is closed: its address refuses before it ever listens.
+        closed.get(5, TimeUnit.SECONDS);
         awaitRefused(SECONDARY_LOOPBACK);
+    }
+
+    /** {@code server} behind a mock that passes every call on to it and completes {@code closed} once it closed. */
+    private static HttpServer closing(HttpServer server, CompletableFuture<Void> closed) {
+        HttpServer watched = mock(HttpServer.class, delegatesTo(server));
+        doAnswer(invocation -> server.close().onSuccess(closed::complete).onFailure(closed::completeExceptionally))
+                .when(watched).close();
+        return watched;
     }
 
     @Test

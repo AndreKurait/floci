@@ -15,6 +15,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -100,6 +101,7 @@ class MwaaWebProxyBindTest {
     @Test
     void aStartInterruptedOnALaterAddressClosesTheEarlierOnes() throws Exception {
         Vertx interrupting = spy(vertx);
+        CompletableFuture<Void> laterClosed = new CompletableFuture<>();
         doAnswer(invocation -> {
             HttpServer server = (HttpServer) invocation.callRealMethod();
             HttpServerOptions options = invocation.getArgument(0);
@@ -113,6 +115,8 @@ class MwaaWebProxyBindTest {
                 server.listen();
                 return Promise.<HttpServer>promise().future();
             }).when(opening).listen();
+            doAnswer(close -> server.close().onSuccess(laterClosed::complete)
+                    .onFailure(laterClosed::completeExceptionally)).when(opening).close();
             Thread.currentThread().interrupt();
             return opening;
         }).when(interrupting).createHttpServer(any(HttpServerOptions.class));
@@ -127,6 +131,8 @@ class MwaaWebProxyBindTest {
             Thread.interrupted();
         }
 
+        // The start fails while the later server still binds, so its address refuses before that server ever listens.
+        laterClosed.get(5, TimeUnit.SECONDS);
         for (String address : List.of("127.0.0.1", "127.0.0.2")) {
             for (int attempt = 0; attempt < 100 && accepts(address, port); attempt++) {
                 Thread.sleep(50);
