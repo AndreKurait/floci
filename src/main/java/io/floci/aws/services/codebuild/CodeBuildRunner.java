@@ -317,8 +317,8 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             if (stopFlag.get()) { finishStopped(build); return; }
 
             String accountId = AwsArnUtils.parse(build.getArn()).accountId();
-            String logGroup = "/aws/codebuild/" + project.getName();
-            String logStream = logStreamer.generateLogStreamName(buildId.replace(":", "/"));
+            BuildLogDestination cloudWatchLog = BuildLogDestination.of(build, project.getName(),
+                    logStreamer.generateLogStreamName(buildId.replace(":", "/")));
             // The build runs on a thread of its own after StartBuild returned, where no request names an account, so
             // its log group and stream are put in the project's account explicitly rather than the default one.
 
@@ -330,14 +330,21 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             boolean privileged = build.getEnvironment() != null
                     && Boolean.TRUE.equals(build.getEnvironment().getPrivilegedMode());
 
-            Map<String, Object> logsMap = new HashMap<>();
-            logsMap.put("groupName", logGroup);
-            logsMap.put("streamName", logStream);
-            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId, CloudWatchLogsResourceType.LOG_GROUP.prefix() + logGroup + ":" + CloudWatchLogsResourceType.LOG_STREAM.resource(logStream)).toString());
-            build.setLogs(logsMap);
+            if (cloudWatchLog != null) {
+                Map<String, Object> logsMap = new HashMap<>();
+                if (build.getLogs() != null) {
+                    logsMap.putAll(build.getLogs());
+                }
+                logsMap.put("groupName", cloudWatchLog.group());
+                logsMap.put("streamName", cloudWatchLog.stream());
+                logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId,
+                        CloudWatchLogsResourceType.LOG_GROUP.prefix() + cloudWatchLog.group() + ":"
+                                + CloudWatchLogsResourceType.LOG_STREAM.resource(cloudWatchLog.stream())).toString());
+                build.setLogs(logsMap);
+            }
 
-            List<String> envList = buildEnvList(region, build, project, buildspec, logStream, credentials.env(),
-                    secrets);
+            List<String> envList = buildEnvList(region, build, project, buildspec,
+                    cloudWatchLog == null ? null : cloudWatchLog.stream(), credentials.env(), secrets);
 
             // Keep the container alive so each phase can be run with docker exec.
             // No bind mount needed — source and artifacts are transferred with docker cp.
@@ -376,13 +383,16 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             runningContainers.put(executionId, containerId);
             joinVpcNetwork(region, build, containerId);
 
-            logHandle = logStreamer.attachForAccount(accountId, containerId, logGroup, logStream, region,
-                    "codebuild:" + buildId);
+            String logPrefix = "codebuild:" + buildId;
+            logHandle = cloudWatchLog == null ? logStreamer.attachConsoleOnly(containerId, logPrefix)
+                    : logStreamer.attachForAccount(accountId, containerId, cloudWatchLog.group(),
+                            cloudWatchLog.stream(), region, logPrefix);
             // The container's own log is its idle main process; the buildspec commands run as execs, whose output
             // reaches the build's stream only through a callback of their own, one per phase.
-            Supplier<ResultCallback.Adapter<Frame>> phaseLog =
-                    () -> logStreamer.execLineCallbackForAccount(accountId, logGroup, logStream, region,
-                            "codebuild:" + buildId);
+            Supplier<ResultCallback.Adapter<Frame>> phaseLog = cloudWatchLog == null
+                    ? () -> logStreamer.execLineCallbackConsoleOnly(logPrefix)
+                    : () -> logStreamer.execLineCallbackForAccount(accountId, cloudWatchLog.group(),
+                            cloudWatchLog.stream(), region, logPrefix);
 
             String containerSrcDir = "/codebuild/output/src/src";
             int timeoutMinutes = build.getTimeoutInMinutes() != null ? build.getTimeoutInMinutes() : 60;
@@ -697,7 +707,9 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 ? build.getEnvironment().getImage() : project.getEnvironment().getImage());
         env.put("CODEBUILD_INITIATOR", "user");
         env.put("CODEBUILD_SRC_DIR", "/codebuild/output/src/src");
-        env.put("CODEBUILD_LOG_PATH", logStream);
+        if (logStream != null) {
+            env.put("CODEBUILD_LOG_PATH", logStream);
+        }
         env.put("AWS_DEFAULT_REGION", region);
         env.put("AWS_REGION", region);
         env.put("AWS_ENDPOINT_URL", resolveEndpointUrl());

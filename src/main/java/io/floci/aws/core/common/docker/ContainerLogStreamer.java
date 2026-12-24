@@ -470,6 +470,11 @@ public class ContainerLogStreamer {
         return new LogReassemblyCallback(lineEmitter(accountId, logGroup, logStream, region, logPrefix));
     }
 
+    /** Like {@link #execLineCallbackForAccount}, but only to the console logger, as {@link #attachConsoleOnly} is. */
+    public ResultCallback.Adapter<Frame> execLineCallbackConsoleOnly(String logPrefix) {
+        return new LogReassemblyCallback(line -> logToConsole(logPrefix, line));
+    }
+
     /**
      * Returns an exec callback that always forwards to CloudWatch Logs.
      *

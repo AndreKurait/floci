@@ -115,6 +115,36 @@ class CodeBuildRunnerServiceRoleTest {
     }
 
     @Test
+    void aBuildsLogGoesToTheGroupAndUnderThePrefixItsSettingsName() throws Exception {
+        Fixture fixture = fixture(Optional.of(NETWORK), true, List.of());
+        when(fixture.logStreamer().generateLogStreamName("project/7")).thenReturn("2026/12/24/project/7");
+        fixture.build().setLogs(BuildLogDestination.settings(Map.of("cloudWatchLogs",
+                Map.of("status", "ENABLED", "groupName", "builds", "streamName", "web"))));
+
+        fixture.run();
+
+        verify(fixture.logStreamer()).attachForAccount(eq(ACCOUNT), any(), eq("builds"),
+                eq("web/2026/12/24/project/7"), eq("us-east-1"), anyString());
+        assertEquals("builds", fixture.build().getLogs().get("groupName"));
+        assertEquals("web/2026/12/24/project/7", fixture.build().getLogs().get("streamName"));
+        assertEquals(Optional.of("web/2026/12/24/project/7"), value(fixture.env(), "CODEBUILD_LOG_PATH"));
+    }
+
+    @Test
+    void aBuildWithCloudWatchLogsDisabledWritesNone() throws Exception {
+        Fixture fixture = fixture(Optional.of(NETWORK), true, List.of());
+        fixture.build().setLogs(BuildLogDestination.settings(Map.of("cloudWatchLogs", Map.of("status", "DISABLED"))));
+
+        fixture.run();
+
+        assertEquals("SUCCEEDED", fixture.build().getBuildStatus());
+        verify(fixture.logStreamer()).attachConsoleOnly(any(), eq("codebuild:project:7"));
+        verify(fixture.logStreamer(), never()).attachForAccount(any(), any(), any(), any(), any(), any());
+        assertEquals(Set.of("cloudWatchLogs"), fixture.build().getLogs().keySet());
+        assertEquals(Optional.empty(), value(fixture.env(), "CODEBUILD_LOG_PATH"));
+    }
+
+    @Test
     void credentialVariablesTheProjectSetsStillReachTheBuild() throws Exception {
         Fixture fixture = fixture(Optional.of(NETWORK), true, List.of(
                 Map.of("name", "AWS_ACCESS_KEY_ID", "value", "project-key"),

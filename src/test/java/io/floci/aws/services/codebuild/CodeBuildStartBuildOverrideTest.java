@@ -15,6 +15,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -140,6 +141,30 @@ class CodeBuildStartBuildOverrideTest {
         Build run = retriedRun();
         assertEquals(PROJECT_ROLE, run.getServiceRole());
         assertEquals(PROJECT_KEY, run.getEncryptionKey());
+    }
+
+    @Test
+    void aBuildLogsToCloudWatchLogsUnlessItsProjectSaysOtherwise() throws Exception {
+        assertEquals(mapper.readTree("{\"status\":\"ENABLED\"}"),
+                start(mapper.createObjectNode()).path("logs").path("cloudWatchLogs"));
+
+        service.updateProject(REGION, PROJECT, null, null, null, null, null, null, null, null, null, null, null, null,
+                Map.of("cloudWatchLogs", Map.of("status", "DISABLED")), null, null);
+        assertEquals(mapper.readTree("{\"status\":\"DISABLED\"}"),
+                start(mapper.createObjectNode()).path("logs").path("cloudWatchLogs"));
+    }
+
+    @Test
+    void theLogSettingsAStartBuildNamesAreTheOnesTheBuildAndItsRetryRunWith() throws Exception {
+        JsonNode settings = mapper.readTree(
+                "{\"status\":\"ENABLED\",\"groupName\":\"builds\",\"streamName\":\"web\"}");
+        ObjectNode request = mapper.createObjectNode();
+        request.putObject("logsConfigOverride").set("cloudWatchLogs", settings);
+
+        JsonNode started = start(request);
+
+        assertEquals(settings, started.path("logs").path("cloudWatchLogs"));
+        assertEquals(settings, retry(started.path("id").asString()).path("logs").path("cloudWatchLogs"));
     }
 
     private JsonNode start(ObjectNode request) throws Exception {

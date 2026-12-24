@@ -74,11 +74,19 @@ Each `StartBuild` call:
 2. Starts a container with the working directories pre-created
 3. Injects source files into the container via `docker cp` (`NO_SOURCE` builds skip this step)
 4. Executes buildspec phases sequentially inside the container via `docker exec`
-5. Streams phase output to CloudWatch Logs under `/aws/codebuild/<project>`
+5. Streams phase output to CloudWatch Logs under `/aws/codebuild/<project>`, or where the project's `logsConfig` says
 6. Extracts artifact files from the container via `docker cp` and uploads them to S3 if `artifacts.type=S3`
 7. Marks the build complete with `SUCCEEDED`, `FAILED`, or `STOPPED`
 
 Source injection and artifact extraction both use the Docker API's archive copy endpoints — no bind mounts are required. This works correctly when Floci itself runs inside a Docker container (Docker-in-Docker).
+
+### Logs (`logsConfig`)
+
+A build's log goes where the [`cloudWatchLogs`](https://docs.aws.amazon.com/codebuild/latest/APIReference/API_CloudWatchLogsConfig.html)
+of its project's `logsConfig` says, or of the `logsConfigOverride` its `StartBuild` names in its place: into the group
+`groupName`, in a stream whose name starts with `streamName` and a slash, and nowhere in CloudWatch Logs when `status` is
+`DISABLED`; the output is then in Floci's own log alone. The build returns the settings it runs with as
+`logs.cloudWatchLogs`, and a retry has those of the build it retries. `s3Logs` is kept with the project but not applied.
 
 ### VPC (`vpcConfig`)
 

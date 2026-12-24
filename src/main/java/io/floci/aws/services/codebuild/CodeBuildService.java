@@ -607,13 +607,14 @@ public class CodeBuildService {
                             String imageOverride,
                             String computeTypeOverride) {
         return startBuild(region, account, projectName, buildspecOverride, environmentOverride, artifactsOverride,
-                sourceVersion, timeoutOverride, imageOverride, computeTypeOverride, null, null);
+                sourceVersion, timeoutOverride, imageOverride, computeTypeOverride, null, null, null);
     }
 
     /**
      * Starts a build of {@code projectName}. {@code serviceRoleOverride}, an ARN, and {@code encryptionKeyOverride}
      * replace the project's service role and key for this build alone, the role the build's calls are decided as and
-     * the key its artifacts are encrypted under; a null one leaves the project's.
+     * the key its artifacts are encrypted under, and {@code logsConfigOverride} its {@code logsConfig}; a null one
+     * leaves the project's.
      */
     public Build startBuild(String region, String account, String projectName,
                             String buildspecOverride,
@@ -624,7 +625,8 @@ public class CodeBuildService {
                             String imageOverride,
                             String computeTypeOverride,
                             String serviceRoleOverride,
-                            String encryptionKeyOverride) {
+                            String encryptionKeyOverride,
+                            Map<String, Object> logsConfigOverride) {
         Project project = projectsFor(region).get(projectName);
         if (project == null) {
             throw new AwsException("ResourceNotFoundException", "Project not found: " + projectName, 400);
@@ -662,6 +664,8 @@ public class CodeBuildService {
         build.setEncryptionKey(encryptionKeyOverride != null ? encryptionKeyOverride : project.getEncryptionKey());
         build.setVpcConfig(project.getVpcConfig());
         build.setServiceRole(serviceRoleOverride != null ? serviceRoleOverride : project.getServiceRole());
+        build.setLogs(BuildLogDestination.settings(logsConfigOverride != null ? logsConfigOverride
+                : project.getLogsConfig()));
 
         build.setEnvironment(env);
 
@@ -885,7 +889,7 @@ public class CodeBuildService {
         return startBuild(region, account, original.getProjectName(),
                 buildspecOverride, original.getEnvironment(), original.getArtifacts(),
                 null, original.getTimeoutInMinutes(), null, null,
-                original.getServiceRole(), original.getEncryptionKey());
+                original.getServiceRole(), original.getEncryptionKey(), original.getLogs());
     }
 
     private Build copyBuild(Build source) {

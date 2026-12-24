@@ -296,12 +296,14 @@ public class CodeBuildJsonHandler {
                 ? JsonNodes.asText(req.path("serviceRoleOverride"), null) : null;
         String keyOverride = req.has("encryptionKeyOverride")
                 ? JsonNodes.asText(req.path("encryptionKeyOverride"), null) : null;
+        Map<String, Object> logsOverride = req.path("logsConfigOverride").isObject()
+                ? mapper.treeToValue(req.get("logsConfigOverride"), Map.class) : null;
 
         Build build = service.startBuild(region, account, projectName, buildspecOverride,
                 envOverride, artifactsOverride, sourceVersion, timeout, imageOverride, computeTypeOverride,
                 roleOverride == null || roleOverride.isBlank() ? null
                         : CodeBuildServiceRole.arn(roleOverride, account, region, roles),
-                keyOverride == null || keyOverride.isBlank() ? null : keyOverride);
+                keyOverride == null || keyOverride.isBlank() ? null : keyOverride, logsOverride);
         return Response.ok(Map.of("build", build)).build();
     }
 
