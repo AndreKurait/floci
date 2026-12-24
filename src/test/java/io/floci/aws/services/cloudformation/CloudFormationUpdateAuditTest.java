@@ -89,6 +89,7 @@ class CloudFormationUpdateAuditTest {
             + "servicescount|"
             + "taskscount|backingkeys|signingsecret|requesttags|delegationnameservers|route53-records\\[]\\.records|"
             + "certificatebody|privatekey|eks-oidc-keys\\.publickey|acm-certificates\\.serial|resourcerecord|"
+            + "acm-pca-authorities\\..*pem|"
             + "iam-saml-providers\\.uuid|"
             + "availableipaddresscount|"
             + "lastcompleteddeployment|lastsettleddeployment|versionnumber|hostedzoneid|zones\\.id|rootresourceid|"

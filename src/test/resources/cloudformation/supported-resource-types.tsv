@@ -1,4 +1,6 @@
+AWS::ACMPCA::Certificate	AcmPcaCertificateCfnProvisioner
 AWS::ACMPCA::CertificateAuthority	AcmPcaCfnProvisioner
+AWS::ACMPCA::CertificateAuthorityActivation	AcmPcaCertificateCfnProvisioner
 AWS::ACMPCA::Permission	AcmPcaPermissionCfnProvisioner
 AWS::APS::AnomalyDetector	PrometheusCfnProvisioner
 AWS::APS::ResourcePolicy	PrometheusCfnProvisioner

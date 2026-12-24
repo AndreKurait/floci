@@ -2089,5 +2089,19 @@
     "fixed": {"TableBucketName": "{S}"},
     "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"EncryptionConfiguration": {"SSEAlgorithm": "aws:kms", "KMSKeyArn": "@{KeyAArn}"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "PrivateCertificate": {
+    "type": "AWS::ACMPCA::Certificate",
+    "extra": {"Authority": {"Type": "AWS::ACMPCA::CertificateAuthority", "Properties": {"Type": "ROOT", "KeyAlgorithm": "RSA_2048", "SigningAlgorithm": "SHA256WITHRSA", "Subject": {"CommonName": "audit"}}}},
+    "fixed": {"CertificateAuthorityArn": {"Ref": "Authority"}, "CertificateSigningRequest": {"Fn::GetAtt": ["Authority", "CertificateSigningRequest"]}, "SigningAlgorithm": "SHA256WITHRSA", "TemplateArn": "arn:aws:acm-pca:::template/RootCACertificate/V1"},
+    "a": {"Validity": {"Type": "DAYS", "Value": 10}},
+    "b": {"Validity": {"Type": "DAYS", "Value": 20}}
+  },
+  "PrivateAuthorityActivation": {
+    "type": "AWS::ACMPCA::CertificateAuthorityActivation",
+    "extra": {"Authority": {"Type": "AWS::ACMPCA::CertificateAuthority", "Properties": {"Type": "ROOT", "KeyAlgorithm": "RSA_2048", "SigningAlgorithm": "SHA256WITHRSA", "Subject": {"CommonName": "audit"}}}, "Issued": {"Type": "AWS::ACMPCA::Certificate", "Properties": {"CertificateAuthorityArn": {"Ref": "Authority"}, "CertificateSigningRequest": {"Fn::GetAtt": ["Authority", "CertificateSigningRequest"]}, "SigningAlgorithm": "SHA256WITHRSA", "TemplateArn": "arn:aws:acm-pca:::template/RootCACertificate/V1", "Validity": {"Type": "DAYS", "Value": 10}}}},
+    "fixed": {"CertificateAuthorityArn": {"Ref": "Authority"}, "Certificate": {"Fn::GetAtt": ["Issued", "Certificate"]}},
+    "a": {},
+    "b": {"Status": "DISABLED"}
   }
 }

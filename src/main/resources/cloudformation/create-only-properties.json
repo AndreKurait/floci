@@ -1,4 +1,13 @@
 {
+  "AWS::ACMPCA::Certificate": [
+    "ApiPassthrough",
+    "CertificateAuthorityArn",
+    "CertificateSigningRequest",
+    "SigningAlgorithm",
+    "TemplateArn",
+    "Validity",
+    "ValidityNotBefore"
+  ],
   "AWS::ACMPCA::CertificateAuthority": [
     "Type",
     "KeyAlgorithm",
@@ -8,6 +17,9 @@
     "KeyStorageSecurityStandard",
     "UsageMode",
     "ServiceAffiliation"
+  ],
+  "AWS::ACMPCA::CertificateAuthorityActivation": [
+    "CertificateAuthorityArn"
   ],
   "AWS::ACMPCA::Permission": [
     "Actions",
