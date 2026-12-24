@@ -469,7 +469,8 @@ class EmrServerlessJobRunServiceTest {
         assertEquals(Duration.ZERO, runner.jobs.get(1).timeout());
         assertNull(job.logFolder());
         assertNull(job.cloudWatchLogs());
-        assertEquals(Map.of(), job.environment());
+        assertEquals(Map.of("SERVERLESS_EMR_JOB_ID", batch, "SERVERLESS_EMR_VIRTUAL_CLUSTER_ID", applicationId),
+                job.environment());
         assertEquals(List.of(), job.archives());
         // An EMR Serverless application has no cluster, nor its storage.
         assertNull(job.storage());
@@ -1779,14 +1780,53 @@ class EmrServerlessJobRunServiceTest {
                 "--conf spark.emr-serverless.driverEnv.PYSPARK_PYTHON=./environment/bin/python",
                 "--conf spark.executorEnv.PYSPARK_PYTHON=./environment/bin/python"));
 
-        service.startJobRun(python, request);
+        String jobRunId = service.startJobRun(python, request).getJobRunId();
         runNext();
 
         SparkJobRunner.Job job = runner.jobs.get(0);
         assertEquals(Map.of("JAVA_HOME", "/usr/lib/jvm/java-17-amazon-corretto.x86_64/",
-                "PYSPARK_DRIVER_PYTHON", "./environment/bin/python", "PYSPARK_PYTHON", "./environment/bin/python"),
+                "PYSPARK_DRIVER_PYTHON", "./environment/bin/python", "PYSPARK_PYTHON", "./environment/bin/python",
+                "SERVERLESS_EMR_JOB_ID", jobRunId, "SERVERLESS_EMR_VIRTUAL_CLUSTER_ID", python),
                 job.environment());
         assertEquals(List.of("s3://bucket/envs/pyspark_venv.tar.gz#environment"), job.archives());
+    }
+
+    private static final String EMRFS_CREDENTIALS = "spark.hadoop.fs.s3.customAWSCredentialsProvider";
+    private static final String S3A_CREDENTIALS = "spark.hadoop.fs.s3a.aws.credentials.provider";
+    private static final String CATALOG_CREDENTIALS = "spark.hadoop.aws.catalog.credentials.provider.factory.class";
+    private static final String CATALOG_ROLE = "spark.hive.metastore.glue.role.arn";
+    private static final String CATALOG_ID = "spark.hadoop.hive.metastore.glue.catalogid";
+
+    @Test
+    void aRunsOwnCredentialsForS3AreS3asOnlyWhereItStandsInForEmrfs() {
+        Map<String, String> named = Map.of(EMRFS_CREDENTIALS, "com.example.Provider");
+
+        assertEquals(Map.of("a", "b", S3A_CREDENTIALS, "com.example.Provider"),
+                EmrServerlessJobRunService.withItsOwnCredentials(Map.of("a", "b"), named, "emr-7.9.0"));
+        for (String release : List.of("emr-7.10.0", "emr-spark-8.0.0")) {
+            assertEquals(Map.of(), EmrServerlessJobRunService.withItsOwnCredentials(Map.of(), named, release), release);
+        }
+        assertEquals(Map.of(), EmrServerlessJobRunService.withItsOwnCredentials(Map.of(),
+                Map.of(EMRFS_CREDENTIALS, "com.example.Provider", S3A_CREDENTIALS, "com.example.Other"), "emr-7.5.0"));
+        assertEquals(Map.of(), EmrServerlessJobRunService.withItsOwnCredentials(Map.of(), Map.of(), "emr-7.5.0"));
+    }
+
+    @Test
+    void aRunsOwnCredentialsForTheDataCatalogMeanTheCatalogOfTheirAccount() {
+        Map<String, String> role = Map.of(CATALOG_CREDENTIALS, "com.example.Factory",
+                CATALOG_ROLE, "arn:aws:iam::444455556666:role/catalog");
+        for (String release : List.of("emr-7.5.0", "emr-7.10.0")) {
+            assertEquals(Map.of(CATALOG_ID, "444455556666"),
+                    EmrServerlessJobRunService.withItsOwnCredentials(Map.of(), role, release), release);
+        }
+        Map<String, String> noRole = Map.of(CATALOG_CREDENTIALS, "com.example.Factory");
+        assertEquals(Map.of(CATALOG_ID, ""),
+                EmrServerlessJobRunService.withItsOwnCredentials(Map.of(), noRole, "emr-7.5.0"), "the caller's");
+        assertEquals(Map.of(), EmrServerlessJobRunService.withItsOwnCredentials(Map.of(), noRole, "emr-7.10.0"));
+        assertEquals(Map.of(), EmrServerlessJobRunService.withItsOwnCredentials(Map.of(),
+                Map.of(CATALOG_CREDENTIALS, "com.example.Factory", CATALOG_ID, "777788889999"), "emr-7.5.0"));
+        assertEquals(Map.of(), EmrServerlessJobRunService.withItsOwnCredentials(Map.of(),
+                Map.of(CATALOG_ROLE, "arn:aws:iam::444455556666:role/catalog"), "emr-7.5.0"));
     }
 
     @Test

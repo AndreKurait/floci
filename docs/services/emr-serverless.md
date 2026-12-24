@@ -422,7 +422,18 @@ worker of its own on EMR Serverless (see **Executors** below).
   The Glue Data Catalog client is pointed at Floci's Glue, with the run's account as its
   `hive.metastore.glue.catalogid` (from `emr-7.10.0` the client would otherwise ask STS for it), which a
   `spark.hadoop.hive.metastore.glue.catalogid` in the `spark-defaults` replaces.
-* **Driver environment and archives**: a `spark.emr-serverless.driverEnv.<KEY>` property, from the
+* **Credentials of its own for S3 and the Data Catalog**: a run can name classes that give other credentials than its
+  execution role's, to read the data of another account. The class in `spark.hadoop.fs.s3.customAWSCredentialsProvider`
+  is EMRFS's, so on releases before 7.10.0 S3A gets the same one as its `fs.s3a.aws.credentials.provider`, as
+  [EMR's migration guide](https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-s3a-migrate.html) has it; from 7.10.0,
+  where S3A is EMR's own, a run sets that property itself. With a
+  `spark.hadoop.aws.catalog.credentials.provider.factory.class` the catalog is no longer the run's account's: it is
+  that of the role in `spark.hive.metastore.glue.role.arn`, or, without one, whoever the credentials belong to. From
+  7.10.0 a run without that role has to name its catalog with `spark.hadoop.hive.metastore.glue.catalogid`.
+* **Driver environment and archives**: a Spark run's driver finds its own ID in `SERVERLESS_EMR_JOB_ID` and its
+  application's in `SERVERLESS_EMR_VIRTUAL_CLUSTER_ID`, where OpenSearch's
+  [Flint](https://github.com/opensearch-project/opensearch-spark) reads them. A
+  `spark.emr-serverless.driverEnv.<KEY>` property, from the
   `spark-defaults` above or a `--conf` in `sparkSubmitParameters`, which wins, is an environment variable
   of the container, replacing one of Floci's own of that name, such as the user guide's `JAVA_HOME` for
   Java 17. Each archive of `spark.archives` (which `spark-submit`'s `--archives` sets, winning over a
