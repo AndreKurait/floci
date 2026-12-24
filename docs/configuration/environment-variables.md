@@ -525,6 +525,7 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | `FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS` | `0` | Simulated delay before a requested certificate transitions to `ISSUED` (0 = immediately, `-1` = stays `PENDING_VALIDATION` as on AWS) |
 | `FLOCI_SERVICES_ACM_EXPIRY_SWEEP_ENABLED` | `false` | Opt in to renewing private certificates 60 days before they expire and sending the `ACM Certificate Approaching Expiration` and `ACM Certificate Expired` events |
 | `FLOCI_SERVICES_ACM_EXPIRY_SWEEP_SECONDS` | `3600` | Seconds between ACM expiry sweeps (a notice is still sent at most once a day per certificate) |
+| `FLOCI_SERVICES_ACM_IN_USE_BY_TAG_PREFIX` | _(none)_ | Prefix of certificate tags that each name a user of the certificate, for a service that Floci does not emulate. See [ACM](../services/acm.md#emulation-behavior) |
 
 ### SES (Simple Email Service)
 

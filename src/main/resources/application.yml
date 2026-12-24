@@ -1051,6 +1051,7 @@ floci:
       validation-wait-seconds: 0
       expiry-sweep-enabled: false
       expiry-sweep-seconds: 3600
+      # in-use-by-tag-prefix: "example:in-use-by:"  # FLOCI_SERVICES_ACM_IN_USE_BY_TAG_PREFIX; a tag with it names, by its value, a user of the certificate outside Floci
     athena:
       enabled: true
       mock: false
