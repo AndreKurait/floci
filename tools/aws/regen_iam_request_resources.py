@@ -4506,6 +4506,37 @@ def with_answered_iterator(resources: list[dict], operation: str, types: list[st
                           lambda member: member.endswith("Iterator"))
 
 
+def with_answered_record(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                         models: dict[str, dict]) -> list[dict]:
+    """The resources and, for an operation named after the record it answers with (`DeleteDBInstanceAutomatedBackup`),
+    a record of a type the action acts on, named as the type's one variable (`DbInstanceAutomatedBackupId`), that type
+    named through each id of the request the record holds beside its ARN, where no resource names it but one the
+    request may leave out: an automated backup is named by its ARN or by the `DbiResourceId` of the DB instance it is
+    of. The reader asks the service for the resource whose record holds that id."""
+    name = operation.split(":", 1)[1]
+    found = list(resources)
+    for model in models.values():
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec or "output" not in spec or _reading(model) != "all":
+            continue
+        shapes = model["shapes"]
+        request = shapes[spec["input"]["shape"]]
+        for ref in shapes[spec["output"]["shape"]].get("members", {}).values():
+            record, fields = ref["shape"], shapes[ref["shape"]].get("members", {})
+            arn = {f"{record}arn".lower(), f"{record}sarn".lower()}
+            if not name.endswith(record) or CREATING_RE.match(name) or not any(f.lower() in arn for f in fields):
+                continue
+            for kind in types:
+                variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
+                if len(variables) != 1 or stem(variables[0]) != record.lower() or any(
+                        kind in _kinds(row) and row.get("arn") not in set(request["members"])
+                        - set(request.get("required", [])) for row in resources):
+                    continue
+                found += [{"types": [kind], "through": member} for member, held in request["members"].items()
+                          if member in fields and kind_of(member) == "id" and shapes[held["shape"]]["type"] == "string"]
+    return found
+
+
 def with_lookup_find(resources: list[dict], types: list[str], formats: dict[str, str],
                      keys: dict[str, list[list[str]]], required: set[str], operation: str | None = None) -> list[dict]:
     """The resources and, for each type the action requires (`required_types`) that no resource names yet whose format
@@ -6038,6 +6069,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = with_recorded_mints(resources, operation)
         resources = with_answered_token(resources, operation, types, models)
         resources = with_answered_iterator(resources, operation, types, models)
+        resources = with_answered_record(resources, operation, types, formats, models)
         required = required_types(upstream["action"], types)
         name = operation.split(":", 1)[1]
         if required:

@@ -7677,6 +7677,28 @@ def test_an_iterator_another_operation_answers_names_the_types_of_its_action_thr
     assert r.with_answered_iterator([], "svc:GetRecords", ["stream"], {"svc": streams}) == []
 
 
+def test_an_operation_named_after_the_record_it_answers_names_it_by_an_id_the_record_holds():
+    formats = {"auto-backup": "arn:${Partition}:svc:${Region}:${Account}:auto-backup:${DbAutomatedBackupId}"}
+    svc = model({"DeleteDBAutomatedBackup": {"DbResourceId": "String", "BackupTarget": "String", "BackupsArn": "String"},
+                 "StopDBReplication": {"DbResourceId": "String"}})
+    svc["shapes"]["DBAutomatedBackup"] = {"type": "structure", "members": {name: {"shape": "String"} for name in (
+        "DBAutomatedBackupsArn", "DbResourceId", "BackupTarget", "VpcId")}}
+    svc["shapes"]["Out"] = {"type": "structure", "members": {"Backup": {"shape": "DBAutomatedBackup"}}}
+    for operation in svc["operations"].values():
+        operation["output"] = {"shape": "Out"}
+    models = {"svc": svc}
+    by_id = {"types": ["auto-backup"], "through": "DbResourceId"}
+    delete = "svc:DeleteDBAutomatedBackup"
+    assert r.with_answered_record([], delete, ["auto-backup"], formats, models) == [by_id]
+    # It may be named by its ARN instead, unless the request always gives that.
+    by_arn = {"types": ["auto-backup"], "arn": "BackupsArn"}
+    assert r.with_answered_record([by_arn], delete, ["auto-backup"], formats, models) == [by_arn, by_id]
+    svc["shapes"]["DeleteDBAutomatedBackupIn"]["required"] = ["BackupsArn"]
+    assert r.with_answered_record([by_arn], delete, ["auto-backup"], formats, models) == [by_arn]
+    # An operation on something else answers the record without naming it.
+    assert r.with_answered_record([], "svc:StopDBReplication", ["auto-backup"], formats, models) == []
+
+
 def test_an_encoded_variable_is_filled_by_the_member_holding_its_shape():
     # CodeArtifact's package group ARN holds the group's `PackageGroupPattern` encoded, after its domain.
     formats = {"package-group": "arn:${Partition}:svc:${Region}:${Account}:package-group/${DomainName}"

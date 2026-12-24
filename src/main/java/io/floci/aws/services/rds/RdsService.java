@@ -2440,11 +2440,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterCombination",
                     "Specify exactly one of DbiResourceId and DBInstanceAutomatedBackupsArn.", 400);
         }
-        DbInstanceAutomatedBackup backup = instanceBackupsIn(effectiveRegion).stream()
-                .filter(b -> isBlank(dbiResourceId)
-                        ? backupsArn.equals(b.getDbInstanceAutomatedBackupsArn())
-                        : dbiResourceId.equalsIgnoreCase(b.getInstance().getDbiResourceId()))
-                .findFirst()
+        DbInstanceAutomatedBackup backup = (isBlank(dbiResourceId)
+                ? instanceBackupsIn(effectiveRegion).stream()
+                        .filter(b -> backupsArn.equals(b.getDbInstanceAutomatedBackupsArn())).findFirst()
+                : instanceBackupOf(effectiveRegion, dbiResourceId))
                 .orElseThrow(() -> instanceBackupNotFound(firstNonBlank(dbiResourceId, backupsArn)));
         if (!DbInstanceAutomatedBackup.RETAINED.equals(backup.getStatus())) {
             throw new AwsException("InvalidDBInstanceAutomatedBackupState",
@@ -2594,10 +2593,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (isBlank(clusterResourceId)) {
             throw new AwsException("InvalidParameterValue", "DbClusterResourceId is required.", 400);
         }
-        DbClusterAutomatedBackup backup = clusterBackupsIn(effectiveRegion).stream()
-                .filter(b -> clusterResourceId.equalsIgnoreCase(b.getCluster().getDbClusterResourceId()))
-                .findFirst()
-                .orElse(null);
+        DbClusterAutomatedBackup backup = clusterBackupOf(effectiveRegion, clusterResourceId).orElse(null);
         if (backup == null) {
             boolean live = listDbClusters(null, effectiveRegion).stream()
                     .anyMatch(c -> clusterResourceId.equalsIgnoreCase(c.getDbClusterResourceId()));
@@ -2636,6 +2632,26 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private List<DbClusterAutomatedBackup> clusterBackupsIn(String region) {
         String prefix = region + "::";
         return clusterAutomatedBackups.scan(key -> key.startsWith(prefix));
+    }
+
+    private Optional<DbInstanceAutomatedBackup> instanceBackupOf(String region, String dbiResourceId) {
+        return instanceBackupsIn(region).stream()
+                .filter(b -> dbiResourceId.equalsIgnoreCase(b.getInstance().getDbiResourceId())).findFirst();
+    }
+
+    private Optional<DbClusterAutomatedBackup> clusterBackupOf(String region, String clusterResourceId) {
+        return clusterBackupsIn(region).stream()
+                .filter(b -> clusterResourceId.equalsIgnoreCase(b.getCluster().getDbClusterResourceId())).findFirst();
+    }
+
+    /** The ARN of the automated backup of the DB instance of that resource ID in the Region, if there is one. */
+    Optional<String> instanceBackupArnOf(String region, String dbiResourceId) {
+        return instanceBackupOf(region, dbiResourceId).map(DbInstanceAutomatedBackup::getDbInstanceAutomatedBackupsArn);
+    }
+
+    /** The ARN of the automated backup of the DB cluster of that resource ID in the Region, if there is one. */
+    Optional<String> clusterBackupArnOf(String region, String clusterResourceId) {
+        return clusterBackupOf(region, clusterResourceId).map(DbClusterAutomatedBackup::getDbClusterAutomatedBackupsArn);
     }
 
     private DbInstanceAutomatedBackup activeInstanceBackupOf(DbInstance instance, String region, Instant now) {

@@ -3063,10 +3063,11 @@ instance is in, `CreateOrUpdateTags` and `DeleteTags` on each group their tags n
 policy without its group on each group with that policy. A CodeDeploy `UpdateDeploymentGroup` is checked on the
 group's current name, not on the one it is to take, and a request naming a deployment on the deployment group that
 deployment is in. An on-premises instance is checked as `instance:<name>`, the format of the Service Reference, though
-its own ARN is `instance/<name>_<id>`. A CloudHSM cluster or backup is checked by the id a request gives, a
-restore's `SourceBackupId` included, and a tag call on whichever of the two its `ResourceId` names. RDS's `CreateGlobalCluster`, `FailoverGlobalCluster` and
-`SwitchoverGlobalCluster` are checked on the global cluster and on the DB cluster they name. An Application Auto Scaling
-scalable target, whose ARN ends in the id
+its own ARN is `instance/<name>_<id>`. A CloudHSM cluster or backup is checked by the id a request gives, a restore's
+`SourceBackupId` included, and a tag call on whichever of the two its `ResourceId` names. RDS's `CreateGlobalCluster`,
+`FailoverGlobalCluster` and `SwitchoverGlobalCluster` are checked on the global cluster and on the DB cluster they
+name. An automated backup deleted by the resource ID of its DB instance or DB cluster is checked on the backup's own
+ARN. An Application Auto Scaling scalable target, whose ARN ends in the id
 Application Auto Scaling assigns it, `scalable-target/<id>`, while its requests name it by
 `ServiceNamespace`, `ResourceId` and `ScalableDimension`, is checked on the ARN it is stored under, and
 on `scalable-target/*` when there is none yet, as for a `RegisterScalableTarget` registering a new one;

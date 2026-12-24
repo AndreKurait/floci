@@ -397,6 +397,66 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    /** A retained automated backup is deleted by its ARN or by the resource ID of what it is the backup of. */
+    @Test
+    void aBackupNamedByTheResourceIdOfItsSourceIsCheckedOnTheBackup() {
+        String name = "iam-backup-" + UUID.randomUUID().toString().substring(0, 8);
+        String user = "backup-user-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+                RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                        credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String instance = retainedInstanceBackup(root, name);
+            String otherInstance = retainedInstanceBackup(root, name + "-other");
+            String cluster = retainedClusterBackup(root, name);
+            String otherCluster = retainedClusterBackup(root, name + "-other");
+            try {
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:Delete*","Resource":"*"},
+                         {"Effect":"Deny","Action":"rds:Delete*","Resource":["%s","%s"]}]
+                        """.formatted(instanceBackupArn(root, otherInstance), clusterBackupArn(root, otherCluster)));
+                denied(() -> limited.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(otherInstance)));
+                denied(() -> limited.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(
+                        otherInstance.toLowerCase(Locale.ROOT))));
+                denied(() -> limited.deleteDBClusterAutomatedBackup(r -> r.dbClusterResourceId(otherCluster)));
+
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:Delete*","Resource":["%s","%s"]}]
+                        """.formatted(instanceBackupArn(root, instance), clusterBackupArn(root, cluster)));
+                denied(() -> limited.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(otherInstance)));
+                denied(() -> limited.deleteDBClusterAutomatedBackup(r -> r.dbClusterResourceId(otherCluster)));
+                limited.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(instance));
+                limited.deleteDBClusterAutomatedBackup(r -> r.dbClusterResourceId(cluster));
+            } finally {
+                root.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(otherInstance));
+                root.deleteDBClusterAutomatedBackup(r -> r.dbClusterResourceId(otherCluster));
+            }
+        }
+    }
+
+    private static String retainedInstanceBackup(RdsClient root, String name) {
+        create(root, "db", name, "us-east-1", "team-a");
+        return root.deleteDBInstance(r -> r.dbInstanceIdentifier(name).skipFinalSnapshot(true)
+                .deleteAutomatedBackups(false)).dbInstance().dbiResourceId();
+    }
+
+    private static String retainedClusterBackup(RdsClient root, String name) {
+        create(root, "cluster", name, "us-east-1", "team-a");
+        return root.deleteDBCluster(r -> r.dbClusterIdentifier(name).skipFinalSnapshot(true)
+                .deleteAutomatedBackups(false)).dbCluster().dbClusterResourceId();
+    }
+
+    private static String instanceBackupArn(RdsClient root, String dbiResourceId) {
+        return root.describeDBInstanceAutomatedBackups(r -> r.dbiResourceId(dbiResourceId))
+                .dbInstanceAutomatedBackups().getFirst().dbInstanceAutomatedBackupsArn();
+    }
+
+    private static String clusterBackupArn(RdsClient root, String clusterResourceId) {
+        return root.describeDBClusterAutomatedBackups(r -> r.dbClusterResourceId(clusterResourceId))
+                .dbClusterAutomatedBackups().getFirst().dbClusterAutomatedBackupsArn();
+    }
+
     private void onGlobalClusters(String user, String resources) {
         policy(user, """
                 [{"Effect":"Allow","Action":["rds:CreateGlobalCluster","rds:FailoverGlobalCluster",

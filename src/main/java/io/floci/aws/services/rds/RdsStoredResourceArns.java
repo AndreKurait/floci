@@ -85,8 +85,12 @@ public class RdsStoredResourceArns implements StoredResourceArns {
 
     @Override
     public List<String> through(String member, String value, String region) {
-        return "ExportTaskIdentifier".equals(member)
-                ? exports.storedSourceArn(value, region).stream().toList() : List.of();
+        return switch (member) {
+            case "ExportTaskIdentifier" -> exports.storedSourceArn(value, region).stream().toList();
+            case "DbiResourceId" -> rds.instanceBackupArnOf(region, value).stream().toList();
+            case "DbClusterResourceId" -> rds.clusterBackupArnOf(region, value).stream().toList();
+            default -> List.of();
+        };
     }
 
     @Override
