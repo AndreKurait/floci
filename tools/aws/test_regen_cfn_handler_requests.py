@@ -631,14 +631,25 @@ def test_what_gives_a_property_in_the_vendored_table_is_not_what_takes_it_away(r
             if name in written} == taken
 
 
-def test_every_type_that_can_be_made_or_deleted_needs_something_or_says_why_not():
+# What AWS publishes no need of. The provisioner of a type asks for its requests itself, or makes nothing in Floci. Only
+# take names away: one added here is a type that anyone may make through a stack, unless its provisioner asks.
+ASKED_NOTHING = {
+    *(f"{name} {operation}" for operation in ("create", "delete") for name in (
+        "AWS::CDK::Metadata", "AWS::CloudFormation::CustomResource", "AWS::CloudFormation::WaitCondition",
+        "AWS::CloudFormation::WaitConditionHandle", "AWS::ElasticLoadBalancingV2::ListenerCertificate",
+        "AWS::IAM::AccessKey", "AWS::IAM::UserToGroupAddition", "AWS::Redshift::ClusterSecurityGroup",
+        "AWS::Route53::RecordSetGroup", "Custom::DynamoDBReplica")),
+    "AWS::ApiGateway::Account delete", "AWS::AppSync::GraphQLSchema delete", "AWS::EMR::Step delete"}
+
+
+def test_every_other_type_needs_something_to_be_made_or_deleted():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
 
-    silent = [f"{name} {operation}" for name in r.provisioned_properties() for operation in ("create", "delete")
-              if operation not in table["types"].get(name, {}).get("needs", {})
-              and not {name, f"{name} {operation}"} & set(table["unasked"])]
+    silent = {f"{name} {operation}" for name in r.provisioned_properties() for operation in ("create", "delete")
+              if operation not in table["types"].get(name, {}).get("needs", {})}
 
-    assert silent == []
+    assert silent == ASKED_NOTHING
+    assert all({name, name.split()[0]} & set(table["unasked"]) for name in silent)
 
 
 def test_a_policy_inside_another_property_has_the_actions_a_page_gives_it():
