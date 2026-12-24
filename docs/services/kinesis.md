@@ -363,9 +363,9 @@ policy on the stream (or consumer) and the caller's own identity-based policies,
 on either side refuses the request. A stream or consumer that does not exist has no policy,
 so a request of another account on it is refused. Floci's API serves the streams of the caller's
 own account in the request's Region only: a `StreamARN` naming a stream of another account,
-which its policy may have let past IAM, or of another Region answers
-`ResourceNotFoundException` and never acts on the stream of the same name in the caller's
-account. A `GetRecords` is checked on the stream its `ShardIterator`
+which its policy may have let past IAM, answers `ResourceNotFoundException`, and one of another
+Region `InvalidArgumentException`, as on AWS. Neither ever acts on the stream of the same name in
+the caller's account. A `GetRecords` is checked on the stream its `ShardIterator`
 reads, and a `ListShards` that continues with a `NextToken` on the stream the token belongs to,
 besides any stream the request names, so the policy of that stream counts for a request that
 sends only the cursor. A `GetRecords` whose `StreamARN` names another stream than its

@@ -204,12 +204,12 @@ public class KinesisService implements ResourceProvider {
     }
 
     /**
-     * Whether {@code arn} names an account other than the caller's or a Region other than the request's, or leaves one
-     * out. A request serves the streams of the caller's own account in its Region only, so a stream of another account
-     * that IAM allowed the request on, through its resource policy, is not the one of the same name in the caller's.
+     * Whether {@code arn} names the caller's account. A request serves the streams of that account only, so a stream of
+     * another account that IAM allowed the request on, through its resource policy, is not the one of the same name in
+     * the caller's.
      */
-    boolean isElsewhere(AwsArnUtils.Arn arn, String region) {
-        return !regionResolver.getAccountId().equals(arn.accountId()) || !region.equals(arn.region());
+    boolean inCallersAccount(AwsArnUtils.Arn arn) {
+        return regionResolver.getAccountId().equals(arn.accountId());
     }
 
     public KinesisStream createStream(String streamName, int shardCount, String region) {
@@ -414,14 +414,17 @@ public class KinesisService implements ResourceProvider {
     }
 
     public String getResourcePolicy(String resourceArn, String region) {
+        refuseOtherRegion(resourceArn, region);
         return resourcePolicies.get(resourceArn, region);
     }
 
     public void putResourcePolicy(String resourceArn, String policy, String region) {
+        refuseOtherRegion(resourceArn, region);
         resourcePolicies.put(resourceArn, policy, region);
     }
 
     public void deleteResourcePolicy(String resourceArn, String region) {
+        refuseOtherRegion(resourceArn, region);
         resourcePolicies.delete(resourceArn, region);
     }
 
@@ -657,7 +660,16 @@ public class KinesisService implements ResourceProvider {
         }
     }
 
+    /** Refuses the ARN of another Region than the request's, with the message Kinesis gives. */
+    static void refuseOtherRegion(String arn, String region) {
+        if (AwsArnUtils.isArnFor(arn, "kinesis") && !region.equals(AwsArnUtils.parse(arn).region())) {
+            throw new AwsException("InvalidArgumentException",
+                    "The region specified in the ARN '" + arn + "' does not match the endpoint region", 400);
+        }
+    }
+
     private boolean isConsumerResource(String resourceArn, String region) {
+        refuseOtherRegion(resourceArn, region);
         AwsArnUtils.Arn arn = AwsArnUtils.parseIfArnIn(resourceArn, "kinesis", region)
                 .orElseThrow(() -> new AwsException("InvalidArgumentException",
                         "ResourceARN must name a Kinesis resource in this region", 400));

@@ -170,7 +170,7 @@ public class KinesisJsonHandler {
 
     /**
      * The name of the stream {@code streamArn} names, or null when it is no stream ARN of this partition. A stream
-     * of another account or Region is not found: a request serves the caller's own streams in its Region only, and the
+     * of another account or Region is refused: a request serves the caller's own streams in its Region only, and the
      * stream of that name there is not the one IAM judged the request on.
      */
     private String parseStreamNameFromArn(String streamArn, String region) {
@@ -181,11 +181,16 @@ public class KinesisJsonHandler {
         if (!service.inRegionPartition(arn)) {
             return null;
         }
-        if (service.isElsewhere(arn, region)) {
-            throw new AwsException("ResourceNotFoundException", "Stream " + streamArn + " not found", 400);
-        }
         String name = arn.resourceAfterType();
-        return name.isBlank() || name.indexOf('/') >= 0 ? null : name;
+        if (name.isBlank() || name.indexOf('/') >= 0) {
+            return null;
+        }
+        KinesisService.refuseOtherRegion(streamArn, region);
+        if (!service.inCallersAccount(arn)) {
+            throw new AwsException("ResourceNotFoundException",
+                    "Stream " + name + " under account " + arn.accountId() + " not found.", 400);
+        }
+        return name;
     }
 
     private Response handleCreateStream(JsonNode request, String region) {
@@ -465,8 +470,15 @@ public class KinesisJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    /** The ARN in a request on a stream's consumers, which name their stream by its ARN alone. */
+    private static String consumersStreamArn(JsonNode request, String region) {
+        String streamArn = JsonNodes.asText(request.path("StreamARN"), null);
+        KinesisService.refuseOtherRegion(streamArn, region);
+        return streamArn;
+    }
+
     private Response handleRegisterStreamConsumer(JsonNode request, String region) {
-        String streamArn = JsonNodes.asText(request.path("StreamARN"));
+        String streamArn = consumersStreamArn(request, region);
         String consumerName = JsonNodes.asText(request.path("ConsumerName"));
         Map<String, String> tags = parseTags(request);
         KinesisConsumer consumer = service.registerStreamConsumer(streamArn, consumerName, tags, region);
@@ -476,7 +488,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleDeregisterStreamConsumer(JsonNode request, String region) {
-        String streamArn = request.has("StreamARN") ? JsonNodes.asText(request.path("StreamARN")) : null;
+        String streamArn = consumersStreamArn(request, region);
         String consumerName = request.has("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
         String consumerArn = request.has("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
         service.deregisterStreamConsumer(streamArn, consumerName, consumerArn, region);
@@ -484,7 +496,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleDescribeStreamConsumer(JsonNode request, String region) {
-        String streamArn = request.has("StreamARN") ? JsonNodes.asText(request.path("StreamARN")) : null;
+        String streamArn = consumersStreamArn(request, region);
         String consumerName = request.has("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
         String consumerArn = request.has("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
         KinesisConsumer consumer = service.describeStreamConsumer(streamArn, consumerName, consumerArn, region);
@@ -494,7 +506,7 @@ public class KinesisJsonHandler {
     }
 
     private Response handleListStreamConsumers(JsonNode request, String region) {
-        String streamArn = JsonNodes.asText(request.path("StreamARN"));
+        String streamArn = consumersStreamArn(request, region);
         List<KinesisConsumer> consumers = service.listStreamConsumers(streamArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("Consumers");

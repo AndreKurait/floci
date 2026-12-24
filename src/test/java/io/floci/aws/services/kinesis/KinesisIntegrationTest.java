@@ -172,6 +172,25 @@ class KinesisIntegrationTest {
     }
 
     @Test
+    @Order(20)
+    void aStreamArnOfAnotherRegionOrAccountNamesNoStream() {
+        String elsewhere = "arn:aws:kinesis:eu-west-1:000000000000:stream/list-shards-test";
+        RestAssuredJsonUtils.awsAction("Kinesis_20131202", "DescribeStreamSummary",
+                "{\"StreamARN\":\"" + elsewhere + "\"}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidArgumentException"))
+            .body("message", equalTo("The region specified in the ARN '" + elsewhere
+                    + "' does not match the endpoint region"));
+        RestAssuredJsonUtils.awsAction("Kinesis_20131202", "DescribeStreamSummary",
+                "{\"StreamARN\":\"arn:aws:kinesis:us-east-1:111122223333:stream/list-shards-test\"}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"))
+            .body("message", equalTo("Stream list-shards-test under account 111122223333 not found."));
+    }
+
+    @Test
     @Order(21)
     void putAndGetRecordsByArn() {
         // Use a dedicated stream to avoid interference from shard splits on list-shards-test

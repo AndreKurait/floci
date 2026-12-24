@@ -12,6 +12,7 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesis.model.InvalidArgumentException;
+import software.amazon.awssdk.services.kinesis.model.KinesisException;
 import software.amazon.awssdk.services.kinesis.model.ResourceNotFoundException;
 
 import java.util.Map;
@@ -227,9 +228,11 @@ class KinesisResourcePolicyIntegrationTest {
                             assertEquals(SERVICE_POLICY.replace("\"Effect\"", "\"Sid\":\"scope" + i + "\",\"Effect\""),
                                     client.getResourcePolicy(r -> r.resourceARN(arn)).policy());
                         } else {
-                            assertThrows(ResourceNotFoundException.class, () -> client.getResourcePolicy(r -> r.resourceARN(arn)));
-                            assertThrows(ResourceNotFoundException.class, () -> client.putResourcePolicy(r -> r.resourceARN(arn).policy(DENY)));
-                            assertThrows(ResourceNotFoundException.class, () -> client.deleteResourcePolicy(r -> r.resourceARN(arn)));
+                            Class<? extends KinesisException> refusal = i == 2 || j == 2
+                                    ? InvalidArgumentException.class : ResourceNotFoundException.class;
+                            assertThrows(refusal, () -> client.getResourcePolicy(r -> r.resourceARN(arn)));
+                            assertThrows(refusal, () -> client.putResourcePolicy(r -> r.resourceARN(arn).policy(DENY)));
+                            assertThrows(refusal, () -> client.deleteResourcePolicy(r -> r.resourceARN(arn)));
                         }
                     }
                 }

@@ -755,6 +755,26 @@ class KinesisJsonHandlerTest {
         assertEquals("InvalidArgumentException", error.getErrorCode());
     }
 
+    /** The message is the one AWS answers when a stream's ARN is sent to another Region's endpoint. */
+    @Test
+    void aStreamArnOfAnotherRegionNamesNoStream() {
+        createStream("test-stream");
+        String elsewhere = STREAM_ARN.replace(REGION, "eu-west-1");
+
+        ObjectNode request = MAPPER.createObjectNode().put("StreamARN", elsewhere).put("ResourceARN", elsewhere)
+                .put("ConsumerName", "reader").put("Policy", "{}");
+        for (String action : List.of("DescribeStreamSummary", "DeleteStream", "ListShards", "RegisterStreamConsumer",
+                "DeregisterStreamConsumer", "DescribeStreamConsumer", "ListStreamConsumers", "PutResourcePolicy",
+                "GetResourcePolicy", "DeleteResourcePolicy", "ListTagsForResource")) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> handler.handle(action, request, REGION), action);
+            assertEquals("InvalidArgumentException", error.getErrorCode(), action);
+            assertEquals("The region specified in the ARN '" + elsewhere + "' does not match the endpoint region",
+                    error.getMessage(), action);
+        }
+        assertEquals("test-stream", service.describeStream("test-stream", REGION).getStreamName());
+    }
+
     /** IAM checks a request on the ARN it gives, and a consumer's is not its stream's. */
     @Test
     void aConsumerArnNamesNoStream() {
