@@ -323,9 +323,14 @@ AWS::Glue::Trigger	own
 AWS::Glue::UserDefinedFunction	own
 AWS::Glue::Workflow	own
 AWS::GuardDuty::Detector	own
+AWS::GuardDuty::Filter	own
+AWS::GuardDuty::IPSet	own
 AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::GuardDuty::Member	own
 AWS::GuardDuty::PublishingDestination	own
+AWS::GuardDuty::ThreatEntitySet	own
+AWS::GuardDuty::ThreatIntelSet	own
+AWS::GuardDuty::TrustedEntitySet	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops
 AWS::IAM::Group	own
 AWS::IAM::GroupPolicy	own

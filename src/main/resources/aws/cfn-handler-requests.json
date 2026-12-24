@@ -18535,6 +18535,104 @@
       },
       "tags": "/properties/Tags"
     },
+    "AWS::GuardDuty::Filter": {
+      "identifier": [
+        "DetectorId",
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "guardduty:CreateFilter",
+            "call": "guardduty:CreateFilter",
+            "members": {
+              "DetectorId": "DetectorId",
+              "name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "guardduty:UpdateFilter",
+            "call": "guardduty:UpdateFilter",
+            "members": {
+              "DetectorId": "DetectorId",
+              "FilterName": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "guardduty:DeleteFilter",
+            "call": "guardduty:DeleteFilter",
+            "members": {
+              "DetectorId": "DetectorId",
+              "FilterName": "Name"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "guardduty:TagResource",
+            "call": "guardduty:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "guardduty:UntagResource",
+            "call": "guardduty:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::GuardDuty::IPSet": {
+      "identifier": [
+        "Id",
+        "DetectorId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "guardduty:CreateIPSet",
+            "call": "guardduty:CreateIPSet",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "guardduty:UpdateIPSet",
+            "call": "guardduty:UpdateIPSet",
+            "members": {
+              "DetectorId": "DetectorId",
+              "IpSetId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "guardduty:DeleteIPSet",
+            "call": "guardduty:DeleteIPSet",
+            "members": {
+              "DetectorId": "DetectorId",
+              "IpSetId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "guardduty:TagResource",
+            "call": "guardduty:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "guardduty:UntagResource",
+            "call": "guardduty:UntagResource"
+          }
+        ]
+      }
+    },
     "AWS::GuardDuty::MalwareProtectionPlan": {
       "identifier": [
         "MalwareProtectionPlanId"
@@ -18657,6 +18755,147 @@
             "members": {
               "DetectorId": "DetectorId",
               "DestinationId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "guardduty:TagResource",
+            "call": "guardduty:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "guardduty:UntagResource",
+            "call": "guardduty:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::GuardDuty::ThreatEntitySet": {
+      "identifier": [
+        "Id",
+        "DetectorId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "guardduty:CreateThreatEntitySet",
+            "call": "guardduty:CreateThreatEntitySet",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "guardduty:UpdateThreatEntitySet",
+            "call": "guardduty:UpdateThreatEntitySet",
+            "members": {
+              "DetectorId": "DetectorId",
+              "ThreatEntitySetId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "guardduty:DeleteThreatEntitySet",
+            "call": "guardduty:DeleteThreatEntitySet",
+            "members": {
+              "DetectorId": "DetectorId",
+              "ThreatEntitySetId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "guardduty:TagResource",
+            "call": "guardduty:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "guardduty:UntagResource",
+            "call": "guardduty:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::GuardDuty::ThreatIntelSet": {
+      "identifier": [
+        "Id",
+        "DetectorId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "guardduty:CreateThreatIntelSet",
+            "call": "guardduty:CreateThreatIntelSet",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "guardduty:UpdateThreatIntelSet",
+            "call": "guardduty:UpdateThreatIntelSet",
+            "members": {
+              "DetectorId": "DetectorId",
+              "ThreatIntelSetId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "guardduty:DeleteThreatIntelSet",
+            "call": "guardduty:DeleteThreatIntelSet",
+            "members": {
+              "DetectorId": "DetectorId",
+              "ThreatIntelSetId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "guardduty:TagResource",
+            "call": "guardduty:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "guardduty:UntagResource",
+            "call": "guardduty:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::GuardDuty::TrustedEntitySet": {
+      "identifier": [
+        "Id",
+        "DetectorId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "guardduty:CreateTrustedEntitySet",
+            "call": "guardduty:CreateTrustedEntitySet",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "guardduty:UpdateTrustedEntitySet",
+            "call": "guardduty:UpdateTrustedEntitySet",
+            "members": {
+              "DetectorId": "DetectorId",
+              "TrustedEntitySetId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "guardduty:DeleteTrustedEntitySet",
+            "call": "guardduty:DeleteTrustedEntitySet",
+            "members": {
+              "DetectorId": "DetectorId",
+              "TrustedEntitySetId": "Id"
             }
           }
         ],

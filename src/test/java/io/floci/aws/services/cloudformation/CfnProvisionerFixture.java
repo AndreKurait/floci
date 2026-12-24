@@ -190,6 +190,7 @@ import io.floci.aws.services.cloudformation.provisioners.GlueDefinitionCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.GlueSchemaRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlueTableCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyDetectorCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.GuardDutyListCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyMalwareProtectionPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamAccessKeyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamGroupCfnProvisioner;
@@ -404,6 +405,7 @@ import io.floci.aws.services.fis.FisService;
 import io.floci.aws.services.globalaccelerator.GlobalAcceleratorService;
 import io.floci.aws.services.glue.GlueJsonHandler;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.guardduty.GuardDutyListService;
 import io.floci.aws.services.guardduty.GuardDutyService;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.IamService;
@@ -1242,6 +1244,10 @@ final class CfnProvisionerFixture {
             if (guardDutyService != null) {
                 discovered.add(new GuardDutyMalwareProtectionPlanCfnProvisioner(guardDutyService));
                 discovered.add(new GuardDutyDetectorCfnProvisioner(guardDutyService,
+                        new RegionResolver("us-east-1", "000000000000")));
+                discovered.add(new GuardDutyListCfnProvisioner(
+                        new GuardDutyListService(guardDutyService), guardDutyService,
+                        CfnResourceAccesses.unchecked(),
                         new RegionResolver("us-east-1", "000000000000")));
             }
             if (bedrockService != null) {

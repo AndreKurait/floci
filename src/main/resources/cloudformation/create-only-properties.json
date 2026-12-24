@@ -1519,6 +1519,14 @@
     "Name"
   ],
   "AWS::GuardDuty::Detector": [],
+  "AWS::GuardDuty::Filter": [
+    "DetectorId",
+    "Name"
+  ],
+  "AWS::GuardDuty::IPSet": [
+    "DetectorId",
+    "Format"
+  ],
   "AWS::GuardDuty::MalwareProtectionPlan": [],
   "AWS::GuardDuty::Member": [
     "DetectorId",
@@ -1526,6 +1534,18 @@
   ],
   "AWS::GuardDuty::PublishingDestination": [
     "DetectorId"
+  ],
+  "AWS::GuardDuty::ThreatEntitySet": [
+    "DetectorId",
+    "Format"
+  ],
+  "AWS::GuardDuty::ThreatIntelSet": [
+    "DetectorId",
+    "Format"
+  ],
+  "AWS::GuardDuty::TrustedEntitySet": [
+    "DetectorId",
+    "Format"
   ],
   "AWS::IAM::AccessKey": [
     "UserName",

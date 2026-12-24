@@ -274,7 +274,8 @@ public class CloudControlService {
             "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization",
             "AWS::EC2::VPNConnectionRoute",
             "AWS::FIS::TargetAccountConfiguration", "AWS::Glue::Partition",
-            "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Member",
+            "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Filter",
+            "AWS::GuardDuty::Member",
             "AWS::IoT::PolicyPrincipalAttachment", "AWS::IoT::ThingPrincipalAttachment",
             "AWS::LakeFormation::DataLakeSettings", "AWS::LakeFormation::Permissions",
             "AWS::LakeFormation::PrincipalPermissions", "AWS::LakeFormation::Tag",
@@ -291,8 +292,17 @@ public class CloudControlService {
             "AWS::ApiGatewayV2::IntegrationResponse", List.of("ApiId", "IntegrationId"),
             "AWS::ApiGatewayV2::RouteResponse", List.of("ApiId", "RouteId"),
             "AWS::Cognito::ManagedLoginBranding", List.of("UserPoolId"),
+            "AWS::GuardDuty::Filter", List.of("DetectorId"),
             "AWS::GuardDuty::Member", List.of("DetectorId"),
             "AWS::GuardDuty::PublishingDestination", List.of("DetectorId"));
+
+    /** The property whose value an identifier has behind the physical id, by type. */
+    private static final Map<String, String> PARENT_BEHIND_IDENTIFIER = Map.of(
+            "AWS::ApiGateway::DocumentationPart", "RestApiId", "AWS::ApiGatewayV2::ApiMapping", "DomainName",
+            "AWS::AutoScaling::ScheduledAction", "AutoScalingGroupName", "AWS::GuardDuty::IPSet", "DetectorId",
+            "AWS::GuardDuty::ThreatEntitySet", "DetectorId", "AWS::GuardDuty::ThreatIntelSet", "DetectorId",
+            "AWS::GuardDuty::TrustedEntitySet", "DetectorId", "AWS::VerifiedPermissions::IdentitySource",
+            "PolicyStoreId", "AWS::VerifiedPermissions::Policy", "PolicyStoreId");
 
     private static String createdKey(String accountId, String region, String typeName, String identifier) {
         return accountId + "|" + region + "|" + typeName + "|" + identifier;
@@ -652,13 +662,10 @@ public class CloudControlService {
      * CloudFormation's {@code Ref} is the bare id.
      */
     private static String identifierOf(String typeName, String physicalId, JsonNode desiredState) {
-        if ("AWS::ApiGatewayV2::ApiMapping".equals(typeName) && desiredState != null
-                && desiredState.path("DomainName").isString()) {
-            return physicalId + "|" + JsonNodes.asText(desiredState.path("DomainName"));
-        }
-        if ("AWS::AutoScaling::ScheduledAction".equals(typeName) && desiredState != null
-                && desiredState.path("AutoScalingGroupName").isString()) {
-            return physicalId + "|" + JsonNodes.asText(desiredState.path("AutoScalingGroupName"));
+        String parentBehind = PARENT_BEHIND_IDENTIFIER.get(typeName);
+        if (parentBehind != null) {
+            return desiredState != null && desiredState.path(parentBehind).isString()
+                    ? physicalId + "|" + JsonNodes.asText(desiredState.path(parentBehind)) : physicalId;
         }
         if ("AWS::Config::AggregationAuthorization".equals(typeName) && desiredState != null) {
             return JsonNodes.asText(desiredState.path("AuthorizedAccountId")) + "|"
@@ -680,15 +687,6 @@ public class CloudControlService {
                 identifier.add(JsonNodes.asText(desiredState.path(parent)));
             }
             return identifier.add(physicalId).toString();
-        }
-        if ("AWS::ApiGateway::DocumentationPart".equals(typeName) && desiredState != null
-                && desiredState.path("RestApiId").isString()) {
-            return physicalId + "|" + JsonNodes.asText(desiredState.path("RestApiId"));
-        }
-        if (("AWS::VerifiedPermissions::Policy".equals(typeName)
-                || "AWS::VerifiedPermissions::IdentitySource".equals(typeName)) && desiredState != null
-                && desiredState.path("PolicyStoreId").isString()) {
-            return physicalId + "|" + JsonNodes.asText(desiredState.path("PolicyStoreId"));
         }
         return physicalId;
     }

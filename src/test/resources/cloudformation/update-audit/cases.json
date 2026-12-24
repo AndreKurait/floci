@@ -2077,6 +2077,36 @@
     "a": {"ResolverQueryLogConfigId": {"Ref": "One"}},
     "b": {"ResolverQueryLogConfigId": {"Ref": "Two"}}
   },
+  "GuardDutyFilter": {
+    "type": "AWS::GuardDuty::Filter",
+    "fixed": {"DetectorId": "@{Detector}", "Name": "f-{S}"},
+    "a": {"Description": "old", "Action": "NOOP", "Rank": 1, "FindingCriteria": {"Criterion": {"severity": {"Gte": 4}, "region": {"Eq": ["us-east-1"]}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Description": "new", "Action": "ARCHIVE", "Rank": 2, "FindingCriteria": {"Criterion": {"severity": {"LessThan": 4}, "resource.instanceDetails.instanceId": {"NotEquals": ["i-1"]}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "GuardDutyIPSet": {
+    "type": "AWS::GuardDuty::IPSet",
+    "fixed": {"DetectorId": "@{Detector}", "Format": "TXT"},
+    "a": {"Name": "old-{S}", "Location": "s3://@{BucketA}/old.txt", "Activate": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Name": "new-{S}", "Location": "https://s3.amazonaws.com/@{BucketB}/new.txt", "Activate": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "GuardDutyThreatEntitySet": {
+    "type": "AWS::GuardDuty::ThreatEntitySet",
+    "fixed": {"DetectorId": "@{Detector}", "Format": "TXT"},
+    "a": {"Name": "old-{S}", "Location": "s3://@{BucketA}/old.txt", "Activate": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Name": "new-{S}", "Location": "https://s3.amazonaws.com/@{BucketB}/new.txt", "Activate": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "GuardDutyThreatIntelSet": {
+    "type": "AWS::GuardDuty::ThreatIntelSet",
+    "fixed": {"DetectorId": "@{Detector}", "Format": "TXT"},
+    "a": {"Name": "old-{S}", "Location": "s3://@{BucketA}/old.txt", "Activate": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Name": "new-{S}", "Location": "https://s3.amazonaws.com/@{BucketB}/new.txt", "Activate": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "GuardDutyTrustedEntitySet": {
+    "type": "AWS::GuardDuty::TrustedEntitySet",
+    "fixed": {"DetectorId": "@{Detector}", "Format": "TXT"},
+    "a": {"Name": "old-{S}", "Location": "s3://@{BucketA}/old.txt", "Activate": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Name": "new-{S}", "Location": "https://s3.amazonaws.com/@{BucketB}/new.txt", "Activate": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

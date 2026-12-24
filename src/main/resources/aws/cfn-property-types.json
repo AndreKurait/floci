@@ -159,8 +159,13 @@
     "AWS::Glue::UserDefinedFunction": "AWS::Glue::UserDefinedFunction",
     "AWS::Glue::Workflow": "AWS::Glue::Workflow",
     "AWS::GuardDuty::Detector": "AWS::GuardDuty::Detector",
+    "AWS::GuardDuty::Filter": "AWS::GuardDuty::Filter",
+    "AWS::GuardDuty::IPSet": "AWS::GuardDuty::IPSet",
     "AWS::GuardDuty::Member": "AWS::GuardDuty::Member",
     "AWS::GuardDuty::PublishingDestination": "AWS::GuardDuty::PublishingDestination",
+    "AWS::GuardDuty::ThreatEntitySet": "AWS::GuardDuty::ThreatEntitySet",
+    "AWS::GuardDuty::ThreatIntelSet": "AWS::GuardDuty::ThreatIntelSet",
+    "AWS::GuardDuty::TrustedEntitySet": "AWS::GuardDuty::TrustedEntitySet",
     "AWS::IdentityStore::Group": "AWS::IdentityStore::Group",
     "AWS::IdentityStore::GroupMembership": "AWS::IdentityStore::GroupMembership",
     "AWS::IdentityStore::User": "AWS::IdentityStore::User",
@@ -16889,6 +16894,174 @@
       "minLength": 0,
       "maxLength": 256
     },
+    "AWS::GuardDuty::Filter": {
+      "type": "structure",
+      "members": {
+        "Action": "String",
+        "Description": "String",
+        "DetectorId": "AWS::GuardDuty::Filter.DetectorId",
+        "FindingCriteria": "AWS::GuardDuty::Filter/FindingCriteria",
+        "Rank": "Integer",
+        "Name": "AWS::GuardDuty::Filter.Name",
+        "Tags": "AWS::GuardDuty::Filter.Tags"
+      },
+      "required": [
+        "DetectorId",
+        "Name",
+        "FindingCriteria"
+      ]
+    },
+    "AWS::GuardDuty::Filter.DetectorId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "AWS::GuardDuty::Filter.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::GuardDuty::Filter.Tags": {
+      "type": "list",
+      "member": "AWS::GuardDuty::Filter/TagItem"
+    },
+    "AWS::GuardDuty::Filter/Condition": {
+      "type": "structure",
+      "members": {
+        "Lt": "Integer",
+        "Gt": "Integer",
+        "Gte": "Integer",
+        "Neq": "AWS::GuardDuty::Filter/Condition.Neq",
+        "Eq": "AWS::GuardDuty::Filter/Condition.Eq",
+        "Lte": "Integer",
+        "Equals": "AWS::GuardDuty::Filter/Condition.Equals",
+        "GreaterThan": "Integer",
+        "GreaterThanOrEqual": "Integer",
+        "LessThan": "Integer",
+        "LessThanOrEqual": "Integer",
+        "NotEquals": "AWS::GuardDuty::Filter/Condition.NotEquals",
+        "Matches": "AWS::GuardDuty::Filter/Condition.Matches",
+        "NotMatches": "AWS::GuardDuty::Filter/Condition.NotMatches"
+      }
+    },
+    "AWS::GuardDuty::Filter/Condition.Eq": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::GuardDuty::Filter/Condition.Equals": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::GuardDuty::Filter/Condition.Matches": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::GuardDuty::Filter/Condition.Neq": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::GuardDuty::Filter/Condition.NotEquals": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::GuardDuty::Filter/Condition.NotMatches": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::GuardDuty::Filter/FindingCriteria": {
+      "type": "structure",
+      "members": {
+        "Criterion": "AWS::GuardDuty::Filter/FindingCriteria.Criterion"
+      }
+    },
+    "AWS::GuardDuty::Filter/FindingCriteria.Criterion": {
+      "type": "map",
+      "value": "AWS::GuardDuty::Filter/Condition"
+    },
+    "AWS::GuardDuty::Filter/TagItem": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::GuardDuty::Filter/TagItem.Key",
+        "Value": "AWS::GuardDuty::Filter/TagItem.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::GuardDuty::Filter/TagItem.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::GuardDuty::Filter/TagItem.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::GuardDuty::IPSet": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Format": "String",
+        "Activate": "Boolean",
+        "DetectorId": "AWS::GuardDuty::IPSet.DetectorId",
+        "Name": "AWS::GuardDuty::IPSet.Name",
+        "Location": "AWS::GuardDuty::IPSet.Location",
+        "ExpectedBucketOwner": "String",
+        "Tags": "AWS::GuardDuty::IPSet.Tags"
+      },
+      "required": [
+        "Format",
+        "Location"
+      ]
+    },
+    "AWS::GuardDuty::IPSet.DetectorId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "AWS::GuardDuty::IPSet.Location": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "AWS::GuardDuty::IPSet.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "AWS::GuardDuty::IPSet.Tags": {
+      "type": "list",
+      "member": "AWS::GuardDuty::IPSet/TagItem"
+    },
+    "AWS::GuardDuty::IPSet/TagItem": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::GuardDuty::IPSet/TagItem.Key",
+        "Value": "AWS::GuardDuty::IPSet/TagItem.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::GuardDuty::IPSet/TagItem.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::GuardDuty::IPSet/TagItem.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
     "AWS::GuardDuty::Member": {
       "type": "structure",
       "members": {
@@ -16953,6 +17126,185 @@
       "maxLength": 128
     },
     "AWS::GuardDuty::PublishingDestination/TagItem.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::GuardDuty::ThreatEntitySet": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Format": "AWS::GuardDuty::ThreatEntitySet.Format",
+        "Activate": "Boolean",
+        "Status": "String",
+        "CreatedAt": "String",
+        "UpdatedAt": "String",
+        "ErrorDetails": "String",
+        "DetectorId": "AWS::GuardDuty::ThreatEntitySet.DetectorId",
+        "Name": "String",
+        "Location": "AWS::GuardDuty::ThreatEntitySet.Location",
+        "ExpectedBucketOwner": "String",
+        "Tags": "AWS::GuardDuty::ThreatEntitySet.Tags"
+      },
+      "required": [
+        "Format",
+        "Location"
+      ]
+    },
+    "AWS::GuardDuty::ThreatEntitySet.DetectorId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "AWS::GuardDuty::ThreatEntitySet.Format": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "AWS::GuardDuty::ThreatEntitySet.Location": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "AWS::GuardDuty::ThreatEntitySet.Tags": {
+      "type": "list",
+      "member": "AWS::GuardDuty::ThreatEntitySet/TagItem"
+    },
+    "AWS::GuardDuty::ThreatEntitySet/TagItem": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::GuardDuty::ThreatEntitySet/TagItem.Key",
+        "Value": "AWS::GuardDuty::ThreatEntitySet/TagItem.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::GuardDuty::ThreatEntitySet/TagItem.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::GuardDuty::ThreatEntitySet/TagItem.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::GuardDuty::ThreatIntelSet": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Format": "AWS::GuardDuty::ThreatIntelSet.Format",
+        "Activate": "Boolean",
+        "DetectorId": "AWS::GuardDuty::ThreatIntelSet.DetectorId",
+        "Name": "String",
+        "Location": "AWS::GuardDuty::ThreatIntelSet.Location",
+        "ExpectedBucketOwner": "String",
+        "Tags": "AWS::GuardDuty::ThreatIntelSet.Tags"
+      },
+      "required": [
+        "Format",
+        "Location"
+      ]
+    },
+    "AWS::GuardDuty::ThreatIntelSet.DetectorId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "AWS::GuardDuty::ThreatIntelSet.Format": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "AWS::GuardDuty::ThreatIntelSet.Location": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "AWS::GuardDuty::ThreatIntelSet.Tags": {
+      "type": "list",
+      "member": "AWS::GuardDuty::ThreatIntelSet/TagItem"
+    },
+    "AWS::GuardDuty::ThreatIntelSet/TagItem": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::GuardDuty::ThreatIntelSet/TagItem.Key",
+        "Value": "AWS::GuardDuty::ThreatIntelSet/TagItem.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::GuardDuty::ThreatIntelSet/TagItem.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::GuardDuty::ThreatIntelSet/TagItem.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::GuardDuty::TrustedEntitySet": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Format": "AWS::GuardDuty::TrustedEntitySet.Format",
+        "Activate": "Boolean",
+        "Status": "String",
+        "CreatedAt": "String",
+        "UpdatedAt": "String",
+        "ErrorDetails": "String",
+        "DetectorId": "AWS::GuardDuty::TrustedEntitySet.DetectorId",
+        "Name": "String",
+        "Location": "AWS::GuardDuty::TrustedEntitySet.Location",
+        "ExpectedBucketOwner": "String",
+        "Tags": "AWS::GuardDuty::TrustedEntitySet.Tags"
+      },
+      "required": [
+        "Format",
+        "Location"
+      ]
+    },
+    "AWS::GuardDuty::TrustedEntitySet.DetectorId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "AWS::GuardDuty::TrustedEntitySet.Format": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "AWS::GuardDuty::TrustedEntitySet.Location": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "AWS::GuardDuty::TrustedEntitySet.Tags": {
+      "type": "list",
+      "member": "AWS::GuardDuty::TrustedEntitySet/TagItem"
+    },
+    "AWS::GuardDuty::TrustedEntitySet/TagItem": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::GuardDuty::TrustedEntitySet/TagItem.Key",
+        "Value": "AWS::GuardDuty::TrustedEntitySet/TagItem.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::GuardDuty::TrustedEntitySet/TagItem.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::GuardDuty::TrustedEntitySet/TagItem.Value": {
       "type": "string",
       "minLength": 0,
       "maxLength": 256

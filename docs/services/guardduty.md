@@ -107,6 +107,11 @@ with their detector.
 - A repeated `clientToken` returns the filter or list the first request made.
 - The number of filters and lists is not limited.
 
+A stack makes `AWS::GuardDuty::Filter`, `IPSet`, `ThreatIntelSet`, `TrustedEntitySet` and `ThreatEntitySet`. `Ref`
+returns a filter's name or a list's ID. Settings and tags change in place, and a setting that the template drops stays.
+With IAM enforcement on, each request is checked on the filter or list it is about. `s3:GetObject` on a list's file and
+`iam:PutRolePolicy` on GuardDuty's service-linked role are not asked for.
+
 ## Configuration
 
 | Variable | Default | Description |

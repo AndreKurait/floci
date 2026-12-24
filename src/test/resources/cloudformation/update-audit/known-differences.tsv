@@ -51,6 +51,11 @@ Group	ba	autoscaling-groups.instanceMaintenancePolicy	open: no AWS page says wha
 GroupScheduledAction	ba	autoscaling-scheduled-actions.desiredCapacity	open: no AWS page says what dropping it does
 GroupScheduledAction	ba	autoscaling-scheduled-actions.endTime	open: no AWS page says what dropping it does
 GroupScheduledAction	ba	autoscaling-scheduled-actions.maxSize	open: no AWS page says what dropping it does
+GuardDutyFilter	both	guardduty-filters-and-lists.version	Floci counts the changes of a filter or list
+GuardDutyIPSet	both	guardduty-filters-and-lists.version	Floci counts the changes of a filter or list
+GuardDutyThreatEntitySet	both	guardduty-filters-and-lists.version	Floci counts the changes of a filter or list
+GuardDutyThreatIntelSet	both	guardduty-filters-and-lists.version	Floci counts the changes of a filter or list
+GuardDutyTrustedEntitySet	both	guardduty-filters-and-lists.version	Floci counts the changes of a filter or list
 Hook	ba	autoscaling-lifecycle-hooks.notificationMetadata	open: no AWS page says what dropping it does
 Hook	ba	autoscaling-lifecycle-hooks.notificationTargetArn	open: no AWS page says what dropping it does
 Hook	ba	autoscaling-lifecycle-hooks.roleArn	open: no AWS page says what dropping it does

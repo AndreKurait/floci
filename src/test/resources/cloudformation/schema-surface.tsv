@@ -322,9 +322,14 @@ AWS::Glue::Trigger		Actions,Description,EventBatchingCondition,Name,Predicate,Sc
 AWS::Glue::UserDefinedFunction	Arn	ArtifactLocation,ClassName,DatabaseName,FunctionName,FunctionType,GovernanceMode,OwnerName,OwnerType,ResourceUris
 AWS::Glue::Workflow		DefaultRunProperties,Description,MaxConcurrentRuns,Name,Tags
 AWS::GuardDuty::Detector	Id	DataSources,Enable,Features,FindingPublishingFrequency,Tags
+AWS::GuardDuty::Filter		Action,Description,DetectorId,FindingCriteria,Name,Rank,Tags
+AWS::GuardDuty::IPSet	Id	Activate,DetectorId,ExpectedBucketOwner,Format,Location,Name,Tags
 AWS::GuardDuty::MalwareProtectionPlan	Arn,CreatedAt,MalwareProtectionPlanId,Status,StatusReasons	Actions,ProtectedResource,Role,Tags	iam:PassRole
 AWS::GuardDuty::Member		DetectorId,DisableEmailNotification,Email,MemberId,Message,Status
 AWS::GuardDuty::PublishingDestination	Id,PublishingFailureStartTimestamp,Status	DestinationProperties,DestinationType,DetectorId,Tags
+AWS::GuardDuty::ThreatEntitySet	CreatedAt,ErrorDetails,Id,Status,UpdatedAt	Activate,DetectorId,ExpectedBucketOwner,Format,Location,Name,Tags
+AWS::GuardDuty::ThreatIntelSet	Id	Activate,DetectorId,ExpectedBucketOwner,Format,Location,Name,Tags
+AWS::GuardDuty::TrustedEntitySet	CreatedAt,ErrorDetails,Id,Status,UpdatedAt	Activate,DetectorId,ExpectedBucketOwner,Format,Location,Name,Tags
 AWS::IAM::AccessKey	Id,SecretAccessKey	Serial,Status,UserName
 AWS::IAM::Group	Arn	GroupName,ManagedPolicyArns,Path,Policies
 AWS::IAM::GroupPolicy		GroupName,PolicyDocument,PolicyName

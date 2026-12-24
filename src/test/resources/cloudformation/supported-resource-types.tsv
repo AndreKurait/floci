@@ -323,9 +323,14 @@ AWS::Glue::Trigger	GlueDefinitionCfnProvisioner
 AWS::Glue::UserDefinedFunction	GlueCatalogCfnProvisioner
 AWS::Glue::Workflow	GlueDefinitionCfnProvisioner
 AWS::GuardDuty::Detector	GuardDutyDetectorCfnProvisioner
+AWS::GuardDuty::Filter	GuardDutyListCfnProvisioner
+AWS::GuardDuty::IPSet	GuardDutyListCfnProvisioner
 AWS::GuardDuty::MalwareProtectionPlan	GuardDutyMalwareProtectionPlanCfnProvisioner
 AWS::GuardDuty::Member	GuardDutyDetectorCfnProvisioner
 AWS::GuardDuty::PublishingDestination	GuardDutyDetectorCfnProvisioner
+AWS::GuardDuty::ThreatEntitySet	GuardDutyListCfnProvisioner
+AWS::GuardDuty::ThreatIntelSet	GuardDutyListCfnProvisioner
+AWS::GuardDuty::TrustedEntitySet	GuardDutyListCfnProvisioner
 AWS::IAM::AccessKey	IamAccessKeyCfnProvisioner
 AWS::IAM::Group	IamGroupCfnProvisioner
 AWS::IAM::GroupPolicy	IamInlinePolicyCfnProvisioner

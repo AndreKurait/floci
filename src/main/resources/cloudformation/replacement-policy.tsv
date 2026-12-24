@@ -323,9 +323,14 @@ AWS::Glue::Trigger	engine
 AWS::Glue::UserDefinedFunction	engine
 AWS::Glue::Workflow	engine
 AWS::GuardDuty::Detector	engine
+AWS::GuardDuty::Filter	engine
+AWS::GuardDuty::IPSet	engine
 AWS::GuardDuty::MalwareProtectionPlan	unchecked:not read yet
 AWS::GuardDuty::Member	engine
 AWS::GuardDuty::PublishingDestination	engine
+AWS::GuardDuty::ThreatEntitySet	engine
+AWS::GuardDuty::ThreatIntelSet	engine
+AWS::GuardDuty::TrustedEntitySet	engine
 AWS::IAM::AccessKey	engine
 AWS::IAM::Group	engine
 AWS::IAM::GroupPolicy	engine
