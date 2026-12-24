@@ -293,18 +293,23 @@ class IotDomainConfigurationCfnProvisionerTest {
     }
 
     @Test
-    void updateRenamingTheConfigurationCreatesTheNewOneAndRemovesTheOld() {
+    void updateRenamingTheConfigurationCreatesTheNewOneAndTheCleanupRemovesTheOld() {
         // DomainConfigurationName is createOnly: a new name is a replacement, and the previous
-        // configuration must not outlive the stack that created it.
+        // configuration stays enabled until the update commits, and no longer.
         String oldArn = "arn:aws:iot:us-east-1:000000000000:domainconfiguration/old-name/aaaaa";
         when(service.describeDomainConfiguration("old-name", REGION))
                 .thenReturn(stored("old-name", oldArn, "iot.example.com", "ENABLED"));
         when(service.createDomainConfiguration(eq(NAME), any(), eq(REGION)))
                 .thenReturn(stored(NAME, ARN, "iot.example.com", "ENABLED"));
         StackResource r = resource();
+        ProvisionContext ctx = ctx("old-name");
 
-        provisioner.provision(r, customDomainProps(NAME), ctx("old-name"));
+        provisioner.provision(r, customDomainProps(NAME), ctx);
 
+        verify(service, never()).updateDomainConfiguration(any(), any(), any());
+        verify(service, never()).deleteDomainConfiguration(any(), any());
+        ReplacementCleanup.record(r, ctx, Map.of("Arn", oldArn));
+        assertTrue(provisioner.completeUpdate(r).complete());
         InOrder order = inOrder(service);
         order.verify(service).createDomainConfiguration(eq(NAME), any(), eq(REGION));
         order.verify(service).updateDomainConfiguration(eq("old-name"),
@@ -344,10 +349,8 @@ class IotDomainConfigurationCfnProvisionerTest {
         assertNotEquals(priorName, r.getPhysicalId());
         assertTrue(r.getPhysicalId().matches("my-stack-Domain-[0-9a-f]{12}"), r.getPhysicalId());
         verify(service).createDomainConfiguration(eq(r.getPhysicalId()), any(), eq(REGION));
-        InOrder order = inOrder(service);
-        order.verify(service).updateDomainConfiguration(eq(priorName),
-                argThat(body -> "DISABLED".equals(body.path("domainConfigurationStatus").asString())), eq(REGION));
-        order.verify(service).deleteDomainConfiguration(priorName, REGION);
+        verify(service, never()).updateDomainConfiguration(any(), any(), any());
+        verify(service, never()).deleteDomainConfiguration(any(), any());
         assertEquals(ARN, r.getAttributes().get("Arn"));
     }
 
@@ -400,40 +403,27 @@ class IotDomainConfigurationCfnProvisionerTest {
     }
 
     @Test
-    void replacementWhosePriorCannotBeDeletedRemovesTheNewConfigurationAndReEnablesThePrior() {
+    void replacementWhosePriorCannotBeDeletedKeepsTheNewConfigurationAndOwesThePrior() {
         String oldArn = "arn:aws:iot:us-east-1:000000000000:domainconfiguration/old-name/aaaaa";
-        // The store hands out its live object, so the disable that precedes the delete changes the
-        // very instance the provisioner captured as the prior. The status it saw at the start is
-        // what the unwind must go back to.
-        IotDomainConfiguration old = stored("old-name", oldArn, "iot.example.com", "ENABLED");
-        when(service.describeDomainConfiguration("old-name", REGION)).thenReturn(old);
-        when(service.updateDomainConfiguration(eq("old-name"), any(), eq(REGION))).thenAnswer(inv -> {
-            JsonNode body = inv.getArgument(1);
-            old.setDomainConfigurationStatus(body.path("domainConfigurationStatus").asString());
-            return old;
-        });
+        when(service.describeDomainConfiguration("old-name", REGION))
+                .thenReturn(stored("old-name", oldArn, "iot.example.com", "ENABLED"));
         when(service.createDomainConfiguration(eq(NAME), any(), eq(REGION)))
                 .thenReturn(stored(NAME, ARN, "iot.example.com", "ENABLED"));
-        when(service.describeDomainConfiguration(NAME, REGION)).thenReturn(stored(NAME, ARN, "iot.example.com", "ENABLED"));
         doThrow(new AwsException("InternalFailureException", "boom", 500))
                 .when(service).deleteDomainConfiguration("old-name", REGION);
         StackResource r = resource();
+        ProvisionContext ctx = ctx("old-name");
+        provisioner.provision(r, customDomainProps(NAME), ctx);
+        ReplacementCleanup.record(r, ctx, Map.of("Arn", oldArn));
 
-        AwsException failure = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, customDomainProps(NAME), ctx("old-name")));
+        UpdateCleanupResult result = provisioner.completeUpdate(r);
 
-        assertEquals("InternalFailureException", failure.getErrorCode());
-        InOrder order = inOrder(service);
-        order.verify(service).updateDomainConfiguration(eq(NAME),
-                argThat(body -> "DISABLED".equals(body.path("domainConfigurationStatus").asString())), eq(REGION));
-        order.verify(service).deleteDomainConfiguration(NAME, REGION);
-        order.verify(service).updateDomainConfiguration(eq("old-name"),
-                argThat(body -> "ENABLED".equals(body.path("domainConfigurationStatus").asString())), eq(REGION));
-        assertEquals("ENABLED", old.getDomainConfigurationStatus());
-        assertEquals("true", r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
-        assertEquals("old-name", r.getPhysicalId());
-        assertEquals(oldArn, r.getAttributes().get("Arn"));
-        assertNull(r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertFalse(result.complete());
+        assertEquals("boom", result.failureReason());
+        assertEquals("old-name", provisioner.updateCleanupPhysicalId(r));
+        verify(service, never()).deleteDomainConfiguration(NAME, REGION);
+        assertEquals(NAME, r.getPhysicalId());
+        assertEquals(ARN, r.getAttributes().get("Arn"));
     }
 
     @Test

@@ -20,6 +20,7 @@ import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.config.ConfigClient;
+import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 
 import java.util.List;
@@ -269,6 +270,11 @@ class CloudFormationReplacementRollbackIntegrationTest {
                         """, "", (stack, name) -> stack.client(ConfigClient.builder())
                         .describeConfigRules(r -> r.configRuleNames(name)).configRules(),
                         List.of("NoSuchConfigRuleException")),
+                new Replacement("IoT::DomainConfiguration", "DomainConfigurationName", """
+                        "ServiceType": "DATA", "Tags": [{"Key": "stack", "Value": "@stack@"}]
+                        """, "", (stack, name) -> stack.client(IotClient.builder())
+                        .describeDomainConfiguration(r -> r.domainConfigurationName(name)),
+                        List.of("ResourceNotFoundException")),
                 new Replacement("ApiGateway::DomainName", "DomainName", """
                         "SecurityPolicy": "TLS_1_2", "EndpointConfiguration": {"Types": ["REGIONAL"]}
                         """, """

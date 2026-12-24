@@ -64,13 +64,9 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
         String region = ctx.region();
 
         // The configuration this resource had before, if any. It is kept when its name and the
-        // createOnly properties are unchanged, and removed once its replacement exists otherwise:
-        // there is no generic replacement flow, so a renamed or replaced configuration must not
-        // outlive the stack that created it.
+        // createOnly properties are unchanged. A replacement leaves it as it is: the dispatcher
+        // deletes it once the update commits.
         IotDomainConfiguration prior = ctx.isUpdate() ? findExisting(ctx.priorPhysicalId(), region) : null;
-        // The store hands out its live record, and disabling the prior on the way to deleting it
-        // changes that record, so the status a failed replacement has to go back to is kept here.
-        String priorStatus = prior == null ? null : prior.getDomainConfigurationStatus();
         boolean sameConfiguration = prior != null && name.equals(prior.getDomainConfigurationName());
         if (sameConfiguration && sameCreateOnlyProperties(prior, request)) {
             IotDomainConfiguration updated = domainConfigurationService.updateDomainConfiguration(
@@ -99,15 +95,9 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
             if ("DISABLED".equals(status)) {
                 record(r, name, domainConfigurationService.updateDomainConfiguration(name, statusBody("DISABLED"), region));
             }
-            // Only a prior under another name is removed. Under the same name the create above
-            // normally fails; if it went through because the prior vanished in between, the
-            // configuration just created is the one to keep.
-            if (prior != null && !name.equals(prior.getDomainConfigurationName())) {
-                delete(r.getResourceType(), prior.getDomainConfigurationName(), region);
-            }
         } catch (RuntimeException failure) {
             if (prior != null) {
-                unwindReplacement(r, prior, priorStatus, name, region, failure);
+                unwindReplacement(r, prior, name, region, failure);
             }
             throw failure;
         }
@@ -140,21 +130,15 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
     /**
      * A replacement failed after its new configuration existed. CloudFormationService restores the
      * previous StackResource and never learns the new name, so the configuration created here is
-     * removed again, the prior one, disabled on the way to deleting it, is enabled again, and the
-     * resource is pointed back at the prior configuration. The stack must report the original
-     * failure, so a cleanup failure is attached to it and recorded as a rollback failure, which
-     * makes the stack end in UPDATE_ROLLBACK_FAILED rather than claim the prior one is intact.
+     * removed again, and the resource is pointed back at the prior configuration, which nothing has
+     * changed. The stack must report the original failure, so a cleanup failure is attached to it and
+     * recorded as a rollback failure, which makes the stack end in UPDATE_ROLLBACK_FAILED rather than
+     * claim that nothing is left of the replacement.
      */
-    private void unwindReplacement(StackResource r, IotDomainConfiguration prior, String priorStatus, String name,
-                                   String region, RuntimeException failure) {
+    private void unwindReplacement(StackResource r, IotDomainConfiguration prior, String name, String region,
+                                   RuntimeException failure) {
         try {
             delete(r.getResourceType(), name, region);
-            IotDomainConfiguration priorNow = findExisting(prior.getDomainConfigurationName(), region);
-            if (priorNow != null && "ENABLED".equals(priorStatus)
-                    && !"ENABLED".equals(priorNow.getDomainConfigurationStatus())) {
-                domainConfigurationService.updateDomainConfiguration(
-                        prior.getDomainConfigurationName(), statusBody("ENABLED"), region);
-            }
             record(r, prior.getDomainConfigurationName(), prior);
             r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
             r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");

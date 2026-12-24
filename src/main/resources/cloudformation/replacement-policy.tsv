@@ -274,7 +274,7 @@ AWS::IAM::User	unchecked:not read yet
 AWS::IAM::UserPolicy	engine
 AWS::IAM::UserToGroupAddition	engine
 AWS::IoT::Authorizer	provisioner
-AWS::IoT::DomainConfiguration	inline:Provision disables and deletes the previous domain configuration.
+AWS::IoT::DomainConfiguration	engine
 AWS::IoT::Policy	provisioner
 AWS::IoT::Thing	own:Rollback preserves a thing that already existed when CreateThing returned it.
 AWS::IoT::TopicRule	provisioner
