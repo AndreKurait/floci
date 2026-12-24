@@ -389,6 +389,7 @@ public class SqsQueryHandler {
         String queueUrl = getParam(params, "QueueUrl");
         sqsService.validateBatchEntryCount("DeleteMessageBatchRequestEntry",
                 countBatchEntries(params, "DeleteMessageBatchRequestEntry"));
+        sqsService.validateBatchEntryIds(batchEntryIds(params, "DeleteMessageBatchRequestEntry"));
         XmlBuilder xml = new XmlBuilder();
 
         for (int i = 1; ; i++) {
@@ -419,6 +420,7 @@ public class SqsQueryHandler {
         }
         sqsService.validateBatchEntryCount("SendMessageBatchRequestEntry",
                 countBatchEntries(params, "SendMessageBatchRequestEntry"));
+        sqsService.validateBatchEntryIds(batchEntryIds(params, "SendMessageBatchRequestEntry"));
         XmlBuilder xml = new XmlBuilder();
 
         record ParsedEntry(String id, String body, Integer delay, String groupId, String dedupId,
@@ -612,6 +614,7 @@ public class SqsQueryHandler {
         String queueUrl = getParam(params, "QueueUrl");
         sqsService.validateBatchEntryCount("ChangeMessageVisibilityBatchRequestEntry",
                 countBatchEntries(params, "ChangeMessageVisibilityBatchRequestEntry"));
+        sqsService.validateBatchEntryIds(batchEntryIds(params, "ChangeMessageVisibilityBatchRequestEntry"));
         List<SqsService.ChangeVisibilityBatchEntry> entries = new ArrayList<>();
         for (int i = 1; ; i++) {
             String id = getParam(params, "ChangeMessageVisibilityBatchRequestEntry." + i + ".Id");
@@ -680,6 +683,17 @@ public class SqsQueryHandler {
     }
 
     // --- Helpers ---
+
+    private List<String> batchEntryIds(MultivaluedMap<String, String> params, String entryPrefix) {
+        List<String> ids = new ArrayList<>();
+        for (int i = 1; ; i++) {
+            String id = getParam(params, entryPrefix + "." + i + ".Id");
+            if (id == null) {
+                return ids;
+            }
+            ids.add(id);
+        }
+    }
 
     private int countBatchEntries(MultivaluedMap<String, String> params, String entryPrefix) {
         if (params == null) {

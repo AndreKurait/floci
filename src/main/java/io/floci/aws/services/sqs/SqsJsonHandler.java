@@ -428,6 +428,7 @@ public class SqsJsonHandler {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         JsonNode entries = requireBatchEntries(request);
         sqsService.validateBatchEntryCount("DeleteMessageBatchRequestEntry", entries.size());
+        sqsService.validateBatchEntryIds(batchEntryIds(entries));
 
         ArrayNode successful = objectMapper.createArrayNode();
         ArrayNode failed = objectMapper.createArrayNode();
@@ -468,6 +469,7 @@ public class SqsJsonHandler {
             }
         }
         sqsService.validateBatchEntryCount("SendMessageBatchRequestEntry", entries.size());
+        sqsService.validateBatchEntryIds(batchEntryIds(entries));
         requireProducerKey(caller, queueUrl, region);
 
         ArrayNode successful = objectMapper.createArrayNode();
@@ -638,6 +640,7 @@ public class SqsJsonHandler {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         JsonNode entries = requireBatchEntries(request);
         sqsService.validateBatchEntryCount("ChangeMessageVisibilityBatchRequestEntry", entries.size());
+        sqsService.validateBatchEntryIds(batchEntryIds(entries));
 
         List<SqsService.ChangeVisibilityBatchEntry> batchEntries = new ArrayList<>();
         for (JsonNode entry : entries) {
@@ -738,6 +741,14 @@ public class SqsJsonHandler {
                     "Value for parameter " + paramName + " is invalid. Reason: Must be an integer.", 400);
         }
         return JsonNodes.asInt(node, 0);
+    }
+
+    private static List<String> batchEntryIds(JsonNode entries) {
+        List<String> ids = new ArrayList<>();
+        for (JsonNode entry : entries) {
+            ids.add(JsonNodes.asText(entry.path("Id"), null));
+        }
+        return ids;
     }
 
     private JsonNode requireBatchEntries(JsonNode request) {
