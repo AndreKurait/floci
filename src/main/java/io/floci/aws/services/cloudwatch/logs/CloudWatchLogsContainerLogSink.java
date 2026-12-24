@@ -67,10 +67,16 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
 
     @Override
     public void ensureStream(String accountId, String logGroup, String logStream, String region) {
+        opensStream(accountId, logGroup, logStream, region);
+    }
+
+    /** As {@link #ensureStream}, and whether the stream is there now, which it is not while its log group is missing. */
+    private boolean opensStream(String accountId, String logGroup, String logStream, String region) {
         try {
             cloudWatchLogsService.createLogStreamForAccount(accountId, logGroup, logStream, region);
-        } catch (AwsException ignored) {
-            // Already exists
+            return true;
+        } catch (AwsException e) {
+            return "ResourceAlreadyExistsException".equals(e.getErrorCode());
         }
     }
 
@@ -138,14 +144,14 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
         @Override
         public void ensureStream(String accountId, String logGroup, String logStream, String region) {
             StreamId id = new StreamId(owner(accountId), region, logGroup, logStream);
-            if (!exists(id)) {
+            if (!cloudWatchLogsService.logStreamExistsForAccount(id.owner(), logGroup, logStream, region)) {
                 unopened.add(id);
                 require("logs:CreateLogStream", stream(logGroup, logStream), id.owner(), region);
-                CloudWatchLogsContainerLogSink.this.ensureStream(id.owner(), logGroup, logStream, region);
+                if (!opensStream(id.owner(), logGroup, logStream, region)) {
+                    return;
+                }
             }
-            if (exists(id)) {
-                unopened.remove(id);
-            }
+            unopened.remove(id);
         }
 
         @Override
@@ -163,11 +169,6 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
 
         private String owner(String accountId) {
             return accountId == null ? writerAccount : accountId;
-        }
-
-        private boolean exists(StreamId id) {
-            return cloudWatchLogsService.logStreamExistsForAccount(id.owner(), id.logGroup(), id.logStream(),
-                    id.region());
         }
 
         private static ObjectNode stream(String logGroup, String logStream) {
