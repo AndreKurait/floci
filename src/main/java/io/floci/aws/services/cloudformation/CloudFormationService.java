@@ -6512,7 +6512,8 @@ public class CloudFormationService implements ResourceProvider {
             if (resource.getPhysicalId() == null || (!completed && !ownedFailedResource)) {
                 continue;
             }
-            if (skipRetainedResource(stack, resource, true)) {
+            if (skipRetainedResource(stack, resource, true)
+                    || skipReplacedResource(stack, resource, region, ownerAccount(stack))) {
                 continue;
             }
             addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
@@ -6530,6 +6531,7 @@ public class CloudFormationService implements ResourceProvider {
                 failedResources.add(resource.getLogicalId());
                 resource.setStatus("DELETE_FAILED");
                 resource.setStatusReason(e.getMessage());
+                dispatcher.recordIdentity(resource, region, ownerAccount(stack));
                 addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                         resource.getResourceType(), "DELETE_FAILED", e.getMessage());
                 LOG.warnv("Failed to roll back {0} ({1}) in stack {2}: {3}",
@@ -6563,7 +6565,8 @@ public class CloudFormationService implements ResourceProvider {
 
         List<StackResource> failed = new ArrayList<>();
         for (StackResource resource : removedOrConditionFalseResources(stack, resources, conditions, region)) {
-            if (resource.getPhysicalId() == null || skipRetainedResource(stack, resource, false)) {
+            if (resource.getPhysicalId() == null || skipRetainedResource(stack, resource, false)
+                    || skipReplacedResource(stack, resource, region, ownerAccount(stack))) {
                 stack.getResources().remove(resource.getLogicalId());
                 continue;
             }
@@ -6625,6 +6628,7 @@ public class CloudFormationService implements ResourceProvider {
             // orphaning it and preventing a later DeleteStack/UpdateStack from retrying cleanup.
             resource.setStatus("DELETE_FAILED");
             resource.setStatusReason(reason);
+            dispatcher.recordIdentity(resource, region, ownerAccount(stack));
             addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                     resource.getResourceType(), "DELETE_FAILED", reason);
             LOG.warnv("Failed to delete removed or condition-disabled {0} ({1}) in stack {2}: {3}",
@@ -7077,7 +7081,8 @@ public class CloudFormationService implements ResourceProvider {
                 if (resource.getPhysicalId() == null || !isDeletableOnStackDelete(resource)) {
                     continue;
                 }
-                if (skipRetainedResource(stack, resource, createRollback)) {
+                if (skipRetainedResource(stack, resource, createRollback)
+                        || skipReplacedResource(stack, resource, region, accountId)) {
                     continue;
                 }
                 addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
@@ -7099,6 +7104,7 @@ public class CloudFormationService implements ResourceProvider {
                     failedResources.add(resource.getLogicalId());
                     resource.setStatus("DELETE_FAILED");
                     resource.setStatusReason(e.getMessage());
+                    dispatcher.recordIdentity(resource, region, accountId);
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                             resource.getResourceType(), "DELETE_FAILED", e.getMessage());
                     LOG.warnv("Failed to delete {0} ({1}) in stack {2}: {3}",
@@ -7188,6 +7194,27 @@ public class CloudFormationService implements ResourceProvider {
                 resource.getResourceType(), "DELETE_SKIPPED", null);
         LOG.infov("Retained {0} ({1}) in stack {2}: DeletionPolicy {3}",
                 resource.getResourceType(), resource.getPhysicalId(), stack.getStackName(), policy);
+        return true;
+    }
+
+    /**
+     * Leaves alone an entity that a delete retried after it failed finds is not the one the stack made: it was
+     * removed and made again under the same name since, and the name is all the stack's record holds. The resource
+     * is reported {@code DELETE_SKIPPED} with the reason, and the entity stays as it is.
+     *
+     * @return {@code true} when the entity was left in place
+     */
+    private boolean skipReplacedResource(Stack stack, StackResource resource, String region, String accountId) {
+        Optional<String> reason = dispatcher.replacedSinceDeleteFailed(resource, region, accountId);
+        if (reason.isEmpty()) {
+            return false;
+        }
+        resource.setStatus("DELETE_SKIPPED");
+        resource.setStatusReason(reason.get());
+        addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
+                resource.getResourceType(), "DELETE_SKIPPED", reason.get());
+        LOG.warnv("Left {0} ({1}) in place in stack {2}: {3}",
+                resource.getResourceType(), resource.getPhysicalId(), stack.getStackName(), reason.get());
         return true;
     }
 

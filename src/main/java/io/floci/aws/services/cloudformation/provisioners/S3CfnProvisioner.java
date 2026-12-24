@@ -29,6 +29,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -1308,6 +1309,19 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             }
             return null;
         }
+    }
+
+    /** The creation date of the bucket under the name, which a bucket made later under it does not share. */
+    @Override
+    public Optional<String> identity(StackResource resource, String region, String accountId) {
+        if (!BUCKET.equals(resource.getResourceType())) {
+            return Optional.empty();
+        }
+        return s3Service.listBuckets().stream()
+                .filter(bucket -> bucket.getName().equals(resource.getPhysicalId()))
+                .findFirst()
+                .map(bucket -> bucket.getCreationDate())
+                .map(Object::toString);
     }
 
     @Override

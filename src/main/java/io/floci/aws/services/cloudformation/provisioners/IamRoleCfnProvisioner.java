@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -520,6 +521,19 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(DURATION_SNAPSHOT_ATTR);
+    }
+
+    /** The id IAM gave the role, which a role made later under the same name does not share. */
+    @Override
+    public Optional<String> identity(StackResource resource, String region, String accountId) {
+        try {
+            return Optional.ofNullable(iam.getRole(resource.getPhysicalId()).getRoleId());
+        } catch (AwsException e) {
+            if (!"NoSuchEntity".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return Optional.empty();
+        }
     }
 
     @Override

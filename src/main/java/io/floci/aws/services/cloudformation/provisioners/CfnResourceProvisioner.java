@@ -14,6 +14,7 @@ import tools.jackson.databind.node.StringNode;
 
 import java.util.Collection;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -148,6 +149,16 @@ public interface CfnResourceProvisioner {
     /** Recovers metadata on a copy, using only the stack's previous template and resource identities. */
     default void recoverOwnership(StackResource resource, JsonNode properties, ProvisionContext context) {
         // Existing provisioners already retain their required ownership metadata.
+    }
+
+    /**
+     * What tells the entity this resource names from one made later under the same name: an id or a creation time
+     * the service gave it, read from the live entity. Empty when the entity is gone or this type cannot tell. A type
+     * whose physical id is only a name answers, so that a delete retried after it failed removes the entity it
+     * failed on and leaves one that has taken the name since.
+     */
+    default Optional<String> identity(StackResource resource, String region, String accountId) {
+        return Optional.empty();
     }
 
     /** Most implementations delegate to {@code service.deleteX(physicalId, region)}. */

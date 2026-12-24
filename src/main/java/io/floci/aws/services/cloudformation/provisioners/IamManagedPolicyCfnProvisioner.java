@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -625,6 +626,19 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
                 throw e;
             }
             return false;
+        }
+    }
+
+    /** The id IAM gave the policy, which a policy made later under the same ARN does not share. */
+    @Override
+    public Optional<String> identity(StackResource resource, String region, String accountId) {
+        try {
+            return Optional.ofNullable(iam.getPolicy(resource.getPhysicalId()).getPolicyId());
+        } catch (AwsException e) {
+            if (!"NoSuchEntity".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return Optional.empty();
         }
     }
 

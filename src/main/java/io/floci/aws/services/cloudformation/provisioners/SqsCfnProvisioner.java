@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -81,6 +82,23 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             case "AWS::SQS::QueuePolicy" -> provisionQueuePolicy(r, props, ctx);
             default -> throw new IllegalStateException("SqsCfnProvisioner cannot handle " + r.getResourceType());
         }
+    }
+
+    /** The creation time of the queue the URL names, which a queue made later under the same name does not share. */
+    @Override
+    public Optional<String> identity(StackResource resource, String region, String accountId) {
+        if (!"AWS::SQS::Queue".equals(resource.getResourceType())) {
+            return Optional.empty();
+        }
+        String queueUrl = resource.getPhysicalId();
+        String queueName = queueUrl.substring(queueUrl.lastIndexOf('/') + 1);
+        String account = SqsService.queueAccount(queueUrl);
+        return sqsService.listQueues(queueName, region).stream()
+                .filter(queue -> queueName.equals(queue.getQueueName())
+                        && (account == null || account.equals(queue.getAccountId())))
+                .findFirst()
+                .map(queue -> queue.getCreatedTimestamp())
+                .map(Object::toString);
     }
 
     @Override

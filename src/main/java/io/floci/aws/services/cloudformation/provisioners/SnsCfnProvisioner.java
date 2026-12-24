@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -983,6 +984,16 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         delete(resourceType, physicalId, region);
+    }
+
+    /** The creation time of the topic the ARN names, which a topic made later under the same name does not share. */
+    @Override
+    public Optional<String> identity(StackResource resource, String region, String accountId) {
+        if (!TOPIC.equals(resource.getResourceType())) {
+            return Optional.empty();
+        }
+        SnsService.DriftTopic topic = snsService.readTopicForDrift(resource.getPhysicalId(), region, accountId);
+        return topic.absent() ? Optional.empty() : Optional.of(topic.createdAt().toString());
     }
 
     @Override

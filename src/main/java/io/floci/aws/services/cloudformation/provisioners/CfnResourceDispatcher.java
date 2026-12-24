@@ -548,6 +548,52 @@ public class CfnResourceDispatcher {
     }
 
     /**
+     * Keeps what tells the entity of a resource whose delete just failed from one made later under the same name, for
+     * {@link #replacedSinceDeleteFailed}. Nothing is kept when the type cannot tell or the entity is gone, and what an
+     * earlier failure kept stays: it names the entity the stack made.
+     */
+    public void recordIdentity(StackResource resource, String region, String accountId) {
+        if (resource.getAttributes().containsKey(CfnDeletes.IDENTITY_ATTR)) {
+            return;
+        }
+        try {
+            liveIdentity(resource, region, accountId)
+                    .ifPresent(identity -> resource.getAttributes().put(CfnDeletes.IDENTITY_ATTR, identity));
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "Could not read the identity of {0} ({1}) after its delete failed",
+                    resource.getResourceType(), resource.getPhysicalId());
+        }
+    }
+
+    /**
+     * Why a delete retried after it failed leaves the entity alone, or empty when it goes ahead: the resource kept
+     * what identified the entity it failed on, and the entity under the name now is another one, made since, which
+     * the stack never created. An entity that cannot be read to tell is left alone too.
+     */
+    public Optional<String> replacedSinceDeleteFailed(StackResource resource, String region, String accountId) {
+        String kept = resource.getAttributes().get(CfnDeletes.IDENTITY_ATTR);
+        if (kept == null || !"DELETE_FAILED".equals(resource.getStatus())) {
+            return Optional.empty();
+        }
+        String subject = resource.getResourceType() + " " + resource.getPhysicalId();
+        try {
+            return liveIdentity(resource, region, accountId).filter(live -> !live.equals(kept))
+                    .map(live -> subject + " is no longer the one this stack created, so it is left in place");
+        } catch (RuntimeException e) {
+            return Optional.of(subject + " could not be read to tell whether it is the one this stack created,"
+                    + " so it is left in place: " + e.getMessage());
+        }
+    }
+
+    private Optional<String> liveIdentity(StackResource resource, String region, String accountId) {
+        if (isStub(resource.getPhysicalId(), resource.getAttributes())) {
+            return Optional.empty();
+        }
+        return registry.forType(resource.getResourceType())
+                .flatMap(owner -> owner.identity(resource, region, accountId));
+    }
+
+    /**
      * The resources of {@code stack} that {@code resource} has to ask before it takes a policy off a target:
      * those still in the stack, other than itself, that kept a claim on what they wrote (see
      * {@link CfnWrittenPolicy}). Empty for almost every resource.

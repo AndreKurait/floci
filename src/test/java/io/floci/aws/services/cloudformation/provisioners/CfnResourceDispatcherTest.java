@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -647,6 +648,116 @@ class CfnResourceDispatcherTest {
         public void delete(String resourceType, String physicalId, String region) {
             deleted = true;
         }
+    }
+
+    @Test
+    void aDeleteRetriedAfterItFailedLeavesAnEntityMadeUnderTheNameSince() {
+        AtomicReference<String> live = new AtomicReference<>("created-first");
+        CfnResourceDispatcher routed = identifying(() -> live.get());
+        StackResource resource = failedDelete("the-name");
+
+        routed.recordIdentity(resource, "us-east-1", "000000000000");
+
+        assertEquals("created-first", resource.getAttributes().get(CfnDeletes.IDENTITY_ATTR));
+        assertEquals(Optional.empty(), routed.replacedSinceDeleteFailed(resource, "us-east-1", "000000000000"));
+        live.set(null);
+        assertEquals(Optional.empty(), routed.replacedSinceDeleteFailed(resource, "us-east-1", "000000000000"));
+        live.set("created-later");
+        assertEquals(Optional.of(TYPE + " the-name is no longer the one this stack created, so it is left in place"),
+                routed.replacedSinceDeleteFailed(resource, "us-east-1", "000000000000"));
+    }
+
+    @Test
+    void whatAnEarlierFailureKeptIsNotReplacedByALaterOne() {
+        AtomicReference<String> live = new AtomicReference<>("created-first");
+        CfnResourceDispatcher routed = identifying(() -> live.get());
+        StackResource resource = failedDelete("the-name");
+        routed.recordIdentity(resource, "us-east-1", "000000000000");
+
+        live.set("created-later");
+        routed.recordIdentity(resource, "us-east-1", "000000000000");
+
+        assertEquals("created-first", resource.getAttributes().get(CfnDeletes.IDENTITY_ATTR));
+    }
+
+    @Test
+    void anEntityIsOnlyToldApartForAResourceWhoseDeleteFailed() {
+        AtomicReference<String> live = new AtomicReference<>("created-first");
+        CfnResourceDispatcher routed = identifying(() -> live.get());
+        StackResource resource = failedDelete("the-name");
+        routed.recordIdentity(resource, "us-east-1", "000000000000");
+        live.set("created-later");
+
+        resource.setStatus("CREATE_COMPLETE");
+
+        assertEquals(Optional.empty(), routed.replacedSinceDeleteFailed(resource, "us-east-1", "000000000000"));
+    }
+
+    @Test
+    void aTypeThatCannotTellEntitiesApartKeepsNothingAndIsDeletedAsBefore() {
+        CfnResourceDispatcher routed = new CfnResourceDispatcher(mapper,
+                new CloudFormationResourceRegistry(List.of(serving(TYPE))), dynamicReferences, null,
+                CfnResourceAccesses.unchecked());
+        StackResource resource = failedDelete("the-name");
+
+        routed.recordIdentity(resource, "us-east-1", "000000000000");
+
+        assertFalse(resource.getAttributes().containsKey(CfnDeletes.IDENTITY_ATTR));
+        assertEquals(Optional.empty(), routed.replacedSinceDeleteFailed(resource, "us-east-1", "000000000000"));
+    }
+
+    @Test
+    void anEntityThatCannotBeReadAfterTheFailureKeepsNothingAndOneThatCannotBeReadOnTheRetryIsLeftInPlace() {
+        AtomicReference<String> live = new AtomicReference<>("created-first");
+        CfnResourceDispatcher routed = identifying(() -> {
+            String answer = live.get();
+            if (answer == null) {
+                throw new IllegalStateException("store unavailable");
+            }
+            return answer;
+        });
+        StackResource resource = failedDelete("the-name");
+        live.set(null);
+
+        assertDoesNotThrow(() -> routed.recordIdentity(resource, "us-east-1", "000000000000"));
+
+        assertFalse(resource.getAttributes().containsKey(CfnDeletes.IDENTITY_ATTR));
+        live.set("created-first");
+        routed.recordIdentity(resource, "us-east-1", "000000000000");
+        live.set(null);
+        assertEquals(Optional.of(TYPE + " the-name could not be read to tell whether it is the one this stack"
+                        + " created, so it is left in place: store unavailable"),
+                routed.replacedSinceDeleteFailed(resource, "us-east-1", "000000000000"));
+    }
+
+    private static StackResource failedDelete(String physicalId) {
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Thing");
+        resource.setResourceType(TYPE);
+        resource.setPhysicalId(physicalId);
+        resource.setStatus("DELETE_FAILED");
+        return resource;
+    }
+
+    /** A dispatcher whose owner of {@code TYPE} tells entities apart by what {@code live} answers; null is gone. */
+    private CfnResourceDispatcher identifying(Supplier<String> live) {
+        CfnResourceProvisioner owner = new CfnResourceProvisioner() {
+            @Override
+            public Set<String> resourceTypes() {
+                return Set.of(TYPE);
+            }
+
+            @Override
+            public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+            }
+
+            @Override
+            public Optional<String> identity(StackResource resource, String region, String accountId) {
+                return Optional.ofNullable(live.get());
+            }
+        };
+        return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(owner)),
+                dynamicReferences, null, CfnResourceAccesses.unchecked());
     }
 
     /** A provisioner that serves {@code type} and does nothing, for routing through a real registry. */

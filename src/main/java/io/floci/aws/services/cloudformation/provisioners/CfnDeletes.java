@@ -13,6 +13,12 @@ import java.util.Set;
  */
 public final class CfnDeletes {
 
+    /**
+     * Where a resource whose delete failed keeps what tells the entity it names from one made later under the
+     * same name (see {@link CfnResourceProvisioner#identity}). A retried delete checks it first.
+     */
+    public static final String IDENTITY_ATTR = "__FlociDeleteIdentity";
+
     private static final Logger LOG = Logger.getLogger(CfnDeletes.class);
 
     private CfnDeletes() {
