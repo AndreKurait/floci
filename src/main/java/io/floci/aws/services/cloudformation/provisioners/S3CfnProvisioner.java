@@ -92,8 +92,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private static final String BUCKET = "AWS::S3::Bucket";
     private static final String BUCKET_POLICY = "AWS::S3::BucketPolicy";
     /**
-     * What a create overwrote: the policy another resource of the stack had written to the bucket and the digest of
-     * the policy this create wrote over it. The rollback of the create puts the first back.
+     * What a create, or an update that moved the resource to another bucket, overwrote: the bucket, the policy another
+     * resource of the stack had written to it and the digest of the policy this write put over it. The rollback puts
+     * the first back.
      */
     private static final String POLICY_TAKEOVER_ATTR = "__FlociBucketPolicyTakeover";
     private static final String RETENTION_POINTER = "#/ObjectLockConfiguration/Rule/DefaultRetention";
@@ -921,11 +922,17 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Takes the policy off the bucket a failed update moved it to, and points the resource back at its old bucket.
-     * Always false, so the stack then writes the previous policy: another resource can have overwritten it since.
+     * Takes the policy off the bucket a failed update moved it to, and points the resource back at its old bucket. A
+     * bucket whose policy the update wrote over that of another resource of the stack gets the policy of that resource
+     * back instead, while it still holds what the update wrote. Always false, so the stack then writes the previous
+     * policy: another resource can have overwritten it since.
      */
     private boolean takeMovedPolicyBack(StackResource resource, Collection<StackResource> peers) {
-        ReplacementCleanup.rollback(resource, (type, bucketName, region) -> clearBucketPolicy(bucketName, peers));
+        ReplacementCleanup.rollback(resource, (type, bucketName, region) -> {
+            if (!putBackPolicyOfAnotherResource(resource, bucketName)) {
+                clearBucketPolicy(bucketName, peers);
+            }
+        });
         return false;
     }
 
@@ -1281,11 +1288,13 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         }
         String policy = ctx.engine().resolveJsonAttribute(document);
         s3Service.requireBucketOwnedByRequestAccount(bucketName, "PutBucketPolicy");
-        String peerPolicy = ctx.isUpdate() ? null
+        // An update that keeps the bucket rewrites what this resource wrote itself, which its rollback writes again.
+        boolean keepsBucket = ctx.isUpdate() && bucketName.equals(ctx.priorPhysicalId());
+        String peerPolicy = keepsBucket ? null
                 : policyAnotherResourceWrote(bucketName, CfnWrittenPolicy.peersOf(ctx, r));
         s3Service.putBucketPolicy(bucketName, policy);
         if (peerPolicy != null) {
-            r.getAttributes().put(POLICY_TAKEOVER_ATTR, MAPPER.createObjectNode()
+            r.getAttributes().put(POLICY_TAKEOVER_ATTR, MAPPER.createObjectNode().put("bucket", bucketName)
                     .put("previous", peerPolicy).put("wrote", CfnWrittenPolicy.digest(policy)).toString());
         }
         CfnWrittenPolicy.claim(r.getAttributes(), List.of(bucketKey(bucketName)), policy);
@@ -1310,11 +1319,23 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean undoTakeover(StackResource resource, String region) {
+        return putBackPolicyOfAnotherResource(resource, resource.getPhysicalId());
+    }
+
+    /**
+     * As {@link #undoTakeover}, for the bucket {@code bucketName} that the write took over. That is not the bucket the
+     * resource names once an update that moved the resource to it is rolled back. A record of another bucket is not
+     * this one's, and is left alone.
+     */
+    private boolean putBackPolicyOfAnotherResource(StackResource resource, String bucketName) {
         JsonNode taken = CfnRollback.updateSnapshot(resource, POLICY_TAKEOVER_ATTR);
         if (taken == null) {
             return false;
         }
-        String bucketName = resource.getPhysicalId();
+        String recorded = CfnRollback.snapshotText(taken, "bucket");
+        if (recorded != null && !recorded.equals(bucketName)) {
+            return false;
+        }
         s3Service.requireBucketOwnedByRequestAccount(bucketName, "PutBucketPolicy");
         boolean restore = holdsPolicyOfTheCreate(bucketName, CfnRollback.snapshotText(taken, "wrote"));
         if (restore) {

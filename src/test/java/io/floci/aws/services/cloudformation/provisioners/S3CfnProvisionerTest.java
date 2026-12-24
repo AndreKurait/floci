@@ -1481,10 +1481,14 @@ class S3CfnProvisionerTest {
     }
 
     private StackResource provisionBucketPolicy(String logicalId, String version) {
+        return provisionBucketPolicyOn(logicalId, "b", version);
+    }
+
+    private StackResource provisionBucketPolicyOn(String logicalId, String bucket, String version) {
         StackResource r = resource(logicalId, "AWS::S3::BucketPolicy");
         provisioner.provision(r, props("""
-                {"Bucket": "b", "PolicyDocument": {"Version": "%s"}}
-                """.formatted(version)), ctx);
+                {"Bucket": "%s", "PolicyDocument": {"Version": "%s"}}
+                """.formatted(bucket, version)), ctx);
         return r;
     }
 
@@ -1646,6 +1650,61 @@ class S3CfnProvisionerTest {
         // the policy the stack has now.
         assertFalse(provisioner.undoTakeover(moved, REGION));
         assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+    }
+
+    /**
+     * The update that points {@code r}, a policy resource of the stack, at {@code bucket} while {@code peers}, its
+     * other policy resources, are in the stack. The dispatcher records the replacement of this type, so it is recorded here.
+     */
+    private void repointBucketPolicy(StackResource r, String bucket, String version, StackResource... peers) {
+        Map<String, String> before = new HashMap<>(r.getAttributes());
+        ProvisionContext update = new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack",
+                r.getPhysicalId());
+        when(ctx.engine().attributesOfOtherResources(anyString()))
+                .thenReturn(Arrays.stream(peers).map(StackResource::getAttributes).toList());
+        try {
+            provisioner.provision(r, props("""
+                    {"Bucket": "%s", "PolicyDocument": {"Version": "%s"}}
+                    """.formatted(bucket, version)), update);
+            ReplacementCleanup.record(r, update, before);
+        } finally {
+            when(ctx.engine().attributesOfOtherResources(anyString())).thenReturn(List.of());
+        }
+    }
+
+    /**
+     * An update repoints a policy resource at a bucket whose policy another resource of the stack wrote, and then
+     * fails. The other resource was not touched by the update, so the bucket has to hold its policy again.
+     */
+    @Test
+    void aRolledBackBucketPolicyUpdateThatMovedItPutsBackThePolicyAnotherResourceHadWrittenToTheBucket() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource other = provisionBucketPolicy("OtherPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyOn("MovedPolicy", "a", "2012-10-17");
+        repointBucketPolicy(moved, "b", "2015-01-01", other);
+
+        assertFalse(provisioner.rollbackUpdate(moved, event -> { }, List.of(other)));
+
+        // Catches: a rollback of the move that takes the policy off the bucket the update moved the resource to, as
+        // the bucket holds what the update wrote, so the other resource, which the update never touched, has lost the
+        // policy it wrote, a Deny in it too.
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get("b"));
+        assertEquals("a", moved.getPhysicalId());
+    }
+
+    @Test
+    void aRolledBackBucketPolicyUpdateThatMovedItLeavesAPolicyAnotherResourceWroteAfterIt() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource other = provisionBucketPolicy("OtherPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyOn("MovedPolicy", "a", "2012-10-17");
+        repointBucketPolicy(moved, "b", "2015-01-01", other);
+        StackResource later = provisionBucketPolicy("LaterPolicy", "2017-01-01");
+
+        provisioner.rollbackUpdate(moved, event -> { }, List.of(other, later));
+
+        // Catches: a rollback that puts the other resource's policy back over the one a third resource of the stack
+        // wrote to the bucket after the update, as the update is no longer what the bucket holds.
+        assertEquals("{\"Version\":\"2017-01-01\"}", held.get("b"));
     }
 
     /** A resource stored before claims were kept, and a peer stored like it, have nothing to compare: clear as always. */
