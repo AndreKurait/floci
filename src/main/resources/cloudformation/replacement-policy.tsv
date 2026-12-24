@@ -335,13 +335,13 @@ AWS::RAM::ResourceAssociation	engine
 AWS::RAM::ResourceShare	engine
 AWS::RDS::DBCluster	provisioner
 AWS::RDS::DBClusterEndpoint	engine
-AWS::RDS::DBClusterParameterGroup	inline:Provision deletes the previous cluster parameter group on rename.
+AWS::RDS::DBClusterParameterGroup	provisioner
 AWS::RDS::DBInstance	provisioner
-AWS::RDS::DBParameterGroup	inline:Provision deletes the previous parameter group on rename.
+AWS::RDS::DBParameterGroup	provisioner
 AWS::RDS::DBProxy	engine
 AWS::RDS::DBProxyEndpoint	engine
 AWS::RDS::DBProxyTargetGroup	engine
-AWS::RDS::DBSubnetGroup	inline:Provision deletes the previous subnet group on rename.
+AWS::RDS::DBSubnetGroup	provisioner
 AWS::RDS::EventSubscription	engine
 AWS::RDS::GlobalCluster	engine
 AWS::RDS::Integration	engine

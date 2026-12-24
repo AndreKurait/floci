@@ -44,7 +44,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -54,9 +53,9 @@ import java.util.stream.Stream;
  * Extracted from the former CloudFormation monolith.
  *
  * <p>Every type here deletes by physical id alone, so the id-only
- * {@link #delete(String, String, String)} serves all five. {@code DBCluster} and {@code DBInstance}
- * are the types that replace through {@link ReplacementCleanup}; see {@code provisionDbCluster} and
- * {@code provisionDbInstance}.
+ * {@link #delete(String, String, String)} serves all five. Every type replaces through
+ * {@link ReplacementCleanup}, the old one going only once the update commits; see
+ * {@code provisionDbCluster}, {@code provisionDbInstance} and the group types.
  *
  * <p>Unlike most extractions this one does not take {@code RdsService} out of the monolith.
  * {@code AWS::SecretsManager::SecretTargetAttachment} is still served there and reads an
@@ -245,10 +244,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     () -> rdsService.deleteDbInstance(physicalId, region), "DBInstanceNotFound");
             case "AWS::RDS::DBCluster" -> CfnDeletes.safeDelete("DB cluster", physicalId,
                     () -> rdsService.deleteDbCluster(physicalId, region), "DBClusterNotFoundFault");
-            case "AWS::RDS::DBSubnetGroup" -> rdsService.deleteDbSubnetGroup(physicalId, region);
-            case "AWS::RDS::DBParameterGroup" -> rdsService.deleteDbParameterGroup(physicalId, region);
-            case "AWS::RDS::DBClusterParameterGroup" ->
-                    rdsService.deleteDbClusterParameterGroup(physicalId, region);
+            case "AWS::RDS::DBSubnetGroup" -> CfnDeletes.safeDelete("DB subnet group", physicalId,
+                    () -> rdsService.deleteDbSubnetGroup(physicalId, region), "DBSubnetGroupNotFoundFault");
+            case "AWS::RDS::DBParameterGroup" -> CfnDeletes.safeDelete("DB parameter group", physicalId,
+                    () -> rdsService.deleteDbParameterGroup(physicalId, region), "DBParameterGroupNotFound");
+            case "AWS::RDS::DBClusterParameterGroup" -> CfnDeletes.safeDelete("DB cluster parameter group",
+                    physicalId, () -> rdsService.deleteDbClusterParameterGroup(physicalId, region),
+                    "DBClusterParameterGroupNotFound");
             default -> throw new IllegalStateException(
                     "RdsCfnProvisioner received an unsupported type: " + resourceType);
         }
@@ -272,8 +274,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         delete(resource.getResourceType(), id, region);
     }
 
-    // ── replacement lifecycle: only AWS::RDS::DBCluster and AWS::RDS::DBInstance record one, so the
-    // other types answer "no cleanup owed" through ReplacementCleanup's own empty-record handling ──
+    // ── replacement lifecycle: every type records a replacement through ReplacementCleanup, and a
+    // resource that replaced nothing answers "no cleanup owed" through its own empty-record handling ──
 
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
@@ -651,12 +653,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         Map<String, String> tags = declaredTags(props, engine);
         DbSubnetGroup group;
+        // A renamed group is created first; the one it displaces goes once the update commits.
+        boolean renamed = existing == null && priorPhysicalId != null && !priorPhysicalId.equals(name);
         if (existing != null) {
             group = rdsService.modifyDbSubnetGroup(name, subnetIds, region);
         } else {
             ctx.requireCreate(r, props);
             group = rdsService.createDbSubnetGroup(name, description, subnetIds, region, tags);
-            deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbSubnetGroup(id, region), "DB subnet group");
         }
         r.setPhysicalId(group.getDbSubnetGroupName());
         r.getAttributes().put("DBSubnetGroupName", group.getDbSubnetGroupName());
@@ -665,6 +668,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         recordTags(r, ctx, attributesBefore, tags,
                 existing == null ? null : retag(group.getDbSubnetGroupArn(), attributesBefore, tags));
+        ReplacementCleanup.record(r, ctx, attributesBefore, renamed);
     }
 
     /** Moves a kept resource's tags to the declared ones, or answers null when the template did not change them. */
@@ -699,7 +703,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // replaces the resource), so a same-named group already on file is a no-op, not a re-create.
         DbParameterGroup existing = sameNameExistingResource(priorPhysicalId, name,
                 n -> rdsService.getDbParameterGroup(n, region));
+        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         DbParameterGroup group;
+        // A renamed group is created first; the one it displaces goes once the update commits.
+        boolean renamed = existing == null && priorPhysicalId != null && !priorPhysicalId.equals(name);
         if (existing != null) {
             group = existing;
             updateParameters(r, props, ctx, name, region);
@@ -709,14 +716,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             group = rdsService.createDbParameterGroup(name, family, description, declaredTags(props, engine), region);
             setParameters(r, props, engine, name, region,
                     () -> rdsService.deleteDbParameterGroup(name, region));
-            deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbParameterGroup(id, region),
-                    "DB parameter group");
         }
         r.setPhysicalId(group.getDbParameterGroupName());
         r.getAttributes().put("DBParameterGroupName", group.getDbParameterGroupName());
         if (group.getDbParameterGroupArn() != null) {
             r.getAttributes().put("DBParameterGroupArn", group.getDbParameterGroupArn());
         }
+        ReplacementCleanup.record(r, ctx, attributesBefore, renamed);
     }
 
     private void provisionDbClusterParameterGroup(StackResource r, JsonNode props,
@@ -739,7 +745,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // Same immutability rationale as provisionDbParameterGroup above.
         DbClusterParameterGroup existing = sameNameExistingResource(priorPhysicalId, name,
                 n -> rdsService.getDbClusterParameterGroup(n, region));
+        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         DbClusterParameterGroup group;
+        // A renamed group is created first; the one it displaces goes once the update commits.
+        boolean renamed = existing == null && priorPhysicalId != null && !priorPhysicalId.equals(name);
         if (existing != null) {
             group = existing;
             updateParameters(r, props, ctx, name, region);
@@ -749,11 +758,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     region);
             setParameters(r, props, engine, name, region,
                     () -> rdsService.deleteDbClusterParameterGroup(name, region));
-            deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbClusterParameterGroup(id, region),
-                    "DB cluster parameter group");
         }
         r.setPhysicalId(group.getDbClusterParameterGroupName());
         r.getAttributes().put("DBClusterParameterGroupName", group.getDbClusterParameterGroupName());
+        ReplacementCleanup.record(r, ctx, attributesBefore, renamed);
     }
 
     private void updateParameters(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region) {
@@ -2434,19 +2442,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             // caller falls back to creating it fresh under the same name.
             LOG.debugv(notFound, "No existing {0} found on file, falling back to create", name);
             return null;
-        }
-    }
-
-    private void deleteRenamedResource(String priorPhysicalId, String newName,
-                                       Consumer<String> delete, String resourceKind) {
-        if (priorPhysicalId == null || priorPhysicalId.equals(newName)) {
-            return;
-        }
-        try {
-            delete.accept(priorPhysicalId);
-        } catch (RuntimeException e) {
-            LOG.warnv(e, "Failed to delete renamed {0} {1} after replacement by {2}",
-                    resourceKind, priorPhysicalId, newName);
         }
     }
 

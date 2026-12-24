@@ -660,9 +660,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   outside the stack is not made again. The encryption, the tags and the other settings are each written only when the
   update changes them.
 - A resource that is gone when a property of it changes needs the action that makes it too, where Floci makes it again.
-- A new `DBInstanceIdentifier`, or another name of an RDS subnet or parameter group, and a moved
-  `AWS::Logs::SubscriptionFilter` need the action that deletes the replaced resource along with the update, because
-  Floci deletes that one before the update is through and not in the cleanup after it.
+- A moved `AWS::Logs::SubscriptionFilter` needs the action that deletes the replaced resource along with the update,
+  because Floci deletes that one before the update is through and not in the cleanup after it.
 - A resource whose create failed after it was made, which a stack with `DisableRollback` keeps, is finished by the next
   update that touches it, and that needs what creating it does.
 - Undoing an update needs what the update needed, and nothing where the update was refused. What the update created and
@@ -1931,6 +1930,10 @@ create-only.
   instance. `UpdateReplacePolicy: Snapshot` takes a DB snapshot of it first, named after the instance and
   its resource id, and a snapshot that cannot be taken keeps the instance, still owed its delete. A
   cluster member has no data of its own, so it is deleted without one.
+- Another name of an `AWS::RDS::DBSubnetGroup`, `AWS::RDS::DBParameterGroup` or
+  `AWS::RDS::DBClusterParameterGroup` is a replacement too: the group under the new name is created, and the old one is
+  deleted once the update commits, or kept, with the new one deleted, when the update rolls back.
+  `UpdateReplacePolicy: Retain` keeps the old group. A group that is already gone counts as deleted.
 
 ## ELBv2 target group targets
 

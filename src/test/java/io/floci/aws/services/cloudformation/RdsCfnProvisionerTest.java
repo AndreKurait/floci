@@ -30,11 +30,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.stubbing.Answer;
+import org.mockito.verification.VerificationMode;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -50,11 +52,13 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -1253,22 +1257,112 @@ class RdsCfnProvisionerTest {
                 List.of("subnet-a"), "us-west-2", Map.of());
     }
 
-    @Test
-    void renamedDbSubnetGroupDeletesItsPredecessorInTheStackRegion() {
-        DbSubnetGroup group = mock(DbSubnetGroup.class);
-        when(group.getDbSubnetGroupName()).thenReturn("new-subnets");
-        when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any(), anyMap())).thenReturn(group);
+    static Stream<String> renamedGroupTypes() {
+        return Stream.of("AWS::RDS::DBSubnetGroup", "AWS::RDS::DBParameterGroup",
+                "AWS::RDS::DBClusterParameterGroup");
+    }
 
-        StackResource r = provisionExisting("Sg", "AWS::RDS::DBSubnetGroup", """
-                {"DBSubnetGroupName":"new-subnets","SubnetIds":["subnet-a"]}
-                """, "eu-west-1", "old-subnets", Map.of());
+    /** An update in {@code region} that renames the group of {@code type} from old-group to new-group, uncommitted. */
+    private StackResource renameGroup(String type, String region) {
+        String json = switch (type) {
+            case "AWS::RDS::DBSubnetGroup" -> {
+                DbSubnetGroup group = mock(DbSubnetGroup.class);
+                when(group.getDbSubnetGroupName()).thenReturn("new-group");
+                when(rdsService.createDbSubnetGroup(any(), any(), anyList(), any(), anyMap())).thenReturn(group);
+                yield """
+                        {"DBSubnetGroupName":"new-group","SubnetIds":["subnet-a"]}""";
+            }
+            case "AWS::RDS::DBParameterGroup" -> {
+                DbParameterGroup group = mock(DbParameterGroup.class);
+                when(group.getDbParameterGroupName()).thenReturn("new-group");
+                when(rdsService.createDbParameterGroup(any(), any(), any(), anyMap(), any())).thenReturn(group);
+                yield """
+                        {"DBParameterGroupName":"new-group","Family":"postgres16"}""";
+            }
+            case "AWS::RDS::DBClusterParameterGroup" -> {
+                DbClusterParameterGroup group = mock(DbClusterParameterGroup.class);
+                when(group.getDbClusterParameterGroupName()).thenReturn("new-group");
+                when(rdsService.createDbClusterParameterGroup(any(), any(), any(), anyMap(), any()))
+                        .thenReturn(group);
+                yield """
+                        {"DBClusterParameterGroupName":"new-group","Family":"aurora-postgresql16"}""";
+            }
+            default -> throw new IllegalArgumentException(type);
+        };
+        return provisionExisting("Group", type, json, region, "old-group", Map.of());
+    }
 
-        assertEquals("new-subnets", r.getPhysicalId());
-        verify(rdsService).createDbSubnetGroup("new-subnets", "Managed by CloudFormation",
-                List.of("subnet-a"), "eu-west-1", Map.of());
-        verify(rdsService).deleteDbSubnetGroup("old-subnets", "eu-west-1");
-        verify(rdsService, never()).deleteDbSubnetGroup("old-subnets", "us-east-1");
-        verify(rdsService, never()).deleteDbSubnetGroup("old-subnets");
+    private void verifyGroupDeleted(String type, String id, String region, VerificationMode mode) {
+        switch (type) {
+            case "AWS::RDS::DBSubnetGroup" -> verify(rdsService, mode).deleteDbSubnetGroup(id, region);
+            case "AWS::RDS::DBParameterGroup" -> verify(rdsService, mode).deleteDbParameterGroup(id, region);
+            default -> verify(rdsService, mode).deleteDbClusterParameterGroup(id, region);
+        }
+    }
+
+    /** The group of {@code type} named {@code id} is gone from RDS when something tries to delete it. */
+    private void stubGroupGone(String type, String id) {
+        switch (type) {
+            case "AWS::RDS::DBSubnetGroup" -> doThrow(new AwsException("DBSubnetGroupNotFoundFault", "gone", 404))
+                    .when(rdsService).deleteDbSubnetGroup(id, "us-east-1");
+            case "AWS::RDS::DBParameterGroup" -> doThrow(new AwsException("DBParameterGroupNotFound", "gone", 404))
+                    .when(rdsService).deleteDbParameterGroup(id, "us-east-1");
+            default -> doThrow(new AwsException("DBClusterParameterGroupNotFound", "gone", 404))
+                    .when(rdsService).deleteDbClusterParameterGroup(id, "us-east-1");
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("renamedGroupTypes")
+    void renamedGroupKeepsItsPredecessorUntilTheUpdateCommitsAndDeletesItInTheStackRegion(String type) {
+        StackResource r = renameGroup(type, "eu-west-1");
+
+        assertEquals("new-group", r.getPhysicalId());
+        verifyGroupDeleted(type, "old-group", "eu-west-1", never());
+        verifyGroupDeleted(type, "old-group", "us-east-1", never());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals("old-group", provisioner.updateCleanupPhysicalId(r));
+
+        assertTrue(provisioner.completeUpdate(r, "eu-west-1").complete());
+
+        verifyGroupDeleted(type, "old-group", "eu-west-1", times(1));
+        verifyGroupDeleted(type, "old-group", "us-east-1", never());
+    }
+
+    @ParameterizedTest
+    @MethodSource("renamedGroupTypes")
+    void renamedGroupIsRolledBackToItsPredecessor(String type) {
+        StackResource r = renameGroup(type, "us-east-1");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("old-group", r.getPhysicalId());
+        verifyGroupDeleted(type, "new-group", "us-east-1", times(1));
+        verifyGroupDeleted(type, "old-group", "us-east-1", never());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @ParameterizedTest
+    @MethodSource("renamedGroupTypes")
+    void renamedGroupUnderRetainIsKeptWhenTheUpdateCommits(String type) {
+        StackResource r = renameGroup(type, "us-east-1");
+        r.setUpdateReplacePolicy("Retain");
+
+        provisioner.completeUpdate(r, "us-east-1");
+
+        verifyGroupDeleted(type, "old-group", "us-east-1", never());
+        assertEquals("new-group", r.getPhysicalId());
+    }
+
+    @ParameterizedTest
+    @MethodSource("renamedGroupTypes")
+    void renamedGroupAlreadyGoneFromRdsCountsAsDeleted(String type) {
+        StackResource r = renameGroup(type, "us-east-1");
+        stubGroupGone(type, "old-group");
+
+        assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        assertNull(provisioner.updateCleanupPhysicalId(r));
     }
 
     /**
@@ -1669,6 +1763,7 @@ class RdsCfnProvisionerTest {
         assertEquals("cfnmixed", r.getPhysicalId());
         verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any(), anyMap());
         verify(rdsService, never()).deleteDbSubnetGroup(any(), any());
+        assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
     @Test
