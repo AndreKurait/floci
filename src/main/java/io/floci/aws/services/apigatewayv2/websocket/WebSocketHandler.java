@@ -719,7 +719,7 @@ public class WebSocketHandler {
             if (result.statusCode() >= 200 && result.statusCode() <= 299) {
                 // 2xx — complete the WebSocket upgrade with response headers from Lambda
                 completeUpgradeWithHeaders(ctx, connection, result.headers());
-            } else if (result.statusCode() >= 400 && result.statusCode() <= 599) {
+            } else if (result.statusCode() >= 300 && result.statusCode() <= 599) {
                 // The client gets the refusal as the backend gave it: its status code and its body
                 LOG.debugv("$connect route refused the upgrade with status {0} for API {1}", result.statusCode(),
                         apiId);

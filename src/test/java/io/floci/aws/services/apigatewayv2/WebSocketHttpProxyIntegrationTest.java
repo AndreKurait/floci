@@ -102,6 +102,10 @@ class WebSocketHttpProxyIntegrationTest {
                 send(exchange, 401, "{\"detail\":\"Unauthorized\"}", Map.of());
                 return;
             }
+            if (call.rawQuery() != null && call.rawQuery().contains("token=elsewhere")) {
+                send(exchange, 300, "", Map.of());
+                return;
+            }
             if (call.rawQuery() != null && call.rawQuery().contains("token=forbidden")) {
                 send(exchange, 403, "{\"detail\":\"Forbidden\"}", Map.of());
                 return;
@@ -317,6 +321,9 @@ class WebSocketHttpProxyIntegrationTest {
         assertEquals(401, unauthorized.getStatus());
         assertEquals("{\"detail\":\"Unauthorized\"}", unauthorized.getBody().toString());
         assertEquals(403, rejectedUpgrade("/ws/" + apiId + "/beta?token=forbidden").getStatus());
+        UpgradeRejectedException elsewhere = rejectedUpgrade("/ws/" + apiId + "/beta?token=elsewhere");
+        assertEquals(300, elsewhere.getStatus());
+        assertEquals("", elsewhere.getBody().toString());
     }
 
     @Test
