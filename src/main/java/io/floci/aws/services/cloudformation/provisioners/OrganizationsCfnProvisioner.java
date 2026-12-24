@@ -396,8 +396,11 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restoreTags(StackResource r, String caller, String id, JsonNode snapshot) {
-        if (snapshot.has("touched")) {
-            reconcileTags(caller, id, texts(snapshot.get("touched")), CfnRollback.snapshotTags(snapshot));
+        if (snapshot.has("tags")) {
+            // An older snapshot does not name the keys its update touched: it has every tag the resource had.
+            Collection<String> touched = snapshot.has("touched") ? texts(snapshot.get("touched"))
+                    : organizationsService.listTagsForResource(caller, id).keySet();
+            reconcileTags(caller, id, touched, CfnRollback.snapshotTags(snapshot));
             Ec2Tags.restoreRecord(r, TAG_KEYS, snapshot);
         }
     }
@@ -672,8 +675,11 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
     /** Attaches the policy where the update detached it and detaches it where the update attached it. */
     private void restoreTargets(StackResource r, String caller, String policyId, JsonNode snapshot) {
-        changeTargets(caller, policyId, TargetChange.between(texts(snapshot.path("attached")),
-                texts(snapshot.path("detached")), targets(caller, policyId)));
+        List<String> live = targets(caller, policyId);
+        // An older snapshot does not say what its update changed: it has every target the policy had.
+        changeTargets(caller, policyId, snapshot.has("targets")
+                ? TargetChange.between(live, texts(snapshot.get("targets")), live)
+                : TargetChange.between(texts(snapshot.path("attached")), texts(snapshot.path("detached")), live));
         recordTargets(r, policyId, snapshot.get("templateTargets"));
     }
 

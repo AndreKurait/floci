@@ -834,6 +834,26 @@ class OrganizationsCfnProvisionerTest {
         verify(organizations, times(1)).detachPolicy(anyString(), anyString(), anyString());
     }
 
+    /** A stored one has every target and tag the policy had, and not what its update changed. */
+    @Test
+    void anOlderSnapshotPutsBackEveryTargetAndTagThePolicyHad() {
+        StackResource r = attachedPolicy();
+        r.getAttributes().put(CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR, """
+                {"caller": "%s", "tags": {"a": "1"}, "name": "n", "content": "{}",
+                 "targets": ["%s", "ou-ab12-before11"]}""".formatted(ACCOUNT, ROOT_ID));
+        when(organizations.listTagsForResource(ACCOUNT, "p-abcd1234")).thenReturn(Map.of("b", "2"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(organizations).attachPolicy(ACCOUNT, "p-abcd1234", "ou-ab12-before11");
+        verify(organizations).detachPolicy(ACCOUNT, "p-abcd1234", "ou-ab12-outside1");
+        verify(organizations, times(1)).attachPolicy(anyString(), anyString(), anyString());
+        verify(organizations, times(1)).detachPolicy(anyString(), anyString(), anyString());
+        verify(organizations).untagResource(ACCOUNT, "p-abcd1234", List.of("b"));
+        verify(organizations).tagResource(ACCOUNT, "p-abcd1234", Map.of("a", "1"));
+        assertNull(r.getAttributes().get(CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR));
+    }
+
     /** A target the template looks up outside the stack reads the same in both templates once it changed there. */
     @Test
     void policyUpdateDetachesTheTargetTheLastDeploymentAttached() throws Exception {
