@@ -820,7 +820,6 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_AUTOSCALING_ENABLED` | `true` | Enable the Auto Scaling service |
 | `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES` | `false` | Let `DeleteAutoScalingGroup` with `ForceDelete` answer only once none of the group's instances uses a network interface any more. See [requests that wait for instances](../services/autoscaling.md#requests-that-wait-for-instances) |
 | `FLOCI_SERVICES_AUTOSCALING_UPDATE_AWAITS_INSTANCES` | `false` | Let `UpdateAutoScalingGroup` answer only once the group has its desired number of instances in service. See [requests that wait for instances](../services/autoscaling.md#requests-that-wait-for-instances) |
-| `FLOCI_SERVICES_AUTOSCALING_CREATE_AWAITS_INSTANCES` | `false` | Let `CreateAutoScalingGroup` answer only once the group has its desired number of instances in service. See [requests that wait for instances](../services/autoscaling.md#requests-that-wait-for-instances) |
 | `FLOCI_SERVICES_CODEBUILD_ENABLED` | `true` | Enable the CodeBuild service |
 | `FLOCI_SERVICES_CODEBUILD_DOCKER_NETWORK` | _(none)_ | Docker network for CodeBuild build containers |
 | `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow builds with `privilegedMode` to run their container with Docker privilege on the host. See [privileged builds](../services/codebuild.md) |
