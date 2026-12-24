@@ -3,13 +3,16 @@ package io.floci.aws.services.mwaa;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.mwaa.model.Environment;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,13 +30,14 @@ class MwaaExecutionRoleTest {
     private final IamService iam = Mockito.mock(IamService.class);
     private final Environment environment = new Environment();
     private final EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+    private final ServiceRoleAuthorizer serviceRoles = AllowingAuthorizers.allowServiceRoles();
     private MwaaExecutionRole executionRole;
 
     @BeforeEach
     void setUp() {
         when(config.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(3600L);
         when(iam.findRole(any(), any())).thenReturn(Optional.empty());
-        executionRole = new MwaaExecutionRole(new EcsTaskRoleCredentials(iam, config));
+        executionRole = new MwaaExecutionRole(new EcsTaskRoleCredentials(iam, config), serviceRoles);
         environment.setName("etl");
         environment.setAccountId(ACCOUNT);
         environment.setArn("arn:aws:airflow:us-east-1:111122223333:environment/etl");
@@ -70,6 +74,16 @@ class MwaaExecutionRoleTest {
 
     @Test
     void aRoleTheAccountDoesNotHaveGivesNone() {
+        assertTrue(executionRole.current(environment).isEmpty());
+        verify(iam, Mockito.never()).registerEcsTaskRoleSession(any());
+    }
+
+    @Test
+    void aRoleThatDoesNotTrustAmazonMwaaForTheEnvironmentGivesNone() {
+        withRole();
+        when(serviceRoles.refusal(ROLE_ARN, ACCOUNT, "airflow-env.amazonaws.com", environment.getArn(), List.of()))
+                .thenReturn(Optional.of("The role does not trust airflow-env.amazonaws.com."));
+
         assertTrue(executionRole.current(environment).isEmpty());
         verify(iam, Mockito.never()).registerEcsTaskRoleSession(any());
     }

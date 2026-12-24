@@ -19,6 +19,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.VpcResources;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.DagFile;
 import io.floci.aws.services.mwaa.model.Environment;
@@ -34,7 +35,7 @@ import io.floci.aws.services.mwaa.proxy.AirflowRestResponse;
 import io.floci.aws.services.mwaa.proxy.AirflowUser;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.services.mwaa.proxy.MwaaWebProxy;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -144,7 +145,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private final MwaaEnvironmentManager environmentManager;
     private final MwaaProxyManager proxyManager;
     private final PortAllocator portAllocator;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
     private final MwaaLogShipper logShipper;
     private final MwaaEventPublisher events;
     private final MwaaKmsKey kmsKeys;
@@ -193,10 +194,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     @Inject
     public MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                        MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
-                       PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
+                       PortAllocator portAllocator, ServiceRoleS3Access s3Access, MwaaLogShipper logShipper,
                        MwaaEventPublisher events, MwaaKmsKey kmsKeys, MwaaVpcEndpoints vpcEndpoints,
                        MwaaIdentityCenter identityCenter) {
-        this(storageFactory, config, regionResolver, environmentManager, proxyManager, portAllocator, s3Service,
+        this(storageFactory, config, regionResolver, environmentManager, proxyManager, portAllocator, s3Access,
                 logShipper, events, kmsKeys, vpcEndpoints, identityCenter,
                 Executors.newFixedThreadPool(REQUIREMENTS_INSTALL_THREADS, runnable -> {
                     Thread thread = new Thread(runnable, "mwaa-requirements-install");
@@ -208,7 +209,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                 MwaaEnvironmentManager environmentManager, MwaaProxyManager proxyManager,
-                PortAllocator portAllocator, S3Service s3Service, MwaaLogShipper logShipper,
+                PortAllocator portAllocator, ServiceRoleS3Access s3Access, MwaaLogShipper logShipper,
                 MwaaEventPublisher events, MwaaKmsKey kmsKeys, MwaaVpcEndpoints vpcEndpoints,
                 MwaaIdentityCenter identityCenter, Executor requirementsInstaller, Clock clock) {
         this.storage = storageFactory.create("mwaa", "mwaa-environments.json",
@@ -222,7 +223,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         this.environmentManager = environmentManager;
         this.proxyManager = proxyManager;
         this.portAllocator = portAllocator;
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
         this.logShipper = logShipper;
         this.events = events;
         this.kmsKeys = kmsKeys;
@@ -2087,23 +2088,32 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String bucket = bucketNameFromArn(bucketArn);
         String prefix = path.endsWith("/") ? path : path + "/";
         Map<DagFile, String> current = new HashMap<>();
-        for (S3Object obj : listDagObjects(bucket, prefix)) {
+        ServiceRole role = MwaaExecutionRole.assumedFor(environment);
+        String region = environmentRegion(environment);
+        // The sync removes from the container what this does not name, so it has to be every object.
+        for (S3Object obj : s3Access.list(role, region, bucket, prefix)) {
             String relative = obj.getKey().substring(prefix.length());
             if (!relative.isBlank()) {
                 current.put(new DagFile(team, relative), obj.getETag());
             }
         }
-        current.forEach((file, etag) -> {
-            if (!etag.equals(synced.get(file))) {
-                try {
-                    environmentManager.copyDagFile(environment, file,
-                            s3Service.getObject(bucket, prefix + file.path()).getData());
-                } catch (Exception e) {
-                    LOG.warnv("Skipping unsyncable DAG {0} for environment {1}: {2}",
-                            file, environment.getName(), e.getMessage());
+        for (Map.Entry<DagFile, String> dag : current.entrySet()) {
+            DagFile file = dag.getKey();
+            if (dag.getValue().equals(synced.get(file))) {
+                continue;
+            }
+            try {
+                environmentManager.copyDagFile(environment, file,
+                        s3Access.read(role, region, bucket, prefix + file.path(), null).getData());
+            } catch (Exception e) {
+                LOG.warnv("Skipping unsyncable DAG {0} for environment {1}: {2}",
+                        file, environment.getName(), e.getMessage());
+                if (e instanceof AwsException) {
+                    // Not read, as with a role that may not: the next pass tries again, once its policy may allow it.
+                    dag.setValue("");
                 }
             }
-        });
+        }
         for (DagFile file : List.copyOf(synced.keySet())) {
             if (Objects.equals(team, file.team()) && !current.containsKey(file)) {
                 environmentManager.removeDagFile(environment, file);
@@ -2111,22 +2121,6 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             }
         }
         synced.putAll(current);
-    }
-
-    /**
-     * Every object under the DAG prefix, page by page: the sync removes from the container what this does not name,
-     * so a DAG past the first page must not read as gone.
-     */
-    private List<S3Object> listDagObjects(String bucket, String prefix) {
-        List<S3Object> objects = new ArrayList<>();
-        String continuationToken = null;
-        do {
-            S3Service.ListObjectsResult page = s3Service.listObjectsWithPrefixes(bucket, prefix, null, 1000,
-                    continuationToken, null);
-            objects.addAll(page.objects());
-            continuationToken = page.isTruncated() ? page.nextContinuationToken() : null;
-        } while (continuationToken != null);
-        return objects;
     }
 
     // installRequirements re-checks on every DAG-sync pass (rather than only at CreateEnvironment
@@ -2245,10 +2239,11 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         }
     }
 
-    /** The file at the version the environment names, or its latest when it names none. */
+    /** The file at the version the environment names, or its latest when it names none, read as its execution role. */
     private S3Object fileFromS3(Environment environment, String path, String version) {
         String bucket = bucketNameFromArn(environment.getSourceBucketArn());
-        return version == null ? s3Service.getObject(bucket, path) : s3Service.getObject(bucket, path, version);
+        return s3Access.read(MwaaExecutionRole.assumedFor(environment), environmentRegion(environment), bucket, path,
+                version);
     }
 
     static String bucketNameFromArn(String sourceBucketArn) {

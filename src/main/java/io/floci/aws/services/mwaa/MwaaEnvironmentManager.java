@@ -891,7 +891,7 @@ public class MwaaEnvironmentManager {
             env.removeIf(entry -> KEY_VARS.contains(entry.substring(0, entry.indexOf('='))));
             env.add(ContainerCredentialsEndpoint.FULL_URI + "=" + ROLE_SESSION_URI);
         } else {
-            LOG.warnv("MWAA environment {0}: no role {1} in its account, so its DAG code runs with {2}", name,
+            LOG.warnv("MWAA environment {0}: no session of role {1}, so its DAG code runs with {2}", name,
                     environment.getExecutionRoleArn(), LaunchedContainerAwsEnv.iamEnforced(config)
                             ? "no AWS credentials" : "its account's placeholder credentials");
         }
