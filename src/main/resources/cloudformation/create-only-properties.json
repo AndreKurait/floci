@@ -744,6 +744,28 @@
     "DestinationOptions",
     "TagFieldSpecifications"
   ],
+  "AWS::EC2::IPAM": [],
+  "AWS::EC2::IPAMAllocation": [
+    "Cidr",
+    "Description",
+    "IpamPoolId",
+    "NetmaskLength"
+  ],
+  "AWS::EC2::IPAMPool": [
+    "AddressFamily",
+    "AwsService",
+    "IpamScopeId",
+    "Locale",
+    "PublicIpSource",
+    "PubliclyAdvertisable",
+    "SourceIpamPoolId",
+    "SourceResource"
+  ],
+  "AWS::EC2::IPAMPoolCidr": [
+    "Cidr",
+    "IpamPoolId",
+    "NetmaskLength"
+  ],
   "AWS::EC2::Instance": [
     "AvailabilityZone",
     "AvailabilityZoneId",

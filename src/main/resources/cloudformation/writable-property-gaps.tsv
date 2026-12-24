@@ -70,6 +70,8 @@ AWS::EC2::EIP	Address	accepted and ignored
 AWS::EC2::EIP	Domain	accepted and ignored
 AWS::EC2::EIP	IpamPoolId	accepted and ignored
 AWS::EC2::EIP	TransferAddress	accepted and ignored
+AWS::EC2::IPAM	DefaultResourceDiscoveryOrganizationalUnitExclusions	Floci has no resource discoveries
+AWS::EC2::IPAMPool	SourceResource	Floci plans no pool from a VPC
 AWS::EC2::Instance	AdditionalInfo	accepted and ignored
 AWS::EC2::Instance	Affinity	accepted and ignored
 AWS::EC2::Instance	HostId	accepted and ignored

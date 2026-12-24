@@ -621,10 +621,11 @@ public class CloudControlService {
             // <ActionId>|<BudgetName>, a group's <GroupId>|<IdentityStoreId> and so on; the model names the
             // resource alone.
             model.put(primaryIdentifierField(typeName), switch (typeName) {
-                case "AWS::EC2::ClientVpnTargetNetworkAssociation", "AWS::IoT::SoftwarePackageVersion",
-                        "AWS::ServiceDiscovery::Instance",
+                case "AWS::EC2::ClientVpnTargetNetworkAssociation", "AWS::EC2::IPAMPoolCidr",
+                        "AWS::IoT::SoftwarePackageVersion", "AWS::ServiceDiscovery::Instance",
                         "AWS::VerifiedPermissions::PolicyTemplate" ->
                         physicalId.substring(physicalId.indexOf('|') + 1);
+                case "AWS::EC2::IPAMAllocation" -> physicalId.split("\\|", 3)[1];
                 case "AWS::ElasticBeanstalk::ApplicationVersion", "AWS::ElasticBeanstalk::ConfigurationTemplate" ->
                         physicalId.substring(physicalId.lastIndexOf('|') + 1);
                 case "AWS::Budgets::BudgetsAction", "AWS::IdentityStore::Group",
@@ -834,6 +835,10 @@ public class CloudControlService {
             case "AWS::EC2::SnapshotBlockPublicAccess" -> "AccountId";
             case "AWS::EC2::Snapshot" -> "Arn";
             case "AWS::EC2::ClientVpnTargetNetworkAssociation" -> "AssociationId";
+            case "AWS::EC2::IPAM" -> "IpamId";
+            case "AWS::EC2::IPAMAllocation" -> "IpamPoolAllocationId";
+            case "AWS::EC2::IPAMPoolCidr" -> "IpamPoolCidrId";
+            case "AWS::EC2::IPAMPool" -> "IpamPoolId";
             default -> "Id";
         };
     }

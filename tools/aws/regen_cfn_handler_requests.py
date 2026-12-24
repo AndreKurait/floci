@@ -607,6 +607,16 @@ PAGES = {
     ("AWS::EC2::ClientVpnEndpoint", UPDATE): {
         "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyClientVpnEndpoint.html",
         "writes": by("ec2:ModifyClientVpnEndpoint", "Description")},
+    # "The description of the IPAM you want to modify" and "Choose the operating Regions for the IPAM", which the
+    # resource discovery of an IPAM has too.
+    ("AWS::EC2::IPAM", UPDATE): {
+        "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyIpam.html",
+        "writes": by("ec2:ModifyIpam", "Description", "OperatingRegions")},
+    # "You can use this action to provision new CIDRs to a top-level pool"; which of the two a change needs is asked
+    # with the CIDRs it has.
+    ("AWS::EC2::IPAMPool", UPDATE): {
+        "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ProvisionIpamPoolCidr.html",
+        "writes": {"ProvisionedCidrs": ("ec2:DeprovisionIpamPoolCidr", "ec2:ProvisionIpamPoolCidr")}},
     ("AWS::EC2::VPCEndpointServicePermissions", CREATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", UPDATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", DELETE): ENDPOINT_PERMISSIONS,

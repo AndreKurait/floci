@@ -182,6 +182,10 @@ AWS::EC2::EIP	Ec2NetworkCfnProvisioner
 AWS::EC2::EIPAssociation	Ec2EipAssociationCfnProvisioner
 AWS::EC2::EgressOnlyInternetGateway	Ec2NetworkCfnProvisioner
 AWS::EC2::FlowLog	Ec2FlowLogCfnProvisioner
+AWS::EC2::IPAM	Ec2IpamCfnProvisioner
+AWS::EC2::IPAMAllocation	Ec2IpamCfnProvisioner
+AWS::EC2::IPAMPool	Ec2IpamCfnProvisioner
+AWS::EC2::IPAMPoolCidr	Ec2IpamCfnProvisioner
 AWS::EC2::Instance	Ec2InstanceCfnProvisioner
 AWS::EC2::InstanceConnectEndpoint	Ec2TaggedResourceCfnProvisioner
 AWS::EC2::InternetGateway	Ec2NetworkCfnProvisioner

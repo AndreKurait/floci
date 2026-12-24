@@ -84,6 +84,10 @@
     "AWS::EC2::ClientVpnEndpoint": "AWS::EC2::ClientVpnEndpoint",
     "AWS::EC2::ClientVpnRoute": "AWS::EC2::ClientVpnRoute",
     "AWS::EC2::ClientVpnTargetNetworkAssociation": "AWS::EC2::ClientVpnTargetNetworkAssociation",
+    "AWS::EC2::IPAM": "AWS::EC2::IPAM",
+    "AWS::EC2::IPAMAllocation": "AWS::EC2::IPAMAllocation",
+    "AWS::EC2::IPAMPool": "AWS::EC2::IPAMPool",
+    "AWS::EC2::IPAMPoolCidr": "AWS::EC2::IPAMPoolCidr",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
     "AWS::EC2::Snapshot": "AWS::EC2::Snapshot",
@@ -8147,6 +8151,213 @@
       },
       "required": [
         "ClientVpnEndpointId"
+      ]
+    },
+    "AWS::EC2::IPAM": {
+      "type": "structure",
+      "members": {
+        "IpamId": "String",
+        "Arn": "String",
+        "DefaultResourceDiscoveryId": "String",
+        "DefaultResourceDiscoveryAssociationId": "String",
+        "ResourceDiscoveryAssociationCount": "Integer",
+        "Description": "String",
+        "PublicDefaultScopeId": "AWS::EC2::IPAM.PublicDefaultScopeId",
+        "PrivateDefaultScopeId": "String",
+        "ScopeCount": "Integer",
+        "OperatingRegions": "AWS::EC2::IPAM.OperatingRegions",
+        "Tier": "String",
+        "EnablePrivateGua": "Boolean",
+        "MeteredAccount": "String",
+        "DefaultResourceDiscoveryOrganizationalUnitExclusions": "AWS::EC2::IPAM.DefaultResourceDiscoveryOrganizationalUnitExclusions",
+        "Tags": "AWS::EC2::IPAM.Tags"
+      }
+    },
+    "AWS::EC2::IPAM.DefaultResourceDiscoveryOrganizationalUnitExclusions": {
+      "type": "list",
+      "member": "AWS::EC2::IPAM/IpamOrganizationalUnitExclusion",
+      "uniqueItems": true
+    },
+    "AWS::EC2::IPAM.OperatingRegions": {
+      "type": "list",
+      "member": "AWS::EC2::IPAM/IpamOperatingRegion",
+      "uniqueItems": true
+    },
+    "AWS::EC2::IPAM.PublicDefaultScopeId": {
+      "type": "string",
+      "maxLength": 255
+    },
+    "AWS::EC2::IPAM.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::IPAM/Tag",
+      "uniqueItems": true
+    },
+    "AWS::EC2::IPAM/IpamOperatingRegion": {
+      "type": "structure",
+      "members": {
+        "RegionName": "String"
+      },
+      "required": [
+        "RegionName"
+      ]
+    },
+    "AWS::EC2::IPAM/IpamOrganizationalUnitExclusion": {
+      "type": "structure",
+      "members": {
+        "OrganizationsEntityPath": "AWS::EC2::IPAM/IpamOrganizationalUnitExclusion.OrganizationsEntityPath"
+      },
+      "required": [
+        "OrganizationsEntityPath"
+      ]
+    },
+    "AWS::EC2::IPAM/IpamOrganizationalUnitExclusion.OrganizationsEntityPath": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EC2::IPAM/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EC2::IPAM/Tag.Key",
+        "Value": "AWS::EC2::IPAM/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EC2::IPAM/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::EC2::IPAM/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::EC2::IPAMAllocation": {
+      "type": "structure",
+      "members": {
+        "IpamPoolAllocationId": "String",
+        "IpamPoolId": "String",
+        "Cidr": "AWS::EC2::IPAMAllocation/Cidr",
+        "NetmaskLength": "Integer",
+        "Description": "String"
+      },
+      "required": [
+        "IpamPoolId"
+      ]
+    },
+    "AWS::EC2::IPAMAllocation/Cidr": {
+      "type": "string"
+    },
+    "AWS::EC2::IPAMPool": {
+      "type": "structure",
+      "members": {
+        "IpamPoolId": "String",
+        "AddressFamily": "String",
+        "AllocationMinNetmaskLength": "Integer",
+        "AllocationDefaultNetmaskLength": "Integer",
+        "AllocationMaxNetmaskLength": "Integer",
+        "AllocationResourceTags": "AWS::EC2::IPAMPool.AllocationResourceTags",
+        "Arn": "String",
+        "AutoImport": "Boolean",
+        "AwsService": "String",
+        "Description": "String",
+        "IpamScopeId": "String",
+        "IpamScopeArn": "String",
+        "IpamScopeType": "String",
+        "IpamArn": "String",
+        "Locale": "String",
+        "PoolDepth": "Integer",
+        "ProvisionedCidrs": "AWS::EC2::IPAMPool.ProvisionedCidrs",
+        "PublicIpSource": "String",
+        "PubliclyAdvertisable": "Boolean",
+        "SourceIpamPoolId": "String",
+        "SourceResource": "AWS::EC2::IPAMPool/SourceResource",
+        "State": "String",
+        "StateMessage": "String",
+        "Tags": "AWS::EC2::IPAMPool.Tags"
+      },
+      "required": [
+        "IpamScopeId",
+        "AddressFamily"
+      ]
+    },
+    "AWS::EC2::IPAMPool.AllocationResourceTags": {
+      "type": "list",
+      "member": "AWS::EC2::IPAMPool/Tag",
+      "uniqueItems": true
+    },
+    "AWS::EC2::IPAMPool.ProvisionedCidrs": {
+      "type": "list",
+      "member": "AWS::EC2::IPAMPool/ProvisionedCidr",
+      "uniqueItems": true
+    },
+    "AWS::EC2::IPAMPool.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::IPAMPool/Tag",
+      "uniqueItems": true
+    },
+    "AWS::EC2::IPAMPool/Cidr": {
+      "type": "string"
+    },
+    "AWS::EC2::IPAMPool/ProvisionedCidr": {
+      "type": "structure",
+      "members": {
+        "Cidr": "AWS::EC2::IPAMPool/Cidr"
+      },
+      "required": [
+        "Cidr"
+      ]
+    },
+    "AWS::EC2::IPAMPool/SourceResource": {
+      "type": "structure",
+      "members": {
+        "ResourceId": "String",
+        "ResourceType": "String",
+        "ResourceRegion": "String",
+        "ResourceOwner": "String"
+      },
+      "required": [
+        "ResourceId",
+        "ResourceType",
+        "ResourceRegion",
+        "ResourceOwner"
+      ]
+    },
+    "AWS::EC2::IPAMPool/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EC2::IPAMPool/Tag.Key",
+        "Value": "AWS::EC2::IPAMPool/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EC2::IPAMPool/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::EC2::IPAMPool/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::EC2::IPAMPoolCidr": {
+      "type": "structure",
+      "members": {
+        "IpamPoolCidrId": "String",
+        "IpamPoolId": "String",
+        "Cidr": "String",
+        "NetmaskLength": "Integer",
+        "State": "String"
+      },
+      "required": [
+        "IpamPoolId"
       ]
     },
     "AWS::EC2::Instance": {

@@ -1660,6 +1660,32 @@
     "a": {"SubnetId": "@{SubnetA}"},
     "b": {"SubnetId": "@{SubnetB}"}
   },
+  "Ec2Ipam": {
+    "type": "AWS::EC2::IPAM",
+    "a": {"Description": "a", "OperatingRegions": [{"RegionName": "us-east-1"}, {"RegionName": "us-west-2"}], "Tier": "free", "EnablePrivateGua": true, "MeteredAccount": "resource-owner", "Tags": [{"Key": "team", "Value": "red"}]},
+    "b": {"Description": "b", "OperatingRegions": [{"RegionName": "us-east-1"}, {"RegionName": "eu-west-1"}], "Tier": "advanced", "EnablePrivateGua": false, "MeteredAccount": "ipam-owner", "Tags": [{"Key": "team", "Value": "blue"}, {"Key": "env", "Value": "dev"}]}
+  },
+  "Ec2IpamAllocation": {
+    "type": "AWS::EC2::IPAMAllocation",
+    "extra": {"Ipam": {"Type": "AWS::EC2::IPAM", "Properties": {"OperatingRegions": [{"RegionName": "us-east-1"}]}}, "Pool": {"Type": "AWS::EC2::IPAMPool", "Properties": {"IpamScopeId": {"Fn::GetAtt": ["Ipam", "PrivateDefaultScopeId"]}, "AddressFamily": "ipv4", "ProvisionedCidrs": [{"Cidr": "10.0.0.0/16"}]}}},
+    "fixed": {"IpamPoolId": {"Ref": "Pool"}},
+    "a": {"NetmaskLength": 24, "Description": "a"},
+    "b": {"Cidr": "10.0.8.0/24", "Description": "b"}
+  },
+  "Ec2IpamPool": {
+    "type": "AWS::EC2::IPAMPool",
+    "extra": {"Ipam": {"Type": "AWS::EC2::IPAM", "Properties": {"OperatingRegions": [{"RegionName": "us-east-1"}]}}},
+    "fixed": {"IpamScopeId": {"Fn::GetAtt": ["Ipam", "PrivateDefaultScopeId"]}, "AddressFamily": "ipv4", "Locale": "us-east-1"},
+    "a": {"Description": "a", "AllocationMinNetmaskLength": 20, "AllocationDefaultNetmaskLength": 24, "AllocationMaxNetmaskLength": 28, "AutoImport": true, "AllocationResourceTags": [{"Key": "team", "Value": "red"}], "ProvisionedCidrs": [{"Cidr": "10.0.0.0/16"}, {"Cidr": "10.1.0.0/16"}], "Tags": [{"Key": "team", "Value": "red"}]},
+    "b": {"Description": "b", "AllocationMinNetmaskLength": 16, "AllocationDefaultNetmaskLength": 20, "AllocationMaxNetmaskLength": 24, "AutoImport": false, "AllocationResourceTags": [{"Key": "env", "Value": "dev"}], "ProvisionedCidrs": [{"Cidr": "10.1.0.0/16"}, {"Cidr": "10.2.0.0/16"}], "Tags": [{"Key": "team", "Value": "blue"}, {"Key": "env", "Value": "dev"}]}
+  },
+  "Ec2IpamPoolCidr": {
+    "type": "AWS::EC2::IPAMPoolCidr",
+    "extra": {"Ipam": {"Type": "AWS::EC2::IPAM", "Properties": {"OperatingRegions": [{"RegionName": "us-east-1"}]}}, "Pool": {"Type": "AWS::EC2::IPAMPool", "Properties": {"IpamScopeId": {"Fn::GetAtt": ["Ipam", "PrivateDefaultScopeId"]}, "AddressFamily": "ipv4"}}},
+    "fixed": {"IpamPoolId": {"Ref": "Pool"}},
+    "a": {"Cidr": "10.0.0.0/16"},
+    "b": {"Cidr": "10.1.0.0/16"}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

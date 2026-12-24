@@ -150,6 +150,15 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         });
     }
 
+    /** Adds {@code value} to what {@link #restore} is given, for a {@link #change} whose own steps it needs to know. */
+    static void rememberForUndo(StackResource r, String name, JsonNode value) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
+        if (snapshot != null && snapshot.path("held") instanceof ObjectNode held) {
+            held.set(name, value);
+            r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        }
+    }
+
     /**
      * As {@link #change}, for a create that finds the resource there: the stack has given it none of its tags yet. One
      * that fails and is undone made nothing, so there is no resource for the rollback to delete.

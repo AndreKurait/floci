@@ -9782,6 +9782,207 @@
         ]
       }
     },
+    "AWS::EC2::IPAM": {
+      "identifier": [
+        "IpamId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateIpam",
+            "call": "ec2:CreateIpam",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyIpam",
+            "call": "ec2:ModifyIpam",
+            "members": {
+              "IpamId": "IpamId"
+            }
+          },
+          {
+            "action": "ec2:ModifyIpamResourceDiscovery",
+            "call": "ec2:ModifyIpamResourceDiscovery"
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteIpam",
+            "call": "ec2:DeleteIpam",
+            "members": {
+              "IpamId": "IpamId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "IpamId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "IpamId"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "ec2:ModifyIpam": [
+          "Description",
+          "EnablePrivateGua",
+          "MeteredAccount",
+          "OperatingRegions",
+          "Tier"
+        ]
+      }
+    },
+    "AWS::EC2::IPAMAllocation": {
+      "identifier": [
+        "IpamPoolId",
+        "IpamPoolAllocationId",
+        "Cidr"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AllocateIpamPoolCidr",
+            "call": "ec2:AllocateIpamPoolCidr",
+            "members": {
+              "IpamPoolId": "IpamPoolId"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:ReleaseIpamPoolAllocation",
+            "call": "ec2:ReleaseIpamPoolAllocation",
+            "members": {
+              "IpamPoolId": "IpamPoolId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::IPAMPool": {
+      "identifier": [
+        "IpamPoolId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateIpamPool",
+            "call": "ec2:CreateIpamPool",
+            "members": {
+              "SourceIpamPoolId": "SourceIpamPoolId",
+              "IpamScopeId": "IpamScopeId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyIpamPool",
+            "call": "ec2:ModifyIpamPool",
+            "members": {
+              "IpamPoolId": "IpamPoolId"
+            }
+          },
+          {
+            "action": "ec2:ProvisionIpamPoolCidr",
+            "call": "ec2:ProvisionIpamPoolCidr",
+            "members": {
+              "IpamPoolId": "IpamPoolId"
+            }
+          },
+          {
+            "action": "ec2:DeprovisionIpamPoolCidr",
+            "call": "ec2:DeprovisionIpamPoolCidr",
+            "members": {
+              "IpamPoolId": "IpamPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteIpamPool",
+            "call": "ec2:DeleteIpamPool",
+            "members": {
+              "IpamPoolId": "IpamPoolId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "IpamPoolId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "IpamPoolId"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "ec2:ModifyIpamPool": [
+          "AllocationDefaultNetmaskLength",
+          "AllocationMaxNetmaskLength",
+          "AllocationMinNetmaskLength",
+          "AllocationResourceTags",
+          "AutoImport",
+          "Description"
+        ],
+        "ec2:ProvisionIpamPoolCidr": [
+          "ProvisionedCidrs"
+        ],
+        "ec2:DeprovisionIpamPoolCidr": [
+          "ProvisionedCidrs"
+        ]
+      }
+    },
+    "AWS::EC2::IPAMPoolCidr": {
+      "identifier": [
+        "IpamPoolId",
+        "IpamPoolCidrId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:ProvisionIpamPoolCidr",
+            "call": "ec2:ProvisionIpamPoolCidr",
+            "members": {
+              "IpamPoolId": "IpamPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeprovisionIpamPoolCidr",
+            "call": "ec2:DeprovisionIpamPoolCidr",
+            "members": {
+              "IpamPoolId": "IpamPoolId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::EC2::Instance": {
       "identifier": [
         "InstanceId"

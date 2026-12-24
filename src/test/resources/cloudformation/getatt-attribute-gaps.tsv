@@ -22,6 +22,10 @@ AWS::EC2::CapacityReservation	CapacityAllocationSet	Floci does not tell the allo
 AWS::EC2::CapacityReservation	CapacityReservationFleetId	Floci serves no Capacity Reservation Fleets
 AWS::EC2::CapacityReservation	CommitmentInfo	only a future-dated reservation has one, which the type cannot create
 AWS::EC2::CapacityReservation	DeliveryPreference	only a future-dated reservation has one, which the type cannot create
+AWS::EC2::IPAM	DefaultResourceDiscoveryAssociationId	Floci has no resource discoveries
+AWS::EC2::IPAM	DefaultResourceDiscoveryId	Floci has no resource discoveries
+AWS::EC2::IPAM	ResourceDiscoveryAssociationCount	Floci has no resource discoveries
+AWS::EC2::IPAMPool	StateMessage	a pool is made at once or refused
 AWS::EC2::Instance	State	the dotted State.Code and State.Name are set instead, the form AWS's GetAtt exposes for the nested State object
 AWS::EC2::InstanceConnectEndpoint	PublicDnsNames	an object, which attributes as Floci keeps them (text) cannot hold, and not on the reference page
 AWS::EC2::InstanceConnectEndpoint	StateMessage	Floci endpoints have no state message

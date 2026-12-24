@@ -182,6 +182,10 @@ AWS::EC2::EIP	own
 AWS::EC2::EIPAssociation	own
 AWS::EC2::EgressOnlyInternetGateway	own
 AWS::EC2::FlowLog	own
+AWS::EC2::IPAM	own
+AWS::EC2::IPAMAllocation	own
+AWS::EC2::IPAMPool	own
+AWS::EC2::IPAMPoolCidr	own
 AWS::EC2::Instance	own
 AWS::EC2::InstanceConnectEndpoint	own
 AWS::EC2::InternetGateway	own

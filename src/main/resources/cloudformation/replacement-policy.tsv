@@ -182,6 +182,10 @@ AWS::EC2::EIP	engine
 AWS::EC2::EIPAssociation	engine
 AWS::EC2::EgressOnlyInternetGateway	engine
 AWS::EC2::FlowLog	unchecked:not read yet
+AWS::EC2::IPAM	engine
+AWS::EC2::IPAMAllocation	engine
+AWS::EC2::IPAMPool	engine
+AWS::EC2::IPAMPoolCidr	engine
 AWS::EC2::Instance	engine
 AWS::EC2::InstanceConnectEndpoint	engine
 AWS::EC2::InternetGateway	engine

@@ -120,6 +120,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2DhcpCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2EipAssociationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2FlowLogCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2InstanceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2IpamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2KeyPairCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2LaunchTemplateCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkAclCfnProvisioner;
@@ -327,6 +328,7 @@ import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.ec2.Ec2BlockPublicAccessService;
 import io.floci.aws.services.ec2.Ec2ClientVpnService;
 import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
+import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2PlacementGroupService;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -1048,6 +1050,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2SnapshotCfnProvisioner(ec2Service, mock(Ec2BlockPublicAccessService.class)));
                 discovered.add(new Ec2CapacityReservationCfnProvisioner(ec2Service));
                 discovered.add(new Ec2ClientVpnCfnProvisioner(mock(Ec2ClientVpnService.class), ec2Service));
+                discovered.add(new Ec2IpamCfnProvisioner(mock(Ec2IpamService.class), ec2Service,
+                        mock(CfnResourceAccess.class)));
                 discovered.add(new Ec2DhcpCfnProvisioner(ec2Service));
                 discovered.add(new Ec2EipAssociationCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VolumeCfnProvisioner(ec2Service, access));
