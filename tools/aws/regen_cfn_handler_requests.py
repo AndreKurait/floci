@@ -209,7 +209,10 @@ BARE = ("arn", "id", "name")
 JOINING = {"Association": {CREATE: "Associate", DELETE: "Disassociate"},
            "Attachment": {CREATE: "Attach", DELETE: "Detach"}}
 # What else a handler that lists it may make instead of the request named after the type, where no page says which.
-EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",)}
+EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",),
+          ("AWS::IoT::Certificate", CREATE): ("iot:RegisterCertificateWithoutCA",),
+          ("AWS::IoT::ThingGroup", CREATE): ("iot:CreateDynamicThingGroup",),
+          ("AWS::IoT::ThingGroup", DELETE): ("iot:DeleteDynamicThingGroup",)}
 # What an AWS page says of a type's needs that no source above does. `alone`: the one property naming what the action is
 # asked for on, where the page's policies name none of the request's others. `open`: the members of the request that
 # name something else than the property they are named as. `instead`: the actions of other services any one of which is

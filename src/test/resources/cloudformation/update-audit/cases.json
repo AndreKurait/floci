@@ -1578,6 +1578,23 @@
     "a": {"Name": "a", "CloudWatchLogGroupArn": "@{LogAArn}", "Options": {"VerifyMode": "NONE", "BytesPerSecond": 1048576}, "Excludes": [{"FilterType": "SIMPLE_PATTERN", "Value": "/a"}], "Includes": [{"FilterType": "SIMPLE_PATTERN", "Value": "/in/a"}], "ManifestConfig": {"Action": "TRANSFER", "Format": "CSV", "Source": {"S3": {"ManifestObjectPath": "a.csv", "BucketAccessRoleArn": "@{RoleAArn}", "S3BucketArn": "arn:aws:s3:::@{BucketA}"}}}, "TaskReportConfig": {"OutputType": "STANDARD", "ReportLevel": "ERRORS_ONLY", "Destination": {"S3": {"Subdirectory": "a", "BucketAccessRoleArn": "@{RoleAArn}", "S3BucketArn": "arn:aws:s3:::@{BucketA}"}}}, "Schedule": {"ScheduleExpression": "rate(1 day)", "Status": "ENABLED"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Name": "b", "CloudWatchLogGroupArn": "@{LogBArn}", "Options": {"VerifyMode": "ONLY_FILES_TRANSFERRED", "LogLevel": "BASIC"}, "Excludes": [{"FilterType": "SIMPLE_PATTERN", "Value": "/b"}], "Includes": [{"FilterType": "SIMPLE_PATTERN", "Value": "/in/b"}], "ManifestConfig": {"Action": "TRANSFER", "Format": "CSV", "Source": {"S3": {"ManifestObjectPath": "b.csv", "BucketAccessRoleArn": "@{RoleBArn}", "S3BucketArn": "arn:aws:s3:::@{BucketA}"}}}, "TaskReportConfig": {"OutputType": "STANDARD", "ReportLevel": "ERRORS_ONLY", "Destination": {"S3": {"Subdirectory": "b", "BucketAccessRoleArn": "@{RoleBArn}", "S3BucketArn": "arn:aws:s3:::@{BucketA}"}}}, "Schedule": {"ScheduleExpression": "rate(2 days)", "Status": "DISABLED"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "IotCommand": {
+    "type": "AWS::IoT::Command",
+    "fixed": {"CommandId": "{S}", "Payload": {"Content": "e30=", "ContentType": "application/json"}},
+    "a": {"DisplayName": "a", "Description": "a", "Deprecated": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DisplayName": "b", "Description": "b", "Deprecated": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "IotThingGroup": {
+    "type": "AWS::IoT::ThingGroup",
+    "a": {"ThingGroupProperties": {"ThingGroupDescription": "a", "AttributePayload": {"Attributes": {"kept": "1", "dropped": "x"}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ThingGroupProperties": {"ThingGroupDescription": "b", "AttributePayload": {"Attributes": {"kept": "2", "added": "y"}}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "IotThingType": {
+    "type": "AWS::IoT::ThingType",
+    "fixed": {"ThingTypeProperties": {"ThingTypeDescription": "d", "SearchableAttributes": ["stage"]}},
+    "a": {"DeprecateThingType": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DeprecateThingType": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "KinesisVideoStream": {
     "type": "AWS::KinesisVideo::Stream",
     "fixed": {"KmsKeyId": "@{KeyAArn}"},

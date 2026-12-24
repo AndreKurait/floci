@@ -317,9 +317,17 @@ AWS::IdentityStore::Group	own
 AWS::IdentityStore::GroupMembership	own
 AWS::IdentityStore::User	own
 AWS::IoT::Authorizer	own
+AWS::IoT::Certificate	own
+AWS::IoT::Command	own
 AWS::IoT::DomainConfiguration	none:the update cannot clear every property
+AWS::IoT::JobTemplate	own
+AWS::IoT::Logging	own
 AWS::IoT::Policy	replay
+AWS::IoT::PolicyPrincipalAttachment	own
 AWS::IoT::Thing	replay
+AWS::IoT::ThingGroup	own
+AWS::IoT::ThingPrincipalAttachment	own
+AWS::IoT::ThingType	own
 AWS::IoT::TopicRule	replay
 AWS::KMS::Alias	own
 AWS::KMS::Key	own

@@ -219,6 +219,19 @@ public class IotCommandService {
         }
     }
 
+    /** Gives a command what UpdateCommand sets as {@code earlier} has it, one read before an update. */
+    public void restoreCommand(IotCommand earlier, String region) {
+        synchronized (lock) {
+            IotCommand command = getCommand(earlier.getCommandId(), region);
+            command.setDisplayName(earlier.getDisplayName());
+            command.setDescription(earlier.getDescription());
+            command.setDeprecated(earlier.isDeprecated());
+            command.setDeprecatedAt(earlier.getDeprecatedAt());
+            command.setLastUpdatedAt(clock.instant());
+            commandStore.put(commandKey(region, earlier.getCommandId()), command);
+        }
+    }
+
     /**
      * Removes a command deprecated for at least the maximum timeout at once (204). Any other is deprecated
      * and marked pending deletion (202), and disappears when that time has passed. A missing command answers 204,

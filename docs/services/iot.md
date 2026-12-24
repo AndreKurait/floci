@@ -238,6 +238,38 @@ Status: control plane only.
 - The `verbose` query parameter of `GetV2LoggingOptions` is accepted and ignored: Floci has no catalog of event types to list.
 - The options are stored only: Floci writes no IoT logs to CloudWatch Logs.
 
+## CloudFormation
+
+Beside things, policies, topic rules, authorizers and domain configurations, a stack makes these:
+
+| Type | `Ref` | Attributes | What an update changes |
+|---|---|---|---|
+| `AWS::IoT::ThingGroup` | name | `Arn`, `Id` | description, attributes, query and tags |
+| `AWS::IoT::ThingType` | name | `Arn`, `Id` | the deprecation and tags |
+| `AWS::IoT::Certificate` | ID | `Arn`, `Id` | the status |
+| `AWS::IoT::PolicyPrincipalAttachment` | `<policy>\|<principal>` | none | nothing, a change makes another one |
+| `AWS::IoT::ThingPrincipalAttachment` | `<thing>\|<principal>` | none | nothing, a change makes another one |
+| `AWS::IoT::JobTemplate` | ID | `Arn` | nothing, a change makes another one |
+| `AWS::IoT::Command` | ID | `CommandArn` | display name, description, deprecation and tags |
+| `AWS::IoT::Logging` | account ID | none | role and level |
+
+- What is already there under the name a template gives is not taken over: the resource fails.
+- A group with a `QueryString` is a [dynamic one](#dynamic-thing-groups), so thing indexing must be on. An update does not
+  turn one kind into the other.
+- A certificate comes from a `CertificateSigningRequest`, from a `CertificatePem` with the `CACertificatePem` that signed
+  it, or from a `CertificatePem` with the mode `SNI_ONLY`. The CA certificate need not be registered. Deleting the
+  resource deactivates an active certificate first.
+- `Payload` of a command has its `Content` in base64. Deleting the resource deletes the command as `DeleteCommand` does,
+  so its ID stays taken for 12 hours.
+- `AWS::IoT::Logging` is only made where no logging is set or all of it is disabled, and deleting it disables all of it.
+- `ParentGroupName` of a group, `Mqtt5Configuration` of a type, `ThingPrincipalType` of an attachment and
+  `EventConfigurations` of the logging are ignored.
+
+A stack asks for the request it makes: `iot:CreateDynamicThingGroup` and `iot:DeleteDynamicThingGroup` for a dynamic group,
+`iot:DeprecateThingType` for a deprecation, `iot:RegisterCertificateWithoutCA` for the mode `SNI_ONLY`,
+`iot:UpdateCertificate` to delete an active certificate, and `iam:PassRole` for the role of a job template, a command and
+the logging.
+
 ## IoT Data API {#iot-data}
 
 The IoT Data plane answers on the same endpoint as the control plane. The notes under

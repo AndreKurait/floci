@@ -64,6 +64,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
@@ -480,6 +481,24 @@ public class IotService {
 
     /** As on AWS, the certificate is trusted because it is registered: no CA is checked, and its mode is {@code SNI_ONLY}. */
     public IotCertificate registerCertificateWithoutCa(String certificatePem, String status, String region) {
+        return registerCertificateInMode(certificatePem, status, "SNI_ONLY", region);
+    }
+
+    /**
+     * Registers a certificate that the CA certificate {@code issuerPem} signed, which AWS also wants registered; Floci
+     * keeps no CA certificates, so any will do. Its mode is {@code DEFAULT}.
+     */
+    public IotCertificate registerCertificate(String certificatePem, String issuerPem, String status, String region) {
+        try {
+            Pem.parseCertificate(certificatePem).verify(Pem.parseCertificate(issuerPem).getPublicKey());
+        } catch (CertificateMaterialException | GeneralSecurityException e) {
+            throw new AwsException("CertificateValidationException",
+                    "The CA certificate did not sign the certificate: " + e.getMessage(), 400);
+        }
+        return registerCertificateInMode(certificatePem, status, "DEFAULT", region);
+    }
+
+    private IotCertificate registerCertificateInMode(String certificatePem, String status, String mode, String region) {
         startMqttIfEnabled();
         if (certificatePem == null || certificatePem.isBlank()) {
             throw new AwsException("InvalidRequestException", "certificatePem is required", 400);
@@ -497,7 +516,7 @@ public class IotService {
         String key = certificateKey(region, certificate.getCertificateId());
         certificate.setCertificateArn(regionResolver.buildArn("iot", region, IotResourceType.CERTIFICATE.prefix() + certificate.getCertificateId()));
         certificate.setStatus(effectiveStatus);
-        certificate.setCertificateMode("SNI_ONLY");
+        certificate.setCertificateMode(mode);
         certificate.setCreationDate(Instant.now());
         synchronized (certificateRegistrationLock) {
             if (certificateStore.get(key).isPresent()) {
@@ -1660,6 +1679,20 @@ public class IotService {
             group.setVersion(group.getVersion() + 1);
             thingGroupStore.put(thingGroupKey(region, thingGroupName), group);
             return group;
+        }
+    }
+
+    /** Gives a thing group the properties {@code earlier} has, one read before an update, and keeps its tags. */
+    public void restoreThingGroup(IotThingGroup earlier, String region) {
+        synchronized (thingGroupWriteLock) {
+            IotThingGroup group = describeThingGroup(earlier.getThingGroupName(), region);
+            group.setDescription(earlier.getDescription());
+            group.setAttributes(earlier.getAttributes());
+            group.setQueryString(earlier.getQueryString());
+            group.setIndexName(earlier.getIndexName());
+            group.setQueryVersion(earlier.getQueryVersion());
+            group.setVersion(group.getVersion() + 1);
+            thingGroupStore.put(thingGroupKey(region, earlier.getThingGroupName()), group);
         }
     }
 

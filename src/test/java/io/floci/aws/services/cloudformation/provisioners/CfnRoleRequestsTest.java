@@ -144,6 +144,9 @@ class CfnRoleRequestsTest {
             AWS::Glue::Job | {"Role":"@a"} | a>glue
             AWS::Glue::Table | {"TableInput":{"ViewDefinition":{"Definer":"@a"}}} | a>glue
             AWS::GuardDuty::MalwareProtectionPlan | {"Role":"@a"} | a>malware-protection-plan.guardduty
+            AWS::IoT::Command | {"RoleArn":"@a"} | a>iot
+            AWS::IoT::JobTemplate | {"PresignedUrlConfig":{"RoleArn":"@a"}} | a>iot
+            AWS::IoT::Logging | {"RoleArn":"@a"} | a>iot
             AWS::IoT::TopicRule | {"TopicRulePayload":{"Actions":[{"S3":{"RoleArn":"@a"}},{"DynamoDBv2":{"RoleArn":"@b"}}],"ErrorAction":{"Sqs":{"RoleArn":"@c"}}}} | a>iot b>iot c>iot
             AWS::KinesisFirehose::DeliveryStream | {"ExtendedS3DestinationConfiguration":{"RoleARN":"@a"},"KinesisStreamSourceConfiguration":{"RoleARN":"@b"}} | a>firehose b>firehose
             AWS::Lambda::MicrovmImage | {"BuildRoleArn":"@a"} | a>lambda

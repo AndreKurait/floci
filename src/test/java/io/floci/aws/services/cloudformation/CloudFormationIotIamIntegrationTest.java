@@ -1,0 +1,145 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.iot.IotFleetIndexingService;
+import io.floci.aws.services.iot.IotService;
+import io.floci.aws.services.iot.model.IotCertificate;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.Map;
+import java.util.function.Supplier;
+
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/** A stack makes the AWS IoT requests its resources need only as a caller may who is allowed exactly those. */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationIotIamIntegrationTest extends CloudFormationEnforcementFixture {
+
+    private static final String REGION = "us-east-1";
+    private static final String IOT = statement("Allow", "iot:*", "*");
+    private static final String TRUST_IOT = TRUST_EC2.replace("ec2.", "iot.");
+
+    @Inject
+    IotService iot;
+    @Inject
+    IotFleetIndexingService indexing;
+    @Inject
+    ObjectMapper mapper;
+
+    @Test
+    void loggingPassesItsRoleToIot() {
+        String role = EnforcementFixtures.createRole(cleanup, port(), account, "/", "logging-" + suffix, TRUST_IOT,
+                NOTHING);
+        String template = resource("AWS::IoT::Logging", """
+                "AccountId": "%s", "RoleArn": "%s", "DefaultLogLevel": "INFO\"""".formatted(account, role));
+        assertCreateRefused(caller(STACKS_ONLY, IOT), template, "iam:PassRole", role);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, IOT, statement("Allow", "iam:PassRole", role)), template,
+                "CREATE_COMPLETE");
+    }
+
+    @Test
+    void aPrincipalIsAttachedAndDetachedOnlyByWhoMayDoIt() {
+        IotCertificate certificate = inAccount(() -> iot.createKeysAndCertificate(false, REGION));
+        inAccount(() -> iot.createPolicy("policy", "{\"Version\":\"2012-10-17\",\"Statement\":[]}", REGION));
+        String template = resource("AWS::IoT::PolicyPrincipalAttachment",
+                "\"PolicyName\": \"policy\", \"Principal\": \"" + certificate.getCertificateArn() + "\"");
+        String attach = allow("iot:AttachPrincipalPolicy");
+        String detach = allow("iot:DetachPrincipalPolicy");
+        assertCreateRefused(caller(STACKS_ONLY, detach), template, "iot:AttachPrincipalPolicy", "");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, attach), template, "CREATE_COMPLETE");
+        assertDeleteRefused(caller(STACKS_ONLY, attach), "iot:DetachPrincipalPolicy");
+        deleteStack(caller(STACKS_ONLY, detach));
+    }
+
+    @Test
+    void anActiveCertificateIsDeletedOnlyByWhoMayDeactivateIt() {
+        IotCertificate certificate = inAccount(() -> iot.createKeysAndCertificate(false, "eu-west-1"));
+        String template = resource("AWS::IoT::Certificate", """
+                "Status": "ACTIVE", "CertificateMode": "SNI_ONLY", "CertificatePem": %s"""
+                .formatted(mapper.writeValueAsString(certificate.getCertificatePem())));
+        assertCreateRefused(caller(STACKS_ONLY, allow("iot:RegisterCertificate", "iot:CreateCertificateFromCsr")),
+                template, "iot:RegisterCertificateWithoutCA", "*");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("iot:RegisterCertificateWithoutCA")), template,
+                "CREATE_COMPLETE");
+        assertDeleteRefused(caller(STACKS_ONLY, allow("iot:DeleteCertificate")), "iot:UpdateCertificate");
+        deleteStack(caller(STACKS_ONLY, allow("iot:DeleteCertificate", "iot:UpdateCertificate")));
+    }
+
+    @Test
+    void aGroupWithAQueryNeedsTheRightToADynamicOne() {
+        inAccount(() -> {
+            indexing.updateIndexingConfiguration(mapper.valueToTree(
+                    Map.of("thingIndexingConfiguration", Map.of("thingIndexingMode", "REGISTRY"))), REGION);
+            return null;
+        });
+        String group = resource("AWS::IoT::ThingGroup",
+                "\"ThingGroupName\": \"found\", \"QueryString\": \"thingName:one*\"");
+        assertCreateRefused(caller(STACKS_ONLY, allow("iot:CreateThingGroup")), group, "iot:CreateDynamicThingGroup",
+                ":thinggroup/found");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("iot:CreateDynamicThingGroup")), group, "CREATE_COMPLETE");
+        assertDeleteRefused(caller(STACKS_ONLY, allow("iot:DeleteThingGroup")), "iot:DeleteDynamicThingGroup");
+        deleteStack(caller(STACKS_ONLY, allow("iot:DeleteDynamicThingGroup")));
+    }
+
+    @Test
+    void aGroupWithoutAQueryIsNotForWhoMayOnlyHaveADynamicOne() {
+        String group = "\"ThingGroupName\": \"fixed\", \"ThingGroupProperties\": {\"ThingGroupDescription\": \"%s\"}";
+        String first = resource("AWS::IoT::ThingGroup", group.formatted("one"));
+        String second = resource("AWS::IoT::ThingGroup", group.formatted("two"));
+        Map<String, String> dynamicOnly = caller(STACKS_ONLY, allow("iot:CreateDynamicThingGroup",
+                "iot:UpdateDynamicThingGroup", "iot:DeleteDynamicThingGroup"));
+        assertCreateRefused(dynamicOnly, first, "iot:CreateThingGroup", ":thinggroup/fixed");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("iot:CreateThingGroup")), first, "CREATE_COMPLETE");
+        deploy("UpdateStack", dynamicOnly, second, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: iot:UpdateThingGroup"));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("iot:UpdateThingGroup")), second, "UPDATE_COMPLETE");
+        assertDeleteRefused(dynamicOnly, "iot:DeleteThingGroup");
+        deleteStack(caller(STACKS_ONLY, allow("iot:DeleteThingGroup")));
+    }
+
+    @Test
+    void aThingTypeIsDeprecatedOnlyByWhoMayDoIt() {
+        String kept = thingType(false);
+        assertCreateRefused(caller(STACKS_ONLY, allow("iot:CreateThingType", "iot:DeleteThingType")), thingType(true),
+                "iot:DeprecateThingType", ":thingtype/kind");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("iot:CreateThingType")), kept, "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("iot:UpdateThingType")), thingType(true),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: iot:DeprecateThingType"));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("iot:DeprecateThingType")), thingType(true),
+                "UPDATE_COMPLETE");
+    }
+
+    private static String thingType(boolean deprecated) {
+        return resource("AWS::IoT::ThingType", "\"ThingTypeName\": \"kind\", \"DeprecateThingType\": " + deprecated);
+    }
+
+    private void assertDeleteRefused(Map<String, String> caller, String action) {
+        cfn("DeleteStack", caller).when().post("/").then().statusCode(200);
+        assertEquals("DELETE_FAILED", terminal());
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+    }
+
+    private <T> T inAccount(Supplier<T> call) {
+        return RequestScopes.callAs(account, REGION, call);
+    }
+}

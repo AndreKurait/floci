@@ -317,9 +317,17 @@ AWS::IdentityStore::Group	IdentityStoreCfnProvisioner
 AWS::IdentityStore::GroupMembership	IdentityStoreCfnProvisioner
 AWS::IdentityStore::User	IdentityStoreCfnProvisioner
 AWS::IoT::Authorizer	IotAuthorizerCfnProvisioner
+AWS::IoT::Certificate	IotRegistryCfnProvisioner
+AWS::IoT::Command	IotJobCfnProvisioner
 AWS::IoT::DomainConfiguration	IotDomainConfigurationCfnProvisioner
+AWS::IoT::JobTemplate	IotJobCfnProvisioner
+AWS::IoT::Logging	IotJobCfnProvisioner
 AWS::IoT::Policy	IotCfnProvisioner
+AWS::IoT::PolicyPrincipalAttachment	IotRegistryCfnProvisioner
 AWS::IoT::Thing	IotCfnProvisioner
+AWS::IoT::ThingGroup	IotRegistryCfnProvisioner
+AWS::IoT::ThingPrincipalAttachment	IotRegistryCfnProvisioner
+AWS::IoT::ThingType	IotRegistryCfnProvisioner
 AWS::IoT::TopicRule	IotCfnProvisioner
 AWS::KMS::Alias	KmsCfnProvisioner
 AWS::KMS::Key	KmsCfnProvisioner

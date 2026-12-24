@@ -671,11 +671,12 @@ def test_every_other_type_needs_something_to_be_made_or_deleted():
 
 
 def test_no_weaker_action_deletes_a_resource():
-    """Each of these needs one of several: by the kind of gateway or of principal, or by what the other is needed on."""
+    """Each of these needs one of several: by the kind of gateway, principal or thing group, or by what the other is
+    needed on."""
     types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
 
     assert {name for name, entry in types.items() if len(entry.get("needs", {}).get("delete", ())) > 1} == {
-        "AWS::EC2::VPCGatewayAttachment", "AWS::IAM::Policy", "AWS::Lambda::ResourcePolicy",
+        "AWS::EC2::VPCGatewayAttachment", "AWS::IAM::Policy", "AWS::IoT::ThingGroup", "AWS::Lambda::ResourcePolicy",
         "AWS::WAFv2::WebACLAssociation"}
 
 

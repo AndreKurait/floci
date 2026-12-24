@@ -273,6 +273,7 @@ public class CloudControlService {
             "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization",
             "AWS::FIS::TargetAccountConfiguration", "AWS::Glue::Partition",
             "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Member",
+            "AWS::IoT::PolicyPrincipalAttachment", "AWS::IoT::ThingPrincipalAttachment",
             "AWS::LakeFormation::DataLakeSettings", "AWS::LakeFormation::Permissions",
             "AWS::LakeFormation::PrincipalPermissions", "AWS::LakeFormation::Tag",
             "AWS::LakeFormation::TagAssociation",
@@ -816,6 +817,14 @@ public class CloudControlService {
                  "AWS::DataSync::LocationSMB" -> "LocationArn";
             case "AWS::DataSync::Task" -> "TaskArn";
             case "AWS::KinesisVideo::Stream" -> "Name";
+            case "AWS::IoT::Logging" -> "AccountId";
+            case "AWS::IoT::Command" -> "CommandId";
+            case "AWS::IoT::Certificate" -> "Id";
+            case "AWS::IoT::JobTemplate" -> "JobTemplateId";
+            case "AWS::IoT::PolicyPrincipalAttachment" -> "PolicyName";
+            case "AWS::IoT::ThingGroup" -> "ThingGroupName";
+            case "AWS::IoT::ThingPrincipalAttachment" -> "ThingName";
+            case "AWS::IoT::ThingType" -> "ThingTypeName";
             default -> "Id";
         };
     }

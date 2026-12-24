@@ -17938,6 +17938,98 @@
         ]
       }
     },
+    "AWS::IoT::Certificate": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:RegisterCertificate",
+            "call": "iot:RegisterCertificate"
+          },
+          {
+            "action": "iot:CreateCertificateFromCsr",
+            "call": "iot:CreateCertificateFromCsr"
+          },
+          {
+            "action": "iot:RegisterCertificateWithoutCA",
+            "call": "iot:RegisterCertificateWithoutCA"
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:UpdateCertificate",
+            "call": "iot:UpdateCertificate",
+            "members": {
+              "certificateId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeleteCertificate",
+            "call": "iot:DeleteCertificate",
+            "members": {
+              "certificateId": "Id"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::IoT::Command": {
+      "identifier": [
+        "CommandId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:CreateCommand",
+            "call": "iot:CreateCommand",
+            "members": {
+              "commandId": "CommandId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:UpdateCommand",
+            "call": "iot:UpdateCommand",
+            "members": {
+              "commandId": "CommandId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeleteCommand",
+            "call": "iot:DeleteCommand",
+            "members": {
+              "commandId": "CommandId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "iot:TagResource",
+            "call": "iot:TagResource",
+            "members": {
+              "resourceArn": "CommandId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "iot:UntagResource",
+            "call": "iot:UntagResource",
+            "members": {
+              "resourceArn": "CommandId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::IoT::DomainConfiguration": {
       "identifier": [
         "DomainConfigurationName"
@@ -17990,6 +18082,77 @@
             "members": {
               "resourceArn": "DomainConfigurationName"
             }
+          }
+        ]
+      }
+    },
+    "AWS::IoT::JobTemplate": {
+      "identifier": [
+        "JobTemplateId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:CreateJobTemplate",
+            "call": "iot:CreateJobTemplate",
+            "members": {
+              "jobArn": "JobArn",
+              "jobTemplateId": "JobTemplateId",
+              "destinationPackageVersions[]": "DestinationPackageVersions"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeleteJobTemplate",
+            "call": "iot:DeleteJobTemplate",
+            "members": {
+              "jobTemplateId": "JobTemplateId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "iot:TagResource",
+            "call": "iot:TagResource",
+            "members": {
+              "resourceArn": "JobTemplateId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "iot:UntagResource",
+            "call": "iot:UntagResource",
+            "members": {
+              "resourceArn": "JobTemplateId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::IoT::Logging": {
+      "identifier": [
+        "AccountId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:SetV2LoggingOptions",
+            "call": "iot:SetV2LoggingOptions"
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:SetV2LoggingOptions",
+            "call": "iot:SetV2LoggingOptions"
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:SetV2LoggingOptions",
+            "call": "iot:SetV2LoggingOptions"
           }
         ]
       }
@@ -18088,6 +18251,26 @@
         }
       }
     },
+    "AWS::IoT::PolicyPrincipalAttachment": {
+      "identifier": [
+        "PolicyName",
+        "Principal"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:AttachPrincipalPolicy",
+            "call": "iot:AttachPrincipalPolicy"
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DetachPrincipalPolicy",
+            "call": "iot:DetachPrincipalPolicy"
+          }
+        ]
+      }
+    },
     "AWS::IoT::Thing": {
       "identifier": [
         "ThingName"
@@ -18119,6 +18302,175 @@
               "thingName": "ThingName"
             }
           }
+        ]
+      }
+    },
+    "AWS::IoT::ThingGroup": {
+      "identifier": [
+        "ThingGroupName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:CreateThingGroup",
+            "call": "iot:CreateThingGroup",
+            "members": {
+              "thingGroupName": "ThingGroupName"
+            },
+            "requestTags": true
+          },
+          {
+            "action": "iot:CreateDynamicThingGroup",
+            "call": "iot:CreateDynamicThingGroup",
+            "members": {
+              "thingGroupName": "ThingGroupName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:UpdateThingGroup",
+            "call": "iot:UpdateThingGroup",
+            "members": {
+              "thingGroupName": "ThingGroupName"
+            }
+          },
+          {
+            "action": "iot:UpdateDynamicThingGroup",
+            "call": "iot:UpdateDynamicThingGroup",
+            "members": {
+              "thingGroupName": "ThingGroupName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeleteThingGroup",
+            "call": "iot:DeleteThingGroup",
+            "members": {
+              "thingGroupName": "ThingGroupName"
+            }
+          },
+          {
+            "action": "iot:DeleteDynamicThingGroup",
+            "call": "iot:DeleteDynamicThingGroup",
+            "members": {
+              "thingGroupName": "ThingGroupName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "iot:TagResource",
+            "call": "iot:TagResource",
+            "members": {
+              "resourceArn": "ThingGroupName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "iot:UntagResource",
+            "call": "iot:UntagResource",
+            "members": {
+              "resourceArn": "ThingGroupName"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "iot:UpdateThingGroup": [
+          "ThingGroupProperties"
+        ],
+        "iot:UpdateDynamicThingGroup": [
+          "QueryString",
+          "ThingGroupProperties"
+        ]
+      }
+    },
+    "AWS::IoT::ThingPrincipalAttachment": {
+      "identifier": [
+        "ThingName",
+        "Principal"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:AttachThingPrincipal",
+            "call": "iot:AttachThingPrincipal"
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DetachThingPrincipal",
+            "call": "iot:DetachThingPrincipal"
+          }
+        ]
+      }
+    },
+    "AWS::IoT::ThingType": {
+      "identifier": [
+        "ThingTypeName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:CreateThingType",
+            "call": "iot:CreateThingType",
+            "members": {
+              "thingTypeName": "ThingTypeName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:UpdateThingType",
+            "call": "iot:UpdateThingType",
+            "members": {
+              "thingTypeName": "ThingTypeName"
+            }
+          },
+          {
+            "action": "iot:DeprecateThingType",
+            "call": "iot:DeprecateThingType",
+            "members": {
+              "thingTypeName": "ThingTypeName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeleteThingType",
+            "call": "iot:DeleteThingType",
+            "members": {
+              "thingTypeName": "ThingTypeName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "iot:TagResource",
+            "call": "iot:TagResource",
+            "members": {
+              "resourceArn": "ThingTypeName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "iot:UntagResource",
+            "call": "iot:UntagResource",
+            "members": {
+              "resourceArn": "ThingTypeName"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "iot:UpdateThingType": [
+          "ThingTypeProperties"
         ]
       }
     },

@@ -137,6 +137,12 @@ AWS::IAM::SAMLProvider	ContextProvider	Floci's SAML providers have no trusted id
 AWS::IAM::SAMLProvider	IdentityCenterInstanceArn	Floci's SAML providers have no trusted identity propagation
 AWS::IAM::SAMLProvider	PrivateKeyList	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
 AWS::IAM::SAMLProvider	RemovePrivateKey	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
+AWS::IoT::Command	CreatedAt	IoT sets it
+AWS::IoT::Command	LastUpdatedAt	IoT sets it
+AWS::IoT::Command	PendingDeletion	IoT sets it
+AWS::IoT::Logging	EventConfigurations	Floci writes no IoT logs
+AWS::IoT::ThingGroup	ParentGroupName	Floci keeps no hierarchy of thing groups
+AWS::IoT::ThingPrincipalAttachment	ThingPrincipalType	every attachment is NON_EXCLUSIVE_THING
 AWS::KinesisFirehose::DeliveryStream	AmazonOpenSearchServerlessDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	AmazonopensearchserviceDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	DatabaseSourceConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)

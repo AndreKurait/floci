@@ -1444,6 +1444,17 @@
     "SigningDisabled",
     "AuthorizerName"
   ],
+  "AWS::IoT::Certificate": [
+    "CACertificatePem",
+    "CertificateMode",
+    "CertificatePem",
+    "CertificateSigningRequest"
+  ],
+  "AWS::IoT::Command": [
+    "CommandId",
+    "PayloadTemplate",
+    "Preprocessor"
+  ],
   "AWS::IoT::DomainConfiguration": [
     "DomainConfigurationName",
     "DomainName",
@@ -1451,11 +1462,45 @@
     "ValidationCertificateArn",
     "ServerCertificateArns"
   ],
+  "AWS::IoT::JobTemplate": [
+    "AbortConfig",
+    "Description",
+    "DestinationPackageVersions",
+    "Document",
+    "DocumentSource",
+    "JobArn",
+    "JobExecutionsRetryConfig",
+    "JobExecutionsRolloutConfig",
+    "JobTemplateId",
+    "MaintenanceWindows",
+    "PresignedUrlConfig",
+    "Tags",
+    "TimeoutConfig"
+  ],
+  "AWS::IoT::Logging": [
+    "AccountId"
+  ],
   "AWS::IoT::Policy": [
     "PolicyName"
   ],
+  "AWS::IoT::PolicyPrincipalAttachment": [
+    "PolicyName",
+    "Principal"
+  ],
   "AWS::IoT::Thing": [
     "ThingName"
+  ],
+  "AWS::IoT::ThingGroup": [
+    "ParentGroupName",
+    "ThingGroupName"
+  ],
+  "AWS::IoT::ThingPrincipalAttachment": [
+    "Principal",
+    "ThingName",
+    "ThingPrincipalType"
+  ],
+  "AWS::IoT::ThingType": [
+    "ThingTypeName"
   ],
   "AWS::IoT::TopicRule": [
     "RuleName"

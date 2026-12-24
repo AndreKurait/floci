@@ -316,9 +316,17 @@ AWS::IdentityStore::Group	GroupId	Description,DisplayName,IdentityStoreId
 AWS::IdentityStore::GroupMembership	MembershipId	GroupId,IdentityStoreId,MemberId
 AWS::IdentityStore::User	Arn,CreatedAt,CreatedBy,UpdatedAt,UpdatedBy,UserId,UserStatus	Addresses,Birthdate,DisplayName,Emails,IdentityStoreId,Locale,Name,NickName,PhoneNumbers,Photos,PreferredLanguage,ProfileUrl,Roles,Timezone,Title,UserName,UserType,Website
 AWS::IoT::Authorizer	Arn	AuthorizerFunctionArn,AuthorizerName,EnableCachingForHttp,SigningDisabled,Status,Tags,TokenKeyName,TokenSigningPublicKeys
+AWS::IoT::Certificate	Arn,Id	CACertificatePem,CertificateMode,CertificatePem,CertificateSigningRequest,Status
+AWS::IoT::Command	CommandArn	CommandId,CreatedAt,Deprecated,Description,DisplayName,LastUpdatedAt,MandatoryParameters,Namespace,Payload,PayloadTemplate,PendingDeletion,Preprocessor,RoleArn,Tags	iam:PassRole
 AWS::IoT::DomainConfiguration	Arn,DomainType,ServerCertificates	ApplicationProtocol,AuthenticationType,AuthorizerConfig,ClientCertificateConfig,DomainConfigurationName,DomainConfigurationStatus,DomainName,ServerCertificateArns,ServerCertificateConfig,ServiceType,Tags,TlsConfig,ValidationCertificateArn
+AWS::IoT::JobTemplate	Arn	AbortConfig,Description,DestinationPackageVersions,Document,DocumentSource,JobArn,JobExecutionsRetryConfig,JobExecutionsRolloutConfig,JobTemplateId,MaintenanceWindows,PresignedUrlConfig,Tags,TimeoutConfig	iam:PassRole
+AWS::IoT::Logging		AccountId,DefaultLogLevel,EventConfigurations,RoleArn	iam:PassRole
 AWS::IoT::Policy	Arn,Id	PolicyDocument,PolicyName,Tags
+AWS::IoT::PolicyPrincipalAttachment		PolicyName,Principal
 AWS::IoT::Thing	Arn,Id	AttributePayload,ThingName
+AWS::IoT::ThingGroup	Arn,Id	ParentGroupName,QueryString,Tags,ThingGroupName,ThingGroupProperties
+AWS::IoT::ThingPrincipalAttachment		Principal,ThingName,ThingPrincipalType
+AWS::IoT::ThingType	Arn,Id	DeprecateThingType,Tags,ThingTypeName,ThingTypeProperties
 AWS::IoT::TopicRule	Arn	RuleName,Tags,TopicRulePayload	iam:PassRole
 AWS::KMS::Alias		AliasName,TargetKeyId
 AWS::KMS::Key	Arn,KeyId	BypassPolicyLockoutSafetyCheck,Description,EnableKeyRotation,Enabled,KeyPolicy,KeySpec,KeyUsage,MultiRegion,Origin,PendingWindowInDays,RotationPeriodInDays,Tags

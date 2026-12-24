@@ -317,9 +317,17 @@ AWS::IdentityStore::Group	engine
 AWS::IdentityStore::GroupMembership	engine
 AWS::IdentityStore::User	engine
 AWS::IoT::Authorizer	provisioner
+AWS::IoT::Certificate	engine
+AWS::IoT::Command	engine
 AWS::IoT::DomainConfiguration	engine
+AWS::IoT::JobTemplate	engine
+AWS::IoT::Logging	engine
 AWS::IoT::Policy	provisioner
+AWS::IoT::PolicyPrincipalAttachment	engine
 AWS::IoT::Thing	own:Rollback preserves a thing that already existed when CreateThing returned it.
+AWS::IoT::ThingGroup	engine
+AWS::IoT::ThingPrincipalAttachment	engine
+AWS::IoT::ThingType	engine
 AWS::IoT::TopicRule	provisioner
 AWS::KMS::Alias	engine
 AWS::KMS::Key	unchecked:not read yet

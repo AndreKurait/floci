@@ -130,9 +130,14 @@ AWS::IAM::AccessKey
 AWS::IAM::ServerCertificate
 AWS::IdentityStore::GroupMembership
 AWS::IoT::Authorizer
+AWS::IoT::Certificate
 AWS::IoT::DomainConfiguration
+AWS::IoT::JobTemplate
+AWS::IoT::Logging
 AWS::IoT::Policy
+AWS::IoT::PolicyPrincipalAttachment
 AWS::IoT::Thing
+AWS::IoT::ThingPrincipalAttachment
 AWS::IoT::TopicRule
 AWS::KMS::ReplicaKey
 AWS::Kinesis::StreamConsumer

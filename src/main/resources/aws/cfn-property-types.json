@@ -136,6 +136,14 @@
     "AWS::IdentityStore::Group": "AWS::IdentityStore::Group",
     "AWS::IdentityStore::GroupMembership": "AWS::IdentityStore::GroupMembership",
     "AWS::IdentityStore::User": "AWS::IdentityStore::User",
+    "AWS::IoT::Certificate": "AWS::IoT::Certificate",
+    "AWS::IoT::Command": "AWS::IoT::Command",
+    "AWS::IoT::JobTemplate": "AWS::IoT::JobTemplate",
+    "AWS::IoT::Logging": "AWS::IoT::Logging",
+    "AWS::IoT::PolicyPrincipalAttachment": "AWS::IoT::PolicyPrincipalAttachment",
+    "AWS::IoT::ThingGroup": "AWS::IoT::ThingGroup",
+    "AWS::IoT::ThingPrincipalAttachment": "AWS::IoT::ThingPrincipalAttachment",
+    "AWS::IoT::ThingType": "AWS::IoT::ThingType",
     "AWS::KinesisVideo::Stream": "AWS::KinesisVideo::Stream",
     "AWS::LakeFormation::DataLakeSettings": "AWS::LakeFormation::DataLakeSettings",
     "AWS::LakeFormation::Permissions": "AWS::LakeFormation::Permissions",
@@ -15296,6 +15304,731 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024
+    },
+    "AWS::IoT::Certificate": {
+      "type": "structure",
+      "members": {
+        "CACertificatePem": "AWS::IoT::Certificate.CACertificatePem",
+        "CertificatePem": "AWS::IoT::Certificate.CertificatePem",
+        "CertificateSigningRequest": "String",
+        "CertificateMode": "String",
+        "Status": "String",
+        "Id": "String",
+        "Arn": "String"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::IoT::Certificate.CACertificatePem": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 65536
+    },
+    "AWS::IoT::Certificate.CertificatePem": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 65536
+    },
+    "AWS::IoT::Command": {
+      "type": "structure",
+      "members": {
+        "CommandArn": "String",
+        "CommandId": "AWS::IoT::Command.CommandId",
+        "CreatedAt": "String",
+        "Deprecated": "Boolean",
+        "Description": "AWS::IoT::Command.Description",
+        "DisplayName": "String",
+        "LastUpdatedAt": "String",
+        "MandatoryParameters": "AWS::IoT::Command/CommandParameterList",
+        "Namespace": "String",
+        "RoleArn": "AWS::IoT::Command.RoleArn",
+        "Payload": "AWS::IoT::Command/CommandPayload",
+        "PayloadTemplate": "AWS::IoT::Command.PayloadTemplate",
+        "Preprocessor": "AWS::IoT::Command/CommandPreprocessor",
+        "PendingDeletion": "Boolean",
+        "Tags": "AWS::IoT::Command.Tags"
+      },
+      "required": [
+        "CommandId"
+      ]
+    },
+    "AWS::IoT::Command.CommandId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9_-]+$"
+    },
+    "AWS::IoT::Command.Description": {
+      "type": "string",
+      "maxLength": 2028
+    },
+    "AWS::IoT::Command.PayloadTemplate": {
+      "type": "string",
+      "maxLength": 32768
+    },
+    "AWS::IoT::Command.RoleArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2028
+    },
+    "AWS::IoT::Command.Tags": {
+      "type": "list",
+      "member": "AWS::IoT::Command/Tag"
+    },
+    "AWS::IoT::Command/AwsJsonSubstitutionCommandPreprocessorConfig": {
+      "type": "structure",
+      "members": {
+        "OutputFormat": "AWS::IoT::Command/OutputFormat"
+      },
+      "required": [
+        "OutputFormat"
+      ]
+    },
+    "AWS::IoT::Command/CommandParameter": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::IoT::Command/CommandParameterName",
+        "Value": "AWS::IoT::Command/CommandParameterValue",
+        "DefaultValue": "AWS::IoT::Command/CommandParameterValue",
+        "Description": "AWS::IoT::Command/CommandParameterDescription",
+        "Type": "AWS::IoT::Command/CommandParameterType",
+        "ValueConditions": "AWS::IoT::Command/CommandParameterValueConditionList"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::IoT::Command/CommandParameterDescription": {
+      "type": "string",
+      "maxLength": 2028
+    },
+    "AWS::IoT::Command/CommandParameterList": {
+      "type": "list",
+      "member": "AWS::IoT::Command/CommandParameter",
+      "minItems": 1
+    },
+    "AWS::IoT::Command/CommandParameterName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 192,
+      "pattern": "^[.$a-zA-Z0-9_-]+$"
+    },
+    "AWS::IoT::Command/CommandParameterType": {
+      "type": "string"
+    },
+    "AWS::IoT::Command/CommandParameterValue": {
+      "type": "structure",
+      "members": {
+        "S": "AWS::IoT::Command/CommandParameterValue.S",
+        "B": "Boolean",
+        "I": "Integer",
+        "L": "AWS::IoT::Command/CommandParameterValue.L",
+        "D": "Double",
+        "BIN": "AWS::IoT::Command/CommandParameterValue.BIN",
+        "UL": "AWS::IoT::Command/CommandParameterValue.UL"
+      }
+    },
+    "AWS::IoT::Command/CommandParameterValue.BIN": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::IoT::Command/CommandParameterValue.L": {
+      "type": "string",
+      "maxLength": 19,
+      "pattern": "^-?\\d+$"
+    },
+    "AWS::IoT::Command/CommandParameterValue.S": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::IoT::Command/CommandParameterValue.UL": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20,
+      "pattern": "^[0-9]*$"
+    },
+    "AWS::IoT::Command/CommandParameterValueComparisonOperand": {
+      "type": "structure",
+      "members": {
+        "Number": "String",
+        "Numbers": "AWS::IoT::Command/CommandParameterValueStringList",
+        "String": "String",
+        "Strings": "AWS::IoT::Command/CommandParameterValueStringList",
+        "NumberRange": "AWS::IoT::Command/CommandParameterValueNumberRange"
+      }
+    },
+    "AWS::IoT::Command/CommandParameterValueComparisonOperator": {
+      "type": "string"
+    },
+    "AWS::IoT::Command/CommandParameterValueCondition": {
+      "type": "structure",
+      "members": {
+        "ComparisonOperator": "AWS::IoT::Command/CommandParameterValueComparisonOperator",
+        "Operand": "AWS::IoT::Command/CommandParameterValueComparisonOperand"
+      },
+      "required": [
+        "ComparisonOperator",
+        "Operand"
+      ]
+    },
+    "AWS::IoT::Command/CommandParameterValueConditionList": {
+      "type": "list",
+      "member": "AWS::IoT::Command/CommandParameterValueCondition",
+      "minItems": 1
+    },
+    "AWS::IoT::Command/CommandParameterValueNumberRange": {
+      "type": "structure",
+      "members": {
+        "Min": "AWS::IoT::Command/CommandParameterValueNumberRange.Min",
+        "Max": "AWS::IoT::Command/CommandParameterValueNumberRange.Max"
+      },
+      "required": [
+        "Min",
+        "Max"
+      ]
+    },
+    "AWS::IoT::Command/CommandParameterValueNumberRange.Max": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::IoT::Command/CommandParameterValueNumberRange.Min": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::IoT::Command/CommandParameterValueStringList": {
+      "type": "list",
+      "member": "String",
+      "minItems": 1,
+      "maxItems": 10
+    },
+    "AWS::IoT::Command/CommandPayload": {
+      "type": "structure",
+      "members": {
+        "Content": "AWS::IoT::Command/CommandPayloadContent",
+        "ContentType": "AWS::IoT::Command/MimeType"
+      }
+    },
+    "AWS::IoT::Command/CommandPayloadContent": {
+      "type": "string"
+    },
+    "AWS::IoT::Command/CommandPreprocessor": {
+      "type": "structure",
+      "members": {
+        "AwsJsonSubstitution": "AWS::IoT::Command/AwsJsonSubstitutionCommandPreprocessorConfig"
+      }
+    },
+    "AWS::IoT::Command/MimeType": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::IoT::Command/OutputFormat": {
+      "type": "string"
+    },
+    "AWS::IoT::Command/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::IoT::Command/Tag.Key",
+        "Value": "AWS::IoT::Command/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::IoT::Command/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::IoT::Command/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::IoT::JobTemplate": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "JobArn": "String",
+        "JobTemplateId": "AWS::IoT::JobTemplate.JobTemplateId",
+        "Description": "AWS::IoT::JobTemplate.Description",
+        "Document": "AWS::IoT::JobTemplate.Document",
+        "DocumentSource": "AWS::IoT::JobTemplate.DocumentSource",
+        "TimeoutConfig": "AWS::IoT::JobTemplate.TimeoutConfig",
+        "JobExecutionsRolloutConfig": "AWS::IoT::JobTemplate.JobExecutionsRolloutConfig",
+        "AbortConfig": "AWS::IoT::JobTemplate.AbortConfig",
+        "PresignedUrlConfig": "AWS::IoT::JobTemplate.PresignedUrlConfig",
+        "JobExecutionsRetryConfig": "AWS::IoT::JobTemplate.JobExecutionsRetryConfig",
+        "MaintenanceWindows": "AWS::IoT::JobTemplate.MaintenanceWindows",
+        "DestinationPackageVersions": "AWS::IoT::JobTemplate.DestinationPackageVersions",
+        "Tags": "AWS::IoT::JobTemplate.Tags"
+      },
+      "required": [
+        "JobTemplateId",
+        "Description"
+      ]
+    },
+    "AWS::IoT::JobTemplate.AbortConfig": {
+      "type": "structure",
+      "members": {
+        "CriteriaList": "AWS::IoT::JobTemplate.AbortConfig.CriteriaList"
+      },
+      "required": [
+        "CriteriaList"
+      ]
+    },
+    "AWS::IoT::JobTemplate.AbortConfig.CriteriaList": {
+      "type": "list",
+      "member": "AWS::IoT::JobTemplate/AbortCriteria",
+      "minItems": 1
+    },
+    "AWS::IoT::JobTemplate.Description": {
+      "type": "string",
+      "maxLength": 2028,
+      "pattern": "[^\\p{C}]+"
+    },
+    "AWS::IoT::JobTemplate.DestinationPackageVersions": {
+      "type": "list",
+      "member": "AWS::IoT::JobTemplate/DestinationPackageVersion"
+    },
+    "AWS::IoT::JobTemplate.Document": {
+      "type": "string",
+      "maxLength": 32768
+    },
+    "AWS::IoT::JobTemplate.DocumentSource": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1350
+    },
+    "AWS::IoT::JobTemplate.JobExecutionsRetryConfig": {
+      "type": "structure",
+      "members": {
+        "RetryCriteriaList": "AWS::IoT::JobTemplate.JobExecutionsRetryConfig.RetryCriteriaList"
+      }
+    },
+    "AWS::IoT::JobTemplate.JobExecutionsRetryConfig.RetryCriteriaList": {
+      "type": "list",
+      "member": "AWS::IoT::JobTemplate/RetryCriteria",
+      "minItems": 1,
+      "maxItems": 2
+    },
+    "AWS::IoT::JobTemplate.JobExecutionsRolloutConfig": {
+      "type": "structure",
+      "members": {
+        "ExponentialRolloutRate": "AWS::IoT::JobTemplate/ExponentialRolloutRate",
+        "MaximumPerMinute": "AWS::IoT::JobTemplate/MaximumPerMinute"
+      }
+    },
+    "AWS::IoT::JobTemplate.JobTemplateId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "[a-zA-Z0-9_-]+"
+    },
+    "AWS::IoT::JobTemplate.MaintenanceWindows": {
+      "type": "list",
+      "member": "AWS::IoT::JobTemplate/MaintenanceWindow"
+    },
+    "AWS::IoT::JobTemplate.PresignedUrlConfig": {
+      "type": "structure",
+      "members": {
+        "RoleArn": "AWS::IoT::JobTemplate/RoleArn",
+        "ExpiresInSec": "AWS::IoT::JobTemplate/ExpiresInSec"
+      },
+      "required": [
+        "RoleArn"
+      ]
+    },
+    "AWS::IoT::JobTemplate.Tags": {
+      "type": "list",
+      "member": "AWS::IoT::JobTemplate/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::IoT::JobTemplate.TimeoutConfig": {
+      "type": "structure",
+      "members": {
+        "InProgressTimeoutInMinutes": "AWS::IoT::JobTemplate/InProgressTimeoutInMinutes"
+      },
+      "required": [
+        "InProgressTimeoutInMinutes"
+      ]
+    },
+    "AWS::IoT::JobTemplate/AbortCriteria": {
+      "type": "structure",
+      "members": {
+        "Action": "AWS::IoT::JobTemplate/Action",
+        "FailureType": "AWS::IoT::JobTemplate/FailureType",
+        "MinNumberOfExecutedThings": "AWS::IoT::JobTemplate/MinNumberOfExecutedThings",
+        "ThresholdPercentage": "AWS::IoT::JobTemplate/ThresholdPercentage"
+      },
+      "required": [
+        "Action",
+        "FailureType",
+        "MinNumberOfExecutedThings",
+        "ThresholdPercentage"
+      ]
+    },
+    "AWS::IoT::JobTemplate/Action": {
+      "type": "string"
+    },
+    "AWS::IoT::JobTemplate/BaseRatePerMinute": {
+      "type": "integer"
+    },
+    "AWS::IoT::JobTemplate/DestinationPackageVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1600
+    },
+    "AWS::IoT::JobTemplate/ExpiresInSec": {
+      "type": "integer"
+    },
+    "AWS::IoT::JobTemplate/ExponentialRolloutRate": {
+      "type": "structure",
+      "members": {
+        "BaseRatePerMinute": "AWS::IoT::JobTemplate/BaseRatePerMinute",
+        "IncrementFactor": "AWS::IoT::JobTemplate/IncrementFactor",
+        "RateIncreaseCriteria": "AWS::IoT::JobTemplate/RateIncreaseCriteria"
+      },
+      "required": [
+        "BaseRatePerMinute",
+        "IncrementFactor",
+        "RateIncreaseCriteria"
+      ]
+    },
+    "AWS::IoT::JobTemplate/FailureType": {
+      "type": "string"
+    },
+    "AWS::IoT::JobTemplate/InProgressTimeoutInMinutes": {
+      "type": "integer"
+    },
+    "AWS::IoT::JobTemplate/IncrementFactor": {
+      "type": "double"
+    },
+    "AWS::IoT::JobTemplate/JobRetryFailureType": {
+      "type": "string"
+    },
+    "AWS::IoT::JobTemplate/MaintenanceWindow": {
+      "type": "structure",
+      "members": {
+        "StartTime": "AWS::IoT::JobTemplate/MaintenanceWindow.StartTime",
+        "DurationInMinutes": "Integer"
+      }
+    },
+    "AWS::IoT::JobTemplate/MaintenanceWindow.StartTime": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::IoT::JobTemplate/MaximumPerMinute": {
+      "type": "integer"
+    },
+    "AWS::IoT::JobTemplate/MinNumberOfExecutedThings": {
+      "type": "integer"
+    },
+    "AWS::IoT::JobTemplate/NumberOfNotifiedThings": {
+      "type": "integer"
+    },
+    "AWS::IoT::JobTemplate/NumberOfSucceededThings": {
+      "type": "integer"
+    },
+    "AWS::IoT::JobTemplate/RateIncreaseCriteria": {
+      "type": "structure",
+      "members": {
+        "NumberOfNotifiedThings": "AWS::IoT::JobTemplate/NumberOfNotifiedThings",
+        "NumberOfSucceededThings": "AWS::IoT::JobTemplate/NumberOfSucceededThings"
+      }
+    },
+    "AWS::IoT::JobTemplate/RetryCriteria": {
+      "type": "structure",
+      "members": {
+        "NumberOfRetries": "Integer",
+        "FailureType": "AWS::IoT::JobTemplate/JobRetryFailureType"
+      }
+    },
+    "AWS::IoT::JobTemplate/RoleArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048
+    },
+    "AWS::IoT::JobTemplate/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::IoT::JobTemplate/Tag.Key",
+        "Value": "AWS::IoT::JobTemplate/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::IoT::JobTemplate/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::IoT::JobTemplate/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::IoT::JobTemplate/ThresholdPercentage": {
+      "type": "double"
+    },
+    "AWS::IoT::Logging": {
+      "type": "structure",
+      "members": {
+        "AccountId": "AWS::IoT::Logging.AccountId",
+        "RoleArn": "AWS::IoT::Logging.RoleArn",
+        "DefaultLogLevel": "String",
+        "EventConfigurations": "AWS::IoT::Logging.EventConfigurations"
+      },
+      "required": [
+        "AccountId",
+        "RoleArn",
+        "DefaultLogLevel"
+      ]
+    },
+    "AWS::IoT::Logging.AccountId": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 12,
+      "pattern": "^[0-9]{12}$"
+    },
+    "AWS::IoT::Logging.EventConfigurations": {
+      "type": "list",
+      "member": "AWS::IoT::Logging/EventConfiguration"
+    },
+    "AWS::IoT::Logging.RoleArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048
+    },
+    "AWS::IoT::Logging/EventConfiguration": {
+      "type": "structure",
+      "members": {
+        "EventType": "AWS::IoT::Logging/EventConfiguration.EventType",
+        "LogLevel": "String",
+        "LogDestination": "AWS::IoT::Logging/EventConfiguration.LogDestination"
+      },
+      "required": [
+        "EventType"
+      ]
+    },
+    "AWS::IoT::Logging/EventConfiguration.EventType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::IoT::Logging/EventConfiguration.LogDestination": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^(?!aws/)[a-zA-Z0-9_\\-/.#]+$"
+    },
+    "AWS::IoT::PolicyPrincipalAttachment": {
+      "type": "structure",
+      "members": {
+        "PolicyName": "String",
+        "Principal": "String"
+      },
+      "required": [
+        "PolicyName",
+        "Principal"
+      ]
+    },
+    "AWS::IoT::ThingGroup": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Arn": "String",
+        "ThingGroupName": "AWS::IoT::ThingGroup.ThingGroupName",
+        "ParentGroupName": "AWS::IoT::ThingGroup.ParentGroupName",
+        "QueryString": "AWS::IoT::ThingGroup.QueryString",
+        "ThingGroupProperties": "AWS::IoT::ThingGroup.ThingGroupProperties",
+        "Tags": "AWS::IoT::ThingGroup.Tags"
+      }
+    },
+    "AWS::IoT::ThingGroup.ParentGroupName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "[a-zA-Z0-9:_-]+"
+    },
+    "AWS::IoT::ThingGroup.QueryString": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "AWS::IoT::ThingGroup.Tags": {
+      "type": "list",
+      "member": "AWS::IoT::ThingGroup/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::IoT::ThingGroup.ThingGroupName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "[a-zA-Z0-9:_-]+"
+    },
+    "AWS::IoT::ThingGroup.ThingGroupProperties": {
+      "type": "structure",
+      "members": {
+        "AttributePayload": "AWS::IoT::ThingGroup/AttributePayload",
+        "ThingGroupDescription": "AWS::IoT::ThingGroup.ThingGroupProperties.ThingGroupDescription"
+      }
+    },
+    "AWS::IoT::ThingGroup.ThingGroupProperties.ThingGroupDescription": {
+      "type": "string",
+      "maxLength": 2028,
+      "pattern": "[\\p{Graph}\\x20]*"
+    },
+    "AWS::IoT::ThingGroup/AttributePayload": {
+      "type": "structure",
+      "members": {
+        "Attributes": "AWS::IoT::ThingGroup/AttributePayload.Attributes"
+      }
+    },
+    "AWS::IoT::ThingGroup/AttributePayload.Attributes": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::IoT::ThingGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::IoT::ThingGroup/Tag.Key",
+        "Value": "AWS::IoT::ThingGroup/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::IoT::ThingGroup/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "AWS::IoT::ThingGroup/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::IoT::ThingPrincipalAttachment": {
+      "type": "structure",
+      "members": {
+        "ThingName": "String",
+        "ThingPrincipalType": "String",
+        "Principal": "String"
+      },
+      "required": [
+        "ThingName",
+        "Principal"
+      ]
+    },
+    "AWS::IoT::ThingType": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "Arn": "String",
+        "ThingTypeName": "AWS::IoT::ThingType.ThingTypeName",
+        "DeprecateThingType": "Boolean",
+        "ThingTypeProperties": "AWS::IoT::ThingType.ThingTypeProperties",
+        "Tags": "AWS::IoT::ThingType.Tags"
+      }
+    },
+    "AWS::IoT::ThingType.Tags": {
+      "type": "list",
+      "member": "AWS::IoT::ThingType/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::IoT::ThingType.ThingTypeName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "[a-zA-Z0-9:_-]+"
+    },
+    "AWS::IoT::ThingType.ThingTypeProperties": {
+      "type": "structure",
+      "members": {
+        "SearchableAttributes": "AWS::IoT::ThingType.ThingTypeProperties.SearchableAttributes",
+        "ThingTypeDescription": "AWS::IoT::ThingType.ThingTypeProperties.ThingTypeDescription",
+        "Mqtt5Configuration": "AWS::IoT::ThingType.ThingTypeProperties.Mqtt5Configuration"
+      }
+    },
+    "AWS::IoT::ThingType.ThingTypeProperties.Mqtt5Configuration": {
+      "type": "structure",
+      "members": {
+        "PropagatingAttributes": "AWS::IoT::ThingType.ThingTypeProperties.Mqtt5Configuration.PropagatingAttributes"
+      }
+    },
+    "AWS::IoT::ThingType.ThingTypeProperties.Mqtt5Configuration.PropagatingAttributes": {
+      "type": "list",
+      "member": "AWS::IoT::ThingType/PropagatingAttribute",
+      "uniqueItems": true
+    },
+    "AWS::IoT::ThingType.ThingTypeProperties.SearchableAttributes": {
+      "type": "list",
+      "member": "AWS::IoT::ThingType.ThingTypeProperties.SearchableAttributes[]",
+      "maxItems": 3,
+      "uniqueItems": true
+    },
+    "AWS::IoT::ThingType.ThingTypeProperties.SearchableAttributes[]": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "[a-zA-Z0-9_.,@/:#-]+"
+    },
+    "AWS::IoT::ThingType.ThingTypeProperties.ThingTypeDescription": {
+      "type": "string",
+      "maxLength": 2028,
+      "pattern": "[\\p{Graph}\\x20]*"
+    },
+    "AWS::IoT::ThingType/PropagatingAttribute": {
+      "type": "structure",
+      "members": {
+        "UserPropertyKey": "AWS::IoT::ThingType/PropagatingAttribute.UserPropertyKey",
+        "ThingAttribute": "AWS::IoT::ThingType/PropagatingAttribute.ThingAttribute",
+        "ConnectionAttribute": "String"
+      },
+      "required": [
+        "UserPropertyKey"
+      ]
+    },
+    "AWS::IoT::ThingType/PropagatingAttribute.ThingAttribute": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "[a-zA-Z0-9_.,@/:#-]+"
+    },
+    "AWS::IoT::ThingType/PropagatingAttribute.UserPropertyKey": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "[a-zA-Z0-9:$.]+"
+    },
+    "AWS::IoT::ThingType/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::IoT::ThingType/Tag.Key",
+        "Value": "AWS::IoT::ThingType/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::IoT::ThingType/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "AWS::IoT::ThingType/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
     },
     "AWS::KinesisVideo::Stream": {
       "type": "structure",
