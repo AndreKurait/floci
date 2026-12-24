@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -15,11 +16,14 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 
 class DynamoDbJsonHandlerTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final RegionResolver REGIONS = new RegionResolver("us-east-1", "000000000000");
+    private static final DynamoDbRequestMetrics NO_METRICS = new DynamoDbRequestMetrics(null, null,
+            mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
 
     @Test
     void anotherAccountsTableArnIsDeniedBeforeTheBackendRuns() throws Exception {
@@ -27,7 +31,7 @@ class DynamoDbJsonHandlerTest {
         DynamoDbJsonHandler handler = new DynamoDbJsonHandler(call -> {
             calls.add(call);
             return new Reply(200, MAPPER.createObjectNode(), Map.of());
-        }, REGIONS, new DynamoDbTableKeyAuthorizer(null, null, mock(DynamoDbTableAccess.class), REGIONS));
+        }, REGIONS, new DynamoDbTableKeyAuthorizer(null, null, mock(DynamoDbTableAccess.class), REGIONS), NO_METRICS);
 
         AwsException denied = assertThrows(AwsException.class, () -> handler.handle("DescribeTable",
                 json("{\"TableName\":\"arn:aws:dynamodb:us-east-1:111111111111:table/orders\"}"), null));
@@ -108,7 +112,7 @@ class DynamoDbJsonHandlerTest {
         return new DynamoDbJsonHandler(call -> {
             calls.add(call);
             return new Reply(200, MAPPER.createObjectNode(), Map.of());
-        }, REGIONS, new DynamoDbTableKeyAuthorizer(null, null, mock(DynamoDbTableAccess.class), REGIONS));
+        }, REGIONS, new DynamoDbTableKeyAuthorizer(null, null, mock(DynamoDbTableAccess.class), REGIONS), NO_METRICS);
     }
 
     private static JsonNode json(String body) throws Exception {

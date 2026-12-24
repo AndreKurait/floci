@@ -422,13 +422,41 @@ minutes; overload suppresses uncertain idle claims. Reset and shutdown discard
 publisher state, and process loss can lose pending metrics. Publication checks
 the current table identity and GSI membership, but does not serialize CloudWatch
 storage with a concurrent table or index deletion. Metric history older than
-15 days is removed. Five-minute gauges sample observed changes rather than
-reconstructing an exact time-weighted history.
+15 days is removed, and an account keeps at most
+`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` samples in the namespace.
+Five-minute gauges sample observed changes rather than reconstructing an exact time-weighted history.
 
 This covers the eight native item APIs. Transactions, PartiQL, TTL, imports,
 DynamoDB Local and vector-specific metrics are separate paths. It supplies metrics
 for local workloads. Matching predefined policies use those real metrics through
 [Application Auto Scaling target tracking](applicationautoscaling.md#native-dynamodb-target-tracking).
+
+## CloudWatch request metrics
+
+Once a minute Floci publishes what the requests of the ended minute did, in `AWS/DynamoDB`, with the names and
+dimensions of the
+[DynamoDB developer guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/metrics-dimensions.html):
+
+| Metric | Dimensions | Counts |
+|---|---|---|
+| `SuccessfulRequestLatency` | `TableName`, `Operation` | How long each successful request took inside Floci, in milliseconds |
+| `ReturnedItemCount` | `TableName`, `Operation` | The items that each `Query`, `Scan` and reading `ExecuteStatement` returned |
+| `SystemErrors` | `TableName`, `Operation` | Requests that ended with an HTTP 500 |
+| `ConditionalCheckFailedRequests` | `TableName` | Writes whose condition was false |
+| `UserErrors` | none | All other requests that DynamoDB refused with an HTTP 400 |
+| `AccountMaxReads`, `AccountMaxWrites`, `AccountMaxTableLevelReads`, `AccountMaxTableLevelWrites` | none | The quotas of `DescribeLimits`, every five minutes in each account and Region with a table (native backend) |
+
+- The operations are the item operations, the batches, the transactions and those of PartiQL, whether the request comes
+  from a client, from API Gateway, AppSync or Step Functions, and with either backend.
+- A batch that names several tables has no `TableName`, as on AWS. AWS does not say what a transaction on several tables
+  has; Floci counts it for each of them. `BatchExecuteStatement` and `ExecuteTransaction` have `OperationType` (`Read` or
+  `Write`), too.
+- Nothing is published for what did not happen, so an alarm on `SystemErrors` has missing data until there is one. Floci
+  throttles no item request, so `ThrottledRequests` and the throttle events never have data.
+- `UserErrors` leaves out what Floci refuses before DynamoDB sees it: requests that IAM denies and bodies with a value of
+  the wrong type.
+- Not published are the metrics of `GetRecords`, `TransactionConflict`, `TimeToLiveDeletedItemCount`, the utilization
+  metrics and the dimension `Verb`.
 
 ## DynamoDB Local backend
 
