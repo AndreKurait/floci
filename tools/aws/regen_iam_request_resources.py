@@ -8894,6 +8894,58 @@ def with_map_keys(resources: list[dict], types: list[str], formats: dict[str, st
     return found
 
 
+def enum_keyed_maps(models: dict[str, dict], operation: str) -> list[tuple[str, dict]]:
+    """The maps of strings the operation's request body holds whose keys are an enum's values, top-level or in each
+    structure of a top-level list, by path, each with its key's shape: SES's BatchGetMetricData
+    `Queries[].Dimensions`, by `MetricDimensionName`, and ListRecommendations `Filter`, by
+    `ListRecommendationsFilterKey`."""
+    found = []
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        shapes = model["shapes"]
+        held = [(name, shapes[member["shape"]])
+                for name, member in shapes[spec["input"]["shape"]].get("members", {}).items()
+                if member.get("location") in BODY_LOCATIONS]
+        held += [(f"{name}[].{field}", shapes[nested["shape"]]) for name, shape in list(held) if shape["type"] == "list"
+                 for field, nested in shapes[shape["member"]["shape"]].get("members", {}).items()]
+        found += [(path, shapes[shape["key"]["shape"]]) for path, shape in held if shape["type"] == "map"
+                  and shapes[shape["key"]["shape"]].get("enum") and shapes[shape["value"]["shape"]]["type"] == "string"]
+    return found
+
+
+def with_enum_keys(resources: list[dict], types: list[str], formats: dict[str, str], models: dict[str, dict],
+                   operation: str) -> list[dict]:
+    """The resources, and a type no rule names that a key of a map of the request names (`enum_keyed_maps`): one named
+    after the type fills its one variable (SES's `Queries[].Dimensions.EMAIL_IDENTITY`, an `identity`, and its
+    `CONFIGURATION_SET`), and one documented to hold an ARN holds the type's where the documentation's example is one
+    of its format (`Filter.RESOURCE_ARN`, "The resource affected by the recommendation, with values like
+    arn:aws:ses:us-east-1:123456789012:identity/example.com"). A structure of a list whose map has none of the keys is
+    about every resource of the types, so it is checked on `*` (`elseAny`), beside what the others name."""
+    named = {kind for resource in resources for kind in _kinds(resource)}
+    found = list(resources)
+    for path, key in enum_keyed_maps(models, operation):
+        for value in key["enum"]:
+            said = re.search(rf"<code>{re.escape(value)}</code>(?P<said>.*?)(?:<li>|$)", key.get("documentation", ""),
+                             re.DOTALL)
+            examples = re.findall(r"<code>(arn:[^<]+)</code>", said.group("said")) if said else []
+            for kind in types:
+                own = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
+                if kind in named or not own:
+                    continue
+                if any(_format_pattern(formats[kind]).fullmatch(example) for example in examples):
+                    row = {"types": [kind], "arn": f"{path}.{value}"}
+                elif len(own) == 1 and related(stem(value), stem(kind)):
+                    row = {"type": kind, "fill": {own[0]: f"{path}.{value}"},
+                           **({"elseAny": True} if "[]" in path else {})}
+                else:
+                    continue
+                if row not in found:
+                    found.append(row)
+    return found
+
+
 def item_actions(source: dict, namespace: str) -> dict[str, str]:
     """The action each kind of a transaction's item is checked as, as the vendored transactions page pairs them, each
     sentence naming the kinds and then, in the same order, their operations or actions ("Permissions for Put, Update,
@@ -9313,6 +9365,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_partial_arns(resources, partial_arn_members(models, name, formats))
     resources = with_partial_arns(resources, prefixed_members(models, operation, formats))
     resources = with_map_keys(resources, types, formats, models, name)
+    resources = with_enum_keys(resources, types, formats, models, name)
     resources = with_launch_specifications(resources, operation, types, formats, models)
     resources = with_resource_names(resources, types, formats, models, name)
     resources = with_queried(resources, types, formats, models, name)
@@ -12228,7 +12281,7 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                                                                                        "defaults", "partialArn", "path",
                                                                                        "renames", "catalog", "used",
                                                                                        "inItsAccount", "unqualified", "route",
-                                                                                       "oneOf"}):
+                                                                                       "oneOf", "elseAny"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
     if "route" in resource and (not isinstance(resource["route"], str)
                                 or not re.fullmatch(r"(/[a-z0-9_]+)+", resource["route"])
@@ -12296,6 +12349,10 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     if not isinstance(fixed, dict) or set(fixed) - variables or set(fixed) & set(fill) or not all(
             isinstance(value, str) for value in fixed.values()):
         return [f"{operation} fixes {fixed!r}, which are no variables of {kinds[0]}'s ARN no member fills, or no values"]
+    if "elseAny" in resource and (resource["elseAny"] is not True or set(resource) != {"type", "fill", "elseAny"}
+                                  or len(fill) != 1 or not re.fullmatch(r"\w+\[\](\.\w+)+", next(iter(fill.values())))):
+        return [f"{operation} names {resource!r} with elseAny, not true for one a field of each of a list's structures "
+                f"alone names"]
     one_of = resource.get("oneOf", {})
     if "oneOf" in resource and (set(resource) != {"type", "fill", "oneOf"} or not isinstance(one_of, dict)
                                 or len(one_of) != 1 or set(one_of) | set(fill) != variables or set(one_of) & set(fill)

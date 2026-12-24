@@ -3452,6 +3452,30 @@ class RequestResourcesTest {
                 "111111111111", null, Map.of("analyzerName", "a")));
     }
 
+    /**
+     * SES's BatchGetMetricData is checked on the identity and the configuration set each of its queries is by, and on
+     * any beside them where a query is by neither, so a query of the whole account is no less than that.
+     */
+    @Test
+    void eachMetricQueryIsOnWhatItIsByOrOnAny() {
+        String arn = "arn:aws:ses:us-east-1:111111111111:";
+        String identity = "{\"Id\":\"a\",\"Dimensions\":{\"EMAIL_IDENTITY\":\"example.com\"}}";
+        String set = "{\"Id\":\"b\",\"Dimensions\":{\"CONFIGURATION_SET\":\"news\",\"ISP\":\"UNKNOWN_ISP\"}}";
+        assertEquals(List.of(arn + "identity/example.com", arn + "configuration-set/news"), metrics(identity, set));
+        for (String any : List.of("{\"Id\":\"c\"}", "{\"Id\":\"c\",\"Dimensions\":null}", "null",
+                "{\"Id\":\"c\",\"Dimensions\":{\"ISP\":\"UNKNOWN_ISP\"}}",
+                "{\"Id\":\"c\",\"Dimensions\":{\"EMAIL_IDENTITY\":\"\"}}")) {
+            assertEquals(List.of(arn + "identity/example.com", "*"), metrics(identity, any), any);
+        }
+        assertEquals(List.of(), metrics());
+    }
+
+    private static List<String> metrics(String... queries) {
+        return RequestResources.of("ses:BatchGetMetricData",
+                rest("POST", "{\"Queries\":[" + String.join(",", queries) + "]}", Map.of()), "aws", "us-east-1",
+                "111111111111", null, Map.of());
+    }
+
     /** An MWAA login is checked on each Airflow role the table lists for the environment its path names. */
     @Test
     void anMwaaLoginNamesEachAirflowRoleOfItsEnvironment() {

@@ -13,6 +13,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -40,6 +42,9 @@ class SesV2IamEnforcementIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     private static final String ACCOUNT = "111111111111";
+
+    /** The Region the metrics are read in, whose Virtual Deliverability Manager no other test here turns on. */
+    private static final String METRICS_REGION = "eu-north-1";
 
     /** The user {@link #userWithPolicy} made with each access key, by the key. */
     private final Map<String, String> users = new HashMap<>();
@@ -140,6 +145,83 @@ class SesV2IamEnforcementIntegrationTest {
     }
 
     /** So is a v1 Query request, by the members its {@code Action}'s request names. */
+    /**
+     * Metrics are read on the identity or the configuration set each query is by: a grant on them is enough, a deny on
+     * one holds, and a query by neither is of the whole account, whatever the others are by.
+     */
+    @Test
+    void metricsAreReadOnTheIdentityAndTheConfigurationSetEachQueryIsBy() {
+        given().contentType("application/json").header("Authorization", auth(ACCOUNT, METRICS_REGION, "ses"))
+            .body("{\"VdmAttributes\":{\"VdmEnabled\":\"ENABLED\"}}")
+        .when().put("/v2/email/account/vdm").then().statusCode(200);
+        String arn = "arn:aws:ses:" + METRICS_REGION + ":" + ACCOUNT + ":";
+        String identity = metricQuery("a", "\"EMAIL_IDENTITY\":\"metrics.example.com\"");
+        String set = metricQuery("b", "\"CONFIGURATION_SET\":\"metrics-set\"");
+        String account = metricQuery("c", "\"ISP\":\"UNKNOWN_ISP\"");
+
+        String granted = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:BatchGetMetricData",
+                  "Resource":["%1$sidentity/metrics.example.com","%1$sconfiguration-set/metrics-set"]}]}"""
+                .formatted(arn));
+        metrics(granted, identity, set).then().statusCode(200);
+        assertAccessDenied(metrics(granted, metricQuery("a", "\"EMAIL_IDENTITY\":\"other.example.com\"")));
+        assertAccessDenied(metrics(granted, identity, account));
+
+        String denied = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ses:BatchGetMetricData","Resource":"*"},
+                  {"Effect":"Deny","Action":"ses:BatchGetMetricData","Resource":"%sconfiguration-set/metrics-set"}]}"""
+                .formatted(arn));
+        metrics(denied, identity, account).then().statusCode(200);
+        assertAccessDenied(metrics(denied, identity, set));
+
+        // A query reads an identity's sends by its name in any case, so a deny on the identity holds for each.
+        String deniedIdentity = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ses:BatchGetMetricData","Resource":"*"},
+                  {"Effect":"Deny","Action":"ses:BatchGetMetricData","Resource":"%sidentity/metrics.example.com"}]}"""
+                .formatted(arn));
+        assertAccessDenied(metrics(deniedIdentity, metricQuery("a", "\"EMAIL_IDENTITY\":\"Metrics.Example.com\"")));
+        metrics(deniedIdentity, set).then().statusCode(200);
+    }
+
+    private static String metricQuery(String id, String dimension) {
+        return """
+                {"Id":"%s","Namespace":"VDM","Metric":"SEND","Dimensions":{%s},"StartDate":%d,"EndDate":%d}"""
+                .formatted(id, dimension, Instant.now().minus(Duration.ofDays(1)).getEpochSecond(),
+                        Instant.now().plus(Duration.ofDays(1)).getEpochSecond());
+    }
+
+    private static Response metrics(String accessKeyId, String... queries) {
+        return given().contentType("application/json")
+            .header("Authorization", auth(accessKeyId, METRICS_REGION, "ses"))
+            .body("{\"Queries\":[" + String.join(",", queries) + "]}")
+        .when().post("/v2/email/metrics/batch");
+    }
+
+    /** Recommendations filtered by a resource's ARN are read on it, and without that filter on every one. */
+    @Test
+    void recommendationsAreReadOnTheIdentityTheyAreFilteredBy() {
+        String arn = identityArn("advised.example.com");
+        String granted = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:ListRecommendations",
+                  "Resource":"%s"}]}""".formatted(arn));
+        recommendations(granted, "{\"Filter\":{\"RESOURCE_ARN\":\"" + arn + "\"}}").then().statusCode(200);
+        assertAccessDenied(recommendations(granted, "{\"Filter\":{\"TYPE\":\"DKIM\"}}"));
+
+        String denied = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ses:ListRecommendations","Resource":"*"},
+                  {"Effect":"Deny","Action":"ses:ListRecommendations","Resource":"%s"}]}""".formatted(arn));
+        recommendations(denied, "{\"Filter\":{\"TYPE\":\"DKIM\"}}").then().statusCode(200);
+        assertAccessDenied(recommendations(denied, "{\"Filter\":{\"RESOURCE_ARN\":\"" + arn + "\"}}"));
+    }
+
+    private static Response recommendations(String accessKeyId, String body) {
+        return given().contentType("application/json").header("Authorization", auth(accessKeyId, "ses")).body(body)
+            .when().post("/v2/email/vdm/recommendations");
+    }
+
     @Test
     void aV1RequestIsCheckedOnTheConfigurationSetItNames() {
         String allowed = createConfigurationSet();

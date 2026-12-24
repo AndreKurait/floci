@@ -6986,6 +6986,39 @@ def test_a_map_keyed_by_the_shape_a_types_name_has_names_that_type_by_its_keys()
     assert r.FILL_PATH_RE.match("RequestItems{}") and r.FILL_PATH_RE.match("TransactItems[].Put.TableName")
 
 
+def test_a_key_of_a_map_whose_keys_are_an_enum_names_the_type_it_is_named_after():
+    def model(member):
+        return {"metadata": {"protocol": "rest-json"}, "operations": {"Read": {"input": {"shape": "In"}}}, "shapes": {
+            "In": {"type": "structure", "members": {"Ask": {"shape": member}}},
+            "Asks": {"type": "list", "member": {"shape": "Ask"}},
+            "Ask": {"type": "structure", "members": {"By": {"shape": "Map"}}},
+            "Map": {"type": "map", "key": {"shape": "Key"}, "value": {"shape": "Value"}},
+            "Free": {"type": "map", "key": {"shape": "Value"}, "value": {"shape": "Value"}},
+            "Key": {"type": "string", "enum": ["EMAIL_IDENTITY", "ISP", "RESOURCE_ARN"], "documentation":
+                    "<li><p><code>ISP</code> – The provider.</p></li> <li><p><code>RESOURCE_ARN</code> – The "
+                    "resource, with values like <code>arn:aws:ses:us-east-1:123456789012:set/one</code>.</p></li>"},
+            "Value": {"type": "string"}}}
+
+    prefix = "arn:${Partition}:ses:${Region}:${Account}:"
+    formats = {"identity": prefix + "identity/${IdentityName}", "set": prefix + "set/${SetName}"}
+    types = ["identity", "set"]
+    # A list's structure naming none is about every one of them, as a map of the request itself naming none is.
+    identity = {"type": "identity", "fill": {"IdentityName": "Ask[].By.EMAIL_IDENTITY"}, "elseAny": True}
+    assert r.with_enum_keys([], types, formats, {"ses": model("Asks")}, "Read") == [
+        identity, {"types": ["set"], "arn": "Ask[].By.RESOURCE_ARN"}]
+    assert r.with_enum_keys([], ["identity"], formats, {"ses": model("Map")}, "Read") == [
+        {"type": "identity", "fill": {"IdentityName": "Ask.EMAIL_IDENTITY"}}]
+    # A type a rule already names, and a map keyed by any string, add nothing.
+    named = [{"type": "identity", "fill": {"IdentityName": "Name"}}]
+    assert r.with_enum_keys(named, ["identity"], formats, {"ses": model("Asks")}, "Read") == named
+    assert r.with_enum_keys([], types, formats, {"ses": model("Free")}, "Read") == []
+    assert r._resource_problems("ses:Read", identity, {"identity"}, formats) == []
+    for wrong in (dict(identity, elseAny=False), dict(identity, when={"Name": ["a"]}),
+                  dict(identity, fill={"IdentityName": "Ask.EMAIL_IDENTITY"})):
+        assert any("with elseAny" in problem for problem in
+                   r._resource_problems("ses:Read", wrong, {"identity"}, formats)), wrong
+
+
 def test_a_statement_resource_names_its_member_verb_and_every_variable_of_its_types():
     good = {"types": ["index", "table"], "statement": "Statements[].Statement", "verb": "SELECT",
             "names": {"TableName": "table", "IndexName": "index"}}

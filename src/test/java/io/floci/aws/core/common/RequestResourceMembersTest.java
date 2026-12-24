@@ -505,6 +505,30 @@ class RequestResourceMembersTest {
         }
     }
 
+    /** A row a field of each of a list's structures alone names may say one naming none is about every resource. */
+    @Test
+    void aRowAListsStructuresNameMayBeOfAnyForOneNamingNone() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "identity": "arn:${Partition}:example:${Region}:${Account}:identity/${IdentityName}"
+                  }},
+                  "operations": {"example:Read": {"resources": [
+                    {"type": "identity", "fill": {"IdentityName": "Queries[].By.IDENTITY"}, "elseAny": true}
+                  ]}}
+                }
+                """);
+        assertTrue(parse(document.toString()).operations().get("example:Read").getFirst().elseAny());
+        for (String invalid : List.of("{\"elseAny\": false}", "{\"fill\": {\"IdentityName\": \"By.IDENTITY\"}}",
+                "{\"fill\": {\"IdentityName\": \"Queries[]\"}}", "{\"when\": {\"Name\": [\"a\"]}}")) {
+            ObjectNode changed = document.deepCopy();
+            ObjectNode row = (ObjectNode) changed.path("operations").path("example:Read").path("resources").get(0);
+            MAPPER.readTree(invalid).properties().forEach(field -> row.set(field.getKey(), field.getValue()));
+            assertThrows(IllegalStateException.class, () -> parse(changed.toString()), invalid);
+        }
+    }
+
     /**
      * The types the table gives as lying within a type's format are its narrower ones, which an ARN fitting both is
      * read as; a list naming a type its namespace has no format for, the type itself, or nothing, is refused.
@@ -1425,7 +1449,10 @@ class RequestResourceMembersTest {
                     if (elements.isEmpty() && given.keySet().stream().noneMatch(Member::map)) {
                         ContainerRequestContext sentForm = routedAt(sentWith(servedBy(form(form.toString()),
                                 resource.endpoint(), protocol), query, headers), resource.route());
-                        assertEquals(beside(named, operation.getKey(), resource, table, namespace, false),
+                        // No form names a resource each of a list's structures names or else is about any of.
+                        List<String> formNamed = resource.elseAny()
+                                ? Stream.concat(named.stream(), Stream.of("*")).toList() : named;
+                        assertEquals(beside(formNamed, operation.getKey(), resource, table, namespace, false),
                                 RequestResources.of(operation.getKey(), sentForm, "aws", "us-east-1", "000000000000",
                                         stored, labels), form + " " + labels + " " + query + " " + headers);
                     }

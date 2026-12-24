@@ -1425,7 +1425,30 @@ public final class RequestResources {
                 fill(operation, arns, resource, formats, form, body, partition, region, accountId, stored);
             }
         }
+        if (anElementNamesNone(resources, form, body)) {
+            arns.add("*");
+        }
         return List.copyOf(arns);
+    }
+
+    /**
+     * Whether a structure of a list the {@code elseAny} resources are read from names none of them, so it is about
+     * every one ({@code *}), whatever the list's others name. A form, which no operation marked so is sent as, does.
+     */
+    private static boolean anElementNamesNone(List<RequestResourceMembers.Resource> resources,
+                                              Map<String, String> form, JsonNode body) {
+        Map<String, List<RequestResourceMembers.Member>> fields = new LinkedHashMap<>();
+        for (RequestResourceMembers.Resource resource : resources) {
+            if (resource.elseAny()) {
+                RequestResourceMembers.Member member = resource.fill().values().iterator().next();
+                fields.computeIfAbsent(member.name(), list -> new ArrayList<>()).add(member.field());
+            }
+        }
+        if (fields.isEmpty() || body == null) {
+            return !fields.isEmpty() && !form.isEmpty();
+        }
+        return fields.entrySet().stream().anyMatch(list -> body.path(list.getKey()).valueStream().anyMatch(
+                element -> list.getValue().stream().allMatch(field -> values(Map.of(), element, field).isEmpty())));
     }
 
     /**

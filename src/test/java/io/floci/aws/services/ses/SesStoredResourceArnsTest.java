@@ -36,9 +36,11 @@ class SesStoredResourceArnsTest {
     private static final String DOMAIN = "example.com";
     private static final String ADDRESS = "sender@" + DOMAIN;
     private static final String PREFIX = "arn:aws:ses:us-east-1:000000000000:configuration-set/";
+    private static final String IDENTITY = "arn:aws:ses:us-east-1:000000000000:identity/";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private SesService service;
+    private SesIdentityService identities;
     private SesStoredResourceArns stored;
 
     @BeforeEach
@@ -46,8 +48,9 @@ class SesStoredResourceArnsTest {
         SesServiceTestBuilder builder = SesServiceTestBuilder.create();
         service = builder.build();
         stored = new SesStoredResourceArns(service);
-        builder.identityService().verifyEmailIdentity(ADDRESS, REGION);
-        builder.identityService().verifyDomainIdentity(DOMAIN, REGION);
+        identities = builder.identityService();
+        identities.verifyEmailIdentity(ADDRESS, REGION);
+        identities.verifyDomainIdentity(DOMAIN, REGION);
         for (String name : new String[] {"address-set", "domain-set"}) {
             service.createConfigurationSet(new ConfigurationSet(name), REGION);
         }
@@ -187,6 +190,27 @@ class SesStoredResourceArnsTest {
                 .build());
         assertEquals(List.of(BulkEmailEntryResult.Status.SUCCESS),
                 results.stream().map(BulkEmailEntryResult::getStatus).toList());
+    }
+
+    /** A metric query reads an identity's sends by its name in any case, so it is on that identity. */
+    @Test
+    void aMetricQueryIsOnTheIdentityItsNameIsInAnyCase() {
+        assertEquals(Optional.of(IDENTITY + DOMAIN), metricIdentity("EXAMPLE.com"));
+        assertEquals(Optional.of(IDENTITY + ADDRESS), metricIdentity("Sender@Example.com"));
+        assertEquals(Optional.of(IDENTITY + "unknown.example.org"), metricIdentity("Unknown.example.org"));
+
+        identities.verifyDomainIdentity("Mixed.example.net", REGION);
+        assertEquals(Optional.of(IDENTITY + "Mixed.example.net"), metricIdentity("Mixed.example.net"));
+        assertEquals(Optional.of(IDENTITY + "Mixed.example.net"), metricIdentity("mixed.example.net"));
+
+        assertEquals(Optional.empty(),
+                stored.resolveNamedForOperation("ses:GetEmailIdentity", "identity", "EXAMPLE.com", REGION));
+        assertEquals(Optional.empty(), stored.resolveNamedForOperation("ses:BatchGetMetricData",
+                "configuration-set", "Set", REGION));
+    }
+
+    private Optional<String> metricIdentity(String name) {
+        return stored.resolveNamedForOperation("ses:BatchGetMetricData", "identity", name, REGION);
     }
 
     @Test

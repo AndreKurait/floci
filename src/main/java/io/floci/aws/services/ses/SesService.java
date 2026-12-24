@@ -1050,6 +1050,21 @@ public class SesService {
     }
 
     /**
+     * The ARN of the caller's identity whose sends a metric query by {@code name} reads: {@link SesMetricData} matches
+     * a name without regard to case, so another spelling of an identity's name is that identity. It is the one in
+     * lower case, unless SES holds one only as given, or only in other letters.
+     */
+    public String metricIdentityArn(String name, String region) {
+        String lowerCase = name.toLowerCase(Locale.ROOT);
+        List<String> alike = identityService.listIdentities(null, region).stream().map(Identity::getIdentity)
+                .filter(name::equalsIgnoreCase).toList();
+        String identity = alike.isEmpty() || alike.contains(lowerCase) ? lowerCase
+                : alike.contains(name) ? name : alike.getFirst();
+        return AwsArnUtils.Arn.of("ses", region, callerAccountId(), SesResourceType.IDENTITY.resource(identity))
+                .toString();
+    }
+
+    /**
      * The default configuration set of the identity a send from {@code source} uses, as
      * {@code recorded} reads each identity's: its email address's, else its domain's, as an
      * address's default overrides its domain's; empty where neither records one.

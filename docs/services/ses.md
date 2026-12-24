@@ -619,7 +619,9 @@ route botocore's model gives its operation, a v1 request by its `Action`. Each i
 the generated table of request resources reads from the request, as for every namespace that table reads:
 an identity by its name (`identity/<name>`), a configuration set, a template or a contact list by theirs,
 an ARN member by the ARN it holds; an operation naming none of the types its action acts on is checked on
-`*`. A create that carries tags also needs `ses:TagResource`, and an event destination or a receipt rule
+`*`. `BatchGetMetricData` is checked on the identity, in whatever case the query writes its name, and the
+configuration set of each query's `Dimensions`, and on `*` too when one of its queries has neither;
+`ListRecommendations` is checked on the identity its `RESOURCE_ARN` filter names. A create that carries tags also needs `ses:TagResource`, and an event destination or a receipt rule
 that names a role `iam:PassRole` for it. A v2 `SendEmail` is authorized as `ses:SendEmail` whatever its
 content: `ses:SendRawEmail` is a v1 action. v1 and v2 share the operation in that table, and a request is read
 for its own API's members alone: a v1 `SendEmail` names its identity by its `SourceArn`, a v2 one by its
