@@ -270,7 +270,7 @@ AWS::IAM::RolePolicy	own
 AWS::IAM::SAMLProvider	own
 AWS::IAM::ServerCertificate	own
 AWS::IAM::ServiceLinkedRole	own
-AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
+AWS::IAM::User	own
 AWS::IAM::UserPolicy	own
 AWS::IAM::UserToGroupAddition	own
 AWS::IoT::Authorizer	own

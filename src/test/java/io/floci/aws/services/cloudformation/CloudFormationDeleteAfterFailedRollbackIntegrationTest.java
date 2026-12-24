@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * in. A failed update whose rollback cannot restore a resource leaves it {@code UPDATE_FAILED} with
  * its physical id, and the stack in {@code UPDATE_ROLLBACK_FAILED}; deleting that stack must still
  * delete the resource rather than report {@code DELETE_COMPLETE} and leave it behind
- * (floci-io/floci#4467). The resources that cannot roll back are an IAM role and an IAM user.
+ * (floci-io/floci#4467). The resources that cannot roll back are an IAM role and a Kinesis stream.
  */
 @QuarkusTest
 class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
@@ -34,30 +34,34 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260926/us-east-1/iam/aws4_request";
     private static final String LOGS_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260926/us-east-1/logs/aws4_request";
+    private static final String KINESIS_AUTH =
+            "AWS4-HMAC-SHA256 Credential=test/20260926/us-east-1/kinesis/aws4_request";
 
     @Test
     void deleteStackAfterUpdateRollbackFailedDeletesUpdateFailedResources() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "delete-after-rollback-failed-" + suffix;
         String roleName = "delete-after-rollback-failed-role-" + suffix;
-        String userName = "delete-after-rollback-failed-user-" + suffix;
+        String streamName = "delete-after-rollback-failed-stream-" + suffix;
         String outsideGroup = "/delete-after-rollback-failed/" + suffix + "/outside";
 
         logs("CreateLogGroup", "{\"logGroupName\":\"" + outsideGroup + "\"}").then().statusCode(200);
         try {
             String stackId = XmlParser.extractFirst(
-                    cfn("CreateStack", stackName, template(roleName, userName, null)).then().statusCode(200)
+                    cfn("CreateStack", stackName, template(roleName, streamName, null)).then().statusCode(200)
                             .extract().asString(),
                     "StackId", null);
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
 
-            // Role and User both change, then Dup collides with the group created outside the stack.
+            // Role and Stream both change, then Dup collides with the group created outside the stack.
             // Neither type rolls an update back, so both are left UPDATE_FAILED with their physical ids.
-            cfn("UpdateStack", stackName, template(roleName, userName, outsideGroup)).then().statusCode(200);
+            cfn("UpdateStack", stackName, template(roleName, streamName, outsideGroup)).then().statusCode(200);
             assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stackName).status());
             Map<String, String> statuses = resourceStatuses(stackName);
             assertEquals("UPDATE_FAILED", statuses.get("Role"), statuses.toString());
-            assertEquals("UPDATE_FAILED", statuses.get("User"), statuses.toString());
+            assertEquals("UPDATE_FAILED", statuses.get("Stream"), statuses.toString());
+            kinesis("DescribeStreamSummary", "{\"StreamName\":\"" + streamName + "\"}").then().statusCode(200)
+                .body(containsString(streamName));
 
             cfn("DeleteStack", stackName, null).then().statusCode(200);
             CfnStackWaits.awaitStackDeleted(stackName);
@@ -72,16 +76,9 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
             .then()
                 .statusCode(404)
                 .body(containsString("<Code>NoSuchEntity</Code>"));
-            given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", IAM_AUTH)
-                .formParam("Action", "GetUser")
-                .formParam("UserName", userName)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(404)
-                .body(containsString("<Code>NoSuchEntity</Code>"));
+            kinesis("DescribeStreamSummary", "{\"StreamName\":\"" + streamName + "\"}").then()
+                .statusCode(400)
+                .body(containsString("ResourceNotFoundException"));
             // The group Dup collided with was never the stack's, so it survives.
             logs("DescribeLogGroups", "{\"logGroupNamePrefix\":\"" + outsideGroup + "\"}").then()
                 .statusCode(200)
@@ -91,9 +88,9 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
                     cfn("DescribeStackEvents", stackId, null).then().statusCode(200).extract().asString(),
                     "member");
             assertDeleteComplete(events, "Role", roleName);
-            assertDeleteComplete(events, "User", userName);
+            assertDeleteComplete(events, "Stream", streamName);
         } finally {
-            // Best effort and unchecked, so a failed assertion above is not masked. The role and user
+            // Best effort and unchecked, so a failed assertion above is not masked. The role and stream
             // are deleted directly because a regression would leave them behind DeleteStack.
             cfn("DeleteStack", stackName, null);
             given()
@@ -103,13 +100,7 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
                 .formParam("RoleName", roleName)
             .when()
                 .post("/");
-            given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", IAM_AUTH)
-                .formParam("Action", "DeleteUser")
-                .formParam("UserName", userName)
-            .when()
-                .post("/");
+            kinesis("DeleteStream", "{\"StreamName\":\"" + streamName + "\"}");
             logs("DeleteLogGroup", "{\"logGroupName\":\"" + outsideGroup + "\"}");
         }
     }
@@ -127,15 +118,15 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
         return XmlParser.extractPairs(body, "StackResources", "LogicalResourceId", "ResourceStatus");
     }
 
-    /** The role and user, changed and joined by a colliding log group when outsideGroup is set. */
-    private static String template(String roleName, String userName, String outsideGroup) {
+    /** The role and stream, changed and joined by a colliding log group when outsideGroup is set. */
+    private static String template(String roleName, String streamName, String outsideGroup) {
         String rolePrincipal = outsideGroup == null ? "lambda.amazonaws.com" : "events.amazonaws.com";
-        String userPath = outsideGroup == null ? "/" : "/changed/";
+        int retention = outsideGroup == null ? 24 : 48;
         String dup = outsideGroup == null ? "" : """
                 ,
                 "Dup": {
                   "Type": "AWS::Logs::LogGroup",
-                  "DependsOn": ["Role", "User"],
+                  "DependsOn": ["Role", "Stream"],
                   "Properties": {"LogGroupName": "%s"}
                 }""".formatted(outsideGroup);
         return """
@@ -155,13 +146,13 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
                         }
                       }
                     },
-                    "User": {
-                      "Type": "AWS::IAM::User",
-                      "Properties": {"UserName": "%s", "Path": "%s"}
+                    "Stream": {
+                      "Type": "AWS::Kinesis::Stream",
+                      "Properties": {"Name": "%s", "RetentionPeriodHours": %d}
                     }%s
                   }
                 }
-                """.formatted(roleName, rolePrincipal, userName, userPath, dup);
+                """.formatted(roleName, rolePrincipal, streamName, retention, dup);
     }
 
     private static Response cfn(String action, String stackName, String templateBody) {
@@ -175,6 +166,18 @@ class CloudFormationDeleteAfterFailedRollbackIntegrationTest {
                 .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM");
         }
         return request.when().post("/");
+    }
+
+    private static Response kinesis(String target, String body) {
+        return given()
+            .config(RestAssured.config().encoderConfig(EncoderConfig.encoderConfig()
+                    .encodeContentTypeAs("application/x-amz-json-1.1", ContentType.TEXT)))
+            .header("Authorization", KINESIS_AUTH)
+            .header("X-Amz-Target", "Kinesis_20131202." + target)
+            .contentType("application/x-amz-json-1.1")
+            .body(body)
+        .when()
+            .post("/");
     }
 
     private static Response logs(String target, String body) {

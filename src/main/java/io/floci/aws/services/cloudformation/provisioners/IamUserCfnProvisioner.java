@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
 import io.floci.aws.services.iam.model.AccessKey;
@@ -10,8 +12,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -21,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * CloudFormation provisioning for {@code AWS::IAM::User}, moved out of the
@@ -30,11 +36,13 @@ import java.util.Set;
 public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(IamUserCfnProvisioner.class);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final String INLINE_NAMES_ATTR = "__FlociInlinePolicyNames";
     private static final String MANAGED_ARNS_ATTR = "__FlociManagedPolicyArns";
     private static final String GROUPS_ATTR = "__FlociGroups";
     private static final String USER_ID_ATTR = "__FlociUserId";
+    private static final String SNAPSHOT = CfnRollback.IAM_USER_UPDATE_SNAPSHOT_ATTR;
 
     private final CfnIam iam;
 
@@ -47,6 +55,26 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
     /** The template's {@code LoginProfile}: the console password and whether the user must change it. */
     private record LoginProfileSetting(String password, boolean passwordResetRequired) {}
+
+    /**
+     * What an update did to the console password: made a profile, deleted the one the template dropped, or
+     * wrote a new password, and the reset flag the profile had when the update changed it.
+     */
+    private record LoginProfileChange(boolean created, boolean deleted, boolean passwordChanged,
+                                      Boolean previousResetRequired) {
+        static final LoginProfileChange NONE = new LoginProfileChange(false, false, false, null);
+    }
+
+    /** The user as the update found it: what the rollback puts back, and the tracked sets it carried. */
+    private record UserBefore(String userName, String userId, String path, String permissionsBoundary,
+                              Set<String> groups, Set<String> managedPolicyArns, Map<String, String> inlinePolicies,
+                              Map<String, String> tags, Set<String> trackedGroups, Set<String> trackedManagedArns,
+                              Set<String> trackedInlineNames) {}
+
+    /** What the update asked of the user, which names the rollback may touch. */
+    private record UserAfter(Collection<String> groups, Collection<String> managedPolicyArns,
+                             Collection<String> inlinePolicyNames, Collection<String> tagKeys,
+                             LoginProfileChange loginProfile) {}
 
     @Override
     public Set<String> resourceTypes() {
@@ -118,6 +146,9 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         Set<String> originalPolicyArns = new HashSet<>(user.getAttachedPolicyArns());
         Map<String, String> originalInlinePolicies = new HashMap<>(user.getInlinePolicies());
         Map<String, String> originalTags = new HashMap<>(user.getTags());
+        UserBefore before = new UserBefore(resolvedUserName, priorUserId, priorPath, priorPermissionsBoundary,
+                originalGroups, originalPolicyArns, originalInlinePolicies, originalTags, previousGroups,
+                previousManagedArns, previousInlineNames);
 
         Map<String, String> tagUpdates = new HashMap<>();
         for (Map.Entry<String, String> entry : tags.entrySet()) {
@@ -146,6 +177,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         final String userIdToRestore = priorUserId;
         final String boundaryToRestore = priorPermissionsBoundary;
         boolean boundaryChangedByThisAttempt = false;
+        LoginProfileChange loginProfileChange = LoginProfileChange.NONE;
 
         try {
             // createUser() only applies PermissionsBoundary on first create. On adoption, set a
@@ -231,7 +263,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
             // Last, so the one write that can be refused for the password alone (the account's password
             // policy) leaves every earlier change to be rolled back by the handler below.
-            applyLoginProfile(resolvedUserName, loginProfile, loginProfileDropped);
+            loginProfileChange = applyLoginProfile(resolvedUserName, loginProfile, loginProfileDropped);
         } catch (RuntimeException failure) {
             boolean cleanupSucceeded = true;
 
@@ -337,6 +369,10 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         CfnTrackedSets.write(r, INLINE_NAMES_ATTR, inlineWrittenByThisAttempt);
         CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, canonicalPolicyArns);
         CfnTrackedSets.write(r, GROUPS_ATTR, groups);
+        if (ctx.isUpdate()) {
+            recordUpdateSnapshot(r, createdUser, before, new UserAfter(groups, canonicalPolicyArns,
+                    inlineWrittenByThisAttempt, tags.keySet(), loginProfileChange));
+        }
     }
 
     /** Null when the template has no {@code LoginProfile}; a profile without a {@code Password} is refused. */
@@ -357,25 +393,22 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
      * Creates the user's console password, or changes only what the template changed on the one it has: a
      * password that is already the stored one is not written again, as the account's reuse rule would refuse
      * it. A template that drops {@code LoginProfile} deletes the profile it declared before; one the stack
-     * never declared stays.
+     * never declared stays. Returns what it did, for the rollback.
      */
-    private void applyLoginProfile(String userName, LoginProfileSetting setting, boolean dropped) {
+    private LoginProfileChange applyLoginProfile(String userName, LoginProfileSetting setting, boolean dropped) {
         if (setting == null) {
-            if (dropped) {
-                CfnDeletes.safeDelete("login profile on user", userName,
-                        () -> iam.deleteLoginProfile(userName), "NoSuchEntity");
+            if (!dropped) {
+                return LoginProfileChange.NONE;
             }
-            return;
+            boolean existed = currentLoginProfile(userName) != null;
+            CfnDeletes.safeDelete("login profile on user", userName,
+                    () -> iam.deleteLoginProfile(userName), "NoSuchEntity");
+            return new LoginProfileChange(false, existed, false, null);
         }
-        LoginProfile current;
-        try {
-            current = iam.getLoginProfile(userName);
-        } catch (AwsException e) {
-            if (!"NoSuchEntity".equals(e.getErrorCode())) {
-                throw e;
-            }
+        LoginProfile current = currentLoginProfile(userName);
+        if (current == null) {
             iam.createLoginProfile(userName, setting.password(), setting.passwordResetRequired());
-            return;
+            return new LoginProfileChange(true, false, false, null);
         }
         String password = setting.password().equals(current.getPassword()) ? null : setting.password();
         Boolean resetRequired = setting.passwordResetRequired() == current.isPasswordResetRequired()
@@ -383,10 +416,235 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         if (password != null || resetRequired != null) {
             iam.updateLoginProfile(userName, password, resetRequired);
         }
+        return new LoginProfileChange(false, false, password != null,
+                resetRequired == null ? null : current.isPasswordResetRequired());
+    }
+
+    /** The user's console password profile, or null when it has none. */
+    private LoginProfile currentLoginProfile(String userName) {
+        try {
+            return iam.getLoginProfile(userName);
+        } catch (AwsException e) {
+            if (!"NoSuchEntity".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return null;
+        }
+    }
+
+    private static void recordUpdateSnapshot(StackResource r, boolean created, UserBefore before, UserAfter after) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("userName", before.userName());
+        snapshot.put("created", created);
+        putNames(snapshot, "trackedGroups", before.trackedGroups());
+        putNames(snapshot, "trackedManagedArns", before.trackedManagedArns());
+        putNames(snapshot, "trackedInlineNames", before.trackedInlineNames());
+        if (!created) {
+            snapshot.put("userId", before.userId());
+            snapshot.put("path", before.path());
+            snapshot.put("permissionsBoundary", before.permissionsBoundary());
+            Set<String> groups = touched(before.trackedGroups(), after.groups());
+            putNames(snapshot, "groupsTouched", groups);
+            putNames(snapshot, "groupsHeld", held(groups, before.groups()));
+            Set<String> managed = touched(before.trackedManagedArns(), after.managedPolicyArns());
+            putNames(snapshot, "managedPolicyArnsTouched", managed);
+            putNames(snapshot, "managedPolicyArnsHeld", held(managed, before.managedPolicyArns()));
+            Set<String> inline = touched(before.trackedInlineNames(), after.inlinePolicyNames());
+            putNames(snapshot, "inlinePolicyNamesTouched", inline);
+            ObjectNode heldInline = snapshot.putObject("inlinePoliciesHeld");
+            for (String name : inline) {
+                if (before.inlinePolicies().containsKey(name)) {
+                    heldInline.put(name, before.inlinePolicies().get(name));
+                }
+            }
+            Set<String> tagKeys = new TreeSet<>(before.tags().keySet());
+            tagKeys.addAll(after.tagKeys());
+            CfnRollback.putTagSnapshot(snapshot, tagKeys, before.tags());
+            ObjectNode profile = snapshot.putObject("loginProfile");
+            profile.put("created", after.loginProfile().created());
+            profile.put("deleted", after.loginProfile().deleted());
+            profile.put("passwordChanged", after.loginProfile().passwordChanged());
+            if (after.loginProfile().previousResetRequired() != null) {
+                profile.put("previousResetRequired", after.loginProfile().previousResetRequired());
+            }
+        }
+        r.getAttributes().put(SNAPSHOT, snapshot.toString());
+    }
+
+    private static Set<String> touched(Collection<String> tracked, Collection<String> wanted) {
+        Set<String> names = new TreeSet<>(tracked);
+        names.addAll(wanted);
+        return names;
+    }
+
+    private static Set<String> held(Collection<String> names, Collection<String> original) {
+        Set<String> held = new TreeSet<>(names);
+        held.retainAll(original);
+        return held;
+    }
+
+    private static void putNames(ObjectNode snapshot, String field, Collection<String> names) {
+        names.stream().sorted().forEach(snapshot.putArray(field)::add);
+    }
+
+    private static Set<String> names(JsonNode snapshot, String field) {
+        Set<String> names = new LinkedHashSet<>();
+        snapshot.path(field).forEach(name -> names.add(JsonNodes.asText(name)));
+        return names;
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        ReplacementCleanup.clear(resource);
+    }
+
+    /**
+     * Puts the user back as the update found it, from the snapshot the update took: path, permissions boundary,
+     * and the groups, managed policies, inline policies and tags under the names it touched. A user the update
+     * created because the one it knew was gone is deleted again. Every step reads what the user holds now, so a
+     * retry repeats only what is left, and the snapshot stays while a step fails. The console password the
+     * update replaced or deleted cannot be put back, as the one before it is not kept: that is reported after
+     * the rest is restored. A profile the update created is deleted, and a reset flag it changed is put back.
+     */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
+        if (snapshot == null) {
+            return CfnResourceProvisioner.super.rollbackUpdate(resource);
+        }
+        String userName = JsonNodes.asText(snapshot.path("userName"));
+        IllegalStateException failure = new IllegalStateException(
+                "Could not restore user " + userName + " to the state before the update");
+        if (JsonNodes.asBoolean(snapshot.path("created"), false)) {
+            deleteUser(userName);
+        } else if (!restoreUser(snapshot, userName, failure)) {
+            Throwable first = failure.getSuppressed()[0];
+            for (int i = 1; i < failure.getSuppressed().length; i++) {
+                first.addSuppressed(failure.getSuppressed()[i]);
+            }
+            throw first instanceof RuntimeException runtime ? runtime : failure;
+        }
+        CfnTrackedSets.write(resource, GROUPS_ATTR, names(snapshot, "trackedGroups"));
+        CfnTrackedSets.write(resource, MANAGED_ARNS_ATTR, names(snapshot, "trackedManagedArns"));
+        CfnTrackedSets.write(resource, INLINE_NAMES_ATTR, names(snapshot, "trackedInlineNames"));
+        resource.getAttributes().remove(SNAPSHOT);
+        return true;
+    }
+
+    private boolean restoreUser(JsonNode snapshot, String userName, IllegalStateException failure) {
+        String userId = CfnRollback.snapshotText(snapshot, "userId");
+        IamUser current = iam.getUser(userName);
+        if (!userId.equals(current.getUserId())) {
+            throw new IllegalStateException("Could not restore user " + userName
+                    + ": it was replaced outside the stack");
+        }
+        JsonNode profile = snapshot.path("loginProfile");
+        boolean restored = restoreLoginProfile(profile, userName, failure);
+        restored &= CfnRollback.attemptIamCleanup(failure, "restore tags on user " + userName,
+                () -> CfnRollback.reconcileTags(CfnRollback.snapshotTagKeys(snapshot),
+                        CfnRollback.snapshotTags(snapshot), keys -> iam.untagUser(userName, keys),
+                        tags -> iam.tagUser(userName, tags)));
+        restored &= CfnRollback.attemptIamCleanup(failure, "restore group memberships of user " + userName,
+                () -> restoreGroups(snapshot, userName, current));
+        restored &= CfnRollback.attemptIamCleanup(failure, "restore managed policies of user " + userName,
+                () -> restoreManagedPolicies(snapshot, userName, current));
+        restored &= CfnRollback.attemptIamCleanup(failure, "restore inline policies of user " + userName,
+                () -> restoreInlinePolicies(snapshot, userName, current));
+        restored &= CfnRollback.attemptIamCleanup(failure, "restore permissions boundary of user " + userName,
+                () -> restoreBoundary(snapshot, userName, userId, current));
+        restored &= CfnRollback.attemptIamCleanup(failure, "restore path of user " + userName, () -> {
+            String path = CfnRollback.snapshotText(snapshot, "path");
+            if (!path.equals(current.getPath())) {
+                iam.updateUser(userName, path, userId);
+            }
+        });
+        if (JsonNodes.asBoolean(profile.path("deleted"), false)
+                || JsonNodes.asBoolean(profile.path("passwordChanged"), false)) {
+            failure.addSuppressed(new IllegalStateException("The console password of user " + userName
+                    + " cannot be restored: the one before the update is not kept"));
+            restored = false;
+        }
+        return restored;
+    }
+
+    private void restoreGroups(JsonNode snapshot, String userName, IamUser current) {
+        Set<String> held = names(snapshot, "groupsHeld");
+        for (String group : names(snapshot, "groupsTouched")) {
+            boolean member = current.getGroupNames().contains(group);
+            if (held.contains(group) && !member) {
+                iam.addUserToGroup(group, userName);
+            } else if (!held.contains(group) && member) {
+                iam.removeUserFromGroup(group, userName);
+            }
+        }
+    }
+
+    private void restoreManagedPolicies(JsonNode snapshot, String userName, IamUser current) {
+        Set<String> held = names(snapshot, "managedPolicyArnsHeld");
+        for (String arn : names(snapshot, "managedPolicyArnsTouched")) {
+            boolean attached = current.getAttachedPolicyArns().contains(arn);
+            if (held.contains(arn) && !attached) {
+                iam.attachUserPolicy(userName, arn);
+            } else if (!held.contains(arn) && attached) {
+                iam.detachUserPolicy(userName, arn);
+            }
+        }
+    }
+
+    private void restoreInlinePolicies(JsonNode snapshot, String userName, IamUser current) {
+        JsonNode held = snapshot.path("inlinePoliciesHeld");
+        for (String name : names(snapshot, "inlinePolicyNamesTouched")) {
+            String document = CfnRollback.snapshotText(held, name);
+            String now = current.getInlinePolicies().get(name);
+            if (document != null && !document.equals(now)) {
+                iam.restoreUserPolicy(userName, name, document);
+            } else if (document == null && now != null) {
+                iam.deleteUserPolicy(userName, name);
+            }
+        }
+    }
+
+    private void restoreBoundary(JsonNode snapshot, String userName, String userId, IamUser current) {
+        String boundary = CfnRollback.snapshotText(snapshot, "permissionsBoundary");
+        if (Objects.equals(boundary, current.getPermissionsBoundaryArn())) {
+            return;
+        }
+        if (boundary == null) {
+            iam.deleteUserPermissionsBoundary(userName, userId);
+        } else {
+            iam.putUserPermissionsBoundary(userName, boundary, userId);
+        }
+    }
+
+    private boolean restoreLoginProfile(JsonNode profile, String userName, IllegalStateException failure) {
+        boolean restored = true;
+        if (JsonNodes.asBoolean(profile.path("created"), false)) {
+            restored = CfnRollback.attemptIamCleanup(failure, "delete the login profile of user " + userName,
+                    () -> CfnDeletes.safeDelete("login profile on user", userName,
+                            () -> iam.deleteLoginProfile(userName), "NoSuchEntity"));
+        }
+        if (profile.hasNonNull("previousResetRequired")) {
+            boolean previous = JsonNodes.asBoolean(profile.path("previousResetRequired"), false);
+            restored &= CfnRollback.attemptIamCleanup(failure,
+                    "restore the password reset flag of user " + userName,
+                    () -> iam.updateLoginProfile(userName, null, previous));
+        }
+        return restored;
     }
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
+        deleteUser(physicalId);
+    }
+
+    private void deleteUser(String physicalId) {
         IamUser user;
         try {
             user = iam.getUser(physicalId);

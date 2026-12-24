@@ -30,6 +30,7 @@ import static io.floci.aws.services.cloudformation.provisioners.ProvisionContext
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.returnsFirstArg;
@@ -39,10 +40,12 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -827,5 +830,288 @@ class IamUserCfnProvisionerTest {
 
         assertEquals("AccessDenied", refused.getErrorCode());
         verify(iam, never()).deleteLoginProfile(any());
+    }
+
+    private static final String SNAPSHOT = "__FlociIamUserUpdateSnapshot";
+    private static final String KEEP_POLICY = "arn:aws:iam::aws:policy/Keep";
+    private static final String DROP_POLICY = "arn:aws:iam::aws:policy/Drop";
+    private static final String NEW_POLICY = "arn:aws:iam::aws:policy/New";
+    private static final String OUTSIDE_POLICY = "arn:aws:iam::aws:policy/Outside";
+
+    /** Sets the lists and maps a user holds, as an update the mocked IAM did not carry out would have left them. */
+    private static void leave(IamUser user, List<String> groups, List<String> policies, Map<String, String> inline,
+                              Map<String, String> tags) {
+        user.getGroupNames().clear();
+        user.getGroupNames().addAll(groups);
+        user.getAttachedPolicyArns().clear();
+        user.getAttachedPolicyArns().addAll(policies);
+        user.getInlinePolicies().clear();
+        user.getInlinePolicies().putAll(inline);
+        user.getTags().clear();
+        user.getTags().putAll(tags);
+    }
+
+    @Test
+    void rollbackPutsTheUserBackAsTheUpdateFoundIt() {
+        // Catches: a failed stack update leaving the user's new path, permissions boundary, groups, attached and
+        // inline policies and tags in place, while the rollback reports the old ones live.
+        IamUser existing = new IamUser("AIDAuser", "my-user", "/", "arn:aws:iam::" + ACCOUNT_ID + ":user/my-user");
+        existing.setPermissionsBoundaryArn(BOUNDARY_OLD);
+        leave(existing, List.of("keep-group", "drop-group", "outside-group"),
+                List.of(KEEP_POLICY, DROP_POLICY, OUTSIDE_POLICY),
+                Map.of("keep-inline", "{}", "drop-inline", "{\"old\":true}", "outside-inline", "{}"),
+                Map.of("keep-tag", "old", "drop-tag", "restore-me"));
+        when(iam.createUser(eq("my-user"), eq("/new/"), any()))
+                .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
+        when(iam.getUser("my-user")).thenReturn(existing);
+        StackResource r = resource();
+        r.setPhysicalId("my-user");
+        r.getAttributes().put("__FlociUserId", "AIDAuser");
+        r.getAttributes().put("__FlociGroups", "keep-group\ndrop-group");
+        r.getAttributes().put("__FlociManagedPolicyArns", KEEP_POLICY + "\n" + DROP_POLICY);
+        r.getAttributes().put("__FlociInlinePolicyNames", "keep-inline\ndrop-inline");
+
+        provisioner.provision(r, props("""
+                {
+                  "UserName": "my-user",
+                  "Path": "/new/",
+                  "PermissionsBoundary": "%s",
+                  "Groups": ["keep-group", "new-group"],
+                  "ManagedPolicyArns": ["%s", "%s"],
+                  "Policies": [
+                    {"PolicyName": "keep-inline", "PolicyDocument": {"Version": "2012-10-17", "Statement": []}},
+                    {"PolicyName": "new-inline", "PolicyDocument": {"Version": "2012-10-17", "Statement": []}}
+                  ],
+                  "Tags": [{"Key": "keep-tag", "Value": "new"}, {"Key": "add-tag", "Value": "added"}]
+                }
+                """.formatted(BOUNDARY_NEW, KEEP_POLICY, NEW_POLICY)), updateCtx("my-user"));
+        String written = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        existing.setPath("/new/");
+        existing.setPermissionsBoundaryArn(BOUNDARY_NEW);
+        leave(existing, List.of("keep-group", "new-group", "outside-group"),
+                List.of(KEEP_POLICY, NEW_POLICY, OUTSIDE_POLICY),
+                Map.of("keep-inline", written, "new-inline", written, "outside-inline", "{}"),
+                Map.of("keep-tag", "new", "add-tag", "added"));
+        assertNotNull(r.getAttributes().get(SNAPSHOT));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        verify(iam).updateUser("my-user", null, "/", "AIDAuser");
+        verify(iam).addUserToGroup("drop-group", "my-user");
+        verify(iam).removeUserFromGroup("new-group", "my-user");
+        verify(iam).attachUserPolicy("my-user", DROP_POLICY);
+        verify(iam).detachUserPolicy("my-user", NEW_POLICY);
+        verify(iam).restoreUserPolicy("my-user", "keep-inline", "{}");
+        verify(iam).restoreUserPolicy("my-user", "drop-inline", "{\"old\":true}");
+        verify(iam).deleteUserPolicy("my-user", "new-inline");
+        verify(iam).untagUser("my-user", List.of("add-tag"));
+        verify(iam).tagUser("my-user", Map.of("keep-tag", "old", "drop-tag", "restore-me"));
+        assertNull(r.getAttributes().get(SNAPSHOT));
+        assertEquals(Set.of("keep-group", "drop-group"), CfnTrackedSets.read(r, "__FlociGroups"));
+        assertEquals(Set.of(KEEP_POLICY, DROP_POLICY), CfnTrackedSets.read(r, "__FlociManagedPolicyArns"));
+        assertEquals(Set.of("keep-inline", "drop-inline"), CfnTrackedSets.read(r, "__FlociInlinePolicyNames"));
+    }
+
+    @Test
+    void rollbackLeavesWhatTheStackNeverManagedAlone() {
+        // Catches: a rollback that detaches or removes everything not in the snapshot, taking a group, policy or
+        // inline policy someone attached outside the stack off the user.
+        StackResource r = adoptExistingUser(null);
+        IamUser existing = iam.getUser("my-user");
+        leave(existing, List.of("outside-group"), List.of(OUTSIDE_POLICY), Map.of("outside-inline", "{}"), Map.of());
+
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "Groups": ["ops"], "ManagedPolicyArns": ["%s"]}
+                """.formatted(NEW_POLICY)), updateCtx("my-user"));
+        existing.getGroupNames().add("ops");
+        existing.getAttachedPolicyArns().add(NEW_POLICY);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam).removeUserFromGroup("ops", "my-user");
+        verify(iam).detachUserPolicy("my-user", NEW_POLICY);
+        verify(iam, never()).removeUserFromGroup("outside-group", "my-user");
+        verify(iam, never()).detachUserPolicy("my-user", OUTSIDE_POLICY);
+        verify(iam, never()).deleteUserPolicy(any(), any());
+        verify(iam, never()).addUserToGroup("outside-group", "my-user");
+    }
+
+    @Test
+    void rollbackWithoutASnapshotRestoresNothing() {
+        // Catches: a rollback that claims success for a user whose update left no snapshot.
+        assertEquals(false, provisioner.rollbackUpdate(resource()));
+    }
+
+    @Test
+    void aCreateTakesNoSnapshotAndTheCommittedUpdateDropsIt() {
+        // Catches: a snapshot that outlives the update it belongs to, or a create that leaves one behind.
+        stubCreate("custom-user", "/");
+        StackResource created = resource();
+        provisioner.provision(created, props("""
+                {"UserName": "custom-user"}
+                """), ctx());
+        assertNull(created.getAttributes().get(SNAPSHOT));
+
+        StackResource r = adoptExistingUser(null);
+        provisioner.provision(r, props("""
+                {"UserName": "my-user"}
+                """), updateCtx("my-user"));
+        assertNotNull(r.getAttributes().get(SNAPSHOT));
+        provisioner.completeUpdate(r);
+        assertNull(r.getAttributes().get(SNAPSHOT));
+
+        provisioner.provision(r, props("""
+                {"UserName": "my-user"}
+                """), updateCtx("my-user"));
+        provisioner.clearUpdate(r);
+        assertNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    @Test
+    void rollbackDeletesTheUserAnUpdateCreatedBecauseTheKnownOneWasGone() {
+        // Catches: a rollback of an update that recreated a missing user leaving the recreated user, with its
+        // policies and groups, behind.
+        IamUser recreated = stubCreate("my-user", "/");
+        when(iam.getUser("my-user")).thenReturn(recreated);
+        StackResource r = resource();
+
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "Groups": ["ops"]}
+                """), updateCtx("my-user"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(iam).deleteUser("my-user");
+        assertNull(r.getAttributes().get(SNAPSHOT));
+        assertNull(r.getAttributes().get("__FlociGroups"));
+    }
+
+    @Test
+    void aStepThatFailsKeepsTheSnapshotAndALaterRetryRepeatsOnlyWhatIsLeft() {
+        // Catches: a rollback that drops its snapshot when one step fails, so a ContinueUpdateRollback finds
+        // nothing to undo, or one that stops at the first failing step and leaves the others unrestored.
+        StackResource r = adoptExistingUser(null);
+        IamUser existing = iam.getUser("my-user");
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "Groups": ["ops"], "ManagedPolicyArns": ["%s"]}
+                """.formatted(NEW_POLICY)), updateCtx("my-user"));
+        existing.getGroupNames().add("ops");
+        existing.getAttachedPolicyArns().add(NEW_POLICY);
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .when(iam).detachUserPolicy("my-user", NEW_POLICY);
+
+        AwsException failed = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("ServiceFailure", failed.getErrorCode());
+        verify(iam).removeUserFromGroup("ops", "my-user");
+        assertNotNull(r.getAttributes().get(SNAPSHOT));
+        assertEquals(Set.of("ops"), CfnTrackedSets.read(r, "__FlociGroups"));
+
+        doNothing().when(iam).detachUserPolicy("my-user", NEW_POLICY);
+        existing.getGroupNames().remove("ops");
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam, times(1)).removeUserFromGroup("ops", "my-user");
+        verify(iam, times(2)).detachUserPolicy("my-user", NEW_POLICY);
+        assertNull(r.getAttributes().get(SNAPSHOT));
+        assertEquals(Set.of(), CfnTrackedSets.read(r, "__FlociGroups"));
+    }
+
+    @Test
+    void rollbackRefusesAUserThatWasReplacedOutsideTheStack() {
+        // Catches: a rollback that restores groups and policies onto a user of the same name that the stack never
+        // made, found by a different user id.
+        StackResource r = adoptExistingUser(null);
+        IamUser existing = iam.getUser("my-user");
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "Groups": ["ops"]}
+                """), updateCtx("my-user"));
+        existing.setUserId("AIDAreplacement");
+        existing.getGroupNames().add("ops");
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertTrue(refused.getMessage().contains("replaced outside the stack"));
+        verify(iam, never()).removeUserFromGroup(any(), any());
+        assertNotNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    @Test
+    void rollbackDeletesTheLoginProfileTheUpdateCreated() {
+        // Catches: a failed update leaving a console password on a user that had none before it.
+        StackResource r = adoptExistingUser(null);
+        withoutLoginProfile("my-user");
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
+                """), updateCtx("my-user"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam).deleteLoginProfile("my-user");
+    }
+
+    @Test
+    void rollbackPutsBackTheResetFlagTheUpdateChanged() {
+        // Catches: a failed update leaving the user free of the forced password change it had before it.
+        StackResource r = adoptExistingUser(null);
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", false));
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!", "PasswordResetRequired": true}}
+                """), updateCtx("my-user"));
+        verify(iam).updateLoginProfile("my-user", null, true);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam).updateLoginProfile("my-user", null, false);
+    }
+
+    @Test
+    void rollbackRestoresTheRestAndReportsThePasswordItCannotRestore() {
+        // Catches: a rollback that reports success while the update's new console password is still the user's,
+        // or one that gives up on the groups because the password cannot be put back.
+        StackResource r = adoptExistingUser(null);
+        IamUser existing = iam.getUser("my-user");
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "Groups": ["ops"], "LoginProfile": {"Password": "N3w$ecret!"}}
+                """), updateCtx("my-user"));
+        existing.getGroupNames().add("ops");
+
+        IllegalStateException failed = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertTrue(failed.getMessage().contains("console password of user my-user cannot be restored"));
+        verify(iam).removeUserFromGroup("ops", "my-user");
+        verify(iam, never()).deleteLoginProfile(any());
+        assertNotNull(r.getAttributes().get(SNAPSHOT));
+    }
+
+    @Test
+    void rollbackReportsTheLoginProfileTheTemplateDroppedAndCannotBeRestored() {
+        // Catches: a rollback that reports success after an update deleted the user's console password.
+        StackResource r = adoptExistingUser(null);
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", false));
+        provisioner.provision(r, props("""
+                {"UserName": "my-user"}
+                """), updateCtxFrom("my-user", """
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
+                """));
+
+        IllegalStateException failed = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertTrue(failed.getMessage().contains("console password of user my-user cannot be restored"));
+    }
+
+    @Test
+    void rollbackSucceedsWhenTheLoginProfileTheTemplateDroppedWasAlreadyGone() {
+        // Catches: a rollback that fails for a password that was never there to lose.
+        StackResource r = adoptExistingUser(null);
+        withoutLoginProfile("my-user");
+        provisioner.provision(r, props("""
+                {"UserName": "my-user"}
+                """), updateCtxFrom("my-user", """
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
+                """));
+
+        assertTrue(provisioner.rollbackUpdate(r));
     }
 }
