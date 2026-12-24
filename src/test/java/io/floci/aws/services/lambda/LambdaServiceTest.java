@@ -2600,6 +2600,35 @@ class LambdaServiceTest {
     }
 
     @Test
+    void eventSourceMapping_bindsOnlyTheFunctionTheRequestNames() {
+        service.createFunction(REGION, baseRequest("mapped-fn"));
+        service.createFunction("us-west-2", baseRequest("mapped-fn"));
+        String queue = "arn:aws:sqs:us-east-1:000000000000:mapped-queue";
+        EventSourceMapping esm = service.createEventSourceMapping(REGION, Map.of(
+                "FunctionName", "000000000000:function:mapped-fn", "EventSourceArn", queue, "Enabled", false));
+        assertEquals("arn:aws:lambda:us-east-1:000000000000:function:mapped-fn", esm.getFunctionArn());
+
+        // The caller's function of the name is not the other account's the request names.
+        for (String elsewhere : List.of("arn:aws:lambda:us-east-1:111122223333:function:mapped-fn",
+                "111122223333:function:mapped-fn")) {
+            AwsException created = assertThrows(AwsException.class, () -> service.createEventSourceMapping(REGION,
+                    Map.of("FunctionName", elsewhere,
+                            "EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:other-queue")));
+            assertEquals("ResourceNotFoundException", created.getErrorCode());
+            AwsException updated = assertThrows(AwsException.class, () -> service.updateEventSourceMapping(
+                    esm.getUuid(), Map.of("FunctionName", elsewhere)));
+            assertEquals("ResourceNotFoundException", updated.getErrorCode());
+        }
+        // A name is the function of the request's Region, not the one of the source's Region.
+        AwsException crossed = assertThrows(AwsException.class, () -> service.createEventSourceMapping(REGION,
+                Map.of("FunctionName", "mapped-fn",
+                        "EventSourceArn", "arn:aws:sqs:us-west-2:000000000000:mapped-queue")));
+        assertEquals("InvalidParameterValueException", crossed.getErrorCode());
+        assertEquals("arn:aws:lambda:us-east-1:000000000000:function:mapped-fn",
+                service.getEventSourceMapping(esm.getUuid()).getFunctionArn());
+    }
+
+    @Test
     void functionExists_resolvesQualifiersAndRegions() {
         service.createFunction(REGION, baseRequest("exists-fn"));
         service.publishVersion(REGION, "exists-fn", null);

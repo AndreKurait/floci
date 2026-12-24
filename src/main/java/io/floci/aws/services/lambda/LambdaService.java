@@ -1307,6 +1307,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private record ResolvedFunctionTarget(String functionArn, String functionName, String role) {}
 
+    /**
+     * The function an event source mapping names as {@code reference}. One of another account is not found, never taken
+     * for the caller's function of that name: neither CreateEventSourceMapping nor UpdateEventSourceMapping is among
+     * the operations the developer guide says a function's policy can grant another account
+     * ({@code tools/aws/sources/lambda-cross-account-actions.json}).
+     */
+    private ResolvedFunctionTarget resolveMappedFunction(String region, String reference,
+                                                         LambdaArnUtils.ResolvedFunctionRef fnRef) {
+        if (fnRef.account() != null && !fnRef.account().equals(regionResolver.getAccountId())) {
+            throw new AwsException("ResourceNotFoundException", "Function not found: " + reference, 404);
+        }
+        return resolveFunctionTarget(region, fnRef);
+    }
+
     private ResolvedFunctionTarget resolveFunctionTarget(String region, LambdaArnUtils.ResolvedFunctionRef fnRef) {
         String name = fnRef.name();
         LambdaFunction fn = getFunction(region, name);
@@ -2496,16 +2510,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 resolvedRegion = AwsArnUtils.regionOrDefault(eventSourceArn, region);
             }
 
-            // If the caller supplied a full function ARN, its region must agree
-            // with the region derived from the event source ARN. Otherwise we'd
-            // silently bind a different-region function of the same name.
-            if (fnRef.region() != null && !fnRef.region().equals(resolvedRegion)) {
+            // The function is the one the request names, in its ARN's region or else the request's, and never one of
+            // the same name in the event source's region.
+            String functionRegion = fnRef.region() != null ? fnRef.region() : region;
+            if (!functionRegion.equals(resolvedRegion)) {
                 throw new AwsException("InvalidParameterValueException",
-                        "Function ARN region '" + fnRef.region() + "' does not match event source region '" + resolvedRegion + "'", 400);
+                        "Function ARN region '" + functionRegion + "' does not match event source region '" + resolvedRegion + "'", 400);
             }
         }
 
-        ResolvedFunctionTarget target = resolveFunctionTarget(resolvedRegion, fnRef);
+        ResolvedFunctionTarget target = resolveMappedFunction(resolvedRegion, functionName, fnRef);
 
         int batchSize = toInt(request.get("BatchSize"), defaultEventSourceBatchSize(eventSourceArn));
         Integer maximumBatchingWindowInSeconds = parseMaximumBatchingWindow(request);
@@ -3341,7 +3355,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     throw new AwsException("InvalidParameterValueException",
                             "Function ARN region '" + fnRef.region() + "' does not match event source region '" + esm.getRegion() + "'", 400);
                 }
-                ResolvedFunctionTarget target = resolveFunctionTarget(esm.getRegion(), fnRef);
+                ResolvedFunctionTarget target = resolveMappedFunction(esm.getRegion(), fnName, fnRef);
                 functionArn = target.functionArn();
                 changes.add(m -> {
                     m.setFunctionArn(target.functionArn());
