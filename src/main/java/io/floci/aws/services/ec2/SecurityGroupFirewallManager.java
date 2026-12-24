@@ -662,6 +662,32 @@ public class SecurityGroupFirewallManager
                 current.prefixLists());
     }
 
+    /**
+     * A target that a load balancer's node hands a caller's connection to: its namespace, whether the node's own security
+     * groups let it connect there, and whether a rule of the target names one of them, which admits every caller.
+     */
+    public record CallerTarget(Namespace namespace, boolean reachable, boolean admitsNode) {}
+
+    /** The protected endpoint at {@code address} in the VPC of the node {@code nodeEni}, for its TCP {@code port}. */
+    public Optional<CallerTarget> callerTarget(String nodeEni, String address, int port) {
+        ProtectedEndpoint node = endpoints.get(nodeEni);
+        if (node == null) {
+            return Optional.empty();
+        }
+        SecurityGroupNftCompiler.Endpoint from = node.endpoint();
+        ClientVpc vpc = new ClientVpc(from.accountId(), from.region(), from.vpcId());
+        return routeOrigins.getOrDefault(canonicalAddress(address), Set.of()).stream()
+                .filter(holder -> holder.vpc().equals(vpc)).map(holder -> endpoints.get(holder.eniId()))
+                .filter(Objects::nonNull).findFirst()
+                .map(target -> new CallerTarget(
+                        new Namespace(target.helperId(), target.endpoint().transportAddress()),
+                        SecurityGroupPolicy.allows(from.groups(), true, "tcp", port, -1, target.endpoint().peer(),
+                                node.prefixLists()),
+                        SecurityGroupPolicy.allows(target.endpoint().groups(), false, "tcp", port, -1,
+                                new SecurityGroupPolicy.Peer(null, from.accountId(), from.vpcId(), from.groupIds()),
+                                Map.of())));
+    }
+
     /** One spelling per address, so an IPv4-mapped or expanded IPv6 form finds the same endpoint. */
     private static String canonicalAddress(String address) {
         if (address != null && address.length() > 2 && address.startsWith("[") && address.endsWith("]")) {
@@ -868,6 +894,7 @@ public class SecurityGroupFirewallManager
                 .withEmbeddedDns()
                 .withEntrypoint(List.of("sh", "-c"))
                 .withCmd(List.of("exec sleep 2147483647"))
+                .withNetworkSysctl(CallerRelay.ACCEPT_MARK, "1")
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(service, resourceId, accountId, region))
                 .withLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true",
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))

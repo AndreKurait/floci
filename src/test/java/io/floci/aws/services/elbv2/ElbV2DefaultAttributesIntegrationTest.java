@@ -4,8 +4,11 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -339,6 +342,34 @@ class ElbV2DefaultAttributesIntegrationTest {
                     equalTo("true"))
             .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.Key",
                     not(hasItem("load_balancing.algorithm.type")));
+    }
+
+    /** The user guide of Network Load Balancers: "you can enable or disable client IP preservation for TCP and TLS". */
+    @ParameterizedTest
+    @CsvSource({"TCP,200", "TLS,200", "UDP,400", "TCP_UDP,400"})
+    void onlyATargetGroupForTcpOrTlsGivesUpItsClientsAddresses(String protocol, int status) {
+        String tgArn = given()
+            .formParam("Action", "CreateTargetGroup")
+            .formParam("Version", "2015-12-01")
+            .formParam("Name", "clients-" + protocol.replace('_', '-'))
+            .formParam("Protocol", protocol)
+            .formParam("Port", "80")
+            .formParam("VpcId", createVpc("10.97.0.0/16"))
+            .header("Authorization", AUTH)
+        .when().post("/")
+        .then().statusCode(200)
+            .extract().path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
+
+        given()
+            .formParam("Action", "ModifyTargetGroupAttributes")
+            .formParam("TargetGroupArn", tgArn)
+            .formParam("Attributes.member.1.Key", "preserve_client_ip.enabled")
+            .formParam("Attributes.member.1.Value", "false")
+            .header("Authorization", AUTH)
+        .when().post("/")
+        .then()
+            .statusCode(status)
+            .body(containsString(status == 200 ? "preserve_client_ip.enabled" : "InvalidConfigurationRequest"));
     }
 
     @Test

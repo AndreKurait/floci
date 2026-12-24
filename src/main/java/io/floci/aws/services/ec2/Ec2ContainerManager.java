@@ -441,7 +441,7 @@ public class Ec2ContainerManager {
                 namespace.transportIpv6Address(), instance.getSecurityGroups().stream()
                         .map(GroupIdentifier::getGroupId).collect(Collectors.toSet()), groups,
                 nativePeerDependencies.connections(), true, address.equals(namespace.privateAddress()) ? Set.of() : Set.of(namespace.privateAddress()),
-                List.of(), nativePeerDependencies.dependencies()), helperId, prefixLists);
+                CallerRelay.listeners(address), nativePeerDependencies.dependencies()), helperId, prefixLists);
     }
 
     /** The instance whose container IMDS knows at {@code address}, any of its Docker attachments' addresses. */
@@ -1385,7 +1385,7 @@ public class Ec2ContainerManager {
                             instance.getSecurityGroups().stream().map(GroupIdentifier::getGroupId)
                                     .collect(Collectors.toSet()), groups, nativePeerDependencies.connections(), true,
                             vpcAddress == null ? Set.of() : Set.of(vpcAddress),
-                            List.of(), nativePeerDependencies.dependencies()),
+                            CallerRelay.listeners(namespace.transportAddress()), nativePeerDependencies.dependencies()),
                             helperId, prefixLists, false);
                 }
                 if (vpcAddress != null) {

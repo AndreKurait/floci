@@ -121,8 +121,17 @@ certificate covers. An internal load balancer's names stay inside its VPC.
 The load balancer's security groups are not evaluated on that port, as they are not for an HTTPS listener there: a client
 that can reach Floci's HTTPS port reaches the listener. Its frontends enforce them.
 
-A target of a Network Load Balancer sees the load balancer's address as the peer of its connections, also where AWS
-preserves the client's. With the attribute `proxy_protocol_v2.enabled` on its target group each connection begins with a
+A target of a Network Load Balancer sees the client's address and port as the peer of its connections where its target
+group has `preserve_client_ip.enabled`: by default for targets registered by instance ID, and not for those registered by
+IP address. The target's security groups then decide on the client, not on the load balancer; a rule that names a security
+group of the load balancer admits every client. This holds for IPv4 connections that reach a node of the load balancer
+in a VPC, with security group enforcement, VPC routing and TLS on, as [below](#security-groups-and-privatelink). For
+connections through PrivateLink, on Floci's own address and over IPv6, and wherever one of these settings is off, the
+target sees the load balancer's address, as it does for health checks. The port is another one where the target has the
+client's port in use itself. So a target that reaches itself through the load balancer is served; on AWS that connection
+times out.
+
+With the attribute `proxy_protocol_v2.enabled` on its target group each connection begins with a
 proxy protocol header, version 2, that has the client's address and port and those of the listener, as on AWS. On a health
 check it has none. The header does not name a VPC endpoint that the client came through.
 
@@ -452,10 +461,11 @@ The ALB backend path above is the exception for application load balancers.
 
 With `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true` and Docker-backed VPC networks, a
 Network Load Balancer has a node in each of its subnets, with or without security groups. The health
-checks of its `ip` and `instance` targets come from the nodes' private addresses, and with VPC routing and
-TLS on the clients' connections do too, so a target's rule that admits the load balancer's subnets or one of its
-security groups admits them, as on AWS. A load balancer without security groups has nodes without
-any and filters nothing. A target sees the node's address, also where AWS preserves the client's.
+checks of its `ip` and `instance` targets come from the nodes' private addresses. With VPC routing and
+TLS on, the clients' connections come from there too, or from the clients' own addresses where the target group preserves
+them. So a target's rule that admits the load balancer's subnets or one of its security groups admits them, as on AWS, and
+with preserved addresses the first of the two is not enough. A load balancer without security groups has nodes without
+any and filters nothing.
 
 Without VPC routing or TLS, and for a target of another type, Floci dials the target from its own container
 address. A target ingress rule that
