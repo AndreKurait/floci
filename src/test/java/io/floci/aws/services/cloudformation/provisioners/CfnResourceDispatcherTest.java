@@ -37,6 +37,7 @@ import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -412,6 +413,21 @@ class CfnResourceDispatcherTest {
         List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
 
         assertEquals(List.of(claiming), peers);
+    }
+
+    /** Asked for every resource a stack deletes or updates, so the others are not copied each time. */
+    @Test
+    void theOtherResourcesOfTheStackAreLookedAtWithoutACopy() {
+        StackResource resource = claimingResource("Old", "CREATE_COMPLETE", true);
+        StackResource claiming = claimingResource("New", "UPDATE_COMPLETE", true);
+        Stack stack = spy(new Stack());
+        stack.getResources().put("Old", resource);
+        stack.getResources().put("New", claiming);
+
+        assertEquals(List.of(claiming), dispatcher.claimingPeers(resource, stack));
+
+        assertFalse(dispatcher.isDeclaredElsewhere(resource, "us-east-1", stack));
+        verify(stack, never()).resourcesSnapshot();
     }
 
     /** A topic stored before it claimed what its list names has the marks of those subscriptions and no claims. */

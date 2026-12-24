@@ -7,6 +7,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,6 +16,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
 
 /**
  * A stack is shared state: it lives in the service's {@code stacks} map and is handed to every
@@ -205,6 +207,19 @@ public class Stack {
     public void setResources(Map<String, StackResource> resources) { this.resources = orderedMap(resources); }
     @JsonProperty("resources")
     public Map<String, StackResource> resourcesSnapshot() { return snapshot(resources); }
+
+    /**
+     * What {@code read} makes of the resources, in order, without the copy {@link #resourcesSnapshot} takes: for a
+     * lookup made once for each resource. The map's monitor is held throughout, so {@code read} must not call a
+     * service, nor return anything still backed by the collection it is given.
+     */
+    public <T> T readResources(Function<Collection<StackResource>, T> read) {
+        Map<String, StackResource> current = resources;
+        synchronized (current) {
+            return read.apply(current.values());
+        }
+    }
+
     @JsonIgnore
     public List<StackEvent> getEvents() { return events; }
     @JsonProperty("events")

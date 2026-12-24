@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Provisions and deletes the CloudFormation resource types for a single service. Implementations
@@ -234,9 +235,10 @@ public interface CfnResourceProvisioner {
     /**
      * Whether another of {@code stackResources}, the stack's resources as they are now, still
      * declares what this one made. The stack then drops the resource without deleting anything.
+     * Asked for each resource a stack deletes, so only a type that looks at the others has them copied.
      */
     default boolean isDeclaredElsewhere(StackResource resource, String region,
-                                        Collection<StackResource> stackResources) {
+                                        Supplier<Collection<StackResource>> stackResources) {
         return false;
     }
 

@@ -626,7 +626,7 @@ public class CfnResourceDispatcher {
      * {@link CfnWrittenPolicy}). Empty for almost every resource.
      */
     public List<StackResource> claimingPeers(StackResource resource, Stack stack) {
-        return CfnWrittenPolicy.claimingPeers(resource, stack.resourcesSnapshot().values());
+        return stack.readResources(resources -> CfnWrittenPolicy.claimingPeers(resource, resources));
     }
 
     /**
@@ -666,7 +666,7 @@ public class CfnResourceDispatcher {
     /** Whether another resource of {@code stack} still declares what {@code resource} made, so its delete keeps it. */
     public boolean isDeclaredElsewhere(StackResource resource, String region, Stack stack) {
         return registry.forType(resource.getResourceType())
-                .map(owner -> owner.isDeclaredElsewhere(resource, region, stack.resourcesSnapshot().values()))
+                .map(owner -> owner.isDeclaredElsewhere(resource, region, () -> stack.resourcesSnapshot().values()))
                 .orElse(false);
     }
 

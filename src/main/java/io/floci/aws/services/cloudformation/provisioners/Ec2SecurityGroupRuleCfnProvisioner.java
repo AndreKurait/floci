@@ -32,6 +32,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -429,8 +430,9 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     }
 
     @Override
-    public boolean isDeclaredElsewhere(StackResource resource, String region, Collection<StackResource> stackResources) {
-        return isHeldInline(region, resource.getPhysicalId(), rule -> stackResources.stream()
+    public boolean isDeclaredElsewhere(StackResource resource, String region,
+                                       Supplier<Collection<StackResource>> stackResources) {
+        return isHeldInline(region, resource.getPhysicalId(), rule -> stackResources.get().stream()
                 .anyMatch(group -> GROUP.equals(group.getResourceType()) && rule.getGroupId().equals(group.getPhysicalId())
                         && Ec2SecurityGroupCfnProvisioner.declaresInline(group.getAttributes(), rule)));
     }

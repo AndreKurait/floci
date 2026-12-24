@@ -2299,8 +2299,37 @@ class CloudFormationServiceRollbackTest {
         deletes.verify(provisioner).delete(chain[length - 1], REGION);
     }
 
+    /** Each deletion looks at the other resources in place: a copy for each would add up to their number squared. */
+    @Test
+    void deleteStack_copiesItsResourcesAsOftenForManyAsForFew() {
+        assertEquals(copiesTakenByDeleting(2), copiesTakenByDeleting(40));
+    }
+
+    private int copiesTakenByDeleting(int leftovers) {
+        AtomicInteger copies = new AtomicInteger();
+        Stack stack = leftoverStack(new Stack() {
+            @Override
+            public Map<String, StackResource> resourcesSnapshot() {
+                copies.incrementAndGet();
+                return super.resourcesSnapshot();
+            }
+        }, "delete-leftovers-" + leftovers, "{\"Queue\": {\"Type\": \"AWS::SQS::Queue\"}}");
+        for (int i = 0; i < leftovers; i++) {
+            stack.getResources().put("Link" + i, resource("Link" + i, "link-" + i, "AWS::Test::Link", "UPDATE_COMPLETE"));
+        }
+        hold(stack);
+
+        service.deleteStackResources(stack, REGION, ACCOUNT);
+
+        assertEquals("DELETE_COMPLETE", stack.getStatus());
+        return copies.get();
+    }
+
     private static Stack leftoverStack(String name, String resources) {
-        Stack stack = new Stack();
+        return leftoverStack(new Stack(), name, resources);
+    }
+
+    private static Stack leftoverStack(Stack stack, String name, String resources) {
         stack.setStackName(name);
         stack.setStackId("stack-id");
         stack.setRegion(REGION);
