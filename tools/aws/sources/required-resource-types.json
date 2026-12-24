@@ -1,17 +1,1082 @@
 {
   "_source": {
     "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_budgets.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_codepipeline.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_controlcatalog.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_glue.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsidentitystore.html",
-      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_quicksight.html"
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_quicksight.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam-identity-center.html"
     ],
     "fetcher": "tools/aws/fetch_required_resource_types.py",
     "retrieved": "2026-12-24",
     "note": "Each action of each page's actions table with its resource type cells, an asterisk marking a required type, and each of its scenarios' by the scenario's name, copied as they stand."
   },
   "namespaces": {
+    "bedrock": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html",
+      "actions": {
+        "AgenticRetrieveStream": [],
+        "ApplyGuardrail": [
+          "guardrail*",
+          "guardrail-profile"
+        ],
+        "ArchiveAnthropicAgent": [
+          "anthropic-agent*"
+        ],
+        "ArchiveAnthropicMemoryStore": [
+          "anthropic-memory-store*"
+        ],
+        "ArchiveAnthropicSession": [
+          "anthropic-session*"
+        ],
+        "ArchiveAnthropicSessionThread": [
+          "anthropic-session*"
+        ],
+        "ArchiveProject": [
+          "project*"
+        ],
+        "AssociateAgentCollaborator": [
+          "agent*"
+        ],
+        "AssociateAgentKnowledgeBase": [
+          "agent*",
+          "knowledge-base*"
+        ],
+        "BatchDeleteAdvancedPromptOptimizationJob": [
+          "advanced-prompt-optimization-job*"
+        ],
+        "BatchDeleteEvaluationJob": [
+          "evaluation-job*"
+        ],
+        "CallWithBearerToken": [],
+        "CancelAutomatedReasoningPolicyBuildWorkflow": [
+          "automated-reasoning-policy*"
+        ],
+        "CancelInvoke": [
+          "project*"
+        ],
+        "CheckIngestedDocumentAcl": [],
+        "CopyBlueprintStage": [
+          "blueprint*"
+        ],
+        "CountTokens": [
+          "foundation-model*"
+        ],
+        "CreateAdvancedPromptOptimizationJob": [
+          "application-inference-profile*",
+          "foundation-model*",
+          "inference-profile*"
+        ],
+        "CreateAgent": [],
+        "CreateAgentActionGroup": [
+          "agent*"
+        ],
+        "CreateAgentAlias": [
+          "agent*"
+        ],
+        "CreateAnthropicAgent": [
+          "agentcore-gateway",
+          "anthropic-agent*",
+          "inference-profile*",
+          "s3-object"
+        ],
+        "CreateAnthropicMemory": [
+          "anthropic-memory-store*"
+        ],
+        "CreateAnthropicMemoryStore": [
+          "anthropic-memory-store*"
+        ],
+        "CreateAnthropicSession": [
+          "agentcore-gateway",
+          "agentcore-runtime*",
+          "anthropic-agent*",
+          "anthropic-memory-store",
+          "anthropic-self-hosted*",
+          "anthropic-session*",
+          "inference-profile",
+          "s3-object"
+        ],
+        "CreateAnthropicSessionAttachment": [
+          "anthropic-session*"
+        ],
+        "CreateAnthropicSessionConnection": [
+          "anthropic-session*"
+        ],
+        "CreateAutomatedReasoningPolicy": [],
+        "CreateAutomatedReasoningPolicyTestCase": [
+          "automated-reasoning-policy*"
+        ],
+        "CreateAutomatedReasoningPolicyVersion": [
+          "automated-reasoning-policy*"
+        ],
+        "CreateBlueprint": [],
+        "CreateBlueprintVersion": [
+          "blueprint*"
+        ],
+        "CreateCustomModel": [],
+        "CreateCustomModelDeployment": [
+          "custom-model*"
+        ],
+        "CreateDataAutomationLibrary": [],
+        "CreateDataAutomationProject": [
+          "blueprint",
+          "data-automation-library"
+        ],
+        "CreateDataSource": [
+          "knowledge-base*"
+        ],
+        "CreateDataSourceToken": [],
+        "CreateEvaluationJob": [
+          "custom-model*",
+          "default-prompt-router*",
+          "foundation-model*",
+          "prompt-router*"
+        ],
+        "CreateFlow": [],
+        "CreateFlowAlias": [
+          "flow*"
+        ],
+        "CreateFlowVersion": [
+          "flow*"
+        ],
+        "CreateFoundationModelAgreement": [],
+        "CreateGuardrail": [
+          "automated-reasoning-policy",
+          "automated-reasoning-policy-version",
+          "guardrail-profile"
+        ],
+        "CreateGuardrailVersion": [
+          "guardrail*"
+        ],
+        "CreateInferenceProfile": [
+          "application-inference-profile*",
+          "foundation-model*",
+          "inference-profile*"
+        ],
+        "CreateInvocation": [
+          "session*"
+        ],
+        "CreateKnowledgeBase": [],
+        "CreateMarketplaceModelEndpoint": [],
+        "CreateModelCopyJob": [
+          "custom-model*"
+        ],
+        "CreateModelCustomizationJob": [
+          "custom-model*",
+          "foundation-model*"
+        ],
+        "CreateModelEvaluationJob": [
+          "custom-model*",
+          "foundation-model*"
+        ],
+        "CreateModelImportJob": [],
+        "CreateModelInvocationJob": [
+          "custom-model*",
+          "foundation-model*",
+          "model-invocation-job*"
+        ],
+        "CreateProject": [
+          "project*"
+        ],
+        "CreatePrompt": [],
+        "CreatePromptRouter": [
+          "application-inference-profile*",
+          "foundation-model*",
+          "inference-profile*"
+        ],
+        "CreatePromptVersion": [
+          "prompt*"
+        ],
+        "CreateProvisionedModelThroughput": [
+          "custom-model*",
+          "foundation-model*"
+        ],
+        "CreateRetrievalInstruction": [],
+        "CreateRetrievalInstructionVersion": [
+          "retrieval-instruction*"
+        ],
+        "CreateSession": [],
+        "CreateSmartRouter": [
+          "application-inference-profile*",
+          "foundation-model*",
+          "inference-profile*",
+          "smart-router*"
+        ],
+        "DeleteAccountDataRetentionStorage": [],
+        "DeleteAgent": [
+          "agent*"
+        ],
+        "DeleteAgentActionGroup": [
+          "agent*"
+        ],
+        "DeleteAgentAlias": [
+          "agent-alias*"
+        ],
+        "DeleteAgentMemory": [
+          "agent-alias*"
+        ],
+        "DeleteAgentVersion": [
+          "agent*"
+        ],
+        "DeleteAnthropicMemory": [
+          "anthropic-memory-store*"
+        ],
+        "DeleteAnthropicMemoryStore": [
+          "anthropic-memory-store*"
+        ],
+        "DeleteAnthropicSession": [
+          "anthropic-session*"
+        ],
+        "DeleteAutomatedReasoningPolicy": [
+          "automated-reasoning-policy*",
+          "automated-reasoning-policy-version*"
+        ],
+        "DeleteAutomatedReasoningPolicyBuildWorkflow": [
+          "automated-reasoning-policy*"
+        ],
+        "DeleteAutomatedReasoningPolicyTestCase": [
+          "automated-reasoning-policy*"
+        ],
+        "DeleteBlueprint": [
+          "blueprint*"
+        ],
+        "DeleteCustomModel": [
+          "custom-model*"
+        ],
+        "DeleteCustomModelDeployment": [
+          "custom-model-deployment*"
+        ],
+        "DeleteDataAutomationLibrary": [
+          "data-automation-library*"
+        ],
+        "DeleteDataAutomationProject": [
+          "data-automation-project*"
+        ],
+        "DeleteDataSource": [
+          "knowledge-base*"
+        ],
+        "DeleteEnforcedGuardrailConfiguration": [],
+        "DeleteFlow": [
+          "flow*"
+        ],
+        "DeleteFlowAlias": [
+          "flow-alias*"
+        ],
+        "DeleteFlowVersion": [
+          "flow*"
+        ],
+        "DeleteFoundationModelAgreement": [],
+        "DeleteGuardrail": [
+          "guardrail*"
+        ],
+        "DeleteImportedModel": [
+          "imported-model*"
+        ],
+        "DeleteInferenceProfile": [
+          "application-inference-profile*"
+        ],
+        "DeleteInvoke": [
+          "project*"
+        ],
+        "DeleteKnowledgeBase": [
+          "knowledge-base*"
+        ],
+        "DeleteKnowledgeBaseDocuments": [
+          "knowledge-base*"
+        ],
+        "DeleteMarketplaceModelAgreement": [],
+        "DeleteMarketplaceModelEndpoint": [
+          "bedrock-marketplace-model-endpoint*"
+        ],
+        "DeleteModelInvocationLoggingConfiguration": [],
+        "DeleteOrganizationDataRetentionStorage": [],
+        "DeleteProjectDataRetentionStorage": [
+          "project*"
+        ],
+        "DeletePrompt": [
+          "prompt*",
+          "prompt-version*"
+        ],
+        "DeletePromptRouter": [
+          "prompt-router*"
+        ],
+        "DeleteProvisionedModelThroughput": [
+          "provisioned-model*"
+        ],
+        "DeleteRetrievalInstruction": [
+          "retrieval-instruction*"
+        ],
+        "DeleteSession": [
+          "session*"
+        ],
+        "DeleteSmartRouter": [
+          "smart-router*"
+        ],
+        "DeregisterMarketplaceModelEndpoint": [
+          "bedrock-marketplace-model-endpoint*"
+        ],
+        "DetectGeneratedContent": [
+          "foundation-model*"
+        ],
+        "DisassociateAgentCollaborator": [
+          "agent*"
+        ],
+        "DisassociateAgentKnowledgeBase": [
+          "agent*",
+          "knowledge-base*"
+        ],
+        "EndSession": [
+          "session*"
+        ],
+        "ExportAutomatedReasoningPolicyVersion": [
+          "automated-reasoning-policy*",
+          "automated-reasoning-policy-version*"
+        ],
+        "GenerateQuery": [],
+        "GetAccountDataRetention": [],
+        "GetAccountDataRetentionStorage": [],
+        "GetAdvancedPromptOptimizationJob": [
+          "advanced-prompt-optimization-job*"
+        ],
+        "GetAgent": [
+          "agent*"
+        ],
+        "GetAgentActionGroup": [
+          "agent*"
+        ],
+        "GetAgentAlias": [
+          "agent-alias*"
+        ],
+        "GetAgentCollaborator": [
+          "agent*"
+        ],
+        "GetAgentKnowledgeBase": [
+          "agent*",
+          "knowledge-base*"
+        ],
+        "GetAgentMemory": [
+          "agent-alias*"
+        ],
+        "GetAgentVersion": [
+          "agent*"
+        ],
+        "GetAnthropicAgent": [
+          "anthropic-agent*"
+        ],
+        "GetAnthropicEncryptionConfiguration": [
+          "anthropic-encryption-configuration*"
+        ],
+        "GetAnthropicMemories": [
+          "anthropic-memory-store*"
+        ],
+        "GetAnthropicMemory": [
+          "anthropic-memory-store*"
+        ],
+        "GetAnthropicMemoryStore": [
+          "anthropic-memory-store*"
+        ],
+        "GetAnthropicMemoryVersion": [
+          "anthropic-memory-store*"
+        ],
+        "GetAnthropicMemoryVersions": [
+          "anthropic-memory-store*"
+        ],
+        "GetAnthropicSession": [
+          "anthropic-session*"
+        ],
+        "GetAnthropicSessionEvents": [
+          "anthropic-session*"
+        ],
+        "GetAnthropicSessionEventsWithResponseStream": [
+          "anthropic-session*"
+        ],
+        "GetAnthropicSessionThread": [
+          "anthropic-session*"
+        ],
+        "GetAnthropicSessionThreadEvents": [
+          "anthropic-session*"
+        ],
+        "GetAnthropicSessionThreadEventsWithResponseStream": [
+          "anthropic-session*"
+        ],
+        "GetAnthropicSessionThreads": [
+          "anthropic-session*"
+        ],
+        "GetAsyncInvoke": [
+          "async-invoke*"
+        ],
+        "GetAutomatedReasoningPolicy": [
+          "automated-reasoning-policy*",
+          "automated-reasoning-policy-version*"
+        ],
+        "GetAutomatedReasoningPolicyAnnotations": [
+          "automated-reasoning-policy*"
+        ],
+        "GetAutomatedReasoningPolicyBuildWorkflow": [
+          "automated-reasoning-policy*"
+        ],
+        "GetAutomatedReasoningPolicyBuildWorkflowResultAssets": [
+          "automated-reasoning-policy*"
+        ],
+        "GetAutomatedReasoningPolicyNextScenario": [
+          "automated-reasoning-policy*"
+        ],
+        "GetAutomatedReasoningPolicyTestCase": [
+          "automated-reasoning-policy*"
+        ],
+        "GetAutomatedReasoningPolicyTestResult": [
+          "automated-reasoning-policy*"
+        ],
+        "GetBlueprint": [
+          "blueprint*"
+        ],
+        "GetBlueprintOptimizationStatus": [
+          "blueprint-optimization-invocation*"
+        ],
+        "GetCustomModel": [
+          "custom-model*"
+        ],
+        "GetCustomModelDeployment": [
+          "custom-model-deployment*"
+        ],
+        "GetDataAutomationLibrary": [
+          "data-automation-library*"
+        ],
+        "GetDataAutomationLibraryEntity": [
+          "data-automation-library*"
+        ],
+        "GetDataAutomationLibraryIngestionJob": [
+          "data-automation-library*",
+          "data-automation-library-ingestion-job*"
+        ],
+        "GetDataAutomationProject": [
+          "data-automation-project*"
+        ],
+        "GetDataAutomationStatus": [
+          "data-automation-invocation-job*"
+        ],
+        "GetDataSource": [
+          "knowledge-base*"
+        ],
+        "GetDataSourceAuthorizationUrl": [],
+        "GetDocumentContent": [],
+        "GetEvaluationJob": [
+          "evaluation-job*"
+        ],
+        "GetExecutionFlowSnapshot": [
+          "flow*",
+          "flow-alias*",
+          "flow-execution*"
+        ],
+        "GetFlow": [
+          "flow*"
+        ],
+        "GetFlowAlias": [
+          "flow-alias*"
+        ],
+        "GetFlowExecution": [
+          "flow*",
+          "flow-alias*",
+          "flow-execution*"
+        ],
+        "GetFlowVersion": [
+          "flow*"
+        ],
+        "GetFoundationModel": [
+          "foundation-model*"
+        ],
+        "GetFoundationModelAvailability": [],
+        "GetGuardrail": [
+          "guardrail*"
+        ],
+        "GetImportedModel": [
+          "imported-model*"
+        ],
+        "GetInferenceProfile": [
+          "application-inference-profile*",
+          "inference-profile*"
+        ],
+        "GetIngestedDocumentAcl": [],
+        "GetIngestionJob": [
+          "knowledge-base*"
+        ],
+        "GetInvocationStep": [
+          "session*"
+        ],
+        "GetInvoke": [
+          "project*"
+        ],
+        "GetKnowledgeBase": [
+          "knowledge-base*"
+        ],
+        "GetKnowledgeBaseDocuments": [
+          "knowledge-base*"
+        ],
+        "GetMarketplaceModelEndpoint": [
+          "bedrock-marketplace-model-endpoint*"
+        ],
+        "GetModelCopyJob": [
+          "model-copy-job*"
+        ],
+        "GetModelCustomizationJob": [
+          "model-customization-job*"
+        ],
+        "GetModelEvaluationJob": [
+          "model-evaluation-job*"
+        ],
+        "GetModelImportJob": [
+          "model-import-job*"
+        ],
+        "GetModelInvocationJob": [
+          "model-invocation-job*"
+        ],
+        "GetModelInvocationLoggingConfiguration": [],
+        "GetOrganizationDataRetentionStorage": [],
+        "GetProject": [
+          "project*"
+        ],
+        "GetProjectDataRetentionStorage": [
+          "project*"
+        ],
+        "GetPrompt": [
+          "prompt*",
+          "prompt-version*"
+        ],
+        "GetPromptRouter": [
+          "default-prompt-router*",
+          "prompt-router*"
+        ],
+        "GetProvisionedModelThroughput": [
+          "provisioned-model*"
+        ],
+        "GetRetrievalInstruction": [
+          "retrieval-instruction*"
+        ],
+        "GetSession": [
+          "session*"
+        ],
+        "GetSmartRouter": [
+          "smart-router*"
+        ],
+        "GetTrustedAccessProgram": [
+          "project",
+          "trusted-access-program*"
+        ],
+        "GetTrustedAccessProgramAccountEnrollment": [
+          "trusted-access-program*"
+        ],
+        "GetTrustedAccessProgramOrganizationEnrollment": [
+          "trusted-access-program*"
+        ],
+        "GetTrustedAccessProgramProjectEnrollment": [
+          "project*",
+          "trusted-access-program*"
+        ],
+        "GetUseCaseForModelAccess": [],
+        "IngestKnowledgeBaseDocuments": [
+          "knowledge-base*"
+        ],
+        "InvokeAgent": [
+          "agent-alias*"
+        ],
+        "InvokeBlueprintOptimizationAsync": [
+          "blueprint*",
+          "data-automation-profile*"
+        ],
+        "InvokeDataAutomation": [
+          "blueprint*",
+          "data-automation-profile*",
+          "data-automation-project*"
+        ],
+        "InvokeDataAutomationAsync": [
+          "blueprint*",
+          "data-automation-profile*",
+          "data-automation-project*"
+        ],
+        "InvokeDataAutomationLibraryIngestionJob": [
+          "data-automation-library*"
+        ],
+        "InvokeFlow": [
+          "flow-alias*"
+        ],
+        "InvokeGuardrailChecks": [],
+        "InvokeInlineAgent": [],
+        "InvokeModel": [
+          "application-inference-profile*",
+          "async-invoke*",
+          "bedrock-marketplace-model-endpoint*",
+          "custom-model-deployment*",
+          "default-prompt-router*",
+          "foundation-model*",
+          "imported-model*",
+          "inference-profile*",
+          "project",
+          "prompt-router*",
+          "provisioned-model*",
+          "smart-router*",
+          "system-tool*"
+        ],
+        "InvokeModelWithResponseStream": [
+          "application-inference-profile*",
+          "bedrock-marketplace-model-endpoint*",
+          "custom-model-deployment*",
+          "default-prompt-router*",
+          "foundation-model*",
+          "imported-model*",
+          "inference-profile*",
+          "project",
+          "prompt-router*",
+          "provisioned-model*",
+          "smart-router*",
+          "system-tool*"
+        ],
+        "InvokeTool": [
+          "system-tool*"
+        ],
+        "ListAdvancedPromptOptimizationJobs": [],
+        "ListAgentActionGroups": [
+          "agent*"
+        ],
+        "ListAgentAliases": [
+          "agent*"
+        ],
+        "ListAgentCollaborators": [
+          "agent*"
+        ],
+        "ListAgentKnowledgeBases": [
+          "agent*"
+        ],
+        "ListAgentVersions": [
+          "agent*"
+        ],
+        "ListAgents": [],
+        "ListAnthropicAgentVersions": [
+          "anthropic-agent*"
+        ],
+        "ListAnthropicAgents": [
+          "project*"
+        ],
+        "ListAnthropicMemoryStores": [
+          "project*"
+        ],
+        "ListAnthropicSessions": [
+          "project*"
+        ],
+        "ListAsyncInvokes": [],
+        "ListAutomatedReasoningPolicies": [
+          "automated-reasoning-policy"
+        ],
+        "ListAutomatedReasoningPolicyBuildWorkflows": [
+          "automated-reasoning-policy*"
+        ],
+        "ListAutomatedReasoningPolicyTestCases": [
+          "automated-reasoning-policy*"
+        ],
+        "ListAutomatedReasoningPolicyTestResults": [
+          "automated-reasoning-policy*"
+        ],
+        "ListBlueprints": [
+          "data-automation-project"
+        ],
+        "ListCustomModelDeployments": [],
+        "ListCustomModels": [],
+        "ListDataAutomationLibraries": [
+          "data-automation-project"
+        ],
+        "ListDataAutomationLibraryEntities": [
+          "data-automation-library*"
+        ],
+        "ListDataAutomationLibraryIngestionJobs": [
+          "data-automation-library*"
+        ],
+        "ListDataAutomationProjects": [
+          "blueprint",
+          "data-automation-project"
+        ],
+        "ListDataSources": [
+          "knowledge-base*"
+        ],
+        "ListEnforcedGuardrailsConfiguration": [],
+        "ListEvaluationJobs": [],
+        "ListFlowAliases": [
+          "flow*"
+        ],
+        "ListFlowExecutionEvents": [
+          "flow*",
+          "flow-alias*",
+          "flow-execution*"
+        ],
+        "ListFlowExecutions": [
+          "flow*",
+          "flow-alias"
+        ],
+        "ListFlowVersions": [
+          "flow*"
+        ],
+        "ListFlows": [],
+        "ListFoundationModelAgreementOffers": [],
+        "ListFoundationModels": [],
+        "ListGuardrails": [
+          "guardrail"
+        ],
+        "ListImportedModels": [],
+        "ListInferenceProfiles": [
+          "application-inference-profile*",
+          "inference-profile*"
+        ],
+        "ListIngestionJobs": [
+          "knowledge-base*"
+        ],
+        "ListInvocationSteps": [
+          "session*"
+        ],
+        "ListInvocations": [
+          "session*"
+        ],
+        "ListKnowledgeBaseDocuments": [
+          "knowledge-base*"
+        ],
+        "ListKnowledgeBases": [],
+        "ListMarketplaceModelEndpoints": [],
+        "ListModelCopyJobs": [],
+        "ListModelCustomizationJobs": [],
+        "ListModelEvaluationJobs": [],
+        "ListModelImportJobs": [],
+        "ListModelInvocationJobs": [],
+        "ListProjects": [
+          "project*"
+        ],
+        "ListPromptRouters": [],
+        "ListPrompts": [
+          "prompt"
+        ],
+        "ListProvisionedModelThroughputs": [],
+        "ListRetrievalInstructionVersions": [
+          "retrieval-instruction*"
+        ],
+        "ListRetrievalInstructions": [],
+        "ListSessions": [],
+        "ListSmartRouters": [],
+        "ListTagsForResource": [
+          "advanced-prompt-optimization-job*",
+          "agent*",
+          "agent-alias*",
+          "anthropic-agent*",
+          "anthropic-memory-store*",
+          "anthropic-session*",
+          "application-inference-profile*",
+          "async-invoke*",
+          "automated-reasoning-policy*",
+          "automated-reasoning-policy-version*",
+          "blueprint*",
+          "blueprint-optimization-invocation*",
+          "custom-model*",
+          "custom-model-deployment*",
+          "data-automation-invocation-job*",
+          "data-automation-library*",
+          "data-automation-library-ingestion-job*",
+          "data-automation-project*",
+          "evaluation-job*",
+          "flow*",
+          "flow-alias*",
+          "guardrail*",
+          "imported-model*",
+          "knowledge-base*",
+          "model-copy-job*",
+          "model-customization-job*",
+          "model-evaluation-job*",
+          "model-import-job*",
+          "model-invocation-job*",
+          "project*",
+          "prompt*",
+          "prompt-router*",
+          "prompt-version*",
+          "provisioned-model*",
+          "retrieval-instruction*",
+          "session*",
+          "smart-router*"
+        ],
+        "ListTrustedAccessPrograms": [
+          "project",
+          "trusted-access-program*"
+        ],
+        "OptimizePrompt": [],
+        "PrepareAgent": [
+          "agent*"
+        ],
+        "PrepareFlow": [
+          "flow*"
+        ],
+        "PutAccountDataRetention": [],
+        "PutAccountDataRetentionStorage": [],
+        "PutAnthropicEncryptionConfiguration": [
+          "anthropic-encryption-configuration*"
+        ],
+        "PutEnforcedGuardrailConfiguration": [],
+        "PutFoundationModelEntitlement": [],
+        "PutInvocationStep": [
+          "session*"
+        ],
+        "PutModelInvocationLoggingConfiguration": [],
+        "PutOrganizationDataRetentionStorage": [],
+        "PutProjectDataRetentionStorage": [
+          "project*"
+        ],
+        "PutTrustedAccessProgramAccountEnrollment": [
+          "trusted-access-program*"
+        ],
+        "PutTrustedAccessProgramOrganizationEnrollment": [
+          "trusted-access-program*"
+        ],
+        "PutTrustedAccessProgramProjectEnrollment": [
+          "project*",
+          "trusted-access-program*"
+        ],
+        "PutUseCaseForModelAccess": [],
+        "RedactAnthropicMemoryVersion": [
+          "anthropic-memory-store*"
+        ],
+        "RegisterMarketplaceModelEndpoint": [
+          "bedrock-marketplace-model-endpoint*"
+        ],
+        "Rerank": [],
+        "Retrieve": [
+          "knowledge-base*"
+        ],
+        "RetrieveAndGenerate": [],
+        "SendAnthropicSessionEvents": [
+          "anthropic-session*"
+        ],
+        "StartAutomatedReasoningPolicyBuildWorkflow": [
+          "automated-reasoning-policy*"
+        ],
+        "StartAutomatedReasoningPolicyTestWorkflow": [
+          "automated-reasoning-policy*"
+        ],
+        "StartFlowExecution": [
+          "flow*",
+          "flow-alias*"
+        ],
+        "StartIngestionJob": [
+          "knowledge-base*"
+        ],
+        "StartTrustedAccessProgramAccountApplication": [
+          "trusted-access-program*"
+        ],
+        "StartTrustedAccessProgramOrganizationApplication": [
+          "trusted-access-program*"
+        ],
+        "StartTrustedAccessProgramProjectApplication": [
+          "project*",
+          "trusted-access-program*"
+        ],
+        "StopAdvancedPromptOptimizationJob": [
+          "advanced-prompt-optimization-job*"
+        ],
+        "StopEvaluationJob": [
+          "evaluation-job*"
+        ],
+        "StopFlowExecution": [
+          "flow*",
+          "flow-alias*",
+          "flow-execution*"
+        ],
+        "StopIngestionJob": [
+          "knowledge-base*"
+        ],
+        "StopModelCustomizationJob": [
+          "model-customization-job*"
+        ],
+        "StopModelInvocationJob": [
+          "model-invocation-job*"
+        ],
+        "TagResource": [
+          "advanced-prompt-optimization-job",
+          "agent",
+          "agent-alias",
+          "anthropic-agent",
+          "anthropic-memory-store",
+          "anthropic-session",
+          "application-inference-profile",
+          "async-invoke",
+          "automated-reasoning-policy",
+          "automated-reasoning-policy-version",
+          "blueprint",
+          "blueprint-optimization-invocation",
+          "custom-model",
+          "custom-model-deployment",
+          "data-automation-invocation-job",
+          "data-automation-library",
+          "data-automation-library-ingestion-job",
+          "data-automation-project",
+          "evaluation-job",
+          "flow",
+          "flow-alias",
+          "guardrail",
+          "imported-model",
+          "knowledge-base",
+          "model-copy-job",
+          "model-customization-job",
+          "model-evaluation-job",
+          "model-import-job",
+          "model-invocation-job",
+          "project",
+          "prompt",
+          "prompt-router",
+          "prompt-version",
+          "provisioned-model",
+          "retrieval-instruction",
+          "session",
+          "smart-router"
+        ],
+        "UntagResource": [
+          "advanced-prompt-optimization-job",
+          "agent",
+          "agent-alias",
+          "anthropic-agent",
+          "anthropic-memory-store",
+          "anthropic-session",
+          "application-inference-profile",
+          "async-invoke",
+          "automated-reasoning-policy",
+          "automated-reasoning-policy-version",
+          "blueprint",
+          "blueprint-optimization-invocation",
+          "custom-model",
+          "custom-model-deployment",
+          "data-automation-invocation-job",
+          "data-automation-library",
+          "data-automation-library-ingestion-job",
+          "data-automation-project",
+          "evaluation-job",
+          "flow",
+          "flow-alias",
+          "guardrail",
+          "imported-model",
+          "knowledge-base",
+          "model-copy-job",
+          "model-customization-job",
+          "model-evaluation-job",
+          "model-import-job",
+          "model-invocation-job",
+          "project",
+          "prompt",
+          "prompt-router",
+          "prompt-version",
+          "provisioned-model",
+          "retrieval-instruction",
+          "session",
+          "smart-router"
+        ],
+        "UpdateAgent": [
+          "agent*"
+        ],
+        "UpdateAgentActionGroup": [
+          "agent*"
+        ],
+        "UpdateAgentAlias": [
+          "agent-alias*"
+        ],
+        "UpdateAgentCollaborator": [
+          "agent*"
+        ],
+        "UpdateAgentKnowledgeBase": [
+          "agent*",
+          "knowledge-base*"
+        ],
+        "UpdateAnthropicAgent": [
+          "agentcore-gateway",
+          "anthropic-agent*",
+          "inference-profile",
+          "s3-object"
+        ],
+        "UpdateAnthropicMemory": [
+          "anthropic-memory-store*"
+        ],
+        "UpdateAnthropicMemoryStore": [
+          "anthropic-memory-store*"
+        ],
+        "UpdateAnthropicSession": [
+          "agentcore-gateway",
+          "anthropic-agent*",
+          "anthropic-session*"
+        ],
+        "UpdateAutomatedReasoningPolicy": [
+          "automated-reasoning-policy*"
+        ],
+        "UpdateAutomatedReasoningPolicyAnnotations": [
+          "automated-reasoning-policy*"
+        ],
+        "UpdateAutomatedReasoningPolicyTestCase": [
+          "automated-reasoning-policy*"
+        ],
+        "UpdateBlueprint": [
+          "blueprint*"
+        ],
+        "UpdateCustomModelDeployment": [
+          "custom-model*",
+          "custom-model-deployment*"
+        ],
+        "UpdateDataAutomationLibrary": [
+          "data-automation-library*"
+        ],
+        "UpdateDataAutomationProject": [
+          "blueprint",
+          "data-automation-project*",
+          "data-automation-project*"
+        ],
+        "UpdateDataSource": [
+          "knowledge-base*"
+        ],
+        "UpdateFlow": [
+          "flow*"
+        ],
+        "UpdateFlowAlias": [
+          "flow-alias*"
+        ],
+        "UpdateGuardrail": [
+          "automated-reasoning-policy",
+          "automated-reasoning-policy-version",
+          "guardrail*",
+          "guardrail-profile"
+        ],
+        "UpdateKnowledgeBase": [
+          "knowledge-base*"
+        ],
+        "UpdateMarketplaceModelEndpoint": [
+          "bedrock-marketplace-model-endpoint*"
+        ],
+        "UpdateProject": [
+          "project*"
+        ],
+        "UpdatePrompt": [
+          "prompt*"
+        ],
+        "UpdateProvisionedModelThroughput": [
+          "custom-model*",
+          "foundation-model*",
+          "provisioned-model*"
+        ],
+        "UpdateRetrievalInstruction": [
+          "retrieval-instruction*"
+        ],
+        "UpdateSession": [
+          "session*"
+        ],
+        "UpdateSmartRouter": [
+          "application-inference-profile*",
+          "foundation-model*",
+          "inference-profile*",
+          "smart-router*"
+        ],
+        "ValidateFlowDefinition": []
+      },
+      "scenarios": {}
+    },
     "budgets": {
       "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_budgets.html",
       "actions": {
@@ -174,6 +1239,22 @@
         "UpdatePipeline": [
           "pipeline*"
         ]
+      },
+      "scenarios": {}
+    },
+    "controlcatalog": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_controlcatalog.html",
+      "actions": {
+        "GetControl": [
+          "control*"
+        ],
+        "ListCommonControls": [],
+        "ListControlMappings": [],
+        "ListControls": [
+          "control*"
+        ],
+        "ListDomains": [],
+        "ListObjectives": []
       },
       "scenarios": {}
     },
@@ -2690,6 +3771,1065 @@
         }
       }
     },
+    "glue": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_glue.html",
+      "actions": {
+        "AssociateGlossaryTerms": [],
+        "BatchCreatePartition": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "BatchDeleteConnection": [
+          "connection*",
+          "rootcatalog*"
+        ],
+        "BatchDeletePartition": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "BatchDeleteTable": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "BatchDeleteTableVersion": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "BatchGetBlueprints": [
+          "blueprint*"
+        ],
+        "BatchGetCrawlers": [
+          "crawler*"
+        ],
+        "BatchGetCustomEntityTypes": [],
+        "BatchGetDevEndpoints": [
+          "devendpoint*"
+        ],
+        "BatchGetIterableForms": [],
+        "BatchGetJobs": [
+          "job*"
+        ],
+        "BatchGetPartition": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "BatchGetStageFiles": [],
+        "BatchGetTableOptimizer": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "BatchGetTriggers": [
+          "trigger*"
+        ],
+        "BatchGetWorkflows": [
+          "workflow*"
+        ],
+        "BatchStopJobRun": [
+          "job*"
+        ],
+        "BatchUpdatePartition": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "CancelDataQualityRuleRecommendationRun": [
+          "dataQualityRuleset*"
+        ],
+        "CancelDataQualityRulesetEvaluationRun": [
+          "dataQualityRuleset*"
+        ],
+        "CancelMLTaskRun": [
+          "mlTransform*"
+        ],
+        "CancelStatement": [
+          "session*"
+        ],
+        "CheckSchemaVersionValidity": [],
+        "CreateBlueprint": [
+          "blueprint*"
+        ],
+        "CreateCatalog": [
+          "catalog*",
+          "rootcatalog*"
+        ],
+        "CreateClassifier": [],
+        "CreateColumnStatisticsTaskSettings": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "CreateConnection": [
+          "connectionType",
+          "rootcatalog*"
+        ],
+        "CreateCrawler": [],
+        "CreateCustomEntityType": [],
+        "CreateDataQualityEvaluationConfig": [
+          "dataQualityEvaluationConfig*"
+        ],
+        "CreateDataQualityRuleset": [],
+        "CreateDatabase": [
+          "catalog",
+          "database*",
+          "rootcatalog*"
+        ],
+        "CreateDevEndpoint": [],
+        "CreateGlossary": [],
+        "CreateGlossaryTerm": [],
+        "CreateGlueIdentityCenterConfiguration": [],
+        "CreateIntegration": [
+          "catalog*",
+          "connection*",
+          "database*",
+          "integration*"
+        ],
+        "CreateIntegrationResourceProperty": [
+          "catalog*",
+          "connection*",
+          "database*",
+          "integrationResourceProperty*"
+        ],
+        "CreateIntegrationTableProperties": [
+          "catalog*",
+          "connection*",
+          "database*"
+        ],
+        "CreateJob": [
+          "job*"
+        ],
+        "CreateMLTransform": [],
+        "CreatePartition": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "CreatePartitionIndex": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "CreateRegistry": [
+          "registry*"
+        ],
+        "CreateSchema": [
+          "registry*",
+          "schema*"
+        ],
+        "CreateScript": [],
+        "CreateSecurityConfiguration": [],
+        "CreateSession": [
+          "session*"
+        ],
+        "CreateTable": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "CreateTableOptimizer": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "CreateTrigger": [
+          "trigger*"
+        ],
+        "CreateUsageProfile": [
+          "usageProfile*"
+        ],
+        "CreateUserDefinedFunction": [
+          "catalog",
+          "database*",
+          "rootcatalog*"
+        ],
+        "CreateWorkflow": [
+          "workflow*"
+        ],
+        "DeleteAsset": [],
+        "DeleteAttachment": [],
+        "DeleteBlueprint": [
+          "blueprint*"
+        ],
+        "DeleteCatalog": [
+          "catalog",
+          "rootcatalog*"
+        ],
+        "DeleteClassifier": [],
+        "DeleteColumnStatisticsForPartition": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "DeleteColumnStatisticsForTable": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "DeleteColumnStatisticsTaskSettings": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "DeleteConnection": [
+          "connection*",
+          "rootcatalog*"
+        ],
+        "DeleteConnectionType": [
+          "connectionType*"
+        ],
+        "DeleteCrawler": [
+          "crawler*"
+        ],
+        "DeleteCustomEntityType": [],
+        "DeleteDataQualityEvaluationConfig": [
+          "dataQualityEvaluationConfig*"
+        ],
+        "DeleteDataQualityRuleset": [
+          "dataQualityRuleset*"
+        ],
+        "DeleteDatabase": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*",
+          "userdefinedfunction*"
+        ],
+        "DeleteDevEndpoint": [
+          "devendpoint*"
+        ],
+        "DeleteFormType": [],
+        "DeleteGlossary": [],
+        "DeleteGlossaryTerm": [],
+        "DeleteGlueIdentityCenterConfiguration": [],
+        "DeleteIntegration": [
+          "integration*"
+        ],
+        "DeleteIntegrationResourceProperty": [
+          "catalog*",
+          "connection*",
+          "database*",
+          "integrationResourceProperty*"
+        ],
+        "DeleteIntegrationTableProperties": [
+          "catalog*",
+          "connection*",
+          "database*"
+        ],
+        "DeleteJob": [
+          "job*"
+        ],
+        "DeleteMLTransform": [
+          "mlTransform*"
+        ],
+        "DeletePartition": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "DeletePartitionIndex": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "DeleteRegistry": [
+          "registry*"
+        ],
+        "DeleteResourcePolicy": [
+          "catalog",
+          "database",
+          "rootcatalog*",
+          "table"
+        ],
+        "DeleteSchema": [
+          "registry*",
+          "schema*"
+        ],
+        "DeleteSchemaVersions": [
+          "registry*",
+          "schema*"
+        ],
+        "DeleteSecurityConfiguration": [],
+        "DeleteSession": [
+          "session*"
+        ],
+        "DeleteTable": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "DeleteTableOptimizer": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "DeleteTableVersion": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "DeleteTrigger": [
+          "trigger*"
+        ],
+        "DeleteUsageProfile": [
+          "usageProfile*"
+        ],
+        "DeleteUserDefinedFunction": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "userdefinedfunction*"
+        ],
+        "DeleteWorkflow": [
+          "workflow*"
+        ],
+        "DeregisterDataPreview": [],
+        "DescribeConnectionType": [
+          "connectionType"
+        ],
+        "DescribeEntity": [
+          "connection*",
+          "connectionType",
+          "rootcatalog*"
+        ],
+        "DescribeInboundIntegrations": [],
+        "DescribeIntegrations": [
+          "integration*"
+        ],
+        "DisassociateGlossaryTerms": [],
+        "FederateAuthorization": [
+          "catalog",
+          "rootcatalog*"
+        ],
+        "GetAsset": [],
+        "GetAssetType": [],
+        "GetBlueprint": [
+          "blueprint*"
+        ],
+        "GetBlueprintRun": [
+          "blueprint*"
+        ],
+        "GetBlueprintRuns": [
+          "blueprint*"
+        ],
+        "GetCatalog": [
+          "catalog",
+          "rootcatalog*"
+        ],
+        "GetCatalogImportStatus": [
+          "rootcatalog*"
+        ],
+        "GetCatalogs": [
+          "catalog",
+          "rootcatalog*"
+        ],
+        "GetClassifier": [],
+        "GetClassifiers": [],
+        "GetColumnStatisticsForPartition": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "GetColumnStatisticsForTable": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "GetColumnStatisticsTaskRun": [],
+        "GetColumnStatisticsTaskRuns": [],
+        "GetColumnStatisticsTaskSettings": [],
+        "GetCompletion": [
+          "completion*"
+        ],
+        "GetConnection": [
+          "connection*",
+          "rootcatalog*"
+        ],
+        "GetConnections": [
+          "connection*",
+          "rootcatalog*"
+        ],
+        "GetCrawler": [
+          "crawler*"
+        ],
+        "GetCrawlerMetrics": [],
+        "GetCrawlers": [],
+        "GetCustomEntityType": [],
+        "GetDashboardUrl": [
+          "session*"
+        ],
+        "GetDataCatalogEncryptionSettings": [
+          "rootcatalog*"
+        ],
+        "GetDataCatalogExportConfiguration": [],
+        "GetDataPreviewStatement": [],
+        "GetDataQualityEvaluationConfig": [
+          "dataQualityEvaluationConfig*"
+        ],
+        "GetDataQualityModel": [
+          "dataQualityRuleset*",
+          "job*"
+        ],
+        "GetDataQualityModelResult": [
+          "dataQualityRuleset*",
+          "job*"
+        ],
+        "GetDataQualityResult": [
+          "dataQualityRuleset*"
+        ],
+        "GetDataQualityRuleRecommendationRun": [
+          "dataQualityRuleset*"
+        ],
+        "GetDataQualityRuleset": [
+          "dataQualityRuleset*"
+        ],
+        "GetDataQualityRulesetEvaluationRun": [
+          "dataQualityRuleset*"
+        ],
+        "GetDatabase": [
+          "catalog",
+          "database*",
+          "rootcatalog*"
+        ],
+        "GetDatabases": [
+          "catalog",
+          "database*",
+          "rootcatalog*"
+        ],
+        "GetDataflowGraph": [],
+        "GetDevEndpoint": [
+          "devendpoint*"
+        ],
+        "GetDevEndpoints": [],
+        "GetEntityRecords": [
+          "catalog*",
+          "connection",
+          "connectionType"
+        ],
+        "GetEnvironment": [],
+        "GetExecutors": [],
+        "GetExecutorsThreads": [],
+        "GetFormType": [],
+        "GetGeneratedCode": [],
+        "GetGlossary": [],
+        "GetGlossaryTerm": [],
+        "GetGlueIdentityCenterConfiguration": [],
+        "GetIntegrationResourceProperty": [
+          "catalog*",
+          "connection*",
+          "database*",
+          "integrationResourceProperty*"
+        ],
+        "GetIntegrationTableProperties": [
+          "catalog*",
+          "connection*",
+          "database*"
+        ],
+        "GetJob": [
+          "job*"
+        ],
+        "GetJobBookmark": [],
+        "GetJobRun": [
+          "job*"
+        ],
+        "GetJobRuns": [
+          "job*"
+        ],
+        "GetJobUpgradeAnalysis": [
+          "job*"
+        ],
+        "GetJobs": [],
+        "GetLineageNode": [],
+        "GetLogParsingStatus": [],
+        "GetMLTaskRun": [
+          "mlTransform*"
+        ],
+        "GetMLTaskRuns": [
+          "mlTransform*"
+        ],
+        "GetMLTransform": [
+          "mlTransform*"
+        ],
+        "GetMLTransforms": [
+          "mlTransform*"
+        ],
+        "GetMapping": [],
+        "GetMaterializedViewRefreshTaskRun": [],
+        "GetNotebookInstanceStatus": [],
+        "GetPartition": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "GetPartitionIndexes": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "GetPartitions": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "GetPlan": [],
+        "GetQueries": [],
+        "GetQuery": [],
+        "GetRecipeAction": [],
+        "GetRegistry": [
+          "registry*"
+        ],
+        "GetResourcePolicies": [
+          "rootcatalog*"
+        ],
+        "GetResourcePolicy": [
+          "catalog",
+          "database",
+          "rootcatalog*",
+          "table"
+        ],
+        "GetSchema": [
+          "registry*",
+          "schema*"
+        ],
+        "GetSchemaByDefinition": [
+          "registry*",
+          "schema*"
+        ],
+        "GetSchemaVersion": [
+          "registry",
+          "schema"
+        ],
+        "GetSchemaVersionsDiff": [
+          "registry*",
+          "schema*"
+        ],
+        "GetSecurityConfiguration": [],
+        "GetSecurityConfigurations": [],
+        "GetSession": [
+          "session*"
+        ],
+        "GetSessionEndpoint": [
+          "session*"
+        ],
+        "GetStage": [],
+        "GetStageAttempt": [],
+        "GetStageAttemptTaskList": [],
+        "GetStageAttemptTaskSummary": [],
+        "GetStageFiles": [],
+        "GetStages": [],
+        "GetStatement": [
+          "session*"
+        ],
+        "GetStorage": [],
+        "GetStorageUnit": [],
+        "GetSystemLogsForJobRun": [
+          "job*"
+        ],
+        "GetSystemLogsForSession": [
+          "session*"
+        ],
+        "GetSystemTable": [],
+        "GetTable": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "GetTableOptimizer": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "GetTableVersion": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "GetTableVersions": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "GetTables": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "GetTags": [
+          "blueprint",
+          "catalog",
+          "connection",
+          "connectionType",
+          "crawler",
+          "customEntityType",
+          "dataQualityEvaluationConfig",
+          "database",
+          "devendpoint",
+          "job",
+          "trigger",
+          "usageProfile",
+          "workflow"
+        ],
+        "GetTrigger": [
+          "trigger*"
+        ],
+        "GetTriggers": [],
+        "GetUsageProfile": [
+          "usageProfile*"
+        ],
+        "GetUserDefinedFunction": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "userdefinedfunction*"
+        ],
+        "GetUserDefinedFunctions": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "userdefinedfunction*"
+        ],
+        "GetWorkflow": [
+          "workflow*"
+        ],
+        "GetWorkflowRun": [
+          "workflow*"
+        ],
+        "GetWorkflowRunProperties": [
+          "workflow*"
+        ],
+        "GetWorkflowRuns": [
+          "workflow*"
+        ],
+        "GlueNotebookAuthorize": [],
+        "GlueNotebookRefreshCredentials": [],
+        "ImportCatalogToGlue": [
+          "rootcatalog*"
+        ],
+        "ListAssetTypes": [],
+        "ListBlueprints": [],
+        "ListColumnStatisticsTaskRuns": [],
+        "ListConnectionTypes": [],
+        "ListCrawlers": [],
+        "ListCrawls": [
+          "crawler*"
+        ],
+        "ListCustomEntityTypes": [],
+        "ListDataQualityEvaluationConfigs": [
+          "dataQualityEvaluationConfig*"
+        ],
+        "ListDataQualityResults": [
+          "dataQualityRuleset*"
+        ],
+        "ListDataQualityRuleRecommendationRuns": [
+          "dataQualityRuleset*"
+        ],
+        "ListDataQualityRulesetEvaluationRuns": [
+          "dataQualityRuleset*"
+        ],
+        "ListDataQualityRulesets": [
+          "dataQualityRuleset*"
+        ],
+        "ListDevEndpoints": [],
+        "ListEntities": [
+          "connection*",
+          "connectionType",
+          "rootcatalog*"
+        ],
+        "ListFormTypes": [],
+        "ListGlossaries": [],
+        "ListGlossaryTerms": [],
+        "ListIntegrationResourceProperties": [
+          "catalog*",
+          "connection*",
+          "database*",
+          "integrationResourceProperty*"
+        ],
+        "ListIntegrationTableProperties": [],
+        "ListIterableForms": [],
+        "ListJobUpgradeAnalyses": [
+          "job*"
+        ],
+        "ListJobs": [],
+        "ListMLTransforms": [
+          "mlTransform*"
+        ],
+        "ListMaterializedViewRefreshTaskRuns": [],
+        "ListRegistries": [],
+        "ListSchemaVersions": [
+          "registry*",
+          "schema*"
+        ],
+        "ListSchemas": [
+          "registry"
+        ],
+        "ListSessions": [],
+        "ListStatements": [
+          "session*"
+        ],
+        "ListTableOptimizerRuns": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "ListTriggers": [],
+        "ListUsageProfiles": [],
+        "ListWorkflows": [],
+        "ManagedConnector": [],
+        "ModifyIntegration": [
+          "integration*"
+        ],
+        "NotifyEvent": [
+          "workflow*"
+        ],
+        "PostLineageEvent": [],
+        "PutAsset": [],
+        "PutAttachment": [],
+        "PutDataCatalogEncryptionSettings": [
+          "rootcatalog*"
+        ],
+        "PutDataCatalogExportConfiguration": [],
+        "PutDataQualityProfileAnnotation": [
+          "dataQualityRuleset*",
+          "job*"
+        ],
+        "PutDataQualityStatisticAnnotation": [
+          "dataQualityRuleset*",
+          "job*"
+        ],
+        "PutFormType": [],
+        "PutResourcePolicy": [
+          "catalog",
+          "database",
+          "rootcatalog*",
+          "table"
+        ],
+        "PutSchemaVersionMetadata": [
+          "registry",
+          "schema"
+        ],
+        "PutWorkflowRunProperties": [
+          "workflow*"
+        ],
+        "QuerySchemaVersionMetadata": [
+          "registry",
+          "schema"
+        ],
+        "RefreshOAuth2Tokens": [
+          "connection*",
+          "connectionType",
+          "rootcatalog*"
+        ],
+        "RegisterConnectionType": [
+          "connectionType*"
+        ],
+        "RegisterSchemaVersion": [
+          "registry*",
+          "schema*"
+        ],
+        "RemoveSchemaVersionMetadata": [
+          "registry",
+          "schema"
+        ],
+        "RenameTable": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "RequestLogParsing": [],
+        "ResetJobBookmark": [],
+        "ResumeWorkflowRun": [
+          "workflow*"
+        ],
+        "RunDataPreviewStatement": [],
+        "RunStatement": [
+          "session*"
+        ],
+        "SearchAssets": [],
+        "SearchTables": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "SendFeedback": [],
+        "SendRecipeAction": [],
+        "StartBlueprintRun": [
+          "blueprint*"
+        ],
+        "StartColumnStatisticsTaskRun": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "StartColumnStatisticsTaskRunSchedule": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "StartCompletion": [],
+        "StartCrawler": [
+          "crawler*"
+        ],
+        "StartCrawlerSchedule": [],
+        "StartDataQualityRuleRecommendationRun": [
+          "dataQualityRuleset*"
+        ],
+        "StartDataQualityRulesetEvaluationRun": [
+          "dataQualityRuleset*"
+        ],
+        "StartExportLabelsTaskRun": [
+          "mlTransform*"
+        ],
+        "StartImportLabelsTaskRun": [
+          "mlTransform*"
+        ],
+        "StartJobRun": [
+          "job*"
+        ],
+        "StartJobUpgradeAnalysis": [
+          "job*"
+        ],
+        "StartMLEvaluationTaskRun": [
+          "mlTransform*"
+        ],
+        "StartMLLabelingSetGenerationTaskRun": [
+          "mlTransform*"
+        ],
+        "StartMaterializedViewRefreshTaskRun": [],
+        "StartNotebook": [],
+        "StartTrigger": [
+          "trigger*"
+        ],
+        "StartWorkflowRun": [
+          "workflow*"
+        ],
+        "StopColumnStatisticsTaskRun": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "StopColumnStatisticsTaskRunSchedule": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "StopCrawler": [
+          "crawler*"
+        ],
+        "StopCrawlerSchedule": [],
+        "StopJobUpgradeAnalysis": [
+          "job*"
+        ],
+        "StopMaterializedViewRefreshTaskRun": [],
+        "StopSession": [
+          "session*"
+        ],
+        "StopTrigger": [
+          "trigger*"
+        ],
+        "StopWorkflowRun": [
+          "workflow*"
+        ],
+        "TagResource": [
+          "blueprint",
+          "catalog",
+          "connection",
+          "connectionType",
+          "crawler",
+          "customEntityType",
+          "dataQualityEvaluationConfig",
+          "dataQualityRuleset",
+          "database",
+          "devendpoint",
+          "integration",
+          "integrationResourceProperty",
+          "job",
+          "mlTransform",
+          "registry",
+          "schema",
+          "session",
+          "trigger",
+          "usageProfile",
+          "workflow"
+        ],
+        "TerminateNotebook": [],
+        "TestConnection": [
+          "connection",
+          "connectionType"
+        ],
+        "UntagResource": [
+          "blueprint",
+          "catalog",
+          "connection",
+          "connectionType",
+          "crawler",
+          "customEntityType",
+          "dataQualityEvaluationConfig",
+          "dataQualityRuleset",
+          "database",
+          "devendpoint",
+          "integration",
+          "integrationResourceProperty",
+          "job",
+          "mlTransform",
+          "registry",
+          "schema",
+          "session",
+          "trigger",
+          "usageProfile",
+          "workflow"
+        ],
+        "UpdateAsset": [],
+        "UpdateBlueprint": [
+          "blueprint*"
+        ],
+        "UpdateCatalog": [
+          "catalog",
+          "rootcatalog*"
+        ],
+        "UpdateClassifier": [],
+        "UpdateColumnStatisticsForPartition": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "UpdateColumnStatisticsForTable": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "UpdateColumnStatisticsTaskSettings": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "UpdateConnection": [
+          "connection*",
+          "connectionType",
+          "rootcatalog*"
+        ],
+        "UpdateCrawler": [
+          "crawler*"
+        ],
+        "UpdateCrawlerSchedule": [],
+        "UpdateDataQualityEvaluationConfig": [
+          "dataQualityEvaluationConfig*"
+        ],
+        "UpdateDataQualityRuleset": [
+          "dataQualityRuleset*"
+        ],
+        "UpdateDatabase": [
+          "catalog",
+          "database*",
+          "rootcatalog*"
+        ],
+        "UpdateDevEndpoint": [
+          "devendpoint*"
+        ],
+        "UpdateGlossary": [],
+        "UpdateGlossaryTerm": [],
+        "UpdateGlueIdentityCenterConfiguration": [],
+        "UpdateIntegrationResourceProperty": [
+          "catalog*",
+          "connection*",
+          "database*",
+          "integrationResourceProperty*"
+        ],
+        "UpdateIntegrationTableProperties": [
+          "catalog*",
+          "connection*",
+          "database*"
+        ],
+        "UpdateJob": [
+          "job*"
+        ],
+        "UpdateJobFromSourceControl": [
+          "job*"
+        ],
+        "UpdateMLTransform": [
+          "mlTransform*"
+        ],
+        "UpdatePartition": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "UpdateRegistry": [
+          "registry*"
+        ],
+        "UpdateSchema": [
+          "registry*",
+          "schema*"
+        ],
+        "UpdateSourceControlFromJob": [
+          "job*"
+        ],
+        "UpdateSystemTable": [],
+        "UpdateTable": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "UpdateTableOptimizer": [
+          "database*",
+          "rootcatalog*",
+          "table*"
+        ],
+        "UpdateTrigger": [
+          "trigger*"
+        ],
+        "UpdateUsageProfile": [
+          "usageProfile*"
+        ],
+        "UpdateUserDefinedFunction": [
+          "catalog",
+          "database*",
+          "rootcatalog*",
+          "userdefinedfunction*"
+        ],
+        "UpdateWorkflow": [
+          "workflow*"
+        ],
+        "UpgradeJob": [
+          "job*"
+        ],
+        "UseGlueStudio": []
+      },
+      "scenarios": {}
+    },
     "identitystore": {
       "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsidentitystore.html",
       "actions": {
@@ -3670,6 +5810,330 @@
         ],
         "UpdateVPCConnection": [
           "vpcconnection*"
+        ]
+      },
+      "scenarios": {}
+    },
+    "sso": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam-identity-center.html",
+      "actions": {
+        "AddRegion": [
+          "Instance*"
+        ],
+        "AssociateDirectory": [],
+        "AssociateProfile": [],
+        "AttachCustomerManagedPolicyReferenceToPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "AttachManagedPolicyToPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "CreateAccountAssignment": [
+          "Account*",
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "CreateApplication": [
+          "Application*",
+          "ApplicationProvider*",
+          "Instance*"
+        ],
+        "CreateApplicationAssignment": [
+          "Application*"
+        ],
+        "CreateApplicationInstance": [],
+        "CreateApplicationInstanceCertificate": [],
+        "CreateInstance": [
+          "Instance*"
+        ],
+        "CreateInstanceAccessControlAttributeConfiguration": [
+          "Instance*"
+        ],
+        "CreateManagedApplicationInstance": [],
+        "CreatePermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "CreateProfile": [],
+        "CreateTrust": [],
+        "CreateTrustedTokenIssuer": [
+          "Instance*",
+          "TrustedTokenIssuer*"
+        ],
+        "DeleteAccountAssignment": [
+          "Account*",
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "DeleteApplication": [
+          "Application*"
+        ],
+        "DeleteApplicationAccessScope": [
+          "Application*"
+        ],
+        "DeleteApplicationAssignment": [
+          "Application*"
+        ],
+        "DeleteApplicationAuthenticationMethod": [
+          "Application*"
+        ],
+        "DeleteApplicationGrant": [
+          "Application*"
+        ],
+        "DeleteApplicationInstance": [],
+        "DeleteApplicationInstanceCertificate": [],
+        "DeleteInlinePolicyFromPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "DeleteInstance": [
+          "Instance*"
+        ],
+        "DeleteInstanceAccessControlAttributeConfiguration": [
+          "Instance*"
+        ],
+        "DeleteManagedApplicationInstance": [],
+        "DeletePermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "DeletePermissionsBoundaryFromPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "DeleteProfile": [],
+        "DeleteTrustedTokenIssuer": [
+          "TrustedTokenIssuer*"
+        ],
+        "DescribeAccountAssignmentCreationStatus": [
+          "Instance*"
+        ],
+        "DescribeAccountAssignmentDeletionStatus": [
+          "Instance*"
+        ],
+        "DescribeApplication": [
+          "Application*"
+        ],
+        "DescribeApplicationAssignment": [
+          "Application*"
+        ],
+        "DescribeApplicationProvider": [
+          "ApplicationProvider*"
+        ],
+        "DescribeInstance": [
+          "Instance*"
+        ],
+        "DescribeInstanceAccessControlAttributeConfiguration": [
+          "Instance*"
+        ],
+        "DescribePermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "DescribePermissionSetProvisioningStatus": [
+          "Instance*"
+        ],
+        "DescribeRegion": [
+          "Instance*"
+        ],
+        "DescribeRegisteredRegions": [],
+        "DescribeTrustedTokenIssuer": [
+          "TrustedTokenIssuer*"
+        ],
+        "DetachCustomerManagedPolicyReferenceFromPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "DetachManagedPolicyFromPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "DisassociateDirectory": [],
+        "DisassociateProfile": [],
+        "GetApplicationAccessScope": [
+          "Application*"
+        ],
+        "GetApplicationAssignmentConfiguration": [
+          "Application*"
+        ],
+        "GetApplicationAuthenticationMethod": [
+          "Application*"
+        ],
+        "GetApplicationGrant": [
+          "Application*"
+        ],
+        "GetApplicationInstance": [],
+        "GetApplicationSessionConfiguration": [
+          "Application*"
+        ],
+        "GetApplicationTemplate": [],
+        "GetInlinePolicyForPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "GetManagedApplicationInstance": [],
+        "GetMfaDeviceManagementForDirectory": [],
+        "GetPermissionSet": [],
+        "GetPermissionsBoundaryForPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "GetProfile": [],
+        "GetSSOStatus": [],
+        "GetSharedSsoConfiguration": [],
+        "GetSsoConfiguration": [],
+        "GetTrust": [],
+        "ImportApplicationInstanceServiceProviderMetadata": [],
+        "ListAccountAssignmentCreationStatus": [
+          "Instance*"
+        ],
+        "ListAccountAssignmentDeletionStatus": [
+          "Instance*"
+        ],
+        "ListAccountAssignments": [
+          "Account*",
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "ListAccountAssignmentsForPrincipal": [
+          "Instance*"
+        ],
+        "ListAccountsForProvisionedPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "ListApplicationAccessScopes": [
+          "Application*"
+        ],
+        "ListApplicationAssignments": [
+          "Application*"
+        ],
+        "ListApplicationAssignmentsForPrincipal": [
+          "Instance*"
+        ],
+        "ListApplicationAuthenticationMethods": [
+          "Application*"
+        ],
+        "ListApplicationGrants": [
+          "Application*"
+        ],
+        "ListApplicationInstanceCertificates": [],
+        "ListApplicationInstances": [],
+        "ListApplicationProviders": [
+          "ApplicationProvider*"
+        ],
+        "ListApplicationTemplates": [],
+        "ListApplications": [],
+        "ListCustomerManagedPolicyReferencesInPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "ListDirectoryAssociations": [],
+        "ListInstances": [],
+        "ListManagedPoliciesInPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "ListPermissionSetProvisioningStatus": [
+          "Instance*"
+        ],
+        "ListPermissionSets": [
+          "Instance*"
+        ],
+        "ListPermissionSetsProvisionedToAccount": [
+          "Account*",
+          "Instance*"
+        ],
+        "ListProfileAssociations": [],
+        "ListProfiles": [],
+        "ListRegions": [
+          "Instance*"
+        ],
+        "ListTagsForResource": [
+          "Application",
+          "Instance",
+          "PermissionSet",
+          "TrustedTokenIssuer"
+        ],
+        "ListTrustedTokenIssuers": [
+          "Instance*"
+        ],
+        "ProvisionPermissionSet": [
+          "Account*",
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "PutApplicationAccessScope": [
+          "Application*"
+        ],
+        "PutApplicationAssignmentConfiguration": [
+          "Application*"
+        ],
+        "PutApplicationAuthenticationMethod": [
+          "Application*"
+        ],
+        "PutApplicationGrant": [
+          "Application*"
+        ],
+        "PutApplicationSessionConfiguration": [
+          "Application*"
+        ],
+        "PutInlinePolicyToPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "PutMfaDeviceManagementForDirectory": [],
+        "PutPermissionsBoundaryToPermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "PutPermissionsPolicy": [],
+        "RemoveRegion": [
+          "Instance*"
+        ],
+        "SearchGroups": [],
+        "SearchUsers": [],
+        "StartSSO": [],
+        "TagResource": [
+          "Application",
+          "Instance",
+          "PermissionSet",
+          "TrustedTokenIssuer"
+        ],
+        "UntagResource": [
+          "Application",
+          "Instance",
+          "PermissionSet",
+          "TrustedTokenIssuer"
+        ],
+        "UpdateApplication": [
+          "Application*"
+        ],
+        "UpdateApplicationInstanceActiveCertificate": [],
+        "UpdateApplicationInstanceDisplayData": [],
+        "UpdateApplicationInstanceResponseConfiguration": [],
+        "UpdateApplicationInstanceResponseSchemaConfiguration": [],
+        "UpdateApplicationInstanceSecurityConfiguration": [],
+        "UpdateApplicationInstanceServiceProviderConfiguration": [],
+        "UpdateApplicationInstanceStatus": [],
+        "UpdateInstance": [
+          "Instance*"
+        ],
+        "UpdateInstanceAccessControlAttributeConfiguration": [
+          "Instance*"
+        ],
+        "UpdateManagedApplicationInstanceStatus": [],
+        "UpdatePermissionSet": [
+          "Instance*",
+          "PermissionSet*"
+        ],
+        "UpdateProfile": [],
+        "UpdateSSOConfiguration": [],
+        "UpdateTrust": [],
+        "UpdateTrustedTokenIssuer": [
+          "TrustedTokenIssuer*"
         ]
       },
       "scenarios": {}

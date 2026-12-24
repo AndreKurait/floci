@@ -6334,8 +6334,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = measured_resources(operation, types, formats, resources)
     resources = without_passed_roles(resources, operation)
     required = required_types(upstream["action"], types)
-    resources = with_required_made(resources, operation,
-                                   required - given_by_arn(models, operation.split(":", 1)[1], required))
+    if namespace_of(operation) not in REQUIRED_BY_LISTS_ALONE:
+        resources = with_required_made(resources, operation,
+                                       required - given_by_arn(models, operation.split(":", 1)[1], required))
     resources = with_used(resources, scenario_types(upstream["action"], types)
                           | defined_types(models, operation.split(":", 1)[1], types, resources))
     resources = with_batched(resources, operation, upstream["action"], types, formats, models)
@@ -6440,6 +6441,12 @@ def with_every_one(resources: list[dict], types: list[str], formats: dict[str, s
 LISTING_RE = re.compile(r"^(?:Describe|List|Search)(?:All|Available)?(?P<things>[A-Z]\w*?)(?:V\d+)?$")
 
 
+# The namespaces whose required types are read for their lists alone. A create of theirs requires what it acts on, given
+# by a member no rule reads, beside what it makes (Bedrock's CreateProvisionedModelThroughput a `foundation-model`, by
+# its `modelId`), so what no row names is not what it makes (`with_required_made`).
+REQUIRED_BY_LISTS_ALONE = {"bedrock", "glue"}
+
+
 def lists_every(name: str, kind: str) -> bool:
     """Whether the operation is named as listing every resource of the type, in the plural (`ListWebhooks` a `webhook`),
     or as answering for the whole account (`DescribeBudgetNotificationsForAccount`). One naming other things of a
@@ -6465,9 +6472,19 @@ def with_every_required(resources: list[dict], operation: str, formats: dict[str
     A type whose one variable is the reference's `ResourceId` placeholder is found by its service by the labels of a
     request's path (`with_documented`), so a list whose path has labels beside the account lists what is under them:
     QuickSight's ListUsers, of `/accounts/{AwsAccountId}/namespaces/{Namespace}/users`, lists the users of the
-    namespace, its permission resource being `user/default/*` in the operation's own documentation (botocore 1.12.60)."""
+    namespace, its permission resource being `user/default/*` in the operation's own documentation (botocore 1.12.60).
+
+    A type named as a kind of another it requires is listed with it: Bedrock's ListInferenceProfiles requires an
+    `inference-profile` and an `application-inference-profile`. Refusals quoted from AWS name either:
+    `application-inference-profile/*`, of a caller allowed `inference-profile/us.*` alone that asked for application
+    profiles (https://github.com/tinovyatkin/amazon-bedrock-copilot-chat/issues/379#issuecomment-4053911501), and
+    `inference-profile/*`
+    (https://github.com/adelie-ai/desktop-assistant/blob/c418c9d0e8/crates/llm-bedrock/src/lib.rs).
+    Whether AWS checks only the type `typeEquals` asks for is not known, so both are checked."""
     name = operation.split(":", 1)[1]
-    if resources or not required <= set(formats) or not all(lists_every(name, kind) for kind in required):
+    listed = {kind for kind in required if lists_every(name, kind)}
+    listed |= {kind for kind in required if any(kind.endswith("-" + other) for other in listed)}
+    if resources or not required <= set(formats) or listed != required:
         return resources
     under = labels if set(labels) - set(accounts) else []
     return with_account([{"type": kind, "fill": {}, **({"find": under} if under and own == ["ResourceId"] else {})}

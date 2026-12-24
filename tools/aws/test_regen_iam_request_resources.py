@@ -10551,6 +10551,19 @@ def test_a_list_under_the_labels_of_its_path_acts_on_every_one_they_name():
     assert listed("svc:ListJobs", "job", ["AwsAccountId", "Queue"]) == [dict(every, type="job")]
 
 
+def test_a_list_acts_on_every_one_of_a_kind_of_its_type_its_action_requires_too():
+    formats = {kind: "arn:${Partition}:bedrock:${Region}:${Account}:" + kind + "/${ResourceId}"
+               for kind in ("inference-profile", "application-inference-profile", "prompt")}
+
+    def listed(*required: str) -> list[dict]:
+        return r.with_every_required([], "bedrock:ListInferenceProfiles", formats, set(required), [], [])
+
+    assert listed("inference-profile", "application-inference-profile") == [
+        {"type": "application-inference-profile", "fill": {}}, {"type": "inference-profile", "fill": {}}]
+    # The kind alone, or a type the list is not of, is none it lists.
+    assert listed("application-inference-profile") == listed("inference-profile", "prompt") == []
+
+
 def test_the_vendored_table_checks_a_list_on_every_resource_its_action_requires():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
 
@@ -10560,13 +10573,21 @@ def test_the_vendored_table_checks_a_list_on_every_resource_its_action_requires(
     for operation, kind in (("budgets:DescribeBudgets", "budget"),
                             ("budgets:DescribeBudgetNotificationsForAccount", "budget"),
                             ("codepipeline:ListWebhooks", "webhook"), ("quicksight:ListUsers", "user"),
-                            ("quicksight:ListGroups", "group"), ("quicksight:SearchDashboards", "dashboard")):
+                            ("quicksight:ListGroups", "group"), ("quicksight:SearchDashboards", "dashboard"),
+                            ("controlcatalog:ListControls", "control"),
+                            ("glue:ListDataQualityRulesets", "dataQualityRuleset"),
+                            ("sso:ListApplicationProviders", "ApplicationProvider")):
         assert acts_on(operation) == [(kind, {})], operation
     # A namespace's users and groups, the namespace being in the path.
     assert {operation: [row.get("find") for row in table[f"quicksight:{operation}"]["resources"]]
             for operation in ("ListUsers", "ListGroups", "SearchGroups", "SearchDashboards")} == {
         "ListUsers": [["AwsAccountId", "Namespace"]], "ListGroups": [["AwsAccountId", "Namespace"]],
         "SearchGroups": [["AwsAccountId", "Namespace"]], "SearchDashboards": [None]}
+    assert acts_on("bedrock:ListInferenceProfiles") == [("application-inference-profile", {}),
+                                                        ("inference-profile", {})]
+    # A create of these services requires what it acts on too, which is not what it makes.
+    for operation in ("bedrock:CreateProvisionedModelThroughput", "glue:PutDataQualityProfileAnnotation"):
+        assert acts_on(operation) == [], operation
     # The reference lists these types too, and does not require them; a user's groups are no list of the users.
     for operation in ("cloudwatch:ListMetrics", "cloudwatch:GetMetricData", "quicksight:ListUserGroups"):
         assert acts_on(operation) == [], operation

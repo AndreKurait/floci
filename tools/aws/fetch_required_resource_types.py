@@ -40,11 +40,15 @@ import http_fetch
 
 # The namespaces the source is granted for, each with its page of the Service Authorization Reference.
 PAGES = {
+    "bedrock": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html",
     "budgets": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_budgets.html",
     "codepipeline": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_codepipeline.html",
+    "controlcatalog": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_controlcatalog.html",
     "ec2": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html",
+    "glue": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_glue.html",
     "identitystore": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsidentitystore.html",
     "quicksight": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_quicksight.html",
+    "sso": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam-identity-center.html",
 }
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/required-resource-types.json"

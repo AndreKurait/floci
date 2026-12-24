@@ -3181,9 +3181,12 @@ and of each of its destinations. A type more than one such field names is checke
 checked on `snapshot/*` alone. A list of everything an account has is checked on every resource of the
 type its action requires in the Service Authorization Reference: Budgets' `DescribeBudgets` on
 `budget/*`, CodePipeline's `ListWebhooks` on `webhook:*`, QuickSight's `ListUsers` on every user of its
-namespace, `user/<namespace>/*`. A type the reference lists without requiring it is not one a list is
-checked on, as `dataset` for CloudWatch's `ListMetrics`. Every other request is checked on `*`, as is an
-operation whose action acts on no resource type or whose request names none, where AWS checks `*` too.
+namespace, `user/<namespace>/*`, Glue's `ListDataQualityRulesets` on `dataQualityRuleset/*`, Control
+Catalog's `ListControls` on `control/*`, IAM Identity Center's `ListApplicationProviders` on
+`applicationProvider/*` and Bedrock's `ListInferenceProfiles` on both `application-inference-profile/*`
+and `inference-profile/*`, whichever type of profile it lists. A type the reference lists without
+requiring it is not one a list is checked on, as `dataset` for CloudWatch's `ListMetrics`. Every other
+request is checked on `*`, as is an operation whose action acts on no resource type or whose request names none, where AWS checks `*` too.
 `make iam-request-resources-check` re-derives the table from the pinned botocore, `make
 iam-request-resources-verify` checks it against AWS, and the namespaces it does not read yet are listed
 in it with their reason.
