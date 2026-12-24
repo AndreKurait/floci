@@ -104,12 +104,16 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
      * Peering Guide's policy granting acceptance "if the VPC has the tag Purpose=Peering" reads, on {@code vpc/*} in
      * the accepting account. None for a connection the caller does not see from the Region, which the handler refuses,
      * and for another member. And what the association a DisassociateAddress, DisassociateRouteTable or
-     * DisassociateVpcCidrBlock request names ({@code AssociationId}) links ({@link Ec2Service#associationArns}).
+     * DisassociateVpcCidrBlock request names ({@code AssociationId}) links ({@link Ec2Service#associationArns}), and the
+     * network interface the permission a DeleteNetworkInterfacePermission request names is on.
      */
     @Override
     public List<String> through(String member, String value, String region) {
         if ("AssociationId".equals(member)) {
             return ec2.associationArns(region, value);
+        }
+        if ("NetworkInterfacePermissionId".equals(member)) {
+            return ec2.networkInterfacePermissionArns(region, value);
         }
         if (!"VpcPeeringConnectionId".equals(member)) {
             return List.of();

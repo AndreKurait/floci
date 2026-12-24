@@ -5393,6 +5393,9 @@ floci populates:
   IPv6 block. The request is checked on each of them, so a deny on one holds and a grant has to cover all. An
   association that the caller does not hold in the Region links nothing: the request is checked on `*`, and nothing
   changes.
+  `DeleteNetworkInterfacePermission` names a permission by its `NetworkInterfacePermissionId`, and botocore's record of
+  it holds the id of the `network-interface` that it is on, so the request is checked on that interface, held in the
+  caller's account and Region.
 - A launch from a launch template: botocore documents RunInstances' `LaunchTemplate` as "The launch template. Any
   additional parameters that you specify for the new instance overwrite the corresponding parameters included in the
   launch template.", so `RunInstances` is checked on the resources the launch takes from the template where the

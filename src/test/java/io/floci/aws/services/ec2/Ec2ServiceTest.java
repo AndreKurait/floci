@@ -9757,6 +9757,30 @@ class Ec2ServiceTest {
         assertEquals(List.of(), stored.through("AssociationId", interfaceAssociation, region));
     }
 
+    /** A network interface's permission reaches the interface for the account that granted it, in its Region alone. */
+    @Test
+    void anInterfacePermissionReachesTheInterfaceItsOwnerHolds() {
+        String region = "us-east-1";
+        RequestContext context = new RequestContext();
+        context.setAccountId("000000000000");
+        Ec2Service service = mockedVpcNetworkService(context, Map.of(), null);
+        String vpc = service.createVpc(region, "10.97.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet(region, vpc, "10.97.1.0/24", region + "a").getSubnetId();
+        String eni = service.createNetworkInterface(region, subnet, null, null, List.of(), List.of(), List.of())
+                .getNetworkInterfaceId();
+        String permission = service.createNetworkInterfacePermission(region, eni, "111122223333", null,
+                "INSTANCE-ATTACH").getNetworkInterfacePermissionId();
+        Ec2StoredResourceArns stored = new Ec2StoredResourceArns(service, new RegionResolver(region, "000000000000"));
+
+        assertEquals(List.of("arn:aws:ec2:us-east-1:000000000000:network-interface/" + eni),
+                stored.through("NetworkInterfacePermissionId", permission, region));
+        assertEquals(List.of(), stored.through("NetworkInterfacePermissionId", permission, "us-west-2"));
+        assertEquals(List.of(), stored.through("NetworkInterfacePermissionId", "eni-perm-0", region));
+        // The account the permission is granted to cannot delete it, so it reaches nothing there.
+        context.setAccountId("111122223333");
+        assertEquals(List.of(), stored.through("NetworkInterfacePermissionId", permission, region));
+    }
+
     /** An Elastic IP address associated with an instance is on the instance's primary network interface. */
     @Test
     void anAddressAssociatedWithAnInstanceReachesItsPrimaryInterface() {

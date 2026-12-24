@@ -11251,6 +11251,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .toList();
     }
 
+    /**
+     * The ARN of the network interface the permission {@code permissionId} is on, held in the caller's account and
+     * Region, read in place as {@link #associationArns} reads; none for a permission the caller did not grant, which
+     * {@link #deleteNetworkInterfacePermission} refuses.
+     */
+    List<String> networkInterfacePermissionArns(String region, String permissionId) {
+        String account = callerAccountId();
+        return AccountAwareStorageBackend.readAllInAccount(networkInterfaces, account,
+                        key -> key.startsWith(region + "::")).stream()
+                .filter(held -> held.getPermissions().stream()
+                        .anyMatch(permission -> permissionId.equals(permission.getNetworkInterfacePermissionId())))
+                .map(held -> AwsArnUtils.Arn.of("ec2", region, account,
+                        Ec2ResourceType.NETWORK_INTERFACE.prefix() + held.getNetworkInterfaceId()).toString())
+                .toList();
+    }
+
     /** Whether {@code inst}, of {@code region}, holds a profile through the association {@code associationId}. */
     private static boolean associatedBy(Instance inst, String region, String associationId) {
         return region.equals(inst.getRegion()) && inst.getIamInstanceProfileArn() != null

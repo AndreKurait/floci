@@ -1656,6 +1656,38 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .body(not(containsString(association)));
     }
 
+    /**
+     * DeleteNetworkInterfacePermission names the permission alone, and is checked on the network interface it is on, so
+     * a deny on that interface holds and a grant on it is enough where one on another is not.
+     */
+    @Test
+    void anInterfacePermissionDeleteIsCheckedOnTheInterfaceItIsOn() {
+        String action = "ec2:DeleteNetworkInterfacePermission";
+        String subnet = subnetOf(vpcOf("10.237.0.0/16"), "10.237.1.0/24");
+        String eni = networkInterface(subnet);
+        String other = networkInterface(subnet);
+        String permission = adminEc2("CreateNetworkInterfacePermission").formParam("NetworkInterfaceId", eni)
+                .formParam("AwsAccountId", BYSTANDER).formParam("Permission", "INSTANCE-ATTACH").post("/").then()
+                .statusCode(200).extract().path("CreateNetworkInterfacePermissionResponse.interfacePermission"
+                        + ".networkInterfacePermissionId");
+        User user = user("res-eni-permission");
+
+        user.policy(allowOn(action, "*") + "," + denyOn(action, ec2Arn("network-interface/" + eni)));
+        refused(deletePermission(user, permission), action);
+        user.policy(allowOn(action, ec2Arn("network-interface/" + other)));
+        refused(deletePermission(user, permission), action);
+        user.policy(allowOn(action, ec2Arn("network-interface/" + eni)));
+        refused(deletePermission(user, "eni-perm-0123456789abcdef0"), action);
+        deletePermission(user, permission).statusCode(200);
+        adminEc2("DescribeNetworkInterfacePermissions").post("/").then().statusCode(200)
+                .body(not(containsString(permission)));
+    }
+
+    private static ValidatableResponse deletePermission(User user, String permission) {
+        return user.query("ec2", "DeleteNetworkInterfacePermission").formParam("Version", "2016-11-15")
+                .formParam("NetworkInterfacePermissionId", permission).post("/").then();
+    }
+
     private static ValidatableResponse disassociate(User user, String operation, String association) {
         return user.query("ec2", operation).formParam("Version", "2016-11-15").formParam("AssociationId", association)
                 .post("/").then();
