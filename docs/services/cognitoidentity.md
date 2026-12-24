@@ -129,8 +129,12 @@ a new token to a new one.
 which none is the identity's (`NotAuthorizedException`). The session has the pool's authenticated
 role. The role's trust policy finds in `cognito-identity.amazonaws.com:amr` the values
 `authenticated`, the user pool's provider name, and that name with `:CognitoSignIn:` and the user's
-`sub`. An anonymous call finds the user pool in the account of the identity pool, or else in the account that
-has it.
+`sub`. An anonymous call finds the user pool in the account of the identity pool, or else in another
+account that has it with an app client the identity pool names for it. In Floci, tags let an account
+choose the IDs of its user pools and app clients (`floci:override-id`, `floci:override-cognito-client-id`),
+so a user pool of another account counts only when a provider entry names one of its app clients
+(`ClientId`) and Floci generated that client's ID. Tokens of any other user pool of another account are
+refused as not verified.
 
 Developer token signing finishes before the identity or its new login links are published.
 Both retained developer APIs resolve the same identity. Deleting an identity removes its login
