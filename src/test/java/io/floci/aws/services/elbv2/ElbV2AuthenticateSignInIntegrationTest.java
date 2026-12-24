@@ -34,9 +34,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.services.elbv2.ElbV2AuthenticateTestSupport.encode;
@@ -63,6 +65,7 @@ class ElbV2AuthenticateSignInIntegrationTest {
     private static final String ACCESS_TOKEN = "access-token-1";
     private static final String RENEWED_TOKEN = "access-token-2";
     private static final AtomicInteger REFRESHES = new AtomicInteger();
+    private static final CountDownLatch SLOW_REFRESHES = new CountDownLatch(2);
     private static final Set<String> USED_REFRESH_TOKENS = ConcurrentHashMap.newKeySet();
     private static final String CALLBACK = "/oauth2/idpresponse";
     private static final String SESSION_COOKIE = "AWSELBAuthSessionCookie-0";
@@ -106,6 +109,7 @@ class ElbV2AuthenticateSignInIntegrationTest {
             writeResponse(exchange, subject == null ? 401 : 200, subject == null ? "{}"
                     : "{\"sub\":\"" + subject + "\",\"email\":\"user@example.test\"}");
         });
+        provider.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         provider.start();
     }
 
@@ -117,11 +121,18 @@ class ElbV2AuthenticateSignInIntegrationTest {
         if ("refresh_token".equals(form.get("grant_type"))) {
             REFRESHES.incrementAndGet();
             String refreshToken = form.get("refresh_token");
+            if (refreshToken.startsWith("refresh-slow")) {
+                SLOW_REFRESHES.countDown();
+            }
             if (!USED_REFRESH_TOKENS.add(refreshToken)) {
                 return null;
             }
             return switch (refreshToken.replaceAll("-[0-9]+$", "")) {
                 case "refresh" -> tokens(RENEWED_TOKEN, "3600", null);
+                case "refresh-slow" -> {
+                    awaitAnotherRefresh();
+                    yield tokens(RENEWED_TOKEN, "3600", null);
+                }
                 case "refresh-other-user" -> tokens("other-users-token", "3600", null);
                 default -> null;
             };
@@ -129,12 +140,22 @@ class ElbV2AuthenticateSignInIntegrationTest {
         String serial = "-" + SERIAL.incrementAndGet();
         return switch (form.getOrDefault("code", "")) {
             case CODE -> tokens(ACCESS_TOKEN, "3600", "refresh" + serial);
+            case "slow-later" -> tokens(ACCESS_TOKEN, "3600", "refresh-slow" + serial);
             case "refused-later" -> tokens(ACCESS_TOKEN, "3600", "refresh-refused" + serial);
             case "other-user-later" -> tokens(ACCESS_TOKEN, "3600", "refresh-other-user" + serial);
             case "no-refresh" -> tokens(ACCESS_TOKEN, "3600", null);
             case "no-lifetime" -> tokens(ACCESS_TOKEN, null, "refresh" + serial);
             default -> null;
         };
+    }
+
+    /** Holds an answer back long enough for the other waiting requests to ask as well, if they do. */
+    private static void awaitAnotherRefresh() {
+        try {
+            SLOW_REFRESHES.await(500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static String tokens(String accessToken, String lifetime, String refreshToken) {
@@ -293,7 +314,7 @@ class ElbV2AuthenticateSignInIntegrationTest {
     void anEndedAccessTokenIsRenewedOnceAndTheWaitingRequestsGoOnWithTheirBodies() throws Exception {
         Gateway gateway = gateway("signin-renew");
         addRule(gateway, 10, "/app*", oidc("client-a", "authenticate", providerUrl("/token")));
-        String session = signIn(gateway, "/app").cookie(SESSION_COOKIE);
+        String session = signIn(gateway, "/app", "slow-later").cookie(SESSION_COOKIE);
         ElbV2AuthenticateTestSupport.endAccessToken(authentication, session);
         int refreshes = REFRESHES.get();
 
