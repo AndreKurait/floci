@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -23,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-/** Real packets over a route that stays, while another one changes on a machine whose network lock is held for long. */
+/** Real packets of connections that are open or begin while the routes of their namespace change. */
 @QuarkusTest
 class VpcRouteChangeDockerIntegrationTest {
     private static final String STAYS = "192.0.2.1";
@@ -37,6 +38,7 @@ class VpcRouteChangeDockerIntegrationTest {
     private final String run = "route-change-" + UUID.randomUUID();
     private final String workload = run + "-workload";
     private final String peer = run + "-peer";
+    private final String vpc = run + "-vpc";
 
     @BeforeEach
     void startTheWorkloadAndItsPeer() throws Exception {
@@ -59,6 +61,8 @@ class VpcRouteChangeDockerIntegrationTest {
         for (String name : List.of(workload, peer)) {
             lifecycle.removeIfExists(name);
         }
+        docker.listNetworksCmd().withNameFilter(vpc).exec()
+                .forEach(network -> docker.removeNetworkCmd(network.getId()).exec());
     }
 
     @Test
@@ -96,6 +100,39 @@ class VpcRouteChangeDockerIntegrationTest {
         assertEquals("", connects(COMES, 1));
     }
 
+    /**
+     * Catches: a connection to an instance that had just started hung until the kernel gave it up, after two minutes.
+     * It had begun before the caller's namespace knew the instance's address, which lies on the network of the
+     * caller's control interface, and so it had that interface's address for good.
+     */
+    @Test
+    void aConnectionBegunBeforeItsRouteTakesTheRouteOnceItIsThere() {
+        docker.createNetworkCmd().withName(vpc).withDriver("bridge").exec();
+        for (String name : List.of(workload, peer)) {
+            docker.connectToNetworkCmd().withNetworkId(vpc).withContainerId(name).exec();
+        }
+        String destination = address(peer);
+        String control = address(workload);
+        String own = address(workload, vpc);
+        execute(peer, "socat TCP-LISTEN:81,fork,reuseaddr SYSTEM:'printf $SOCAT_PEERADDR' > /dev/null 2>&1 &");
+        execute(workload, vpcRoutes(own, control, List.of()));
+
+        execute(workload, "socat -u TCP:" + destination + ":81,connect-timeout=25 CREATE:/tmp/seen 2> /tmp/failure &");
+        execute(workload, "until ss -tn state syn-sent | grep -q " + control + "; do sleep 0.05; done");
+        execute(workload, vpcRoutes(own, control,
+                List.of(new VpcRoutingCommands.Hop(destination, address(peer, vpc), "eth1", false))));
+
+        assertEquals(own, execute(workload, "until [ -s /tmp/seen ] || [ -s /tmp/failure ]; do sleep 0.1; done;"
+                + " cat /tmp/seen /tmp/failure 2> /dev/null || true"), "the address that the peer sees");
+    }
+
+    /** What the workload may reach by {@code eth1}, the interface of its VPC. */
+    private static String vpcRoutes(String own, String control, List<VpcRoutingCommands.Hop> hops) {
+        return VpcRoutingCommands.endpointWithFrontends(own, "eth1", List.of(), hops, List.of(), List.of(), List.of(),
+                false, null, List.of(), List.of(), null, List.of(), null, List.of(), List.of(), ClosedDevices.NONE,
+                Map.of(), VpcRoutingCommands.vpcSource(own, control, "eth1"));
+    }
+
     private void waitFor(String address) {
         execute(workload, "until " + connect(address) + "; do sleep 0.1; done");
     }
@@ -122,7 +159,11 @@ class VpcRouteChangeDockerIntegrationTest {
     }
 
     private String address(String container) {
-        return docker.inspectContainerCmd(container).exec().getNetworkSettings().getNetworks().get("bridge")
+        return address(container, "bridge");
+    }
+
+    private String address(String container, String network) {
+        return docker.inspectContainerCmd(container).exec().getNetworkSettings().getNetworks().get(network)
                 .getIpAddress();
     }
 
