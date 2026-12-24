@@ -307,7 +307,8 @@ class AlteredResourceArnIamIntegrationTest {
 
     /**
      * The ARN itself; it without its account, its Region, both or its partition, with another partition, service or
-     * scheme, or its resource in capitals; the end of it alone; and it with something after its name.
+     * scheme, or its resource or only the resource's name in capitals; the end of it alone; and it with something after
+     * its name.
      */
     private static List<String> altered(String arn) {
         String[] parts = arn.split(":", 6);
@@ -322,7 +323,13 @@ class AlteredResourceArnIamIntegrationTest {
                 String.join(":", "arn", "aws", "sqs", REGION, ACCOUNT, resource),
                 String.join(":", "ARN", "aws", service, REGION, ACCOUNT, resource),
                 String.join(":", "arn", "aws", service, REGION, ACCOUNT, resource.toUpperCase(Locale.ROOT)),
+                String.join(":", "arn", "aws", service, REGION, ACCOUNT, nameInCapitals(resource)),
                 String.join(":", service, REGION, ACCOUNT, resource), resource, arn + "/", arn + "/more");
+    }
+
+    private static String nameInCapitals(String resource) {
+        int name = resource.split("[:/]", 2)[0].length();
+        return resource.substring(0, name) + resource.substring(name).toUpperCase(Locale.ROOT);
     }
 
     private static String named(String member, String arn) {
