@@ -1389,6 +1389,7 @@ floci:
       access-logs-enabled: true                    # FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED; false = access_logs.s3.* is stored but nothing is delivered
       access-logs-flush-interval-seconds: 60       # FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
       # addresses-in-vpc: false                 # FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC; true = an ALB or NLB gets its own address in each subnet, serving every listener, and its DNS name resolves to them
+      # private-name-labels: private          # FLOCI_SERVICES_ELBV2_PRIVATE_NAME_LABELS; private.<DNSName> = the private addresses of an ALB or NLB, for every client
       # listener-bind-address: unset          # FLOCI_SERVICES_ELBV2_LISTENER_BIND_ADDRESS; unset follows the API: loopback + docker0, every address only with a wildcard API (the images); outside loopback needs allow-unsafe-network-exposure
 
       max-health-check-interval-millis: 0
