@@ -35,6 +35,8 @@ class ServiceRoleCallAuthorizerTest {
     private static final String RULE = "arn:aws:events:us-east-1:" + ACCOUNT + ":rule/bus/orders";
     private static final String FUNCTION = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:receiver:live";
     private static final String INVOKE = "lambda:InvokeFunction";
+    private static final String KEY = "arn:aws:kms:us-east-1:" + ACCOUNT
+            + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
     private static final String GROUP = "arn:aws:codedeploy:us-east-1:" + ACCOUNT + ":deploymentgroup:orders/blue";
     private static final String ALLOW = "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}}";
     private static final String DENY = ALLOW.replace("Allow", "Deny");
@@ -96,7 +98,7 @@ class ServiceRoleCallAuthorizerTest {
         role.setAssumeRolePolicyDocument(TRUST);
         when(iam.findRole(ACCOUNT, "events")).thenReturn(Optional.of(role));
         when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(ALLOW)));
-        provider = mock(ResourcePolicyProvider.class);
+        provider = mock(ResourcePolicyProvider.class, CALLS_REAL_METHODS);
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());
         scps = mock(ScpProvider.class);
@@ -147,6 +149,40 @@ class ServiceRoleCallAuthorizerTest {
                 Map.of("sts:ExternalId", List.of(OTHER))));
         assertEquals(Decision.DENY, authorizer.authorize("firehose", ROLE, "s3:PutObject", object, stream, ACCOUNT));
         assertTrue(sessions.isEmpty());
+    }
+
+    /**
+     * "Unless the key policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key": the
+     * role's own Allow opens no key whose policy allows neither the role nor its account.
+     */
+    @ParameterizedTest
+    @CsvSource({"user/other, DENY", "root, ALLOW", "role/service-role/events, ALLOW"})
+    void aKeyIsOpenOnlyToARoleItsPolicyAllowsItselfOrThroughItsAccount(String principal, Decision decision) {
+        when(provider.getResourcePolicies("kms", "kms:Decrypt", KEY)).thenReturn(List.of(keyPolicy(principal)));
+
+        assertEquals(decision, authorizer.authorize("events", ROLE, "kms:Decrypt", KEY, RULE, ACCOUNT));
+    }
+
+    @Test
+    void aKeysGrantToTheRoleAllowsWhatItsPolicyDoesNot() {
+        when(provider.getResourcePolicies("kms", "kms:Decrypt", KEY)).thenReturn(List.of(keyPolicy("user/other")));
+        when(provider.grantees(eq(KEY), eq("kms:Decrypt"), any(), any())).thenReturn(List.of(ROLE));
+
+        assertEquals(Decision.ALLOW, authorizer.authorize("events", ROLE, "kms:Decrypt", KEY, RULE, ACCOUNT));
+    }
+
+    @Test
+    void aResourceWhoseSettingsRefuseTheRolesAccountIsRefused() {
+        assertEquals(Decision.ALLOW, authorizer.authorize("events", ROLE, INVOKE, FUNCTION, RULE, ACCOUNT));
+        when(provider.refuses(FUNCTION, INVOKE, ACCOUNT)).thenReturn(true);
+
+        assertEquals(Decision.DENY, authorizer.authorize("events", ROLE, INVOKE, FUNCTION, RULE, ACCOUNT));
+    }
+
+    private static ResourcePolicyProvider.ResourcePolicy keyPolicy(String principal) {
+        return new ResourcePolicyProvider.ResourcePolicy("""
+                {"Statement":{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:%s"},"Action":"kms:*",
+                "Resource":"*"}}""".formatted(ACCOUNT, principal), ACCOUNT);
     }
 
     // Catches: a service's own call, which AWS makes over TLS, refused by a role or resource policy that requires TLS.
@@ -268,7 +304,7 @@ class ServiceRoleCallAuthorizerTest {
                 authorizer.authorizeUnscopedWithoutSourceContext("codedeploy", ROLE,
                         "elasticloadbalancing:DescribeInstanceHealth", ACCOUNT, region));
         assertTrue(sessions.isEmpty());
-        verifyNoInteractions(provider);
+        verify(provider, never()).getResourcePolicies(any(), any());
     }
 
     @ParameterizedTest
@@ -718,7 +754,7 @@ class ServiceRoleCallAuthorizerTest {
                 "appconfig", ROLE, DESCRIBE_ALARMS, "*", ALARM, ACCOUNT));
         assertEquals(Decision.ALLOW, authorizer.authorizeUnscopedWithoutSourceContext(
                 "appconfig", ROLE, DESCRIBE_ALARMS, ACCOUNT, "us-east-1"));
-        verifyNoInteractions(provider);
+        verify(provider, never()).getResourcePolicies(any(), any());
         verify(scps).effectiveScpLevels(ACCOUNT);
         assertTrue(sessions.isEmpty());
     }

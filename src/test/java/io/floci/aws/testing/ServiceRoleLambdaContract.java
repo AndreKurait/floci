@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -94,7 +95,7 @@ public abstract class ServiceRoleLambdaContract {
                 role.getPermissionsBoundaryArn() != null)));
         when(iam.resolveCallerContext(anyString(), any(Instant.class)))
                 .thenAnswer(invocation -> iam.resolvePrincipalContext(ROLE));
-        provider = mock(ResourcePolicyProvider.class);
+        provider = mock(ResourcePolicyProvider.class, CALLS_REAL_METHODS);
         providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());
         scps = mock(ScpProvider.class);

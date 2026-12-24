@@ -47,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -153,7 +154,7 @@ class CodeDeployEcsRoleTest {
         when(iam.findRole(ACCOUNT, ROLE_NAME)).thenReturn(Optional.of(role));
         grant(managedPolicy());
 
-        ResourcePolicyProvider provider = mock(ResourcePolicyProvider.class);
+        ResourcePolicyProvider provider = mock(ResourcePolicyProvider.class, CALLS_REAL_METHODS);
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());
         Instance<ScpProvider> scpInstance = mock(Instance.class);

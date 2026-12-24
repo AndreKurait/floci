@@ -202,6 +202,29 @@ public final class ResourcePolicyProviders {
         return granted;
     }
 
+    /**
+     * What the resource {@code resourceArn} decides of {@code action} for {@code principal}, as it decides the same
+     * request made directly: {@code policies}, those {@link #policiesFor} supplies for the action, one of which must
+     * allow it on a resource whose own policy has to ({@link IamPolicyEvaluator#withRequirement}: "Unless the key
+     * policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key"), then the resource's
+     * settings and grants ({@link #withGrants}).
+     */
+    public static ResourcePolicyDecision decide(Instance<ResourcePolicyProvider> providers,
+                                                IamPolicyEvaluator evaluator,
+                                                List<ResourcePolicyProvider.ResourcePolicy> policies,
+                                                RequestPrincipal principal, String action, String resourceArn,
+                                                Map<String, List<String>> context) {
+        List<String> documents = policies.stream().map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
+                .filter(document -> document != null && !document.isBlank()).toList();
+        ResourcePolicyDecision decision = withGrants(providers, evaluator, IamPolicyEvaluator.withRequirement(
+                evaluator.evaluateResourcePolicyFor(documents.isEmpty() ? null : documents, principal, action,
+                        resourceArn, context), !documents.isEmpty(), resourceArn),
+                principal, action, resourceArn, context, null);
+        return decision == ResourcePolicyDecision.NEUTRAL
+                && policies.stream().anyMatch(ResourcePolicyProvider.ResourcePolicy::grantRequired)
+                ? ResourcePolicyDecision.EXPLICIT_DENY : decision;
+    }
+
     /** Whether {@code decision} allows the request on the resource's side. */
     private static boolean allows(ResourcePolicyDecision decision) {
         return decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT

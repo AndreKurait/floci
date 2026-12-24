@@ -500,11 +500,9 @@ public class ServiceRoleCallAuthorizer {
         AwsArnUtils.Arn roleId = AwsArnUtils.parse(role.getArn());
         AwsArnUtils.Arn resource = "*".equals(resourceArn) ? null : AwsArnUtils.parse(resourceArn);
         List<ResourcePolicy> policies = resource == null ? List.of()
-                : ResourcePolicyProviders.policiesFor(providers, resource.service(), resourceArn);
+                : ResourcePolicyProviders.policiesFor(providers, resource.service(), action, resourceArn);
         String owner = resource == null ? roleId.accountId()
                 : policies.isEmpty() ? resource.accountId() : policies.getFirst().ownerAccountId();
-        List<String> documents = policies.stream().map(ResourcePolicy::policyDocument)
-                .filter(document -> document != null && !document.isBlank()).toList();
         List<List<String>> scps = scpProvider.isResolvable()
                 ? scpProvider.get().effectiveScpLevels(roleId.accountId()) : null;
         Map<String, List<String>> principalContext = new HashMap<>(resourceContext);
@@ -514,7 +512,7 @@ public class ServiceRoleCallAuthorizer {
         IamConditionContextResolver.putServiceCallTransport(context);
         context.put("aws:CurrentTime", List.of(now.toString()));
         context.put("aws:EpochTime", List.of(Long.toString(now.getEpochSecond())));
-        ResourcePolicyDecision grant = evaluator.evaluateResourcePolicyFor(documents.isEmpty() ? null : documents,
+        ResourcePolicyDecision grant = ResourcePolicyProviders.decide(providers, evaluator, policies,
                 RequestPrincipal.caller(principal), action, resourceArn, context);
         ResourceAccountRelationship relationship = roleId.accountId().equals(owner)
                 ? ResourceAccountRelationship.SAME_ACCOUNT : ResourceAccountRelationship.CROSS_ACCOUNT;

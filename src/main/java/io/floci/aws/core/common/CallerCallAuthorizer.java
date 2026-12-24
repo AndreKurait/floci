@@ -300,25 +300,14 @@ public class CallerCallAuthorizer {
                 : ResourcePolicyProviders.policiesFor(providers, resource.service(), action, resourceArn);
         String owner = resource == null ? account
                 : policies.isEmpty() ? resource.accountId() : policies.getFirst().ownerAccountId();
-        List<String> documents = policies.stream().map(ResourcePolicy::policyDocument)
-                .filter(document -> document != null && !document.isBlank()).toList();
         List<List<String>> scps = scpProvider.isResolvable()
                 ? scpProvider.get().effectiveScpLevels(account) : null;
         Map<String, List<String>> context = new HashMap<>(requestContext);
         arns.putPrincipalKeys(context);
         context = IamConditionContextResolver.withGlobalContext(context, resourceArn, region, account, owner);
         putRequestTime(context, now);
-        // A resource whose own policy must allow the call, as a KMS key's, is not opened by the caller's policies alone,
-        // and its grants and settings decide beside that policy, as they do for the same call made directly.
-        RequestPrincipal principal = RequestPrincipal.caller(arns);
-        ResourcePolicyDecision grant = ResourcePolicyProviders.withGrants(providers, evaluator,
-                IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
-                        documents.isEmpty() ? null : documents, principal, action, resourceArn, context),
-                        !documents.isEmpty(), resourceArn),
-                principal, action, resourceArn, context, null);
-        if (grant == ResourcePolicyDecision.NEUTRAL && policies.stream().anyMatch(ResourcePolicy::grantRequired)) {
-            grant = ResourcePolicyDecision.EXPLICIT_DENY;
-        }
+        ResourcePolicyDecision grant = ResourcePolicyProviders.decide(providers, evaluator, policies,
+                RequestPrincipal.caller(arns), action, resourceArn, context);
         ResourceAccountRelationship relationship = account.equals(owner)
                 ? ResourceAccountRelationship.SAME_ACCOUNT : ResourceAccountRelationship.CROSS_ACCOUNT;
         return evaluator.evaluateResolvedResourcePolicy(caller.withPrincipalArn(callerArn).withScpLevels(scps),

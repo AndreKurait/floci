@@ -629,6 +629,42 @@ class WebSocketAwsServicePermissionIntegrationTest {
         assertSucceeded("CiphertextBlob");
     }
 
+    /** A role's policies do not open a key whose own policy does not let the account's policies do so. */
+    @Test
+    void aRoleNeedsTheKeysPolicyToLetItEncrypt() throws Exception {
+        String key = createKey();
+        encryptRoute(role(statement("kms:Encrypt", "*")), key);
+        assertSucceeded("CiphertextBlob");
+
+        leaveKeyToAnotherRole(key);
+        assertRefused();
+    }
+
+    /** A grant lets the role use the key, as it does for a role that calls KMS itself. */
+    @Test
+    void aRoleTheKeyHasAGrantForEncrypts() throws Exception {
+        String key = createKey();
+        String roleArn = role(statement("sns:Publish", "*"));
+        json("kms", "TrentService.CreateGrant", MAPPER.writeValueAsString(Map.of("KeyId", key,
+                "GranteePrincipal", roleArn, "Operations", List.of("Encrypt"))));
+        leaveKeyToAnotherRole(key);
+        encryptRoute(roleArn, key);
+
+        assertSucceeded("CiphertextBlob");
+    }
+
+    private void encryptRoute(String credentialsArn, String key) {
+        route("kms:action/Encrypt", credentialsArn, "{\"KeyId\":\"" + key + "\",\"Plaintext\":\"aGk=\"}");
+    }
+
+    /** Gives {@code key} a policy that lets one role use it, and nobody else. */
+    private void leaveKeyToAnotherRole(String key) throws Exception {
+        json("kms", "TrentService.PutKeyPolicy", MAPPER.writeValueAsString(Map.of("KeyId", key,
+                "PolicyName", "default", "BypassPolicyLockoutSafetyCheck", true, "Policy", """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                        "Action":"kms:*","Resource":"*"}]}""".formatted(role(statement("sns:Publish", "*"))))));
+    }
+
     private void assertSucceeded(String expected) throws Exception {
         String reply = send();
         assertTrue(reply.startsWith(expected) || reply.contains(expected), reply);
