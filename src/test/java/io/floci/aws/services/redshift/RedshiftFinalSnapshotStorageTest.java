@@ -138,6 +138,25 @@ class RedshiftFinalSnapshotStorageTest {
     }
 
     @Test
+    void aClusterWhoseContainerTeardownFailedStaysDeletingAndIsNotBroughtBackEmpty() {
+        Fixture fixture = fixture();
+        seedCluster(fixture);
+        doThrow(new IllegalStateException("container removal failed"))
+                .when(fixture.manager()).stop(anyString(), anyString());
+        assertThrows(IllegalStateException.class, () -> delete(fixture));
+
+        Fixture restarted = fixture();
+        restarted.service().onStart(null);
+
+        assertEquals("deleting",
+                restarted.service().describeClusters("final-cluster").getFirst().getClusterStatus());
+        verify(restarted.manager(), never()).adoptOrStart(any(), any(), any(), any(), any(), any());
+        assertDoesNotThrow(() -> restarted.service().deleteCluster("final-cluster"));
+        assertTrue(restarted.service().describeClusters(null).isEmpty());
+        assertTrue(restarted.service().getSnapshot("final-backup").isPresent());
+    }
+
+    @Test
     void deleteClusterAttachesFinalSnapshotCleanupFailureToTheProxyStopFailure() {
         Fixture fixture = fixture();
         seedCluster(fixture);

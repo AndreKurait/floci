@@ -15,6 +15,7 @@ import io.floci.aws.services.redshift.model.ClusterParameterGroup;
 import io.floci.aws.services.redshift.model.ClusterSubnetGroup;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshift.model.Parameter;
+import io.floci.aws.services.redshift.model.Snapshot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -25,6 +26,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,12 +48,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -955,23 +957,90 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void aRetryAfterAFailedDeleteReplacesTheClusterSnapshotWithAFreshOne() {
         RedshiftService service = serviceReplacing();
+        Set<String> snapshots = keepSnapshots(service);
         doThrow(new AwsException("InvalidClusterState", "busy", 400)).when(service).deleteCluster("old-name");
         RedshiftClusterCfnProvisioner p = provisioner(service);
-        StackResource r = cluster("W");
-        p.provision(r, json(REPLACEMENT_CLUSTER), ctx("old-name"));
-        r.setUpdateReplacePolicy("Snapshot");
+        StackResource r = replacedUnderSnapshot(p);
         assertFalse(p.completeUpdate(r).complete());
-        doThrow(new AwsException("ClusterSnapshotAlreadyExists", "taken", 400)).doReturn(null)
-                .when(service).createSnapshot(anyString(), eq("old-name"));
+        String first = Set.copyOf(snapshots).iterator().next();
         doReturn(null).when(service).deleteCluster("old-name");
 
         assertTrue(p.completeUpdate(r).complete());
 
-        ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
-        verify(service, times(3)).createSnapshot(ids.capture(), eq("old-name"));
-        assertEquals(ids.getAllValues().get(0), ids.getAllValues().get(1));
-        assertEquals(ids.getAllValues().get(0), ids.getAllValues().get(2));
-        verify(service).deleteSnapshot(ids.getAllValues().get(0), "old-name");
+        assertEquals(1, snapshots.size());
+        String fresh = snapshots.iterator().next();
+        assertNotEquals(first, fresh);
+        InOrder order = inOrder(service);
+        order.verify(service).createSnapshot(first, "old-name");
+        order.verify(service).createSnapshot(fresh, "old-name");
+        order.verify(service).deleteSnapshot(first, "old-name");
+        order.verify(service).deleteCluster("old-name");
+    }
+
+    /** The first delete may have removed the container, and then the snapshot it took is the only copy left. */
+    @Test
+    void aRetryThatCannotTakeAFreshClusterSnapshotKeepsTheOneItHas() {
+        RedshiftService service = serviceReplacing();
+        Set<String> snapshots = keepSnapshots(service);
+        doThrow(new AwsException("InternalFailure", "no answer", 500)).when(service).deleteCluster("old-name");
+        RedshiftClusterCfnProvisioner p = provisioner(service);
+        StackResource r = replacedUnderSnapshot(p);
+        assertFalse(p.completeUpdate(r).complete());
+        Set<String> taken = Set.copyOf(snapshots);
+        doAnswer(call -> {
+            throw taken.contains(call.<String>getArgument(0))
+                    ? new AwsException("ClusterSnapshotAlreadyExists", "taken", 400)
+                    : new AwsException("InternalFailure", "no container", 500);
+        }).when(service).createSnapshot(anyString(), eq("old-name"));
+
+        assertFalse(p.completeUpdate(r).complete());
+
+        assertEquals(taken, snapshots);
+        verify(service, never()).deleteSnapshot(anyString(), anyString());
+        verify(service).deleteCluster("old-name");
+    }
+
+    @Test
+    void aRetryOnAClusterBeingDeletedKeepsItsSnapshotAndTakesNoSecondOne() {
+        RedshiftService service = serviceReplacing();
+        Set<String> snapshots = keepSnapshots(service);
+        doThrow(new AwsException("InternalFailure", "no answer", 500)).when(service).deleteCluster("old-name");
+        RedshiftClusterCfnProvisioner p = provisioner(service);
+        StackResource r = replacedUnderSnapshot(p);
+        assertFalse(p.completeUpdate(r).complete());
+        Cluster deleting = availableCluster("old-name");
+        deleting.setClusterStatus("deleting");
+        when(service.describeClusters("old-name")).thenReturn(List.of(deleting));
+        doReturn(null).when(service).deleteCluster("old-name");
+
+        assertTrue(p.completeUpdate(r).complete());
+
+        verify(service).createSnapshot(anyString(), eq("old-name"));
+        assertEquals(1, snapshots.size());
+        verify(service, never()).deleteSnapshot(anyString(), anyString());
+    }
+
+    private StackResource replacedUnderSnapshot(RedshiftClusterCfnProvisioner p) {
+        StackResource r = cluster("W");
+        p.provision(r, json(REPLACEMENT_CLUSTER), ctx("old-name"));
+        r.setUpdateReplacePolicy("Snapshot");
+        return r;
+    }
+
+    /** Has {@code service} hold the ids of the snapshots taken of {@code old-name} and not deleted since. */
+    private static Set<String> keepSnapshots(RedshiftService service) {
+        Set<String> held = new LinkedHashSet<>();
+        doAnswer(call -> {
+            held.add(call.getArgument(0));
+            return null;
+        }).when(service).createSnapshot(anyString(), eq("old-name"));
+        doAnswer(call -> {
+            held.remove(call.<String>getArgument(0));
+            return null;
+        }).when(service).deleteSnapshot(anyString(), eq("old-name"));
+        when(service.getSnapshot(anyString())).thenAnswer(call ->
+                held.contains(call.<String>getArgument(0)) ? Optional.of(new Snapshot()) : Optional.empty());
+        return held;
     }
 
     @Test

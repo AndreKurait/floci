@@ -128,43 +128,29 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Takes the snapshot an {@code UpdateReplacePolicy: Snapshot} cluster is deleted after. Its id is noted on the
-     * cleanup entry before it is taken, so a retry after a failed delete replaces it with a fresh one and a later
-     * cluster of the same name gets its own; a snapshot that cannot be taken keeps the cluster owed its delete.
+     * Takes the snapshot an {@code UpdateReplacePolicy: Snapshot} cluster is deleted after. A snapshot that cannot be
+     * taken keeps the cluster owed its delete. One that an earlier attempt took is kept only while the cluster is
+     * being deleted. Otherwise that delete failed and the cluster stayed, so the snapshot predates what was written
+     * since: a fresh one is taken under an id of its own, and only once it exists and is noted does the old one go.
      */
     private void snapshotDisplacedCluster(StackResource resource, String clusterId) {
-        if (findExistingCluster(clusterId) == null) {
+        Cluster cluster = findExistingCluster(clusterId);
+        if (cluster == null) {
             return;
         }
-        String snapshotId = ReplacementCleanup.noted(resource, clusterId, DISPLACED_SNAPSHOT_NOTE);
-        if (snapshotId == null) {
-            snapshotId = newDisplacedSnapshotId(clusterId);
-            ReplacementCleanup.note(resource, clusterId, DISPLACED_SNAPSHOT_NOTE, snapshotId);
+        String noted = ReplacementCleanup.noted(resource, clusterId, DISPLACED_SNAPSHOT_NOTE);
+        boolean taken = noted != null && redshiftService.getSnapshot(noted).isPresent();
+        if (taken && "deleting".equals(cluster.getClusterStatus())) {
+            LOG.debugv("Snapshot {0} of Redshift cluster {1} is already taken", noted, clusterId);
+            return;
         }
-        takeSnapshot(clusterId, snapshotId);
-    }
-
-    /**
-     * Takes the snapshot. One that is already there is kept only while the cluster is being deleted. Otherwise the
-     * delete that failed left the cluster running, and the old snapshot predates what was written since: it is
-     * removed and a fresh one taken, and when that fails the cluster stays.
-     */
-    private void takeSnapshot(String clusterId, String snapshotId) {
-        try {
-            redshiftService.createSnapshot(snapshotId, clusterId);
-        } catch (AwsException failure) {
-            if (!"ClusterSnapshotAlreadyExists".equals(failure.getErrorCode())) {
-                throw failure;
-            }
-            Cluster cluster = findExistingCluster(clusterId);
-            if (cluster != null && "deleting".equals(cluster.getClusterStatus())) {
-                LOG.debugv("Snapshot {0} of Redshift cluster {1} is already taken", snapshotId, clusterId);
-                return;
-            }
-            LOG.debugv("Snapshot {0} of Redshift cluster {1} predates its data, taking it again", snapshotId,
-                    clusterId);
-            redshiftService.deleteSnapshot(snapshotId, clusterId);
-            redshiftService.createSnapshot(snapshotId, clusterId);
+        String snapshotId = noted == null || taken ? newDisplacedSnapshotId(clusterId) : noted;
+        redshiftService.createSnapshot(snapshotId, clusterId);
+        ReplacementCleanup.note(resource, clusterId, DISPLACED_SNAPSHOT_NOTE, snapshotId);
+        if (taken) {
+            LOG.debugv("Snapshot {0} of Redshift cluster {1} predates its data, {2} takes its place", noted,
+                    clusterId, snapshotId);
+            redshiftService.deleteSnapshot(noted, clusterId);
         }
     }
 

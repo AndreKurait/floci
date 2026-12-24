@@ -3398,7 +3398,8 @@ Deviations from AWS to be aware of:
   that is not available) keeps the cluster, which the stack retries deleting. The snapshot of an RDS,
   DocumentDB or Neptune cluster is named after the cluster and the cluster's resource id, cut to the 63
   characters an identifier may have, and a retry that finds it taken replaces it with a fresh one, as for
-  `DeletionPolicy`, because the cluster went on running. The stack's role
+  `DeletionPolicy`, because the cluster went on running. A Redshift retry takes the fresh one under a new
+  name first, and keeps the earlier one when that fails. The stack's role
   needs `rds:CreateDBClusterSnapshot` or `redshift:CreateClusterSnapshot` and the action that deletes the
   cluster, which are asked before the update writes anything; `Retain` asks neither. A displaced
   `AWS::RDS::DBCluster` whose template said `DeleteAutomatedBackups: false` keeps its automated backups.

@@ -1485,6 +1485,11 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     }
 
     private Cluster removeCluster(String identifier, Cluster cluster) {
+        // Stored before the container, which holds the only copy of the data, is touched: when the delete fails after
+        // that, no restart brings the cluster back empty, and a retry can tell that a snapshot taken before is good.
+        cluster.setClusterStatus("deleting");
+        clusters.put(identifier, cluster);
+        clusters.flush();
         containerManager.stop(clusters.accountId(), identifier);
         proxyManager.forgetSpectrumRuntime(relayKey(clusters.accountId(), identifier));
         clusters.delete(identifier);
@@ -1506,7 +1511,6 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             }
         }
 
-        cluster.setClusterStatus("deleting");
         return cluster;
     }
 

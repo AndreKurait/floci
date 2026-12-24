@@ -211,7 +211,9 @@ or removing the cluster. Dump failures and reported snapshot storage errors leav
 available. The final snapshot remains visible through `DescribeClusterSnapshots` after the
 source cluster is deleted, and `RestoreFromClusterSnapshot` can restore its data to a new
 cluster. Deletion is synchronous: Floci returns `deleting` after teardown rather than exposing
-AWS's intermediate `final-snapshot` state.
+AWS's intermediate `final-snapshot` state. A cluster whose container could not be removed stays
+`deleting`, also after a restart: delete it again with `SkipFinalClusterSnapshot=true`, as its final
+snapshot is already taken.
 
 Database dumps run under account-scoped cluster and snapshot locks, so a slow dump does not
 hold the service-wide mutation monitor. Operations on the same cluster and snapshot identifier
