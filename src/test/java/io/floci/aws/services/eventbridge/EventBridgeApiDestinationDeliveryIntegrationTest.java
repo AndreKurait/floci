@@ -241,6 +241,9 @@ class EventBridgeApiDestinationDeliveryIntegrationTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', nullValues = "-", textBlock = """
             403 | INVALID_PARAMETER | - | -
+            401 | UNKNOWN | MaximumRetryAttempts | 1
+            407 | UNKNOWN | MaximumRetryAttempts | 1
+            409 | UNKNOWN | MaximumRetryAttempts | 1
             500 | UNKNOWN | MaximumRetryAttempts | 1
             """)
     void theDeadLetterQuotesTheAnswerOfTheEndpoint(int status, String errorCode, String condition, String retries)

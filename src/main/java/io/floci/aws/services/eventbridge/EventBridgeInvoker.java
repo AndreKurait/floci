@@ -89,8 +89,13 @@ public class EventBridgeInvoker {
     private static final int MAX_BUS_TO_BUS_DEPTH = 1;
     private static final int MAX_IDLE_RATE_WINDOWS = 256;
     private static final int MAX_QUOTED_ANSWER = 1024;
+    // "API destination error codes" in the EventBridge user guide, which names 429 and 5xx beside them
+    private static final Set<Integer> RETRIED_CLIENT_ERRORS = Set.of(401, 407, 409);
 
-    /** The dead-letter {@code ERROR_CODE} AWS gives an API destination that answers 5xx. */
+    /**
+     * The dead-letter {@code ERROR_CODE} AWS gives an API destination that answers 5xx. Floci gives it for the client
+     * errors AWS retries too, whose code AWS does not document.
+     */
     static final String UNKNOWN_ERROR = "UNKNOWN";
     private static final String EVENTS_PRINCIPAL = ServicePrincipals.of("events");
     private static final Pattern DYNAMIC_PARAMETER_PATH =
@@ -963,8 +968,8 @@ public class EventBridgeInvoker {
         requireDelivered(response);
     }
 
-    // AWS words the failure with the endpoint's answer and calls a 5xx UNKNOWN. TargetDispatcher retries that and a
-    // 429; any other non-2xx is permanent.
+    // AWS words the failure with the endpoint's answer and calls a 5xx UNKNOWN. TargetDispatcher retries that code
+    // and a 429; any other non-2xx is permanent.
     private static void requireDelivered(HttpResponse<String> response) {
         int status = response.statusCode();
         if (status / 100 == 2) {
@@ -975,7 +980,7 @@ public class EventBridgeInvoker {
         if (status == 429) {
             throw new EndpointAnswerException("ThrottlingException", failure, answer, 429);
         }
-        if (status >= 500) {
+        if (status >= 500 || RETRIED_CLIENT_ERRORS.contains(status)) {
             throw new EndpointAnswerException(UNKNOWN_ERROR, failure, answer, 502);
         }
         throw new EndpointAnswerException("InvalidParameterException", failure, answer, 400);
