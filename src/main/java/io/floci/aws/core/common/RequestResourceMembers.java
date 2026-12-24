@@ -129,7 +129,9 @@ final class RequestResourceMembers {
     /** The keys of a resource whose format's variables members fill, or its service finds by them. */
     private static final Set<String> FILL_KEYS = Set.of("type", "fill", "when", "unless", "arnOf", "account", "accountOnly", "fixed",
             "made", "find", "endpoint", "default", "whenDefault", "unlessDefault", "defaults", "partialArn", "path",
-            "renames", "catalog", "used", "inItsAccount", "unqualified");
+            "renames", "catalog", "used", "inItsAccount", "unqualified", "oneOf");
+    /** The keys of a resource checked on the ARN of each value of a variable: it is read no other way. */
+    private static final Set<String> ONE_OF_KEYS = Set.of("type", "fill", "oneOf");
     /** The keys of a resource's {@code catalog}. */
     private static final Set<String> CATALOG_KEYS = Set.of("member", "variable");
     /** The keys of a resource a catalog member does not read with: each reads it otherwise. */
@@ -396,7 +398,9 @@ final class RequestResourceMembers {
      * (RunInstances' security group, the VPC's default for a launch naming none), read no other way. An
      * {@code unqualified} resource is checked without the version or alias its member names it by, for an operation
      * acting on the type's own resource whichever of them the request names (UpdateFunctionCode of
-     * {@code my-function:1} changes {@code my-function}).
+     * {@code my-function:1} changes {@code my-function}). A variable no member of a request names may take {@code oneOf}
+     * the values its service's guide gives, which names one resource for each: a caller may make the request when their
+     * policies allow one of them, and has each they allow (an Amazon MWAA environment's Airflow roles).
      */
     record Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                     Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
@@ -405,7 +409,7 @@ final class RequestResourceMembers {
                     Map<String, String> defaults, boolean partialArn, Member statement, String verb,
                     Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
                     boolean accountOnly, Catalog catalog, boolean used, String described, boolean inItsAccount,
-                    boolean unqualified, String route) {
+                    boolean unqualified, String route, Map<String, List<String>> oneOf) {
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                  Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
                  Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
@@ -415,7 +419,7 @@ final class RequestResourceMembers {
                  boolean accountOnly, Catalog catalog, boolean used) {
             this(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through, byDefault,
                     whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames, signer,
-                    apis, accountOnly, catalog, used, null, false, false, null);
+                    apis, accountOnly, catalog, used, null, false, false, null, Map.of());
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -468,7 +472,7 @@ final class RequestResourceMembers {
         Resource withAccountOnly(boolean only) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, only, catalog, used, described, inItsAccount, unqualified, route);
+                    signer, apis, only, catalog, used, described, inItsAccount, unqualified, route, oneOf);
         }
 
         /** This resource as one of the types given, read as it is otherwise. */
@@ -476,21 +480,22 @@ final class RequestResourceMembers {
             return new Resource(List.copyOf(kinds), arn, fill, when, unless, arnOf, account, fixed, made, find,
                     endpoint, through, byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb,
                     names, path, renames, signer, apis, accountOnly, catalog, used, described, inItsAccount,
-                    unqualified, route);
+                    unqualified, route, oneOf);
         }
 
         /** This resource, read for those APIs alone. */
         Resource withApis(List<String> read) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, List.copyOf(read), accountOnly, catalog, used, described, inItsAccount, unqualified, route);
+                    signer, List.copyOf(read), accountOnly, catalog, used, described, inItsAccount,
+                    unqualified, route, oneOf);
         }
 
         /** This resource, in the catalog that one names. */
         Resource withCatalog(Catalog in) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, in, used, described, inItsAccount, unqualified, route);
+                    signer, apis, accountOnly, in, used, described, inItsAccount, unqualified, route, oneOf);
         }
 
         /**
@@ -500,7 +505,7 @@ final class RequestResourceMembers {
         Resource withInItsAccount(boolean itsOwn) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, itsOwn, unqualified, route);
+                    signer, apis, accountOnly, catalog, used, described, itsOwn, unqualified, route, oneOf);
         }
 
         /**
@@ -510,7 +515,7 @@ final class RequestResourceMembers {
         Resource withUnqualified(boolean alone) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, inItsAccount, alone, route);
+                    signer, apis, accountOnly, catalog, used, described, inItsAccount, alone, route, oneOf);
         }
 
         /** The ARN a check on this resource names for {@code arn}, one of {@code format}, its type's. */
@@ -522,21 +527,29 @@ final class RequestResourceMembers {
         Resource withUsed(boolean usedByService) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, usedByService, described, inItsAccount, unqualified, route);
+                    signer, apis, accountOnly, catalog, usedByService, described, inItsAccount,
+                    unqualified, route, oneOf);
         }
 
         /** This resource, read from what the thing its {@code through} member names records in that member. */
         Resource withDescribed(String member) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, member, inItsAccount, unqualified, route);
+                    signer, apis, accountOnly, catalog, used, member, inItsAccount, unqualified, route, oneOf);
         }
 
         /** This resource, read only for a request routed at that path. */
         Resource withRoute(String routed) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, inItsAccount, unqualified, routed);
+                    signer, apis, accountOnly, catalog, used, described, inItsAccount, unqualified, routed, oneOf);
+        }
+
+        /** This resource, one for each of the values a variable takes. */
+        Resource withOneOf(Map<String, List<String>> values) {
+            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
+                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
+                    signer, apis, accountOnly, catalog, used, described, inItsAccount, unqualified, route, values);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -2085,7 +2098,29 @@ final class RequestResourceMembers {
                 defaults(operation, type, resource.path("defaults"), fill, formats), partialArn, null, null, Map.of(),
                 path, renames, false).withAccountOnly(accountOnly)
                 .withCatalog(catalog(operation, type, resource, fill, format)).withUsed(used)
-                .withInItsAccount(inItsAccount).withUnqualified(unqualified);
+                .withInItsAccount(inItsAccount).withUnqualified(unqualified)
+                .withOneOf(oneOf(operation, type, resource, fill.keySet(), variables));
+    }
+
+    /** The values a resource's one variable no member fills takes, as its {@code oneOf} gives them; none without it. */
+    private static Map<String, List<String>> oneOf(String operation, String type, JsonNode resource,
+                                                   Set<String> filled, Set<String> variables) {
+        if (!resource.has("oneOf")) {
+            return Map.of();
+        }
+        Map<String, List<String>> values = new LinkedHashMap<>();
+        resource.path("oneOf").properties().forEach(variable -> values.put(variable.getKey(),
+                variable.getValue().valueStream().map(value -> JsonNodes.asText(value, "")).toList()));
+        if (values.size() != 1 || resource.properties().stream().map(Map.Entry::getKey)
+                        .anyMatch(key -> !ONE_OF_KEYS.contains(key))
+                || values.entrySet().stream().anyMatch(variable -> !variables.contains(variable.getKey())
+                        || filled.contains(variable.getKey()) || variable.getValue().isEmpty()
+                        || variable.getValue().contains(""))) {
+            throw new IllegalStateException(RESOURCE_NAME + " names a " + type + " for " + operation + " by one of "
+                    + resource.path("oneOf") + ", no values of a variable no member fills, or beside members reading "
+                    + "it otherwise");
+        }
+        return Map.copyOf(values);
     }
 
     /**

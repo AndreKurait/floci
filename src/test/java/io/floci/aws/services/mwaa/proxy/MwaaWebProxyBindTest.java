@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -41,7 +42,7 @@ class MwaaWebProxyBindTest {
 
     private MwaaWebProxy proxy() {
         return new MwaaWebProxy("env1", vertx, "127.0.0.1", 1, (environmentName, token) -> false, null,
-                (environmentName, token) -> false, NO_ACCOUNT, null);
+                (environmentName, token) -> Optional.empty(), NO_ACCOUNT, null);
     }
 
     /** Started on its port alone, as outside CDI, the proxy is on loopback, never every address as it was. */
@@ -84,7 +85,7 @@ class MwaaWebProxyBindTest {
             return invocation.callRealMethod();
         }).when(failing).createHttpServer(any(HttpServerOptions.class));
         MwaaWebProxy proxy = new MwaaWebProxy("env1", failing, "127.0.0.1", 1, (environmentName, token) -> false,
-                null, (environmentName, token) -> false, NO_ACCOUNT, null);
+                null, (environmentName, token) -> Optional.empty(), NO_ACCOUNT, null);
         int port = FreePorts.anyInterfacePort();
 
         assertThrows(RuntimeException.class, () -> proxy.start(port, null, List.of("127.0.0.1", "127.0.0.2")));
@@ -116,7 +117,7 @@ class MwaaWebProxyBindTest {
             return opening;
         }).when(interrupting).createHttpServer(any(HttpServerOptions.class));
         MwaaWebProxy proxy = new MwaaWebProxy("env1", interrupting, "127.0.0.1", 1, (environmentName, token) -> false,
-                null, (environmentName, token) -> false, NO_ACCOUNT, null);
+                null, (environmentName, token) -> Optional.empty(), NO_ACCOUNT, null);
         int port = FreePorts.anyInterfacePort();
 
         try {
