@@ -3251,6 +3251,14 @@ OBJECT_MEMBERS = {"Bucket": "Bucket", "Key": "Key", "ContentType": "ContentType"
 OBJECT_SHAPES = {"Bucket": "BucketName", "Key": "ObjectKey", "ContentType": "ContentType"}
 
 
+def test_a_resource_id_beside_the_types_own_id_is_not_the_types():
+    """AssociateResolverQueryLogConfig's `ResourceId` is the VPC's, its `ResolverQueryLogConfigId` the configuration's."""
+    kind = r.stem("resolver-query-log-config")
+    names = {"ResolverQueryLogConfigId": "ResolverQueryLogConfigId", "ResourceId": "ResourceId"}
+    assert r._filling("ResourceId", kind, 1, names, bare=set()) == "ResolverQueryLogConfigId"
+    assert r._filling("ResourceId", kind, 1, {"ResourceId": "ResourceId"}, bare=set()) == "ResourceId"
+
+
 def test_a_member_whose_shape_is_named_as_the_type_and_key_fills_the_types_name():
     assert r._filling("ObjectName", "object", 2, {"Key": "Key", "Bucket": "Bucket"}, bare=set(),
                       shapes={"Key": "ObjectKey", "Bucket": "BucketName"}) == "Key"

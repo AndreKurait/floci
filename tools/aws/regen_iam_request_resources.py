@@ -5483,9 +5483,12 @@ def _filling(variable: str, kind_stem: str, variables: int, names: dict[str, str
                 if shape == variable[len(ENCODED_VARIABLE):] and member in names and not names[member].endswith("[]")]
         return held[0] if len(held) == 1 else None
     # A `ResourceId` variable is filled by a member named so (CreateOpsMetadata's, `opsmetadata/${ResourceId}`) before
-    # one named after the type; a bare `Id` is not, being whatever the operation is about.
+    # one named after the type; a bare `Id` is not, being whatever the operation is about. Beside the type's own id
+    # (AssociateResolverQueryLogConfig's `ResolverQueryLogConfigId`) it is that of what the type is used with, a VPC.
     if stem(variable) == "resource" and variable in names and not names[variable].endswith("[]"):
-        return variable
+        own = [member for member in names if stem(member) == kind_stem and compatible(member, variable)
+               and not names[member].endswith("[]")]
+        return own[0] if len(own) == 1 else variable
     variable_stem = kind_stem if stem(variable) == "resource" else stem(variable)
     candidates = [member for member in names
                   if stem(member) and related(stem(member), variable_stem) and compatible(member, variable)]
