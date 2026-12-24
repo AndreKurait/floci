@@ -1,0 +1,163 @@
+package io.floci.aws.services.iam;
+
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
+import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * A resource answers to its own ARN alone. One with a part left out or changed names no resource, for the service as
+ * for IAM, so a caller denied an action on the resource's ARN does not reach it by such an ARN.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class AlteredResourceArnIamIntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+
+    @TestHTTPResource("/")
+    URI endpoint;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    /** A call naming a resource by an ARN, sent for an access key. */
+    private record Call(String operation, BiFunction<String, String, Response> sender) {}
+
+    /** A JSON service: its credential scope, and what precedes an operation in {@code X-Amz-Target}. */
+    private record JsonApi(int port, String service, String target) {
+
+        /** A call whose body holds the ARN as {@code %s}. */
+        Call call(String operation, String body) {
+            return new Call(operation, (accessKeyId, arn) -> send(accessKeyId, operation, body.formatted(arn)));
+        }
+
+        Response send(String accessKeyId, String operation, String body) {
+            return given().port(port).contentType("application/x-amz-json-1.1")
+                    .header("X-Amz-Target", target + operation).header("Authorization", auth(accessKeyId, service))
+                    .body(body).post("/");
+        }
+
+        Response asRoot(String operation, String body) {
+            return send(ACCOUNT, operation, body);
+        }
+
+        String read(String operation, String body) {
+            return asRoot(operation, body).then().statusCode(200).extract().asString();
+        }
+
+        String created(String operation, String body, String path) {
+            return asRoot(operation, body).then().statusCode(200).extract().path(path);
+        }
+    }
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @Test
+    void aDmsResourceAnswersToItsOwnArnAlone() {
+        JsonApi dms = new JsonApi(endpoint.getPort(), "dms", "AmazonDMSv20160101.");
+        String source = dms.created("CreateEndpoint", """
+                {"EndpointIdentifier":"altered-%s","EndpointType":"source","EngineName":"mysql","Username":"before",
+                 "Tags":[{"Key":"team","Value":"blue"}]}""".formatted(suffix()), "Endpoint.EndpointArn");
+        cleanup.register(() -> dms.asRoot("DeleteEndpoint", named("EndpointArn", source)));
+        String instance = dms.created("CreateReplicationInstance", """
+                {"ReplicationInstanceIdentifier":"altered-%s","ReplicationInstanceClass":"dms.t3.micro",
+                 "Tags":[{"Key":"team","Value":"blue"}]}""".formatted(suffix()),
+                "ReplicationInstance.ReplicationInstanceArn");
+        cleanup.register(() -> dms.asRoot("DeleteReplicationInstance",
+                named("ReplicationInstanceArn", instance)));
+        List<Call> tagging = List.of(
+                dms.call("ListTagsForResource", "{\"ResourceArn\":\"%s\"}"),
+                dms.call("ListTagsForResource", "{\"ResourceArnList\":[\"%s\"]}"),
+                dms.call("AddTagsToResource",
+                        "{\"ResourceArn\":\"%s\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"}]}"),
+                dms.call("RemoveTagsFromResource", "{\"ResourceArn\":\"%s\",\"TagKeys\":[\"team\"]}"));
+
+        assertAnswersToItsArnAlone("dms", source, with(tagging,
+                dms.call("ModifyEndpoint", "{\"EndpointArn\":\"%s\",\"Username\":\"after\"}"),
+                dms.call("DeleteEndpoint", "{\"EndpointArn\":\"%s\"}")), () -> dms.read("DescribeEndpoints", "{}")
+                + dms.read("ListTagsForResource", named("ResourceArn", source)));
+        assertAnswersToItsArnAlone("dms", instance, with(tagging,
+                dms.call("ModifyReplicationInstance",
+                        "{\"ReplicationInstanceArn\":\"%s\",\"AllocatedStorage\":77,\"ApplyImmediately\":true}"),
+                dms.call("DeleteReplicationInstance", "{\"ReplicationInstanceArn\":\"%s\"}")),
+                () -> dms.read("DescribeReplicationInstances", "{}")
+                        + dms.read("ListTagsForResource", named("ResourceArn", instance)));
+    }
+
+    /** Makes each call with each altered ARN, as a user allowed all but on {@code arn}: all fail and change nothing. */
+    private void assertAnswersToItsArnAlone(String service, String arn, List<Call> calls, Supplier<String> state) {
+        String user = userDenied(service, arn);
+        String before = state.get();
+        for (Call call : calls) {
+            for (String altered : altered(arn)) {
+                Response response = call.sender().apply(user, altered);
+                assertEquals(4, response.statusCode() / 100,
+                        call.operation() + " of " + altered + ": " + response.asString());
+            }
+        }
+        assertEquals(before, state.get());
+    }
+
+    /**
+     * The ARN itself; it without its account, its Region, both or its partition, with another partition, service or
+     * scheme; the end of it alone; and it with something after its name.
+     */
+    private static List<String> altered(String arn) {
+        String[] parts = arn.split(":", 6);
+        String resource = parts[5];
+        String service = parts[2];
+        return List.of(arn,
+                String.join(":", "arn", "aws", service, REGION, "", resource),
+                String.join(":", "arn", "aws", service, "", ACCOUNT, resource),
+                String.join(":", "arn", "aws", service, "", "", resource),
+                String.join(":", "arn", "", service, REGION, ACCOUNT, resource),
+                String.join(":", "arn", "aws-cn", service, REGION, ACCOUNT, resource),
+                String.join(":", "arn", "aws", "sqs", REGION, ACCOUNT, resource),
+                String.join(":", "ARN", "aws", service, REGION, ACCOUNT, resource),
+                String.join(":", service, REGION, ACCOUNT, resource), resource, arn + "/", arn + "/more");
+    }
+
+    private static String named(String member, String arn) {
+        return "{\"" + member + "\":\"" + arn + "\"}";
+    }
+
+    private static List<Call> with(List<Call> calls, Call... more) {
+        List<Call> all = new ArrayList<>(calls);
+        all.addAll(List.of(more));
+        return all;
+    }
+
+    private String userDenied(String service, String arn) {
+        String name = "altered-" + suffix();
+        String user = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth(ACCOUNT, "iam"), name)
+                .accessKeyId();
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, "iam"), name, "calls", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"%s:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"%s:*","Resource":"%s"}]}""".formatted(service, service, arn));
+        return user;
+    }
+}

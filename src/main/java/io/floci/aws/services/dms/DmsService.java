@@ -2167,7 +2167,7 @@ public class DmsService implements Resettable, AccountPurgeable {
      * ARN names no DMS resource Floci holds, which is a ResourceNotFoundFault rather than a
      * parameter error.
      *
-     * <p>An ARN naming another account or another Region is treated the same way. Tagging is not a
+     * <p>An ARN naming another account, Region or partition, or none, is treated the same way. Tagging is not a
      * cross-account or cross-Region operation on AWS, and here it cannot be one either: storage is
      * scoped to the caller's account and keyed by the caller's Region, so honouring a foreign ARN
      * would silently reach the caller's own resource of that name instead of the one named.
@@ -2183,10 +2183,8 @@ public class DmsService implements Resettable, AccountPurgeable {
         if (!"dms".equals(arn.service()) || resource.length != 2 || resource[1].isBlank()) {
             throw notFoundForArn(resourceArn);
         }
-        if (!arn.accountId().isBlank() && !arn.accountId().equals(regionResolver.getAccountId())) {
-            throw notFoundForArn(resourceArn);
-        }
-        if (arn.region() != null && !arn.region().isBlank() && !arn.region().equals(callerRegion)) {
+        if (!arn.accountId().equals(regionResolver.getAccountId()) || !arn.region().equals(callerRegion)
+                || !regionResolver.inRegionPartition(arn)) {
             throw notFoundForArn(resourceArn);
         }
         return resource;

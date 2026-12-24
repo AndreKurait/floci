@@ -185,9 +185,10 @@ returned.
   for the five types Floci serves. The Service Reference names such a key for the other DMS types
   too (`dms:data-provider-tag/<key>` and the rest), which Floci does not serve, so those keys hold
   nothing. `dms:req-tag/<key>`, the tags a request applies, is not read yet.
-- An ARN that is unparseable, names a different DMS resource type, names another account
-  or Region, or names a group that does not exist returns `ResourceNotFoundFault`. Tagging
-  is not a cross-account or cross-Region operation on AWS and is not one here either.
+- An ARN that is unparseable, names a different DMS resource type, names another account,
+  Region or partition or leaves one out, or names a group that does not exist returns
+  `ResourceNotFoundFault`. Tagging is not a cross-account or cross-Region operation on AWS and is
+  not one here either.
 - Deleting a resource deletes its tags with it.
 
 ### IAM enforcement

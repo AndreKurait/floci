@@ -95,11 +95,7 @@ class DmsTaskRunnerTest {
             return requested.stream().map(id -> subnet(id, "subnet-a".equals(id) ? "us-east-1a" : "us-east-1b"))
                     .toList();
         });
-        regionResolver = mock(RegionResolver.class);
-        when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
-        when(regionResolver.buildArn(anyString(), anyString(), anyString())).thenAnswer(invocation ->
-                "arn:aws:" + invocation.getArgument(0) + ":" + invocation.getArgument(1) + ":" + ACCOUNT_ID + ":"
-                        + invocation.getArgument(2));
+        regionResolver = new RegionResolver(REGION, ACCOUNT_ID);
         worker = new DmsMigrationWorker() {
             @Override
             public boolean supports(String sourceEngine, String targetEngine) {

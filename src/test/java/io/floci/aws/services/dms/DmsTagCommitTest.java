@@ -49,11 +49,7 @@ class DmsTagCommitTest {
             stores.add(store);
             return store;
         });
-        RegionResolver regionResolver = mock(RegionResolver.class);
-        when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
-        when(regionResolver.buildArn(anyString(), anyString(), anyString())).thenAnswer(invocation ->
-                "arn:aws:" + invocation.getArgument(0) + ":" + invocation.getArgument(1) + ":" + ACCOUNT + ":"
-                        + invocation.getArgument(2));
+        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         service = new DmsService(storageFactory, mock(Ec2Service.class), regionResolver,
                 new DmsTaskRunner(List::of, Runnable::run));
     }
