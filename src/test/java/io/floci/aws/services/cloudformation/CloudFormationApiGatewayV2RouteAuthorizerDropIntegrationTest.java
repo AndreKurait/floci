@@ -359,6 +359,35 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
         assertEquals(List.of(), apiGatewayV2Service.getAuthorizers(REGION, apiId));
     }
 
+    /**
+     * A stack made before the route recorded its API has no ApiId on the route or the authorizer; the update finds
+     * the API in the template it came from, so the drop removes both here too.
+     */
+    @Test
+    void anUpdateThatDropsARouteAndAnAuthorizerMadeBeforeTheApiWasRecordedRemovesBoth() {
+        String stackName = "route-and-authorizer-legacy-drop-stack";
+        stackAction("CreateStack", stackName, template(ROUTE_SETTINGS, ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        Stack created = stack(cloudFormationService, stackName);
+        String apiId = created.getResources().get("HttpApi").getPhysicalId();
+        for (String logicalId : List.of("Route", "Authorizer", "JwtAuthorizer")) {
+            created.getResources().get(logicalId).getAttributes().remove("ApiId");
+        }
+        cloudFormationService.updateTerminationProtection(stackName, false, REGION);
+        cloudFormationService.loadPersistedState();
+        assertNull(stack(cloudFormationService, stackName).getResources().get("Route").getAttributes().get("ApiId"));
+
+        stackAction("UpdateStack", stackName, """
+                {"Resources":{
+                  "HttpApi":{"Type":"AWS::ApiGatewayV2::Api","Properties":{
+                    "Name":"route-authorizer-drop-api","ProtocolType":"HTTP"}}}}
+                """);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        assertEquals(List.of(), apiGatewayV2Service.getRoutes(REGION, apiId));
+        assertEquals(List.of(), apiGatewayV2Service.getAuthorizers(REGION, apiId));
+    }
+
     private ValidatableResponse getRouteResponse(Stack stack) {
         String apiId = stack.getResources().get("HttpApi").getPhysicalId();
         String routeId = stack.getResources().get("Route").getPhysicalId();
