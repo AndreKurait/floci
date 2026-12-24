@@ -312,7 +312,8 @@ Performance Insights is enabled.
     identifier and declares no fault for a request with nothing to change. Snapshots are
     region-scoped like DB instances and clusters: `DBSnapshotArn` reflects the request's signed region, and a snapshot is only visible to `Describe`/`Tag` calls signed
     for that same region. Cluster snapshots follow the same lifecycle: `CreateDBClusterSnapshot`
-    dumps the cluster's database, `RestoreDBClusterFromSnapshot` loads it into a new cluster, and
+    dumps a PostgreSQL or MySQL cluster's database as `CreateDBSnapshot` dumps an instance's,
+    `RestoreDBClusterFromSnapshot` loads it into a new cluster, and
     `Copy`, `Delete` and the `restore` attribute behave as they do for instance snapshots, under
     `arn:aws:rds:<region>:<account>:cluster-snapshot:<name>`. A request may name a snapshot by that
     ARN; one with another account or partition is not found. RDS reserved instances aren't

@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@code DeletionPolicy: Snapshot} on {@code AWS::RDS::DBCluster} and {@code AWS::RDS::DBInstance}: a delete of the
  * stack, of the resource by an update, and the rollback of a create takes the snapshot before it deletes, and a
- * snapshot that cannot be taken fails the delete and keeps the cluster.
+ * snapshot that cannot be taken fails the delete and keeps the instance.
  */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
@@ -70,7 +70,7 @@ class CloudFormationRdsFinalSnapshotIntegrationTest {
 
     @Test
     void aStackDeleteSnapshotsAnInstanceUnderSnapshotBeforeItIsDeleted() {
-        String dbId = output(stack.create(instanceTemplate("Snapshot")), "DbId");
+        String dbId = output(stack.create(instanceTemplate("postgres", "Snapshot")), "DbId");
 
         CfnStackWaits.deleteStack(stack.name());
 
@@ -111,30 +111,31 @@ class CloudFormationRdsFinalSnapshotIntegrationTest {
     }
 
     @Test
-    void aClusterThatCannotBeSnapshotIsKeptAndTheStackDeleteFailsWithTheReason() {
+    void anInstanceThatCannotBeSnapshotIsKeptAndTheStackDeleteFailsWithTheReason() {
         CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
-        String clusterId = output(stack.create(clusterTemplate("aurora-mysql", "Snapshot", "")), "ClusterId");
+        String dbId = output(stack.create(instanceTemplate("sqlserver-ex", "Snapshot")), "DbId");
 
         cloudFormation.deleteStack(request -> request.stackName(stack.name()));
         CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "DELETE_FAILED");
 
         String reason = cloudFormation.describeStackEvents(request -> request.stackName(stack.name())).stackEvents()
-                .stream().filter(event -> "Cluster".equals(event.logicalResourceId())
+                .stream().filter(event -> "Db".equals(event.logicalResourceId())
                         && "DELETE_FAILED".equals(event.resourceStatusAsString()))
                 .map(StackEvent::resourceStatusReason).findFirst().orElse("");
         assertTrue(reason.contains("Could not take the final snapshot"), reason);
-        assertEquals(clusterId, rds().describeDBClusters(request -> request.dbClusterIdentifier(clusterId))
-                .dbClusters().get(0).dbClusterIdentifier());
-        assertTrue(clusterSnapshots(clusterId).isEmpty());
+        assertTrue(reason.contains("not supported for engine SQLSERVER"), reason);
+        assertEquals(dbId, rds().describeDBInstances(request -> request.dbInstanceIdentifier(dbId))
+                .dbInstances().get(0).dbInstanceIdentifier());
+        assertTrue(instanceSnapshots(dbId).isEmpty());
 
-        cloudFormation.deleteStack(request -> request.stackName(stack.name()).retainResources("Cluster"));
+        cloudFormation.deleteStack(request -> request.stackName(stack.name()).retainResources("Db"));
         CfnStackWaits.awaitStackDeleted(stack.name());
     }
 
     @Test
     void aSnapshotLeftByADeleteThatFailedIsReplacedByTheNextDeleteOfTheInstance() {
         CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
-        String dbId = output(stack.create(instanceTemplate("Snapshot").replace("\"Engine\"",
+        String dbId = output(stack.create(instanceTemplate("postgres", "Snapshot").replace("\"Engine\"",
                 "\"DeletionProtection\": true, \"Engine\"")), "DbId");
 
         cloudFormation.deleteStack(request -> request.stackName(stack.name()));
@@ -170,14 +171,14 @@ class CloudFormationRdsFinalSnapshotIntegrationTest {
                 """.formatted(policy, stack.name(), engine, more);
     }
 
-    private static String instanceTemplate(String policy) {
+    private static String instanceTemplate(String engine, String policy) {
         return """
                 {"Resources": {
                   "Db": {"Type": "AWS::RDS::DBInstance", "DeletionPolicy": "%s", "Properties": {
-                    "Engine": "postgres", "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20,
+                    "Engine": "%s", "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20,
                     "MasterUsername": "dbadmin", "MasterUserPassword": "password123"}}
                 }, "Outputs": {"DbId": {"Value": {"Ref": "Db"}}}}
-                """.formatted(policy);
+                """.formatted(policy, engine);
     }
 
     private List<String> clusterSnapshots(String clusterId) {

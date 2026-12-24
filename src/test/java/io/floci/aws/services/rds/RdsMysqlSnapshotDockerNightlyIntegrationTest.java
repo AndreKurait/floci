@@ -6,6 +6,7 @@ import io.floci.aws.testing.RdsRequests.SqlWork;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,7 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * instance restored from it holds the same rows, including a schema whose name has a space, and an
  * account created on the source logs in to the restored instance with its own password and reads
  * through the role it was granted. A snapshot requested straight after CreateDBInstance waits for
- * the image to finish initializing the instance. Skipped without Docker.
+ * the image to finish initializing the instance. An Aurora MySQL cluster's snapshot carries its rows
+ * into a restored cluster the same way. Skipped without Docker.
  */
 @QuarkusTest
 @Tag("docker")
@@ -97,6 +99,52 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
                         .formParam("DBSnapshotIdentifier", id)
                 .when().post("/");
             }
+        }
+    }
+
+    @Test
+    void restoredClusterHoldsTheSourceClustersRows() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String sourceId = "mysql-csnap-src-" + suffix;
+        String restoredId = "mysql-csnap-dst-" + suffix;
+        String snapshotId = "mysql-csnap-" + suffix;
+        try {
+            int sourcePort = rds("CreateDBCluster")
+                    .formParam("DBClusterIdentifier", sourceId)
+                    .formParam("Engine", "aurora-mysql")
+                    .formParam("MasterUsername", MASTER_USER)
+                    .formParam("MasterUserPassword", MASTER_PASSWORD)
+                    .formParam("DatabaseName", "appdb")
+            .when().post("/").then().statusCode(200).extract().xmlPath()
+                    .getInt("CreateDBClusterResponse.CreateDBClusterResult.DBCluster.Port");
+            execute(sourcePort, MASTER_USER, MASTER_PASSWORD,
+                    "CREATE TABLE appdb.notes (id INT PRIMARY KEY, body VARCHAR(32))",
+                    "INSERT INTO appdb.notes VALUES (1, 'kept')");
+
+            rds("CreateDBClusterSnapshot")
+                    .formParam("DBClusterIdentifier", sourceId)
+                    .formParam("DBClusterSnapshotIdentifier", snapshotId)
+            .when().post("/").then().statusCode(200);
+            int restoredPort = rds("RestoreDBClusterFromSnapshot")
+                    .formParam("DBClusterIdentifier", restoredId)
+                    .formParam("SnapshotIdentifier", snapshotId)
+                    .formParam("Engine", "aurora-mysql")
+            .when().post("/").then().statusCode(200).extract().xmlPath()
+                    .getInt("RestoreDBClusterFromSnapshotResponse.RestoreDBClusterFromSnapshotResult"
+                            + ".DBCluster.Port");
+
+            assertEquals("kept", query(restoredPort, MASTER_USER, MASTER_PASSWORD,
+                    "SELECT body FROM appdb.notes WHERE id = 1"));
+        } finally {
+            for (String id : new String[] {restoredId, sourceId}) {
+                rds("DeleteDBCluster")
+                        .formParam("DBClusterIdentifier", id)
+                        .formParam("SkipFinalSnapshot", "true")
+                .when().post("/");
+            }
+            rds("DeleteDBClusterSnapshot")
+                    .formParam("DBClusterSnapshotIdentifier", snapshotId)
+            .when().post("/");
         }
     }
 

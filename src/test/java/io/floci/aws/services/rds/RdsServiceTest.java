@@ -10083,6 +10083,62 @@ class RdsServiceTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"aurora-mysql", "mysql"})
+    void mysqlClusterSnapshotIsTheMasterUsersDumpAndSeedsTheRestoredCluster(String engine) {
+        createMysqlCluster(engine);
+        when(containerManager.createMysqlSnapshot(eq(DatabaseEngine.MYSQL), any(), eq("admin"), eq("password")))
+                .thenReturn("MYSQL_DUMP");
+
+        DbClusterSnapshot snapshot = rdsService.createDbClusterSnapshot("csnap", "mysql-cluster", Map.of());
+        DbCluster restored = rdsService.restoreDbClusterFromSnapshot("restored-cluster", "csnap", engine,
+                null, null, null, null, null, null, null, null, false, null, "us-east-1");
+
+        assertEquals("available", snapshot.getStatus());
+        assertEquals(engine, snapshot.getEngineIdentifier());
+        assertEquals("general-public-license", snapshot.getLicenseModel());
+        assertEquals(DatabaseEngine.MYSQL, restored.getEngine());
+        verify(containerManager).restoreMysqlSnapshot(eq(DatabaseEngine.MYSQL), any(), eq("admin"), eq("password"),
+                eq("MYSQL_DUMP"));
+        verify(containerManager, never()).createPostgresSnapshot(any(), any());
+        verify(containerManager, never()).restorePostgresSnapshot(any(), any(), any());
+    }
+
+    @Test
+    void mysqlClusterSnapshotThatCannotBeReadIsNotRecorded() {
+        createMysqlCluster("aurora-mysql");
+        when(containerManager.createMysqlSnapshot(any(), any(), any(), any()))
+                .thenThrow(new RuntimeException("mysqldump failed with exit code 2"));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> rdsService.createDbClusterSnapshot("csnap", "mysql-cluster", Map.of()));
+
+        assertEquals("InvalidDBClusterStateFault", failure.getErrorCode());
+        assertTrue(rdsService.describeDbClusterSnapshots(null, null, null).isEmpty());
+    }
+
+    @Test
+    void mysqlClusterTheSnapshotCannotBeLoadedIntoIsRemoved() {
+        createMysqlCluster("aurora-mysql");
+        when(containerManager.createMysqlSnapshot(any(), any(), any(), any())).thenReturn("MYSQL_DUMP");
+        rdsService.createDbClusterSnapshot("csnap", "mysql-cluster", Map.of());
+        doThrow(new RuntimeException("mysql restore failed with exit code 1"))
+                .when(containerManager).restoreMysqlSnapshot(any(), any(), any(), any(), any());
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> rdsService.restoreDbClusterFromSnapshot("restored-cluster", "csnap", "aurora-mysql",
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1"));
+
+        assertEquals("InvalidDBClusterSnapshotStateFault", failure.getErrorCode());
+        assertEquals("DBClusterNotFoundFault", assertThrows(AwsException.class,
+                () -> rdsService.getDbCluster("restored-cluster")).getErrorCode());
+    }
+
+    private void createMysqlCluster(String engine) {
+        rdsService.createDbCluster("mysql-cluster", engine, "8.0",
+                "admin", "password", "dbname", false, null);
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void clusterSnapshotCopyRefusesMissingDataWithoutCreatingATarget(boolean mockMode) {
         when(rdsConfig.mock()).thenReturn(mockMode);

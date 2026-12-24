@@ -3187,7 +3187,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidDBClusterStateFault",
                     "DB cluster " + clusterId + " is not available.", 400);
         }
-        if (cluster.getEngine() != DatabaseEngine.POSTGRES) {
+        if (cluster.getEngine() == DatabaseEngine.SQLSERVER) {
             throw new AwsException("InvalidDBClusterStateFault",
                     "Operation CreateDBClusterSnapshot is not supported for engine " + cluster.getEngine() + ".", 400);
         }
@@ -3198,7 +3198,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String sqlDump = "";
         if (!config.services().rds().mock()) {
             try {
-                sqlDump = containerManager.createPostgresSnapshot(cluster.getContainerId(), cluster.getMasterUsername());
+                sqlDump = cluster.getEngine() == DatabaseEngine.POSTGRES
+                        ? containerManager.createPostgresSnapshot(cluster.getContainerId(), cluster.getMasterUsername())
+                        : containerManager.createMysqlSnapshot(cluster.getEngine(), cluster.getContainerId(),
+                                cluster.getMasterUsername(), cluster.getMasterPassword());
             } catch (Exception e) {
                 LOG.warnv(e, "Failed to create snapshot {0} of DB cluster {1}", snapshotId, clusterId);
                 throw new AwsException("InvalidDBClusterStateFault", "Failed to create snapshot: " + e.getMessage(), 400);
@@ -3366,7 +3369,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         if (!config.services().rds().mock()) {
             try {
-                containerManager.restorePostgresSnapshot(cluster.getContainerId(), cluster.getMasterUsername(), sqlDump);
+                if (cluster.getEngine() == DatabaseEngine.POSTGRES) {
+                    containerManager.restorePostgresSnapshot(cluster.getContainerId(), cluster.getMasterUsername(),
+                            sqlDump);
+                } else {
+                    containerManager.restoreMysqlSnapshot(cluster.getEngine(), cluster.getContainerId(),
+                            cluster.getMasterUsername(), cluster.getMasterPassword(), sqlDump);
+                }
             } catch (Exception e) {
                 discardCreatedCluster(effectiveRegion, clusterId, deletionProtection, e);
                 AwsException awsEx = new AwsException("InvalidDBClusterSnapshotStateFault",
@@ -3649,7 +3658,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setMasterUsername(cluster.getMasterUsername());
         snapshot.setMasterPassword(cluster.getMasterPassword());
         snapshot.setDatabaseName(cluster.getDatabaseName());
-        snapshot.setLicenseModel("postgresql-license");
+        snapshot.setLicenseModel(cluster.getEngine() == DatabaseEngine.POSTGRES
+                ? "postgresql-license" : "general-public-license");
         snapshot.setStorageEncrypted(cluster.isStorageEncrypted());
         snapshot.setIamDatabaseAuthenticationEnabled(cluster.isIamDatabaseAuthenticationEnabled());
         snapshot.setDbClusterResourceId(cluster.getDbClusterResourceId());
