@@ -716,9 +716,10 @@ are all it may need, more than one request takes, so Floci asks for less:
 - The instances of an `AWS::CloudFormation::StackSet` need `cloudformation:CreateStackInstances` where a create or an
   update adds a target or a Region, and `cloudformation:DeleteStackInstances` where an update or a delete takes one away.
 - They are asked for on the resource as far as the template and the stack name it, with the condition keys of the
-  request that the template gives, and on a resource of EC2 with the tags and other keys it has there. What neither
-  tells, such as the ID in the ARN of a web ACL to be created, refuses nothing: an `Allow` that depends on it holds and
-  a `Deny` does not.
+  request that the template gives, and on a resource of EC2 with the tags and other keys it has there. Something in a
+  resource names that one, as a named query does the workgroup its deletion needs the right on. What neither tells,
+  such as the ID in the ARN of a web ACL to be created, refuses nothing: an `Allow` that depends on it holds and a
+  `Deny` does not.
   A changed tag of a resource that the stack knows by its name alone, as a Glue job, is asked for on that resource.
 - The tags of the template are `aws:RequestTag` keys of a create, and a tag that neither the template nor the stack has
   is missing, so a `Deny` of creates without it holds in a stack too. The stack's own tags decide nothing and ask for no

@@ -4,6 +4,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.ServiceCatalogRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
@@ -104,6 +105,54 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
                 "ClusterArn": "%s", "Policy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
                   "Principal": {"AWS": "111122223333"}, "Action": "kafka:DescribeCluster", "Resource": "*"}]}"""
                 .formatted(arn)));
+    }
+
+    @Test
+    void whatAStackNamesByAnotherThingsIdNeedsTheRightOnTheResourceThatIsIn() {
+        assertMadeAndDeletedOnlyOn("athena:CreateNamedQuery", "athena:DeleteNamedQuery",
+                "arn:aws:athena:us-east-1:" + account + ":workgroup/primary", resource("AWS::Athena::NamedQuery",
+                        "\"Database\": \"d\", \"QueryString\": \"SELECT 1\", \"WorkGroup\": \"primary\""));
+        String portfolio = catalog("CreatePortfolio", "{\"DisplayName\": \"p\", \"ProviderName\": \"p\"}",
+                "PortfolioDetail.Id");
+        String option = catalog("CreateTagOption", "{\"Key\": \"team\", \"Value\": \"blue\"}", "TagOptionDetail.Id");
+        assertMadeAndDeletedOnlyOn("servicecatalog:AssociateTagOptionWithResource",
+                "servicecatalog:DisassociateTagOptionFromResource",
+                "arn:aws:catalog:us-east-1:" + account + ":portfolio/" + portfolio,
+                resource("AWS::ServiceCatalog::TagOptionAssociation",
+                        "\"TagOptionId\": \"" + option + "\", \"ResourceId\": \"" + portfolio + "\""));
+    }
+
+    @Test
+    void aMountTargetIsDeletedOnlyByWhoMayDoItToItsFileSystem() {
+        deploy("CreateStack", root, """
+                {"Resources": {
+                  "Files": {"Type": "AWS::EFS::FileSystem"},
+                  "Mount": {"Type": "AWS::EFS::MountTarget", "Properties": {"FileSystemId": {"Ref": "Files"},
+                    "SubnetId": "%s", "SecurityGroups": []}}},
+                 "Outputs": {"Files": {"Value": {"Fn::GetAtt": ["Files", "Arn"]}}}}""".formatted(subnet("a")),
+                "CREATE_COMPLETE");
+        String files = outputs().get("Files");
+        String delete = "elasticfilesystem:DeleteMountTarget";
+        assertDeleteRefused(delete, files, statement("Allow", "elasticfilesystem:*", files + "-other"));
+        deleteStack(caller(STACKS_ONLY, statement("Allow", delete, files),
+                statement("Allow", "elasticfilesystem:DeleteFileSystem", files)));
+    }
+
+    private String catalog(String action, String body, String id) {
+        return ServiceCatalogRequests.call(action, account, "us-east-1", body).statusCode(200).extract().path(id);
+    }
+
+    private void assertMadeAndDeletedOnlyOn(String create, String delete, String arn, String template) {
+        assertMadeOnlyOn(create, arn, template);
+        deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", create, arn)), template, "CREATE_COMPLETE");
+        assertDeleteRefused(delete, arn, statement("Allow", delete, arn + "-other"));
+        deleteStack(caller(STACKS_ONLY, statement("Allow", delete, arn)));
+    }
+
+    private void assertDeleteRefused(String action, String arn, String statement) {
+        cfn("DeleteStack", caller(STACKS_ONLY, statement)).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "DELETE_FAILED", root.get("Authorization"));
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + action + " on resource: " + arn));
     }
 
     private void assertMadeOnlyOn(String action, String arn, String template) {

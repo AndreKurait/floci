@@ -518,6 +518,32 @@ def test_a_member_that_says_which_other_thing_it_names_is_not_the_identifier():
     assert needed["delete"][0]["members"] == {"ThingName": "ThingName"}
 
 
+def test_what_a_request_reaches_its_resource_through_is_the_property_of_that_name():
+    reached = [{"types": ["thing"], "through": "partId"}, {"types": ["thing"], "through": "FarThingId"}]
+    needed, _ = needs({"create": ["test:CreateThing"], "delete": ["test:DeleteThing"]},
+                      operations={"test:CreateThing": reached, "test:DeleteThing": reached},
+                      identifier=("PartId",), properties=("PartId", "ThingId"))
+
+    assert needed["create"][0]["members"] == {"partId": "PartId"}
+    assert needed["delete"][0]["members"] == {"partId": "PartId"}
+    needed, _ = needs({"delete": ["test:DeleteThing"]}, operations={"test:DeleteThing": reached}, identifier=("Id",),
+                      properties=("PartId",))
+    assert "members" not in needed["delete"][0]
+
+
+def test_the_id_of_a_type_named_as_a_member_ends_is_what_its_requests_reach_the_resource_through():
+    types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
+
+    def member(resource_type, handler="delete"):
+        return types[resource_type]["needs"][handler][0].get("members")
+
+    assert member("AWS::EC2::SubnetRouteTableAssociation") == {"AssociationId": "Id"}
+    assert member("AWS::EC2::EIPAssociation") == {"AssociationId": "Id"}
+    assert member("AWS::EFS::MountTarget", "update") == {"MountTargetId": "Id"}
+    # Its page says that `Id` is the association's here, whose name the type does not have.
+    assert member("AWS::EC2::VPCCidrBlock") == {"AssociationId": "Id"}
+
+
 def test_a_delete_is_named_by_the_properties_named_as_its_members_too():
     fills = {"test:DeleteThing": [{"type": "thing", "fill": {"Thing": "thingName", "Of": "size", "Part": "PartId"}}]}
     needed, _ = needs({"delete": ["test:DeleteThing"]}, operations=fills, identifier=("Id",),

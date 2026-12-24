@@ -3051,7 +3051,10 @@
         "delete": [
           {
             "action": "athena:DeleteNamedQuery",
-            "call": "athena:DeleteNamedQuery"
+            "call": "athena:DeleteNamedQuery",
+            "members": {
+              "NamedQueryId": "NamedQueryId"
+            }
           }
         ]
       }
@@ -7453,7 +7456,8 @@
             "action": "cognito-idp:UpdateManagedLoginBranding",
             "call": "cognito-idp:UpdateManagedLoginBranding",
             "members": {
-              "UserPoolId": "UserPoolId"
+              "UserPoolId": "UserPoolId",
+              "ManagedLoginBrandingId": "ManagedLoginBrandingId"
             }
           }
         ],
@@ -7462,7 +7466,8 @@
             "action": "cognito-idp:DeleteManagedLoginBranding",
             "call": "cognito-idp:DeleteManagedLoginBranding",
             "members": {
-              "UserPoolId": "UserPoolId"
+              "UserPoolId": "UserPoolId",
+              "ManagedLoginBrandingId": "ManagedLoginBrandingId"
             }
           }
         ]
@@ -10443,7 +10448,10 @@
         "delete": [
           {
             "action": "ec2:DisassociateAddress",
-            "call": "ec2:DisassociateAddress"
+            "call": "ec2:DisassociateAddress",
+            "members": {
+              "AssociationId": "Id"
+            }
           }
         ]
       }
@@ -12304,7 +12312,10 @@
         "delete": [
           {
             "action": "ec2:DisassociateRouteTable",
-            "call": "ec2:DisassociateRouteTable"
+            "call": "ec2:DisassociateRouteTable",
+            "members": {
+              "AssociationId": "Id"
+            }
           }
         ]
       }
@@ -12805,7 +12816,10 @@
         "delete": [
           {
             "action": "ec2:DisassociateVpcCidrBlock",
-            "call": "ec2:DisassociateVpcCidrBlock"
+            "call": "ec2:DisassociateVpcCidrBlock",
+            "members": {
+              "AssociationId": "Id"
+            }
           }
         ]
       }
@@ -14495,13 +14509,19 @@
         "update": [
           {
             "action": "elasticfilesystem:ModifyMountTargetSecurityGroups",
-            "call": "elasticfilesystem:ModifyMountTargetSecurityGroups"
+            "call": "elasticfilesystem:ModifyMountTargetSecurityGroups",
+            "members": {
+              "MountTargetId": "Id"
+            }
           }
         ],
         "delete": [
           {
             "action": "elasticfilesystem:DeleteMountTarget",
-            "call": "elasticfilesystem:DeleteMountTarget"
+            "call": "elasticfilesystem:DeleteMountTarget",
+            "members": {
+              "MountTargetId": "Id"
+            }
           }
         ]
       }
@@ -18217,13 +18237,19 @@
         "create": [
           {
             "action": "glue:PutSchemaVersionMetadata",
-            "call": "glue:PutSchemaVersionMetadata"
+            "call": "glue:PutSchemaVersionMetadata",
+            "members": {
+              "SchemaVersionId": "SchemaVersionId"
+            }
           }
         ],
         "delete": [
           {
             "action": "glue:RemoveSchemaVersionMetadata",
-            "call": "glue:RemoveSchemaVersionMetadata"
+            "call": "glue:RemoveSchemaVersionMetadata",
+            "members": {
+              "SchemaVersionId": "SchemaVersionId"
+            }
           }
         ]
       }
@@ -24279,7 +24305,8 @@
             "call": "network-firewall:CreateFirewall",
             "members": {
               "FirewallPolicyArn": "FirewallPolicyArn",
-              "FirewallName": "FirewallName"
+              "FirewallName": "FirewallName",
+              "VpcId": "VpcId"
             },
             "requestTags": true
           }
@@ -30791,7 +30818,8 @@
             "action": "ssm:CreateAssociation",
             "call": "ssm:CreateAssociation",
             "members": {
-              "Name": "Name"
+              "Name": "Name",
+              "InstanceId": "InstanceId"
             },
             "requestTags": true
           }
@@ -32673,7 +32701,8 @@
             "action": "servicecatalog:AssociateServiceActionWithProvisioningArtifact",
             "call": "servicecatalog:AssociateServiceActionWithProvisioningArtifact",
             "members": {
-              "ProductId": "ProductId"
+              "ProductId": "ProductId",
+              "ServiceActionId": "ServiceActionId"
             }
           }
         ],
@@ -32682,7 +32711,8 @@
             "action": "servicecatalog:DisassociateServiceActionFromProvisioningArtifact",
             "call": "servicecatalog:DisassociateServiceActionFromProvisioningArtifact",
             "members": {
-              "ProductId": "ProductId"
+              "ProductId": "ProductId",
+              "ServiceActionId": "ServiceActionId"
             }
           }
         ]
@@ -32750,13 +32780,19 @@
         "create": [
           {
             "action": "servicecatalog:AssociateTagOptionWithResource",
-            "call": "servicecatalog:AssociateTagOptionWithResource"
+            "call": "servicecatalog:AssociateTagOptionWithResource",
+            "members": {
+              "ResourceId": "ResourceId"
+            }
           }
         ],
         "delete": [
           {
             "action": "servicecatalog:DisassociateTagOptionFromResource",
-            "call": "servicecatalog:DisassociateTagOptionFromResource"
+            "call": "servicecatalog:DisassociateTagOptionFromResource",
+            "members": {
+              "ResourceId": "ResourceId"
+            }
           }
         ]
       }
@@ -33493,7 +33529,8 @@
             "action": "verifiedpermissions:UpdateIdentitySource",
             "call": "verifiedpermissions:UpdateIdentitySource",
             "members": {
-              "policyStoreId": "PolicyStoreId"
+              "policyStoreId": "PolicyStoreId",
+              "identitySourceId": "IdentitySourceId"
             }
           }
         ],
@@ -33502,7 +33539,8 @@
             "action": "verifiedpermissions:DeleteIdentitySource",
             "call": "verifiedpermissions:DeleteIdentitySource",
             "members": {
-              "policyStoreId": "PolicyStoreId"
+              "policyStoreId": "PolicyStoreId",
+              "identitySourceId": "IdentitySourceId"
             }
           }
         ]
@@ -33528,7 +33566,8 @@
             "action": "verifiedpermissions:UpdatePolicy",
             "call": "verifiedpermissions:UpdatePolicy",
             "members": {
-              "policyStoreId": "PolicyStoreId"
+              "policyStoreId": "PolicyStoreId",
+              "policyId": "PolicyId"
             }
           }
         ],
@@ -33537,7 +33576,8 @@
             "action": "verifiedpermissions:DeletePolicy",
             "call": "verifiedpermissions:DeletePolicy",
             "members": {
-              "policyStoreId": "PolicyStoreId"
+              "policyStoreId": "PolicyStoreId",
+              "policyId": "PolicyId"
             }
           }
         ]
@@ -33670,7 +33710,8 @@
             "action": "verifiedpermissions:UpdatePolicyTemplate",
             "call": "verifiedpermissions:UpdatePolicyTemplate",
             "members": {
-              "policyStoreId": "PolicyStoreId"
+              "policyStoreId": "PolicyStoreId",
+              "policyTemplateId": "PolicyTemplateId"
             }
           }
         ],
@@ -33679,7 +33720,8 @@
             "action": "verifiedpermissions:DeletePolicyTemplate",
             "call": "verifiedpermissions:DeletePolicyTemplate",
             "members": {
-              "policyStoreId": "PolicyStoreId"
+              "policyStoreId": "PolicyStoreId",
+              "policyTemplateId": "PolicyTemplateId"
             }
           }
         ]

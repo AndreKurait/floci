@@ -132,6 +132,30 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
     }
 
+    @Test
+    void anAssociationIsTakenApartOnlyByWhoMayDoItToWhatItLinks() {
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.8.0.0/16")).vpc().vpcId();
+        String subnet = subnet(vpc, "10.8.1.0/24", "us-east-1a");
+        String table = ec2.createRouteTable(request -> request.vpcId(vpc)).routeTable().routeTableId();
+        assertDeletedOnlyByWhoMay("ec2:DisassociateRouteTable", "route-table/" + table,
+                resource("AWS::EC2::SubnetRouteTableAssociation",
+                        "\"RouteTableId\":\"" + table + "\",\"SubnetId\":\"" + subnet + "\""));
+        assertDeletedOnlyByWhoMay("ec2:DisassociateVpcCidrBlock", "vpc/" + vpc, resource("AWS::EC2::VPCCidrBlock",
+                "\"VpcId\":\"" + vpc + "\",\"CidrBlock\":\"10.9.0.0/16\""));
+        String address = ec2.allocateAddress(request -> request.domain("vpc")).allocationId();
+        String card = ec2.createNetworkInterface(request -> request.subnetId(subnet)).networkInterface()
+                .networkInterfaceId();
+        assertDeletedOnlyByWhoMay("ec2:DisassociateAddress", "elastic-ip/" + address,
+                resource("AWS::EC2::EIPAssociation",
+                        "\"AllocationId\":\"" + address + "\",\"NetworkInterfaceId\":\"" + card + "\""));
+    }
+
+    private void assertDeletedOnlyByWhoMay(String action, String resource, String template) {
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        assertDeleteRefused(action, allow(action), statement("Deny", action, arn(resource)));
+        deleteStack(caller(STACKS_ONLY, allow(action)));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"AWS::EC2::TransitGatewayAttachment", "AWS::EC2::TransitGatewayVpcAttachment"})
     void aVpcIsAttachedAndExtendedOnlyByWhoMay(String type) {

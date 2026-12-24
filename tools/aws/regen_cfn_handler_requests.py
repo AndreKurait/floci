@@ -707,6 +707,10 @@ PAGES = {
     ("AWS::MemoryDB::Cluster", DELETE): {
         "page": "https://docs.aws.amazon.com/memorydb/latest/APIReference/API_DeleteCluster.html",
         "open": ("MultiRegionClusterName",)},
+    # "Ref returns the association ID for the VPC CIDR block."
+    ("AWS::EC2::VPCCidrBlock", DELETE): {
+        "page": TEMPLATE.format("ec2-vpccidrblock"),
+        "members": {"AssociationId": "Id"}},
     ("AWS::EC2::VPCGatewayAttachment", CREATE): GATEWAY,
     ("AWS::EC2::VPCGatewayAttachment", UPDATE): GATEWAY,
     ("AWS::ApiGateway::DomainName", CREATE): DOMAIN_CERTIFICATES,
@@ -1395,6 +1399,16 @@ class Needs:
             own = next((name for name in identifier if name.lower() in arns), None)
             if own and any("ResourceArn" in each for each in naming):
                 members.setdefault("ResourceArn", own)
+        # What a request names the resource through, the `ResourceId` of a TagOptionAssociation or the `NamedQueryId` of
+        # a query in a workgroup, is the property of that name, or the `Id` of a type whose name ends as the member's:
+        # `AssociationId` of a SubnetRouteTableAssociation.
+        reaching = {each["through"] for each in self.requests[call]["resources"] if "through" in each}
+        given = {name.lower(): name for name in (properties if operation == CREATE else identifier)}
+        members |= {member: given[member.lower()] for member in sorted(reaching) if member.lower() in given}
+        if operation != CREATE and identifier == ["Id"]:
+            members |= {member: "Id" for member in sorted(reaching) if member.endswith("Id") and any(
+                noun.endswith(member.removesuffix("Id").lower()) for noun in nouns(resource_type))}
+        members |= {member: name for member, name in page.get("members", {}).items() if member in reaching}
         listed = self.requests[call].get("targets", {}).get("member")
         given = page.get("members", {}).get(listed) or next(
             (name for name in identifier if len(identifier) == 1 and name.endswith("Id")), None)
