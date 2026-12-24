@@ -19,6 +19,7 @@ import io.floci.aws.core.common.RepeatedWarnings;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestTransport;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
@@ -39,6 +40,7 @@ import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -189,6 +191,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
 
     @Inject
     LambdaService lambdaService;
+
+    /** Whether a function's policy lets Elastic Load Balancing invoke it for a target group. */
+    @Inject
+    ServiceCallAuthorizer serviceCalls;
 
     @Inject
     Ec2Service ec2Service;
@@ -2856,7 +2862,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 return;
             }
             String functionArn = targets.get(0).getId();
-            invokeLambdaTarget(req, functionArn, region, forwarded, hostHeader, accessLog);
+            invokeLambdaTarget(req, functionArn, tgArn, region, forwarded, hostHeader, accessLog);
             return;
         }
 
@@ -2966,10 +2972,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         return candidates.get(index);
     }
 
-    private void invokeLambdaTarget(HttpServerRequest req, String functionArn, String region,
+    private void invokeLambdaTarget(HttpServerRequest req, String functionArn, String tgArn, String region,
                                     ElbV2ForwardedHeaders forwarded, String hostHeader, ElbV2AccessLogEntry accessLog) {
         if (req.isEnded()) {
-            invokeLambdaWithBody(req, functionArn, region, forwarded, hostHeader, Buffer.buffer(), accessLog);
+            invokeLambdaWithBody(req, functionArn, tgArn, region, forwarded, hostHeader, Buffer.buffer(), accessLog);
             return;
         }
         ByteArrayOutputStream body = new ByteArrayOutputStream();
@@ -2995,12 +3001,12 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             if (rejected.get()) {
                 return;
             }
-            invokeLambdaWithBody(req, functionArn, region, forwarded, hostHeader, Buffer.buffer(body.toByteArray()),
-                    accessLog);
+            invokeLambdaWithBody(req, functionArn, tgArn, region, forwarded, hostHeader,
+                    Buffer.buffer(body.toByteArray()), accessLog);
         });
     }
 
-    private void invokeLambdaWithBody(HttpServerRequest req, String functionArn, String region,
+    private void invokeLambdaWithBody(HttpServerRequest req, String functionArn, String tgArn, String region,
                                       ElbV2ForwardedHeaders forwarded, String hostHeader, Buffer body,
                                       ElbV2AccessLogEntry accessLog) {
         Map<String, Object> event = buildAlbEvent(req, forwarded, hostHeader, body);
@@ -3011,6 +3017,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         // and the function would time out. Offload to a worker thread, same as WebSocket.
         // ordered=false so independent ALB requests run in parallel on the worker pool.
         vertx.<InvokeResult>executeBlocking(() -> {
+            requireInvocable(functionArn, tgArn);
             byte[] payload = objectMapper.writeValueAsBytes(event);
             return lambdaService.invoke(region, functionArn, payload, InvocationType.RequestResponse);
         }, false).onSuccess(result -> {
@@ -3028,11 +3035,21 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         });
     }
 
-    // The guide's error_reason code for an invocation Lambda refused: a missing function, throttling, or else its own
-    // internal error.
-    private static String lambdaFailureReason(Throwable failure) {
+    /** Under IAM enforcement a function's policy has to let Elastic Load Balancing invoke it for the target group. */
+    private void requireInvocable(String functionArn, String tgArn) {
+        if (serviceCalls.authorize("elasticloadbalancing", "lambda:InvokeFunction", functionArn, tgArn,
+                AwsArnUtils.parse(tgArn).accountId()) != Decision.ALLOW) {
+            throw new AwsException("AccessDeniedException", "The policy of " + functionArn
+                    + " does not let Elastic Load Balancing invoke it for " + tgArn + ".", 403);
+        }
+    }
+
+    // The guide's error_reason code for an invocation that failed: one the function's policy does not allow, a missing
+    // function, throttling, or else Lambda's own internal error.
+    static String lambdaFailureReason(Throwable failure) {
         String code = failure instanceof AwsException aws ? aws.getErrorCode() : null;
         return switch (code == null ? "" : code) {
+            case "AccessDeniedException" -> "LambdaAccessDenied";
             case "ResourceNotFoundException" -> "LambdaResourceNotFound";
             case "TooManyRequestsException" -> "LambdaThrottling";
             default -> "LambdaServiceException";

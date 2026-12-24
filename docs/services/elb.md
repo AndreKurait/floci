@@ -422,6 +422,17 @@ state gets no requests until its first health check passes. When no target is
 and those in a group with health checks disabled, so a successful request alone does
 not prove that a health check passed.
 
+### Lambda targets
+
+A load balancer invokes the function a `lambda` target group holds synchronously, with an ALB event. With
+[IAM enforcement](iam.md) on, the function's policy has to let `elasticloadbalancing.amazonaws.com` invoke it,
+where a condition may name the target group in `aws:SourceArn` and its account in `aws:SourceAccount`, as
+[AWS documents](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html#prepare-lambda-function).
+Without that the function is not invoked: the client gets a 502, and the access log entry has the
+[reason](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html#error-reason-codes)
+`LambdaAccessDenied`. `RegisterTargets` accepts the function either way. A target group's own function is asked
+for each request, so a permission taken away counts from the next one.
+
 ### Security groups and PrivateLink
 
 Load-balancer security-group IDs are stored and returned by `CreateLoadBalancer`,
