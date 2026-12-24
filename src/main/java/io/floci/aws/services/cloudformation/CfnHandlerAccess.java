@@ -139,20 +139,21 @@ public final class CfnHandlerAccess {
     /**
      * Requires what each of {@code grants}, by the property of the resource that says who may use it, needs beside the
      * rest of the update. Taking a property away needs what gives one or what takes one away, as one who may give the
-     * resource another has all it takes; a property with no action of its own needs none.
+     * resource another has all it takes, and an entry of a list what takes one away, as giving another leaves it; a
+     * property with no action of its own needs none.
      *
      * @throws AwsException {@code AccessDenied} when one of them is not allowed
      */
-    public void requireGrants(String resourceType, Map<String, Grant> grants, JsonNode properties,
+    public void requireGrants(String resourceType, Map<String, List<Grant>> grants, JsonNode properties,
                               UnaryOperator<JsonNode> resolve, String physicalId, Map<String, String> attributes,
                               String region) {
-        grants.forEach((property, grant) -> {
+        grants.forEach((property, each) -> each.forEach(grant -> {
             List<Need> needs = new ArrayList<>(CfnHandlerRequests.needs(resourceType, property, grant));
             if (grant == Grant.TAKE) {
                 needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
             }
             refuse(refusal(resourceType, needs, physicalId, attributes, given(properties, resolve), region));
-        });
+        }));
     }
 
     /**

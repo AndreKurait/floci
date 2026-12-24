@@ -362,6 +362,24 @@ class CfnHandlerAccessTest {
     }
 
     /** An endpoint takes several lists, each of which names what the caller needs permission for. */
+    /** Whoever may add a rule may not take another's away with it. */
+    @Test
+    void anEntryOfAListIsTakenAwayOnlyByWhoMayTakeOneAway() {
+        String authorize = "ec2:AuthorizeSecurityGroupIngress";
+
+        assertDoesNotThrow(() -> changeRules(authorize, Grant.GIVE));
+        assertRefused(() -> changeRules(authorize, Grant.GIVE, Grant.DROP));
+        assertRefused(() -> changeRules("ec2:RevokeSecurityGroupIngress", Grant.GIVE, Grant.DROP));
+        assertDoesNotThrow(() -> changeRules("ec2:RevokeSecurityGroupIngress", Grant.DROP));
+        assertDoesNotThrow(() -> changeRules("ec2:*", Grant.GIVE, Grant.DROP));
+    }
+
+    private static void changeRules(String action, Grant... grants) {
+        new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statement("Allow", action)))).requireGrants(
+                "AWS::EC2::SecurityGroup", Map.of("SecurityGroupIngress", List.of(grants)), null,
+                UnaryOperator.identity(), "sg-0123456789abcdef0", Map.of(), REGION);
+    }
+
     @Test
     void eachResourceOfEachListIsAskedFor() {
         String ec2 = "arn:aws:ec2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";

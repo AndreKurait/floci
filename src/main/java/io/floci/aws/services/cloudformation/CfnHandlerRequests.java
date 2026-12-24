@@ -46,9 +46,10 @@ public final class CfnHandlerRequests {
 
     /**
      * What a handler does with a property that says who may use the resource, which takes an action of its own:
-     * {@link #CREATE} makes the resource with it, {@link #GIVE} gives the resource one and {@link #TAKE} takes it away.
+     * {@link #CREATE} makes the resource with it, {@link #GIVE} gives the resource one and {@link #TAKE} takes it away,
+     * and {@link #DROP} takes away entries of one that is a list.
      */
-    public enum Grant { CREATE, GIVE, TAKE }
+    public enum Grant { CREATE, GIVE, TAKE, DROP }
 
     /**
      * One handler's request.
@@ -117,7 +118,8 @@ public final class CfnHandlerRequests {
     public static List<Need> needs(String resourceType, String property, Grant grant) {
         ResourceType type = Holder.TYPES.get(resourceType);
         return type == null ? List.of()
-                : type.granting().getOrDefault(property, Map.of()).getOrDefault(grant, List.of());
+                : type.granting().getOrDefault(property, Map.of())
+                        .getOrDefault(grant == Grant.DROP ? Grant.TAKE : grant, List.of());
     }
 
     /** The properties saying who may use a resource of {@code resourceType} that take an action of their own. */
