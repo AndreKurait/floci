@@ -927,11 +927,12 @@ class Ec2SnapshotDataIntegrationTest {
         try (Ec2Client ec2 = client()) {
             String snapshotId = completedSnapshot(ec2, 1);
             when(blockDevices.pinForRestore(eq(snapshotId), anyString())).thenReturn(false);
+            // Before the volume exists: its copy calls the mock on another thread, and that call could take the stub.
+            when(blockDevices.deleteVolume(anyString())).thenReturn(false);
             CountDownLatch restoring = holdRestores();
             String volumeId;
             try {
                 volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId)).volumeId();
-                when(blockDevices.deleteVolume(volumeId)).thenReturn(false);
                 Ec2Exception refused = assertThrows(Ec2Exception.class,
                         () -> ec2.deleteVolume(r -> r.volumeId(volumeId)));
                 assertEquals(500, refused.statusCode());
