@@ -513,9 +513,10 @@ public class DynamoDbService {
     }
 
     /**
-     * A record saved before accounts kept their own, under a key with no account prefix, belongs to the account its
-     * ARN names. A table's items carry no ARN and follow their table; the point-in-time changes carry none and stay
-     * the default account's, as does any record whose ARN names no account.
+     * A table or export saved before accounts kept their own, under a key with no account prefix, belongs to the
+     * account its ARN names. A table's items carry no ARN and follow their table; the point-in-time changes carry none
+     * and stay the default account's, as does any record whose ARN names no account. The imports and backups were
+     * first created after that, so none holds a record without an account.
      */
     private void registerLegacyOwners() {
         moveLegacyItemsToTheirTablesOwners();
@@ -523,10 +524,6 @@ public class DynamoDbService {
                 table -> AwsArnUtils.accountOrDefault(table.getTableArn(), null));
         AccountAwareStorageBackend.registerLegacyOwner(exportStore,
                 export -> AwsArnUtils.accountOrDefault(export.getExportArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(importStore,
-                imported -> AwsArnUtils.accountOrDefault(imported.getImportArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(backupStore,
-                backup -> AwsArnUtils.accountOrDefault(backup.getBackupArn(), null));
     }
 
     private void moveLegacyItemsToTheirTablesOwners() {

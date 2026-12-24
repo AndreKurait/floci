@@ -6,14 +6,11 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
-import io.floci.aws.services.dynamodb.model.BulkOperation;
-import io.floci.aws.services.dynamodb.model.BulkOperationDescription;
 import io.floci.aws.services.dynamodb.model.ExportDescription;
 import io.floci.aws.services.dynamodb.model.ImportTableDescription;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableBackup;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
-import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
@@ -25,7 +22,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.time.Clock;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,9 +39,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * A table, export, import, backup or bulk operation saved before stores kept accounts apart sits under a bare key. The
- * service gives it to the account its ARN names and to no other, and to the default account when the ARN names no
- * usable account. A table's items carry no ARN and follow their table.
+ * A table or export saved before stores kept accounts apart sits under a bare key. The service gives it to the
+ * account its ARN names and to no other, and to the default account when the ARN names no usable account. A table's
+ * items carry no ARN and follow their table. The imports, backups and bulk operations were first created after that,
+ * so none holds a record without an account.
  */
 class DynamoDbLegacyOwnerTest {
 
@@ -62,9 +59,6 @@ class DynamoDbLegacyOwnerTest {
     private final InMemoryStorage<String, TableDefinition> rawTables = new InMemoryStorage<>();
     private final InMemoryStorage<String, Map<String, JsonNode>> rawItems = new InMemoryStorage<>();
     private final InMemoryStorage<String, ExportDescription> rawExports = new InMemoryStorage<>();
-    private final InMemoryStorage<String, ImportTableDescription> rawImports = new InMemoryStorage<>();
-    private final InMemoryStorage<String, TableBackup> rawBackups = new InMemoryStorage<>();
-    private final InMemoryStorage<String, BulkOperation> rawBulkOperations = new InMemoryStorage<>();
     private final Instance<RequestContext> requests = requestsFrom(caller);
     private final AccountAwareStorageBackend<TableDefinition> tables =
             new AccountAwareStorageBackend<>(rawTables, requests, DEFAULT_ACCOUNT);
@@ -73,11 +67,9 @@ class DynamoDbLegacyOwnerTest {
     private final AccountAwareStorageBackend<ExportDescription> exports =
             new AccountAwareStorageBackend<>(rawExports, requests, DEFAULT_ACCOUNT);
     private final AccountAwareStorageBackend<ImportTableDescription> imports =
-            new AccountAwareStorageBackend<>(rawImports, requests, DEFAULT_ACCOUNT);
+            AccountAwareStorageBackend.inMemory(DEFAULT_ACCOUNT);
     private final AccountAwareStorageBackend<TableBackup> backups =
-            new AccountAwareStorageBackend<>(rawBackups, requests, DEFAULT_ACCOUNT);
-    private final AccountAwareStorageBackend<BulkOperation> bulkOperations =
-            new AccountAwareStorageBackend<>(rawBulkOperations, requests, DEFAULT_ACCOUNT);
+            AccountAwareStorageBackend.inMemory(DEFAULT_ACCOUNT);
 
     @SuppressWarnings("unchecked")
     private static Instance<RequestContext> requestsFrom(AtomicReference<String> account) {
@@ -134,27 +126,6 @@ class DynamoDbLegacyOwnerTest {
         return export;
     }
 
-    private static ImportTableDescription importOf(String account) {
-        ImportTableDescription imported = new ImportTableDescription();
-        imported.setImportArn(arnIn(account, "table/" + TABLE + "/import/01234567890123-abcdef01"));
-        imported.setImportStatus("COMPLETED");
-        return imported;
-    }
-
-    private static TableBackup backupOf(String account) {
-        TableBackup backup = new TableBackup();
-        backup.setBackupArn(arnIn(account, "table/" + TABLE + "/backup/01234567890123-abcdef01"));
-        backup.setRegion(REGION);
-        return backup;
-    }
-
-    private static BulkOperation bulkOperationOf(String account) {
-        BulkOperationDescription description = new BulkOperationDescription();
-        description.setBulkOperationArn(arnIn(account, "bulk-operation/01234567890123-abcdef01"));
-        description.setBulkOperationStatus("COMPLETED");
-        return new BulkOperation(description, TABLE, null);
-    }
-
     private DynamoDbService start() {
         RegionResolver resolver = new RegionResolver(REGION, DEFAULT_ACCOUNT) {
             @Override
@@ -163,11 +134,6 @@ class DynamoDbLegacyOwnerTest {
             }
         };
         return new DynamoDbService(tables, items, exports, imports, backups, resolver, null, null, null, null, 0, 0);
-    }
-
-    private DynamoDbBulkOperationService startBulkOperations() {
-        return new DynamoDbBulkOperationService(mock(DynamoDbService.class), mock(S3Service.class),
-                new RegionResolver(REGION, DEFAULT_ACCOUNT), MAPPER, bulkOperations, Clock.systemUTC());
     }
 
     /** The accounts that find {@code storageKey} in {@code store}, each asking in turn in the order given. */
@@ -300,56 +266,13 @@ class DynamoDbLegacyOwnerTest {
     }
 
     @Test
-    void aLegacyImportGoesToTheAccountItsArnNamesAndToNoOtherAccount() {
-        ImportTableDescription imported = importOf(OWNER);
-        rawImports.put(imported.getImportArn(), imported);
-
-        DynamoDbService service = start();
-
-        caller.set(OTHER);
-        assertThrows(AwsException.class, () -> service.describeImport(imported.getImportArn()));
-        caller.set(OWNER);
-        assertAll(
-                () -> assertEquals(Set.of(OWNER + "/" + imported.getImportArn()), rawImports.keys()),
-                () -> assertEquals(imported.getImportArn(), service.describeImport(imported.getImportArn()).getImportArn()));
-    }
-
-    @Test
-    void aLegacyBackupGoesToTheAccountItsArnNamesAndToNoOtherAccount() {
-        TableBackup backup = backupOf(OWNER);
-        rawBackups.put(backup.getBackupArn(), backup);
-
+    void aLegacyExportPlantedAfterStartIsReadByTheAccountItsArnNamesAndByNoOther() {
         start();
-
-        assertEquals(Set.of(OWNER + "/" + backup.getBackupArn()), rawBackups.keys());
-        assertEquals(Set.of(OWNER), accountsFinding(backups, backup.getBackupArn(), OTHERS_FIRST));
-    }
-
-    @Test
-    void aLegacyBulkOperationGoesToTheAccountItsArnNamesAndToNoOtherAccount() {
-        BulkOperation operation = bulkOperationOf(OWNER);
-        String arn = operation.getDescription().getBulkOperationArn();
-        rawBulkOperations.put(arn, operation);
-
-        startBulkOperations();
-
-        assertEquals(Set.of(OWNER + "/" + arn), rawBulkOperations.keys());
-        assertEquals(Set.of(OWNER), accountsFinding(bulkOperations, arn, OTHERS_FIRST));
-    }
-
-    @Test
-    void aLegacyRecordPlantedAfterStartIsReadByTheAccountItsArnNamesAndByNoOther() {
-        start();
-        startBulkOperations();
         ExportDescription export = exportOf(OWNER);
-        BulkOperation operation = bulkOperationOf(OWNER);
-        String bulkArn = operation.getDescription().getBulkOperationArn();
         rawExports.put(export.getExportArn(), export);
-        rawBulkOperations.put(bulkArn, operation);
 
         assertAll(
                 () -> assertEquals(Set.of(OWNER), accountsFinding(exports, export.getExportArn(), OTHERS_FIRST)),
-                () -> assertEquals(Set.of(OWNER), accountsFinding(bulkOperations, bulkArn, OTHERS_FIRST)),
                 () -> assertFalse(rawExports.keys().contains(export.getExportArn())));
     }
 }
