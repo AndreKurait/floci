@@ -96,6 +96,8 @@ class BedrockAgentCoreHarnessControlIntegrationTest {
                  "environment": {"agentCoreRuntimeEnvironment": {
                      "lifecycleConfiguration": {"idleRuntimeSessionTimeout": 3600, "maxLifetime": 28800},
                      "networkConfiguration": {"networkMode": "PUBLIC"}}},
+                 "hooks": [{"beforeInvocation": {"name": "check", "target": {"lambda": {
+                     "arn": "arn:aws:lambda:us-east-1:000000000000:function:check"}}}}],
                  "allowedTools": [], "maxIterations": 2, "timeoutSeconds": 60, "environmentVariables": {}}
                 """.formatted(name, ROLE))
                 .body("harness.model.bedrockModelConfig.apiFormat", equalTo("converse"))
@@ -113,6 +115,7 @@ class BedrockAgentCoreHarnessControlIntegrationTest {
                 .body("harness.harnessVersion", equalTo("2"))
                 .body("harness.maxIterations", equalTo(5))
                 .body("harness.timeoutSeconds", equalTo(60))
+                .body("harness.hooks[0].beforeInvocation.target.lambda.arn", containsString(":function:check"))
                 .body("harness.memory", nullValue())
                 .body("harness.model.bedrockModelConfig.modelId", equalTo("model-a"))
                 .body("harness.environment.agentCoreRuntimeEnvironment.agentRuntimeId", equalTo(runtimeId))

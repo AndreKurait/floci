@@ -19,7 +19,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -343,19 +342,16 @@ public class BedrockAgentCoreToolsService {
     }
 
     public Map<String, String> getTagsByArn(String region, String arn) {
-        return tagsOf(byKey(keyByArn(region, arn), arn));
+        return BedrockAgentCoreNodeTags.read(storage, keyByArn(region, arn), arn);
     }
 
     public synchronized void tagByArn(String region, String arn, Map<String, String> tags) {
-        String key = keyByArn(region, arn);
-        ObjectNode tool = byKey(key, arn);
-        storeTags(key, tool, TagCommits.with(tagsOf(tool), tags));
+        BedrockAgentCoreNodeTags.change(storage, keyByArn(region, arn), arn, held -> TagCommits.with(held, tags));
     }
 
     public synchronized void untagByArn(String region, String arn, List<String> tagKeys) {
-        String key = keyByArn(region, arn);
-        ObjectNode tool = byKey(key, arn);
-        storeTags(key, tool, TagCommits.without(tagsOf(tool), tagKeys));
+        BedrockAgentCoreNodeTags.change(storage, keyByArn(region, arn), arn,
+                held -> TagCommits.without(held, tagKeys));
     }
 
     private static String keyByArn(String region, String arn) {
@@ -364,24 +360,6 @@ public class BedrockAgentCoreToolsService {
                         .map(tool -> key(stored.getValue(), region, tool.id())))
                 .findFirst()
                 .orElseThrow(() -> new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400));
-    }
-
-    private ObjectNode byKey(String key, String arn) {
-        return storage.get(key)
-                .map(ObjectNode::deepCopy)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "AgentCore resource not found: " + arn, 404));
-    }
-
-    private static Map<String, String> tagsOf(ObjectNode tool) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tool.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        return tags;
-    }
-
-    private void storeTags(String key, ObjectNode tool, Map<String, String> tags) {
-        tags.forEach(tool.putObject("tags")::put);
-        storage.put(key, tool);
     }
 
     private ObjectNode findByClientToken(BedrockAgentCoreResourceType family, String region, String clientToken) {

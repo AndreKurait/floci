@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -25,6 +26,11 @@ import java.util.Set;
 @ApplicationScoped
 public class BedrockAgentCoreCredentialProviderService {
 
+    /** What the ARN of a credential provider names, to what the provider is stored as. */
+    private static final Map<BedrockAgentCoreResourceType, String> STORED_AS = Map.of(
+            BedrockAgentCoreResourceType.API_KEY_CREDENTIAL_PROVIDER, "apikey",
+            BedrockAgentCoreResourceType.OAUTH2_CREDENTIAL_PROVIDER, "oauth2");
+
     private final StorageBackend<String, ObjectNode> storage;
     private final RegionResolver regionResolver;
 
@@ -41,7 +47,7 @@ public class BedrockAgentCoreCredentialProviderService {
         this.regionResolver = regionResolver;
     }
 
-    public ObjectNode createApiKey(ObjectNode request, String region) {
+    public synchronized ObjectNode createApiKey(ObjectNode request, String region) {
         String name = requiredName(request);
         String key = key("apikey", region, name);
         if (storage.get(key).isPresent()) {
@@ -114,7 +120,7 @@ public class BedrockAgentCoreCredentialProviderService {
                 maxResults, nextToken, 100, 100, "ValidationException");
     }
 
-    public ObjectNode updateApiKey(ObjectNode request, String region) {
+    public synchronized ObjectNode updateApiKey(ObjectNode request, String region) {
         String name = requiredName(request);
         ObjectNode item = getApiKey(name, region);
         String apiKey = text(request, "apiKey");
@@ -158,12 +164,12 @@ public class BedrockAgentCoreCredentialProviderService {
         return item.deepCopy();
     }
 
-    public void deleteApiKey(String name, String region) {
+    public synchronized void deleteApiKey(String name, String region) {
         getApiKey(name, region);
         storage.delete(key("apikey", region, name));
     }
 
-    public ObjectNode createOauth2(ObjectNode request, String region) {
+    public synchronized ObjectNode createOauth2(ObjectNode request, String region) {
         String name = requiredName(request);
         String key = key("oauth2", region, name);
         if (storage.get(key).isPresent()) {
@@ -245,7 +251,7 @@ public class BedrockAgentCoreCredentialProviderService {
                 maxResults, nextToken, 20, 20, "ValidationException");
     }
 
-    public ObjectNode updateOauth2(ObjectNode request, String region) {
+    public synchronized ObjectNode updateOauth2(ObjectNode request, String region) {
         String name = requiredName(request);
         ObjectNode item = getOauth2(name, region);
         String vendor = text(request, "credentialProviderVendor");
@@ -295,9 +301,55 @@ public class BedrockAgentCoreCredentialProviderService {
         return item.deepCopy();
     }
 
-    public void deleteOauth2(String name, String region) {
+    public synchronized void deleteOauth2(String name, String region) {
         getOauth2(name, region);
         storage.delete(key("oauth2", region, name));
+    }
+
+    /** Puts the settings of a provider back as an earlier answer gave them. Its tags stay as they are. */
+    public synchronized void restore(ObjectNode provider, String region) {
+        String arn = tagArn(JsonNodes.asText(provider.path("credentialProviderArn")));
+        String key = keyByArn(region, arn);
+        Map<String, String> tags = getTagsByArn(region, arn);
+        ObjectNode restored = provider.deepCopy();
+        tags.forEach(restored.putObject("tags")::put);
+        storage.put(key, restored);
+    }
+
+    /** The ARN the tag calls take for the provider {@code credentialProviderArn} names. */
+    public static String tagArn(String credentialProviderArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(credentialProviderArn);
+        return AwsArnUtils.Arn.of(BedrockAgentCoreArns.SERVICE, arn.region(), arn.accountId(), arn.resource())
+                .toString();
+    }
+
+    static boolean isTaggable(String arn) {
+        return STORED_AS.keySet().stream().anyMatch(type -> BedrockAgentCoreArns.named(arn, type).isPresent());
+    }
+
+    /**
+     * The tags of the provider {@code arn} names. {@code TagResource} takes the ARNs of {@code bedrock-agentcore}
+     * alone, though a provider's own names {@code acps}.
+     */
+    public Map<String, String> getTagsByArn(String region, String arn) {
+        return BedrockAgentCoreNodeTags.read(storage, keyByArn(region, arn), arn);
+    }
+
+    public synchronized void tagByArn(String region, String arn, Map<String, String> tags) {
+        BedrockAgentCoreNodeTags.change(storage, keyByArn(region, arn), arn, held -> TagCommits.with(held, tags));
+    }
+
+    public synchronized void untagByArn(String region, String arn, List<String> tagKeys) {
+        BedrockAgentCoreNodeTags.change(storage, keyByArn(region, arn), arn,
+                held -> TagCommits.without(held, tagKeys));
+    }
+
+    private static String keyByArn(String region, String arn) {
+        return STORED_AS.entrySet().stream()
+                .flatMap(stored -> BedrockAgentCoreArns.named(arn, stored.getKey()).stream()
+                        .map(provider -> key(stored.getValue(), region, provider.id())))
+                .findFirst()
+                .orElseThrow(() -> new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400));
     }
 
     private String credentialProviderArn(String region, String name) {
@@ -330,24 +382,31 @@ public class BedrockAgentCoreCredentialProviderService {
                 output.set("oauthDiscovery", config.get("oauthDiscovery").deepCopy());
             }
             for (String field : List.of("clientAuthenticationMethod", "onBehalfOfTokenExchangeConfig",
-                    "privateEndpoint", "privateEndpointOverrides", "privateKeyJwtConfig")) {
+                    "tokenRefreshConfig", "privateEndpoint", "privateEndpointOverrides", "certificateConfigurations",
+                    "privateKeyJwtConfig")) {
                 if (config.has(field)) {
                     output.set(field, config.get(field).deepCopy());
                 }
             }
         } else {
-            output.set("oauthDiscovery", syntheticOauthDiscovery(vendor));
+            output.set("oauthDiscovery", syntheticOauthDiscovery(vendor, config));
         }
         return output;
     }
 
-    private static ObjectNode syntheticOauthDiscovery(String vendor) {
+    /** The vendor's endpoints, those of the application's own tenant where {@code config} gives them. */
+    private static ObjectNode syntheticOauthDiscovery(String vendor, ObjectNode config) {
         ObjectNode discovery = JsonNodeFactory.instance.objectNode();
         ObjectNode metadata = discovery.putObject("authorizationServerMetadata");
         String slug = vendor.replace("Oauth2", "").toLowerCase();
         metadata.put("issuer", "https://" + slug + ".oauth.local");
         metadata.put("authorizationEndpoint", "https://" + slug + ".oauth.local/authorize");
         metadata.put("tokenEndpoint", "https://" + slug + ".oauth.local/token");
+        for (String field : List.of("issuer", "authorizationEndpoint", "tokenEndpoint")) {
+            if (config.hasNonNull(field)) {
+                metadata.put(field, JsonNodes.asText(config.get(field)));
+            }
+        }
         return discovery;
     }
 

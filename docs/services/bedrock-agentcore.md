@@ -103,9 +103,14 @@ with `ValidationException` and, with runtime existence validation enabled, an in
 With runtime existence validation enabled, a harness runtime ARN is valid while its harness remains
 registered; unknown and deleted runtime ARNs return `ResourceNotFoundException`.
 
-Runtimes, runtime endpoints, gateways, memories, harnesses, custom browsers, browser profiles and custom
-code interpreters take tags through `/tags/{resourceArn}`. AWS's own `aws.browser.v1` and
-`aws.codeinterpreter.v1` take none.
+Runtimes, runtime endpoints, gateways, memories, harnesses, custom browsers, browser profiles, custom
+code interpreters and credential providers take tags through `/tags/{resourceArn}`. AWS's own
+`aws.browser.v1` and `aws.codeinterpreter.v1` take none.
+
+A credential provider's own ARN is one of `acps`. The tag calls name it by its `bedrock-agentcore` ARN
+(`token-vault/default/apikeycredentialprovider/<name>`), the only service whose ARNs they take.
+No API key or client secret is stored: the secret ARN of a `MANAGED` provider names no secret in
+Secrets Manager, and an `EXTERNAL` one is not read.
 
 ## Gateways
 
@@ -156,7 +161,7 @@ started for it, and `InvokeHarness` does not read it.
   the first call created.
 - Members a request leaves out are filled in as AWS fills them: `apiFormat` `converse_stream` on a
   `bedrockModelConfig`, empty `systemPrompt`, `tools`, `skills`, `allowedTools` and
-  `environmentVariables`, and a `sliding_window` truncation keeping 150 messages. `memory`,
+  `environmentVariables`, and a `sliding_window` truncation keeping 150 messages. `memory`, `hooks`,
   `maxIterations`, `maxTokens` and `timeoutSeconds` are returned only when given.
 - `environment.agentCoreRuntimeEnvironment` names the harness's runtime `harness_<name>`, with an
   id and ARN that stay the same across updates, a 900-second idle session timeout and an 8-hour

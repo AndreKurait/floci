@@ -26,10 +26,12 @@ class BedrockAgentCoreStoredResourceArnsTest {
     private final BedrockAgentCoreMemoryService memoryService = mock(BedrockAgentCoreMemoryService.class);
     private final BedrockAgentCoreHarnessRegistry harnessRegistry = mock(BedrockAgentCoreHarnessRegistry.class);
     private final BedrockAgentCoreToolsService tools = mock(BedrockAgentCoreToolsService.class);
+    private final BedrockAgentCoreCredentialProviderService providers =
+            mock(BedrockAgentCoreCredentialProviderService.class);
     private final RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
     private final BedrockAgentCoreStoredResourceArns stored = new BedrockAgentCoreStoredResourceArns(
             new BedrockAgentCoreTagHandler(runtimeService, gatewayService, memoryService, harnessRegistry, tools,
-                    resolver), resolver);
+                    providers, resolver), resolver);
 
     /**
      * A runtime, a runtime endpoint, a gateway, a memory or a harness answers the tags the tag routes act on for the

@@ -61,14 +61,15 @@ public class BedrockAgentCoreHarnessRegistry {
 
     /** Members replaced whole when a request carries them, in the order {@code GetHarness} returns them. */
     private static final List<String> PLAIN_MEMBERS = List.of("model", "systemPrompt", "tools", "skills",
-            "allowedTools", "truncation", "environmentVariables", "maxIterations", "maxTokens", "timeoutSeconds");
+            "allowedTools", "truncation", "environmentVariables", "hooks", "maxIterations", "maxTokens",
+            "timeoutSeconds");
     /** Members an update sets or clears through an {@code optionalValue} wrapper. */
     private static final List<String> OPTIONAL_MEMBERS = List.of("environmentArtifact", "authorizerConfiguration",
             "memory");
     /** Every configuration member, in the order {@code GetHarness} returns them. */
     private static final List<String> MEMBER_ORDER = List.of("model", "systemPrompt", "tools", "skills",
             "allowedTools", "truncation", "environment", "environmentArtifact", "environmentVariables",
-            "authorizerConfiguration", "memory", "maxIterations", "maxTokens", "timeoutSeconds");
+            "authorizerConfiguration", "memory", "hooks", "maxIterations", "maxTokens", "timeoutSeconds");
 
     private final StorageBackend<String, Harness> storage;
     private final RegionResolver regionResolver;
@@ -160,7 +161,6 @@ public class BedrockAgentCoreHarnessRegistry {
         HarnessVersion current = harness.getCurrentVersion();
         String roleArn = request.hasNonNull("executionRoleArn")
                 ? requireRoleArn(text(request, "executionRoleArn")) : current.getExecutionRoleArn();
-        int next = Integer.parseInt(current.getVersion()) + 1;
 
         ObjectNode configuration = current.getConfiguration().deepCopy();
         for (String member : PLAIN_MEMBERS) {
@@ -184,10 +184,20 @@ public class BedrockAgentCoreHarnessRegistry {
                     current.getConfiguration().path("environment").path(RUNTIME_ENVIRONMENT), environment, region));
         }
 
+        return append(harness, roleArn, configuration, region);
+    }
+
+    /** Appends a version with exactly the role and configuration of an earlier one. */
+    public synchronized HarnessView restore(String id, String roleArn, ObjectNode configuration, String region) {
+        return append(find(id, region), roleArn, configuration.deepCopy(), region);
+    }
+
+    private HarnessView append(Harness harness, String roleArn, ObjectNode configuration, String region) {
         Instant now = Instant.now();
+        int next = Integer.parseInt(harness.getCurrentVersion().getVersion()) + 1;
         harness.getVersions().add(version(String.valueOf(next), now, roleArn, withDefaults(configuration)));
         harness.setUpdatedAt(now);
-        storage.put(key(region, id), harness);
+        storage.put(key(region, harness.getHarnessId()), harness);
         return new HarnessView(harness, harness.getCurrentVersion());
     }
 

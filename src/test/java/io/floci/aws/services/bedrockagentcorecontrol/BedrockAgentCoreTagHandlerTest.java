@@ -38,17 +38,21 @@ class BedrockAgentCoreTagHandlerTest {
     private static final String ACCOUNT = "000000000000";
     /** A runtime endpoint's resource, before the id {@link #resourceArn} appends as its name. */
     private static final String ENDPOINT = "runtime/abc123/runtime-endpoint/";
+    private static final String API_KEY = "token-vault/default/apikeycredentialprovider/";
+    private static final String OAUTH2 = "token-vault/default/oauth2credentialprovider/";
     private static final List<String> RESOURCE_PREFIXES = List.of("runtime/", ENDPOINT, "gateway/", "memory/",
-            "harness/", "browser-custom/", "browser-profile/", "code-interpreter-custom/");
+            "harness/", "browser-custom/", "browser-profile/", "code-interpreter-custom/", API_KEY, OAUTH2);
 
     private final BedrockAgentCoreControlService runtimeService = mock(BedrockAgentCoreControlService.class);
     private final BedrockAgentCoreGatewayService gatewayService = mock(BedrockAgentCoreGatewayService.class);
     private final BedrockAgentCoreMemoryService memoryService = mock(BedrockAgentCoreMemoryService.class);
     private final BedrockAgentCoreHarnessRegistry harnessRegistry = mock(BedrockAgentCoreHarnessRegistry.class);
     private final BedrockAgentCoreToolsService toolsService = mock(BedrockAgentCoreToolsService.class);
+    private final BedrockAgentCoreCredentialProviderService credentialProviders =
+            mock(BedrockAgentCoreCredentialProviderService.class);
     private final RegionResolver resolver = new RegionResolver(CUSTOM_REGION, ACCOUNT, "aws-cn");
     private final BedrockAgentCoreTagHandler handler = new BedrockAgentCoreTagHandler(runtimeService,
-            gatewayService, memoryService, harnessRegistry, toolsService, resolver);
+            gatewayService, memoryService, harnessRegistry, toolsService, credentialProviders, resolver);
 
     private static String endpointArn(String partition) {
         return "arn:" + partition + ":bedrock-agentcore:" + CUSTOM_REGION + ":" + ACCOUNT
@@ -90,7 +94,8 @@ class BedrockAgentCoreTagHandlerTest {
                 () -> handler.tagResource(CUSTOM_REGION, resourceArn(prefix), tags));
 
         assertEquals("ValidationException", failure.getErrorCode());
-        verifyNoInteractions(runtimeService, gatewayService, memoryService, harnessRegistry, toolsService);
+        verifyNoInteractions(runtimeService, gatewayService, memoryService, harnessRegistry, toolsService,
+                credentialProviders);
     }
 
     static Stream<Arguments> malformedTagRequests() {
@@ -107,7 +112,8 @@ class BedrockAgentCoreTagHandlerTest {
                         Response.noContent().build()));
 
         assertEquals("ValidationException", failure.getErrorCode());
-        verifyNoInteractions(runtimeService, gatewayService, memoryService, harnessRegistry, toolsService);
+        verifyNoInteractions(runtimeService, gatewayService, memoryService, harnessRegistry, toolsService,
+                credentialProviders);
     }
 
     @ParameterizedTest
@@ -128,6 +134,7 @@ class BedrockAgentCoreTagHandlerTest {
                 case "gateway/" -> verify(gatewayService).tagByArn(CUSTOM_REGION, arn, request);
                 case "memory/" -> verify(memoryService).tagByArn(CUSTOM_REGION, arn, request);
                 case "harness/" -> verify(harnessRegistry).tagByArn(CUSTOM_REGION, arn, request);
+                case API_KEY, OAUTH2 -> verify(credentialProviders).tagByArn(CUSTOM_REGION, arn, request);
                 default -> verify(toolsService).tagByArn(CUSTOM_REGION, arn, request);
             }
         }
@@ -149,6 +156,7 @@ class BedrockAgentCoreTagHandlerTest {
             case "gateway/" -> verify(gatewayService).untagByArn(CUSTOM_REGION, arn, List.of());
             case "memory/" -> verify(memoryService).untagByArn(CUSTOM_REGION, arn, List.of());
             case "harness/" -> verify(harnessRegistry).untagByArn(CUSTOM_REGION, arn, List.of());
+            case API_KEY, OAUTH2 -> verify(credentialProviders).untagByArn(CUSTOM_REGION, arn, List.of());
             default -> verify(toolsService).untagByArn(CUSTOM_REGION, arn, List.of());
         }
     }
@@ -168,6 +176,7 @@ class BedrockAgentCoreTagHandlerTest {
                 () -> handler.untagResource(CUSTOM_REGION, arn, List.of("env")))) {
             assertEquals("ValidationException", assertThrows(AwsException.class, call).getErrorCode());
         }
-        verifyNoInteractions(runtimeService, gatewayService, memoryService, harnessRegistry, toolsService);
+        verifyNoInteractions(runtimeService, gatewayService, memoryService, harnessRegistry, toolsService,
+                credentialProviders);
     }
 }

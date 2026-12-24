@@ -108,7 +108,8 @@ class BedrockAgentCoreRuntimeArnTest {
         String endpointArn = runtimeArn + "/runtime-endpoint/prod";
         BedrockAgentCoreTagHandler handler = new BedrockAgentCoreTagHandler(service,
                 mock(BedrockAgentCoreGatewayService.class), mock(BedrockAgentCoreMemoryService.class),
-                mock(BedrockAgentCoreHarnessRegistry.class), mock(BedrockAgentCoreToolsService.class), resolver);
+                mock(BedrockAgentCoreHarnessRegistry.class), mock(BedrockAgentCoreToolsService.class),
+                mock(BedrockAgentCoreCredentialProviderService.class), resolver);
         handler.tagResource(REGION, runtimeArn, Map.of("owner", "runtime"));
         handler.tagResource(REGION, endpointArn, Map.of("owner", "endpoint"));
         assertEquals(Map.of("owner", "runtime"), handler.listTags(REGION, runtimeArn));
@@ -149,7 +150,8 @@ class BedrockAgentCoreRuntimeArnTest {
         String endpointArn = resolver.buildArn("bedrock-agentcore", REGION, "agentEndpoint/" + endpoint.getUuid());
         BedrockAgentCoreTagHandler handler = new BedrockAgentCoreTagHandler(service,
                 mock(BedrockAgentCoreGatewayService.class), mock(BedrockAgentCoreMemoryService.class),
-                mock(BedrockAgentCoreHarnessRegistry.class), mock(BedrockAgentCoreToolsService.class), resolver);
+                mock(BedrockAgentCoreHarnessRegistry.class), mock(BedrockAgentCoreToolsService.class),
+                mock(BedrockAgentCoreCredentialProviderService.class), resolver);
 
         for (String arn : List.of(runtimeArn, endpointArn)) {
             assertEquals("ValidationException", assertThrows(AwsException.class,
