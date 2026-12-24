@@ -411,6 +411,22 @@ class CfnResourceDispatcherTest {
         assertEquals(List.of(claiming), peers);
     }
 
+    /** A topic stored before it claimed what its list names has the marks of those subscriptions and no claims. */
+    @Test
+    void aTopicStoredWithTheMarksOfItsSubscriptionsAndNoClaimsIsAClaimingPeer() {
+        StackResource resource = claimingResource("Sub", "CREATE_COMPLETE", false);
+        StackResource marked = claimingResource("Topic", "CREATE_COMPLETE", false);
+        marked.getAttributes().put(CfnWrittenPolicy.INLINE_SUBSCRIPTION_MARK + "arn:sub", "true");
+        StackResource unclaiming = claimingResource("Plain", "CREATE_COMPLETE", false);
+
+        Stack stack = new Stack();
+        for (StackResource each : List.of(resource, marked, unclaiming)) {
+            stack.getResources().put(each.getLogicalId(), each);
+        }
+
+        assertEquals(List.of(marked), dispatcher.claimingPeers(resource, stack));
+    }
+
     private static StackResource claimingResource(String logicalId, String status, boolean claims) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);

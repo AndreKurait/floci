@@ -44,7 +44,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final int TOPIC_NAME_MAX_LENGTH = 256;
     private static final int DISPLAY_NAME_MAX_LENGTH = 100;
     private static final String FIFO_SUFFIX = ".fifo";
-    private static final String INLINE_SUBSCRIPTION_PREFIX = "__FlociInlineSubscription:";
+    private static final String INLINE_SUBSCRIPTION_PREFIX = CfnWrittenPolicy.INLINE_SUBSCRIPTION_MARK;
     private static final String PRIOR_INLINE_ATTR = CfnRollback.SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR;
 
     /** The ARNs of the topics a topic policy was written to, one on each line. */
@@ -238,7 +238,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Puts back what an update did to the topic's own record of its inline subscriptions: the ones it took over from
      * a subscription resource are that resource's again, the ones it let go of are the topic's again, and the topic
-     * claims what it claimed before. A snapshot from before claims were kept has no claims to put back.
+     * claims what it claimed before. A snapshot from before claims were kept has no claims to put back, and the topic
+     * claims what its marks name then, as it names them to the other resources of the stack.
      */
     private static void restoreInlineClaims(StackResource resource, JsonNode snapshot) {
         snapshot.path("takenOver").forEach(arn ->
@@ -248,7 +249,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot.hasNonNull("claims")) {
             resource.getAttributes().put(CfnWrittenPolicy.CLAIMS_ATTR, JsonNodes.asText(snapshot.get("claims")));
         } else {
-            resource.getAttributes().remove(CfnWrittenPolicy.CLAIMS_ATTR);
+            CfnWrittenPolicy.claim(resource.getAttributes(), resource.getAttributes().keySet().stream()
+                    .filter(key -> key.startsWith(INLINE_SUBSCRIPTION_PREFIX))
+                    .map(key -> key.substring(INLINE_SUBSCRIPTION_PREFIX.length())).toList(), null);
         }
     }
 
@@ -613,7 +616,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             if (creation.created()) {
                 inline.added().add(arn);
                 r.getAttributes().put(key, "true");
-            } else if (!r.getAttributes().containsKey(key) && !CfnWrittenPolicy.claimed(peers, arn).isEmpty()) {
+            } else if (!r.getAttributes().containsKey(key) && namedByPeer(peers, arn)) {
                 inline.takenOver().add(arn);
                 r.getAttributes().put(key, "true");
             }
@@ -622,7 +625,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             String key = INLINE_SUBSCRIPTION_PREFIX + sub.getSubscriptionArn();
             if (r.getAttributes().containsKey(key)
                     && desired.stream().noneMatch(target -> target.matches(sub))) {
-                if (CfnWrittenPolicy.claimed(peers, sub.getSubscriptionArn()).isEmpty()) {
+                if (!namedByPeer(peers, sub.getSubscriptionArn())) {
                     snsService.unsubscribe(sub.getSubscriptionArn(), region);
                 } else {
                     LOG.debugv("Subscription {0} is left as it is: another resource of the stack names it",
@@ -636,6 +639,15 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 && existing.stream().noneMatch(sub -> key.equals(INLINE_SUBSCRIPTION_PREFIX
                 + sub.getSubscriptionArn())) && !inline.added().contains(
                         key.substring(INLINE_SUBSCRIPTION_PREFIX.length())));
+    }
+
+    /**
+     * Whether another resource of the stack names the subscription: one that claims it, or a subscription resource
+     * stored before claims were kept, whose {@code Arn} it is.
+     */
+    private static boolean namedByPeer(List<Map<String, String>> peers, String subscriptionArn) {
+        return CfnWrittenPolicy.isClaimed(peers, subscriptionArn)
+                || peers.stream().anyMatch(peer -> subscriptionArn.equals(peer.get("Arn")));
     }
 
     /**

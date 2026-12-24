@@ -1049,6 +1049,97 @@ class SnsCfnProvisionerTest {
         verify(sns, never()).unsubscribe(anyString(), anyString());
     }
 
+    /** A topic as a stack last updated before topics claimed what their lists name stored it: the mark, no claims. */
+    private StackResource topicStoredBeforeItClaimedItsSubscriptions(String markedSubscriptionArn) {
+        StackResource topic = new StackResource();
+        topic.setLogicalId("Topic");
+        topic.setResourceType("AWS::SNS::Topic");
+        topic.setPhysicalId(TOPIC_ARN);
+        topic.setStatus("CREATE_COMPLETE");
+        topic.setAttributes(new HashMap<>(Map.of("TopicName", "events",
+                "__FlociInlineSubscription:" + markedSubscriptionArn, "true")));
+        return topic;
+    }
+
+    // Catches: a topic stored with its marks and no claims did not count as a peer, so deleting a subscription
+    // resource that names the same subscription unsubscribed the topic's entry.
+    @Test
+    void aSubscriptionResourceThatNamesWhatAnOlderTopicsListMadeLeavesItWhenItIsDeleted() {
+        StackResource twin = provision("AWS::SNS::Subscription", """
+                {"TopicArn": "%s", "Protocol": "sqs", "Endpoint": "arn:queue"}
+                """.formatted(TOPIC_ARN));
+        StackResource topic = topicStoredBeforeItClaimedItsSubscriptions("arn:prior");
+
+        provisioner.delete(twin, REGION, CfnWrittenPolicy.claimingPeers(twin, List.of(twin, topic)));
+
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+    }
+
+    @Test
+    void aSubscriptionResourceThatNamesNothingATopicsListMadeIsDeletedWithTheTopicsMarksAround() {
+        StackResource other = provision("AWS::SNS::Subscription", """
+                {"TopicArn": "%s", "Protocol": "sqs", "Endpoint": "arn:other"}
+                """.formatted(TOPIC_ARN));
+        StackResource topic = topicStoredBeforeItClaimedItsSubscriptions("arn:made-by-the-list");
+
+        provisioner.delete(other, REGION, CfnWrittenPolicy.claimingPeers(other, List.of(other, topic)));
+
+        verify(sns).unsubscribe("arn:prior", REGION);
+    }
+
+    // Catches: a subscription resource stored without claims was not taken over by the list that now names its
+    // subscription, so the delete of that resource took the subscription away.
+    @Test
+    void aSubscriptionTheTopicsListTakesOverFromAResourceStoredBeforeClaimsWereKeptStaysWhenItIsDeleted() {
+        StackResource moved = subscriptionOfTheStackOnTheTopic();
+        moved.getAttributes().remove(CfnWrittenPolicy.CLAIMS_ATTR);
+
+        StackResource topic = updateTopicToList(QUEUE_ENTRY);
+
+        assertEquals("true", topic.getAttributes().get("__FlociInlineSubscription:arn:prior"));
+        assertEquals(CfnWrittenPolicy.digest(null) + "\tarn:prior",
+                topic.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
+        provisioner.delete(moved, REGION, CfnWrittenPolicy.claimingPeers(moved, List.of(moved, topic)));
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+    }
+
+    @Test
+    void anEntryThatLeavesTheTopicsListKeepsTheSubscriptionAResourceStoredBeforeClaimsWereKeptNames() {
+        StackResource twin = subscriptionOfTheStackOnTheTopic();
+        twin.getAttributes().remove(CfnWrittenPolicy.CLAIMS_ATTR);
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        StackResource topic = topicStoredBeforeItClaimedItsSubscriptions("arn:prior");
+
+        provisioner.provision(topic, props("""
+                {"TopicName":"events","MaximumMessageSize":"2048"}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+        assertFalse(topic.getAttributes().containsKey("__FlociInlineSubscription:arn:prior"));
+    }
+
+    // Catches: the rollback of an update of a topic stored without claims left it with none, though its marks
+    // name subscriptions the other resources of the stack must leave alone.
+    @Test
+    void rollingBackAnUpdateOfATopicStoredBeforeItClaimedItsSubscriptionsLeavesItClaimingWhatItsMarksName() {
+        subscriptionOfTheStackOnTheTopic();
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        StackResource topic = topicStoredBeforeItClaimedItsSubscriptions("arn:prior");
+        provisioner.provision(topic, props("""
+                {"TopicName":"events","MaximumMessageSize":"2048","Subscription":%s}
+                """.formatted(QUEUE_ENTRY)), new ProvisionContext(engine, REGION, "000000000000", "my-stack",
+                TOPIC_ARN));
+
+        assertTrue(provisioner.rollbackUpdate(topic));
+
+        assertEquals("true", topic.getAttributes().get("__FlociInlineSubscription:arn:prior"));
+        assertEquals(CfnWrittenPolicy.digest(null) + "\tarn:prior",
+                topic.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR));
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+    }
+
     @Test
     void mutableTopicAttributesAreWrittenOnUpdate() {
         when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));

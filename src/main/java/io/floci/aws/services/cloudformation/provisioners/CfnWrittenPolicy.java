@@ -37,6 +37,13 @@ final class CfnWrittenPolicy {
     /** The attribute holding a resource's claims, one line for each target: the digest, a tab, the key. */
     static final String CLAIMS_ATTR = "__FlociPolicyClaims";
 
+    /**
+     * The prefix of the mark a topic keeps for a subscription its own list made, followed by the subscription's ARN.
+     * A topic stored before it claimed what its list names has these marks and no claims, and the mark names the
+     * subscription as a claim would.
+     */
+    static final String INLINE_SUBSCRIPTION_MARK = "__FlociInlineSubscription:";
+
     private static final Logger LOG = Logger.getLogger(CfnWrittenPolicy.class);
 
     private CfnWrittenPolicy() {
@@ -59,12 +66,14 @@ final class CfnWrittenPolicy {
 
     /**
      * The resources among {@code stackResources} that may claim what {@code resource} would take off: those still in
-     * the stack other than itself that kept claims.
+     * the stack other than itself that kept claims, or the marks of a topic that kept none.
      */
     static List<StackResource> claimingPeers(StackResource resource, Collection<StackResource> stackResources) {
         return stackResources.stream()
                 .filter(peer -> peer != resource && !"DELETE_COMPLETE".equals(peer.getStatus())
-                        && peer.getAttributes() != null && peer.getAttributes().containsKey(CLAIMS_ATTR))
+                        && peer.getAttributes() != null && (peer.getAttributes().containsKey(CLAIMS_ATTR)
+                        || peer.getAttributes().keySet().stream()
+                        .anyMatch(key -> key.startsWith(INLINE_SUBSCRIPTION_MARK))))
                 .toList();
     }
 
@@ -97,9 +106,13 @@ final class CfnWrittenPolicy {
         return digests;
     }
 
-    /** Whether one of the peers claims {@code key}, whatever document it names. */
+    /**
+     * Whether one of the peers claims {@code key}, whatever document it names, or carries the mark of a topic that
+     * made the subscription {@code key} names.
+     */
     static boolean isClaimed(Collection<Map<String, String>> peers, String key) {
-        return !claimed(peers, key).isEmpty();
+        return !claimed(peers, key).isEmpty()
+                || peers.stream().anyMatch(peer -> peer.containsKey(INLINE_SUBSCRIPTION_MARK + key));
     }
 
     /** Whether a target holding {@code current} holds a document one of the {@code claimed} digests names. */
