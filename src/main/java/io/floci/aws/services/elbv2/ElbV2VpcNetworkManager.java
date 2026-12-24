@@ -129,10 +129,11 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
 
     /**
      * Whether the load balancer's nodes connect to {@code group}'s targets, with their addresses in its subnets, as a
-     * Network Load Balancer's do for ip targets: a target's security groups then see those addresses, as on AWS.
+     * Network Load Balancer's do for ip and instance targets: a target's security groups then see those addresses, as
+     * on AWS.
      */
     static boolean nodesConnect(String loadBalancerArn, TargetGroup group) {
-        return "ip".equals(group.getTargetType())
+        return ("ip".equals(group.getTargetType()) || "instance".equals(group.getTargetType()))
                 && AwsArnUtils.resourceIfArnFor(loadBalancerArn, "elasticloadbalancing")
                         .filter(resource -> resource.startsWith(ElbResourceType.NETWORK_LOAD_BALANCER.prefix()))
                         .isPresent();

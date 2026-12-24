@@ -4,12 +4,15 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LoadBalancerProxySources.Backend;
 import io.floci.aws.config.TlsProxyFixture;
 import io.floci.aws.config.TlsProxyServer;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
@@ -307,6 +310,51 @@ class ElbV2NetworkTlsListenerTest {
             assertRelaysToTheTarget(trust(certificate), backend.getValue().port());
 
             verify(networks).healthProbeProxy(any(), eq(LB));
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * An instance target is reached like an ip target, from the load balancer's nodes at the instance's address in the
+     * VPC. From Floci's own address, a rule of the instance that admits a range of addresses let nothing through.
+     */
+    @Test
+    @Timeout(40)
+    void aTcpListenerReachesItsInstanceTargetThroughItsLoadBalancersNamespace() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        NetServer target = echoTarget(vertx);
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        try {
+            TargetGroup group = plane.elbV2Service.getTargetGroup(REGION, TG);
+            group.setTargetType("instance");
+            group.getTargets().getFirst().setId("i-0123456789abcdef0");
+            Instance instance = new Instance();
+            instance.setContainerBridgeIp("127.0.0.1");
+            plane.ec2Service = mock(Ec2Service.class);
+            when(plane.ec2Service.findInstanceById(AwsArnUtils.parse(TG).accountId(), "i-0123456789abcdef0"))
+                    .thenReturn(instance);
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(443);
+            listener.setProtocol("TCP");
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+
+            ArgumentCaptor<Backend> backend = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(), backend.capture());
+            try (Socket client = new Socket()) {
+                client.connect(new InetSocketAddress("127.0.0.1", backend.getValue().port()), 2000);
+                client.setSoTimeout(5000);
+                client.getOutputStream().write("PROXY TCP4 192.0.2.1 192.0.2.2 1 443\r\nping"
+                        .getBytes(StandardCharsets.US_ASCII));
+                assertEquals("target got: ping",
+                        new String(client.getInputStream().readNBytes(16), StandardCharsets.US_ASCII));
+            }
+            verify(networks).healthProbeProxy(group, LB);
         } finally {
             plane.shutdown();
             target.close();
