@@ -212,7 +212,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify lambda-source-refusals-fetch lambda-source-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync eks-access-policies-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -435,6 +435,12 @@ slr-refusals-fetch: ## Read what AWS's evaluation suite records IAM refusing aro
 
 slr-refusals-verify: ## Fail when a check src/main/resources/iam/service-linked-role-refusals.json vendors no longer asserts what the file does (network)
 	$(PYTHON) tools/aws/fetch_iam_slr_refusals.py --verify
+
+lambda-source-refusals-fetch: ## Read what AWS's evaluation suite records CreateEventSourceMapping answering a role that may not look the source up into src/main/resources/lambda/event-source-refusals.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_lambda_source_refusals.py
+
+lambda-source-refusals-verify: ## Fail when a check src/main/resources/lambda/event-source-refusals.json vendors no longer asserts what the file does (network)
+	$(PYTHON) tools/aws/fetch_lambda_source_refusals.py --verify
 
 resource-policy-requirements-fetch: ## Read which resources' own policy must allow a request and which services' policies give nothing or only listed actions, as AWS's documentation says, into src/main/resources/aws/resource-policy-requirements.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_resource_policy_requirements.py
@@ -1458,6 +1464,10 @@ SLR_DOCS_PATHS := tools/slr/docs.json tools/slr/fetch_slr_docs.py tools/slr/test
 SLR_REFUSALS_PATHS := src/main/resources/iam/service-linked-role-refusals.json tools/aws/fetch_iam_slr_refusals.py \
 	tools/aws/test_fetch_iam_slr_refusals.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/request_shapes.py tools/aws/regen_partitions.py tools/aws/requirements.txt
+# The fetcher reads a check's calls and messages as the one of the service-linked role refusals does.
+LAMBDA_SOURCE_REFUSALS_PATHS := src/main/resources/lambda/event-source-refusals.json \
+	tools/aws/fetch_lambda_source_refusals.py tools/aws/test_fetch_lambda_source_refusals.py \
+	tools/aws/fetch_iam_slr_refusals.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 # The fetcher grants a resource type only where the request resources table gives it an ARN format, so that table is
 # its source too, and reads the actions a workspace policy gives through the documented routes, so are they.
 RESOURCE_POLICY_REQUIREMENTS_PATHS := src/main/resources/aws/resource-policy-requirements.json \
@@ -1552,6 +1562,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check slr-verify "$(SLR_RECORDINGS_PATHS)" "the recorded service-linked role creates"; \
 	check slr-docs-verify "$(SLR_DOCS_PATHS)" "the service-linked role pages of AWS's documentation"; \
 	check slr-refusals-verify "$(SLR_REFUSALS_PATHS)" "the refusals around service-linked roles AWS's evaluation suite records"; \
+	check lambda-source-refusals-verify "$(LAMBDA_SOURCE_REFUSALS_PATHS)" "the refusals of a Lambda event source AWS's evaluation suite records"; \
 	check resource-policy-requirements-verify "$(RESOURCE_POLICY_REQUIREMENTS_PATHS)" "the resources whose own policy must allow a request"; \
 	check iam-access-denied-messages-verify "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; \
 	check iam-principal-types-verify "$(IAM_PRINCIPAL_TYPES_PATHS)" "the principal types the IAM policy grammar gives"; \

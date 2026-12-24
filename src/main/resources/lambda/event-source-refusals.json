@@ -1,0 +1,55 @@
+{
+  "_source": {
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral/lambda",
+    "checks": [
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/lambda/check_mq_esm_role_without_describe_broker_rejected_before_the_broker_is_looked_up.py",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/lambda/check_msk_esm_role_without_describe_cluster_rejected_before_the_cluster_is_looked_up.py",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/lambda/check_docdb_esm_without_database_name_rejected_before_any_access_check.py"
+    ],
+    "fetcher": "tools/aws/fetch_lambda_source_refusals.py",
+    "retrieved": "2026-12-23",
+    "note": "What CreateEventSourceMapping answers a function whose execution role may not make the request Lambda makes first for the source, as AWS's fidelity checks assert it, verified against real AWS: the service and the resource type of the source's ARN, the code, the message, each value in it written as the request member it is, and the sets of actions the message gives, each of which is enough."
+  },
+  "refusals": [
+    {
+      "service": "mq",
+      "resource": "broker",
+      "code": "InvalidParameterValueException",
+      "message": "Cannot access broker eventSourceArn. Please ensure the role can perform the DescribeBroker action on your broker in IAM.",
+      "actions": [
+        [
+          "mq:DescribeBroker"
+        ]
+      ],
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/lambda/check_mq_esm_role_without_describe_broker_rejected_before_the_broker_is_looked_up.py"
+    },
+    {
+      "service": "kafka",
+      "resource": "cluster",
+      "code": "InvalidParameterValueException",
+      "message": "Cannot access cluster {EventSourceArn}. Please ensure the role can perform the DescribeClusterV2 (recommended) or DescribeCluster and GetBootstrapBrokers actions on your cluster in IAM.",
+      "actions": [
+        [
+          "kafka:DescribeClusterV2"
+        ],
+        [
+          "kafka:DescribeCluster",
+          "kafka:GetBootstrapBrokers"
+        ]
+      ],
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/lambda/check_msk_esm_role_without_describe_cluster_rejected_before_the_cluster_is_looked_up.py"
+    },
+    {
+      "service": "rds",
+      "resource": "cluster",
+      "code": "InvalidParameterValueException",
+      "message": "Cannot access secret manager, please ensure the role can perform the 'secretsmanager:GetSecretValue' action on your cluster in IAM.",
+      "actions": [
+        [
+          "secretsmanager:GetSecretValue"
+        ]
+      ],
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/lambda/check_docdb_esm_without_database_name_rejected_before_any_access_check.py"
+    }
+  ]
+}

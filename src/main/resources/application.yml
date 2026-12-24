@@ -97,6 +97,7 @@ quarkus:
         - ui/*.html
         - appsync/*.mjs
         - cloudfront/*.cjs
+        - lambda/*.json
         - lambda/*.tsv
         - lambdaweb/*.mjs
         - emr/*.py

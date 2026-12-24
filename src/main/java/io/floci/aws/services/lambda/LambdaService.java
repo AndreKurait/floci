@@ -2511,8 +2511,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String queueUrl = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
                 ? AwsArnUtils.arnToQueueUrl(eventSourceArn, config != null ? config.effectiveBaseUrl() : null)
                 : null;
-        if (queueUrl != null || isStreamSource(eventSourceArn)) {
-            requireReadableSource(target, eventSourceArn);
+        if (eventSourceArn != null) {
+            requireReadableSource(target, eventSourceArn, sourceAccessConfigurations);
         }
         String filterKey = requestedFilterKey(request, target.functionArn());
         if (filterKey != null) {
@@ -4418,10 +4418,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
     }
 
-    /** Under IAM enforcement, refuses to map a source the function's execution role may not read. */
-    private void requireReadableSource(ResolvedFunctionTarget target, String sourceArn) {
-        if (enforcesIam()) {
+    /** Under IAM enforcement, refuses to map a source the function's execution role may not read or look up. */
+    private void requireReadableSource(ResolvedFunctionTarget target, String sourceArn,
+                                       List<Map<String, Object>> sourceAccess) {
+        if (!enforcesIam()) {
+            return;
+        }
+        if (AwsArnUtils.isArnFor(sourceArn, "sqs") || isStreamSource(sourceArn)) {
             readAccess.requireReadable(target.role(), target.functionArn(), sourceArn);
+        } else {
+            readAccess.requireLookup(target.role(), target.functionArn(), sourceArn, sourceAccess == null ? List.of()
+                    : sourceAccess.stream().map(access -> access.get("URI") instanceof String uri ? uri : "").toList());
         }
     }
 
