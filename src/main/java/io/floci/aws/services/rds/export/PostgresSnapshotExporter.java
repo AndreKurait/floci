@@ -16,6 +16,7 @@ import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.ExportTask;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -82,6 +83,7 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
     private static final String NDJSON = "application/x-ndjson";
     private static final String JSON = "application/json";
     private static final String PARQUET = "application/octet-stream";
+    private static final String KMS_ENCRYPTION = "aws:kms";
 
     // How long one table may take to read out of the restored database.
     static final int TABLE_READ_TIMEOUT_SECONDS = 3600;
@@ -269,7 +271,8 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
             String dataKey = layout.dataFileKey(table.database(), table.schema(), table.name());
             requirePut(task, dataKey);
             try (InputStream parquet = s3Service.openObjectStream(stagingBucket, stagedParquet, null)) {
-                s3Service.putObjectFromStream(task.getS3Bucket(), dataKey, parquet, PARQUET, Map.of());
+                s3Service.putObjectFromStream(task.getS3Bucket(), dataKey, parquet, PARQUET, Map.of(),
+                        exportOptions(task));
             }
             return size;
         } catch (IOException | JacksonException e) {
@@ -375,9 +378,9 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
         tablesInfo.set("perTableStatus", perTableStatus);
         String tablesInfoKey = layout.tablesInfoKey(Math.max(tableCount, 1));
         requirePut(task, tablesInfoKey);
-        putJson(task.getS3Bucket(), tablesInfoKey, tablesInfo);
+        putJson(task, tablesInfoKey, tablesInfo);
         requirePut(task, layout.exportInfoKey());
-        putJson(task.getS3Bucket(), layout.exportInfoKey(), info);
+        putJson(task, layout.exportInfoKey(), info);
     }
 
     /**
@@ -404,7 +407,8 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
      * Refuses a write of {@code key} to the export's bucket that the task's {@code IamRoleArn} may not make: under IAM
      * enforcement RDS writes the export as that role, so the role has to trust {@code export.rds.amazonaws.com}, with
      * {@code aws:SourceArn} the snapshot exported and {@code aws:SourceAccount} its account, and its policies and the
-     * bucket's have to allow {@code s3:PutObject} on the object. The task then fails with the reason.
+     * bucket's have to allow {@code s3:PutObject} on the object, encrypted with the task's key. The task then fails
+     * with the reason.
      */
     private void requirePut(ExportTask task, String key) {
         if (!enforcement.enforces()) {
@@ -414,15 +418,28 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
                 task.getS3Bucket(), key);
         String role = task.getIamRoleArn() == null ? "" : task.getIamRoleArn();
         if (roles.authorizeWithResourceKeys(SERVICE, role, "s3:PutObject", objectArn, task.getSourceArn(),
-                task.getAccountId(), Map.of()) != IamPolicyEvaluator.Decision.ALLOW) {
+                task.getAccountId(), Map.of(), Map.of("s3:x-amz-server-side-encryption", List.of(KMS_ENCRYPTION),
+                        "s3:x-amz-server-side-encryption-aws-kms-key-id", List.of(task.getKmsKeyArn())))
+                != IamPolicyEvaluator.Decision.ALLOW) {
             throw new AwsException("AccessDenied", "The IAM role " + task.getIamRoleArn() + " does not let "
                     + ServicePrincipals.of(SERVICE) + " perform s3:PutObject on " + objectArn + ".", 403);
         }
     }
 
-    private void putJson(String bucket, String key, JsonNode body) {
+    /**
+     * Has a write {@link #requirePut} let through encrypted with the task's key, which S3 asks AWS KMS for as the
+     * task's role too under IAM enforcement.
+     */
+    private PutObjectOptions exportOptions(ExportTask task) {
+        PutObjectOptions options = new PutObjectOptions().withServerSideEncryption(KMS_ENCRYPTION)
+                .withSseKmsKeyId(task.getKmsKeyArn());
+        return enforcement.enforces() ? options.withCallerRole(task.getIamRoleArn()) : options;
+    }
+
+    private void putJson(ExportTask task, String key, JsonNode body) {
         try {
-            s3Service.putObject(bucket, key, mapper.writeValueAsBytes(body), JSON, Map.of());
+            s3Service.putObject(task.getS3Bucket(), key, mapper.writeValueAsBytes(body), JSON, Map.of(),
+                    exportOptions(task));
         } catch (JacksonException e) {
             throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }

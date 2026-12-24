@@ -3,6 +3,7 @@ package io.floci.aws.services.rds.export;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.SidecarContainersProfile;
@@ -72,6 +73,16 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
     @Inject
     FlociDuckClient duckClient;
 
+    @Inject
+    KmsService kms;
+
+    private String exportKey;
+
+    @BeforeEach
+    void createKey() {
+        exportKey = kms.createKey("rds export", "us-east-1").getArn();
+    }
+
     @BeforeEach
     void checkDocker() {
         try {
@@ -122,7 +133,7 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
                         .s3BucketName(bucket)
                         .s3Prefix("exports/rds")
                         .iamRoleArn("arn:aws:iam::000000000000:role/export")
-                        .kmsKeyId("alias/export")
+                        .kmsKeyId(exportKey)
                         .exportOnly("appdb.public.items", "appdb.public.empty_items"));
                 assertThat(started.status(), equalTo("STARTING"));
                 assertThat(started.exportOnly(), containsInAnyOrder("appdb.public.items", "appdb.public.empty_items"));
@@ -150,6 +161,8 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
                 String dataKey = keys.stream().filter(key -> key.endsWith(".parquet")).findFirst().orElseThrow();
                 assertThat(dataKey, matchesPattern("exports/rds/" + taskId
                         + "/appdb/public\\.items/1/part-00000-[0-9a-f-]{36}\\.gz\\.parquet"));
+
+                assertEquals(exportKey, s3Service.headObject(bucket, dataKey).getSseKmsKeyId());
 
                 String parquet = "read_parquet('s3://" + bucket + "/" + dataKey + "')";
                 Map<String, String> types = Map.of(
@@ -217,7 +230,7 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
                         .sourceArn(snapshotArn)
                         .s3BucketName(bucket)
                         .iamRoleArn("arn:aws:iam::000000000000:role/export")
-                        .kmsKeyId("alias/export")
+                        .kmsKeyId(exportKey)
                         .exportOnly("appdb.public.events", "appdb.public.late_events"));
                 ExportTask finished = awaitTerminal(rds, taskId);
                 assertThat(finished.failureCause(), finished.status(), equalTo("COMPLETE"));
@@ -269,7 +282,7 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
                         .sourceArn(snapshotArn)
                         .s3BucketName(bucket)
                         .iamRoleArn("arn:aws:iam::000000000000:role/export")
-                        .kmsKeyId("alias/export")
+                        .kmsKeyId(exportKey)
                         .exportOnly("appdb.public.labelled", "appdb.public.mixed"));
                 ExportTask finished = awaitTerminal(rds, taskId);
                 assertThat(finished.failureCause(), finished.status(), equalTo("COMPLETE"));

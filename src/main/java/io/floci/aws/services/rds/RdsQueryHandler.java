@@ -233,7 +233,7 @@ public class RdsQueryHandler {
                 case "DeleteDBClusterAutomatedBackup" -> handleDeleteDbClusterAutomatedBackup(params, region);
                 case "DescribeDBClusterSnapshotAttributes" -> handleDescribeDbClusterSnapshotAttributes(params, region);
                 case "ModifyDBClusterSnapshotAttribute" -> handleModifyDbClusterSnapshotAttribute(params, region);
-                case "StartExportTask" -> handleStartExportTask(params, region);
+                case "StartExportTask" -> handleStartExportTask(params, region, caller);
                 case "DescribeExportTasks" -> handleDescribeExportTasks(params, region);
                 case "CancelExportTask" -> handleCancelExportTask(params, region);
                 case "CreateIntegration" -> handleCreateIntegration(params, region);
@@ -2394,7 +2394,7 @@ public class RdsQueryHandler {
         }
     }
 
-    private Response handleStartExportTask(MultivaluedMap<String, String> params, String region) {
+    private Response handleStartExportTask(MultivaluedMap<String, String> params, String region, Caller caller) {
         String exportTaskIdentifier = params.getFirst("ExportTaskIdentifier");
         String sourceArn = params.getFirst("SourceArn");
         String s3BucketName = params.getFirst("S3BucketName");
@@ -2410,7 +2410,8 @@ public class RdsQueryHandler {
             return missing;
         }
         ExportTask task = exportTaskService.startExportTask(exportTaskIdentifier, sourceArn, s3BucketName,
-                params.getFirst("S3Prefix"), iamRoleArn, kmsKeyId, memberList(params, "ExportOnly"), region);
+                params.getFirst("S3Prefix"), iamRoleArn, kmsKeyId, memberList(params, "ExportOnly"), region,
+                caller);
         return Response.ok(AwsQueryResponse.envelope("StartExportTask", AwsNamespaces.RDS, exportTaskXml(task)))
                 .build();
     }

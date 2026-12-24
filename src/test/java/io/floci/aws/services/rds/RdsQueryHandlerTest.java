@@ -3707,7 +3707,7 @@ class RdsQueryHandlerTest {
         ExportTask task = exportTask("appdb-export", ExportTask.STATUS_STARTING);
         when(exportTaskService.startExportTask(eq("appdb-export"), eq(task.getSourceArn()), eq("exports"),
                 eq("items/rds"), eq("arn:aws:iam::000000000000:role/export"), eq("alias/export"),
-                eq(List.of("appdb.public.items", "appdb.audit")), eq("us-east-1"))).thenReturn(task);
+                eq(List.of("appdb.public.items", "appdb.audit")), eq("us-east-1"), any())).thenReturn(task);
         MultivaluedMap<String, String> params = params();
         params.add("ExportTaskIdentifier", "appdb-export");
         params.add("SourceArn", task.getSourceArn());

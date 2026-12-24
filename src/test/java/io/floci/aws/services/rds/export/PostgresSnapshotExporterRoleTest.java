@@ -12,8 +12,12 @@ import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.ExportTask;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
 import java.io.OutputStream;
@@ -52,6 +56,10 @@ class PostgresSnapshotExporterRoleTest {
     private static final String STAGING = "floci-rds-export-staging";
     private static final String SNAPSHOT = "arn:aws:rds:us-east-1:000000000000:snapshot:snap";
     private static final String ROLE = "arn:aws:iam::000000000000:role/rds-export";
+    private static final String KEY = "arn:aws:kms:us-east-1:000000000000:key/export";
+    private static final Map<String, List<String>> ENCRYPTION = Map.of(
+            "s3:x-amz-server-side-encryption", List.of("aws:kms"),
+            "s3:x-amz-server-side-encryption-aws-kms-key-id", List.of(KEY));
     private static final IamService.ForwardAccessCredentials SESSION =
             new IamService.ForwardAccessCredentials("ASIAEXPORTSTAGING001", "staging-secret", "staging-token");
 
@@ -120,6 +128,7 @@ class PostgresSnapshotExporterRoleTest {
         task.setRuntimeVolumeId("export-0123456789abcdef");
         task.setSourceArn(SNAPSHOT);
         task.setIamRoleArn(ROLE);
+        task.setKmsKeyArn(KEY);
         task.setS3Bucket("exports");
         task.setS3Prefix("search/rds");
         task.setRegion("us-east-1");
@@ -130,7 +139,7 @@ class PostgresSnapshotExporterRoleTest {
     @Test
     void aRoleThatMayNotPutTheExportGetsNothingWrittenAndTheTaskFails() {
         when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
-                anyString(), anyMap()))
+                anyString(), anyMap(), anyMap()))
                 .thenReturn(Decision.DENY);
 
         AwsException refused = assertThrows(AwsException.class, () -> exporter.export(task(), source, progress));
@@ -138,30 +147,54 @@ class PostgresSnapshotExporterRoleTest {
         assertEquals("AccessDenied", refused.getErrorCode());
         assertTrue(refused.getMessage().contains(ROLE), refused.getMessage());
         assertTrue(refused.getMessage().contains("export.rds.amazonaws.com"), refused.getMessage());
-        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any());
-        verify(s3Service, never()).putObject(eq("exports"), anyString(), any(), anyString(), any());
+        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any(), any());
+        verify(s3Service, never()).putObject(eq("exports"), anyString(), any(), anyString(), any(),
+                any(PutObjectOptions.class));
     }
 
     @Test
     void aRoleThatMayPutTheExportWritesEachObjectAfterItsCheck() {
         when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
-                anyString(), anyMap()))
+                anyString(), anyMap(), anyMap()))
                 .thenReturn(Decision.ALLOW);
 
         exporter.export(task(), source, progress);
 
         verify(roles).authorizeWithResourceKeys(eq("export.rds"), eq(ROLE), eq("s3:PutObject"),
                 argThat(arn -> arn.startsWith("arn:aws:s3:::exports/search/rds/appdb-export/appdb/public.items/")),
-                eq(SNAPSHOT), eq(ACCOUNT), eq(Map.of()));
+                eq(SNAPSHOT), eq(ACCOUNT), eq(Map.of()), eq(ENCRYPTION));
         verify(roles, times(3)).authorizeWithResourceKeys(eq("export.rds"), eq(ROLE), eq("s3:PutObject"),
-                anyString(), eq(SNAPSHOT), eq(ACCOUNT), eq(Map.of()));
-        verify(s3Service).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any());
+                anyString(), eq(SNAPSHOT), eq(ACCOUNT), eq(Map.of()), eq(ENCRYPTION));
+        verify(s3Service).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void everyObjectIsEncryptedWithTheTasksKeyWhichTheRoleIsAskedForUnderEnforcement(boolean enforced) {
+        when(enforcement.enforces()).thenReturn(enforced);
+        when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyMap(), anyMap()))
+                .thenReturn(Decision.ALLOW);
+
+        exporter.export(task(), source, progress);
+
+        ArgumentCaptor<PutObjectOptions> written = ArgumentCaptor.forClass(PutObjectOptions.class);
+        verify(s3Service).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any(),
+                written.capture());
+        verify(s3Service, times(2)).putObject(eq("exports"), anyString(), any(), anyString(), any(),
+                written.capture());
+        assertEquals(3, written.getAllValues().size());
+        for (PutObjectOptions options : written.getAllValues()) {
+            assertEquals("aws:kms", options.getServerSideEncryption());
+            assertEquals(KEY, options.getSseKmsKeyId());
+            assertEquals(enforced ? ROLE : null, options.getCallerRole());
+        }
     }
 
     @Test
     void flociDuckConvertsATableWithASessionReachingOnlyItsStagingObjects() {
         when(roles.authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(), anyString(),
-                anyString(), anyMap()))
+                anyString(), anyMap(), anyMap()))
                 .thenReturn(Decision.ALLOW);
 
         exporter.export(task(), source, progress);
@@ -183,6 +216,6 @@ class PostgresSnapshotExporterRoleTest {
 
         verify(duckClient).execute(eq("SELECT 1 AS ok"), anyString(), isNull(), eq(ACCOUNT));
         verify(roles, never()).authorizeWithResourceKeys(anyString(), anyString(), anyString(), anyString(),
-                anyString(), anyString(), anyMap());
+                anyString(), anyString(), anyMap(), anyMap());
     }
 }

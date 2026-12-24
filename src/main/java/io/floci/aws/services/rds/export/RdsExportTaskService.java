@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rds.RdsResourceType;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.ExportTask;
@@ -41,8 +42,7 @@ import java.util.regex.Pattern;
  * A cancel moves it to {@code CANCELING} until the worker stops before its next table, then to
  * {@code CANCELED}, and leaves what was already written in the bucket, as RDS does.
  *
- * <p>Deviations, documented in {@code docs/services/rds.md}: the IAM role is not assumed and the
- * KMS key does not encrypt anything, both are recorded as given; only PostgreSQL snapshots can be
+ * <p>Deviations, documented in {@code docs/services/rds.md}: only PostgreSQL snapshots can be
  * exported, since Floci's snapshots hold PostgreSQL data only; and a live cluster cannot be the
  * source.
  */
@@ -112,7 +112,7 @@ public class RdsExportTaskService implements Resettable, AccountPurgeable {
 
     public ExportTask startExportTask(String exportTaskIdentifier, String sourceArn, String s3BucketName,
                                       String s3Prefix, String iamRoleArn, String kmsKeyId,
-                                      List<String> exportOnly, String region) {
+                                      List<String> exportOnly, String region, Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = regionResolver.getAccountId();
         if (exportTaskIdentifier.length() > IDENTIFIER_MAX_LENGTH
@@ -131,6 +131,7 @@ public class RdsExportTaskService implements Resettable, AccountPurgeable {
         if (bucketRegion == null || bucketRegion.isBlank()) {
             bucketRegion = regionResolver.getDefaultRegion();
         }
+        String kmsKeyArn = rdsService.exportKeyArn(caller, kmsKeyId, effectiveRegion);
         boolean bucketInAnotherRegion = !bucketRegion.equalsIgnoreCase(effectiveRegion);
 
         ExportTask task = new ExportTask();
@@ -144,6 +145,7 @@ public class RdsExportTaskService implements Resettable, AccountPurgeable {
         task.setS3Prefix(s3Prefix);
         task.setIamRoleArn(iamRoleArn);
         task.setKmsKeyId(kmsKeyId);
+        task.setKmsKeyArn(kmsKeyArn);
         task.setStatus(ExportTask.STATUS_STARTING);
         task.setRegion(effectiveRegion);
         task.setAccountId(accountId);

@@ -1537,7 +1537,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     /** Like {@link #putObject(String, String, byte[], String, Map)}, with the body read from a stream. */
     public S3Object putObjectFromStream(String bucketName, String key, InputStream body,
                                         String contentType, Map<String, String> metadata) {
-        return putObject(bucketName, key, body, UploadChecksums.NONE, contentType, metadata, new PutObjectOptions());
+        return putObjectFromStream(bucketName, key, body, contentType, metadata, new PutObjectOptions());
+    }
+
+    /** As above, with the {@code options} of the write. */
+    public S3Object putObjectFromStream(String bucketName, String key, InputStream body, String contentType,
+                                        Map<String, String> metadata, PutObjectOptions options) {
+        return putObject(bucketName, key, body, UploadChecksums.NONE, contentType, metadata, options);
     }
 
     /**

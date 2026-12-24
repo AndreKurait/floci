@@ -10,8 +10,8 @@ import java.util.List;
 
 /**
  * A snapshot export to Amazon S3, as {@code StartExportTask} and {@code DescribeExportTasks}
- * describe it. {@code IamRoleArn} and {@code KmsKeyId} are kept as given: Floci writes to its own
- * S3 without assuming the role or encrypting with the key.
+ * describe it. {@code IamRoleArn} and {@code KmsKeyId} are reported as given; {@code KmsKeyArn} is
+ * the key the latter named when the task started, which the export is encrypted with.
  */
 @RegisterForReflection
 public class ExportTask {
@@ -57,6 +57,9 @@ public class ExportTask {
 
     @JsonProperty("KmsKeyId")
     private String kmsKeyId;
+
+    @JsonProperty("KmsKeyArn")
+    private String kmsKeyArn;
 
     @JsonProperty("Status")
     private String status;
@@ -105,6 +108,7 @@ public class ExportTask {
         this.s3Prefix = other.s3Prefix;
         this.iamRoleArn = other.iamRoleArn;
         this.kmsKeyId = other.kmsKeyId;
+        this.kmsKeyArn = other.kmsKeyArn;
         this.status = other.status;
         this.percentProgress = other.percentProgress;
         this.totalExtractedDataInGb = other.totalExtractedDataInGb;
@@ -157,6 +161,9 @@ public class ExportTask {
 
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
+
+    public String getKmsKeyArn() { return kmsKeyArn; }
+    public void setKmsKeyArn(String kmsKeyArn) { this.kmsKeyArn = kmsKeyArn; }
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }

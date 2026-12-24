@@ -122,7 +122,7 @@ public class ManagedSecretCallerAccess {
         if (!enforces()) {
             return;
         }
-        String keyArn = kms.describeKey(kmsKeyId, region).getArn();
+        String keyArn = kms.describeKeyOfAnyAccount(kmsKeyId, region).getArn();
         for (String action : actions) {
             if (action.endsWith("Grant") && kms.isAwsManagedKey(keyArn)) {
                 continue;

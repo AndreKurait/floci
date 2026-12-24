@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -53,6 +54,7 @@ class RdsExportTaskServiceTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String SNAPSHOT_ARN = "arn:aws:rds:us-east-1:000000000000:snapshot:appdb-snap";
+    private static final String KEY = "arn:aws:kms:us-east-1:000000000000:key/export";
     private static final Instant SNAPSHOT_TIME = Instant.parse("2026-10-13T08:00:00Z");
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-10-13T09:00:00Z"), ZoneOffset.UTC);
     private static final Duration ONE_NANO = Duration.ofNanos(1);
@@ -76,6 +78,7 @@ class RdsExportTaskServiceTest {
         when(rdsService.snapshotExportSource(SNAPSHOT_ARN, REGION)).thenReturn(new SnapshotExportSource(
                 SNAPSHOT_ARN, "postgres:16-alpine", "master", "secret", SNAPSHOT_TIME, "-- dump"));
         when(s3Service.bucketExists("exports")).thenReturn(true);
+        when(rdsService.exportKeyArn(any(), eq("alias/export"), anyString())).thenReturn(KEY);
     }
 
     private RdsExportTaskService service(SnapshotExporter exporter) {
@@ -94,7 +97,7 @@ class RdsExportTaskServiceTest {
 
     private ExportTask start(RdsExportTaskService service, String id, List<String> exportOnly) {
         return service.startExportTask(id, SNAPSHOT_ARN, "exports", "prefix", "arn:aws:iam::000000000000:role/export",
-                "alias/export", exportOnly, REGION);
+                "alias/export", exportOnly, REGION, null);
     }
 
     private ExportTask describe(RdsExportTaskService service, String id) {
@@ -141,6 +144,7 @@ class RdsExportTaskServiceTest {
         assertThat(task.getExportOnly(), contains("appdb.public.items"));
         assertThat(task.getIamRoleArn(), equalTo("arn:aws:iam::000000000000:role/export"));
         assertThat(task.getKmsKeyId(), equalTo("alias/export"));
+        assertThat(task.getKmsKeyArn(), equalTo(KEY));
         assertThat(task.getPercentProgress(), equalTo(0));
     }
 
@@ -475,7 +479,7 @@ class RdsExportTaskServiceTest {
 
         ExportTask east = start(service, "appdb-export", List.of());
         ExportTask west = service.startExportTask("appdb-export", otherArn, "exports-west", null,
-                "arn:aws:iam::000000000000:role/export", "alias/export", List.of(), "eu-west-1");
+                "arn:aws:iam::000000000000:role/export", "alias/export", List.of(), "eu-west-1", null);
 
         assertThat(east.getRuntimeArn(), equalTo("arn:aws:rds:us-east-1:000000000000:export-task:appdb-export"));
         assertThat(west.getRuntimeArn(), equalTo("arn:aws:rds:eu-west-1:000000000000:export-task:appdb-export"));

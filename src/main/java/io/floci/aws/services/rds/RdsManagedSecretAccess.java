@@ -19,7 +19,9 @@ import java.util.Set;
  * RDS manages the master user password in Secrets Manager must have permissions" for {@code kms:DescribeKey},
  * {@code secretsmanager:CreateSecret} and {@code secretsmanager:TagResource}, the one "who specifies the customer
  * managed key" for {@code kms:Decrypt}, {@code kms:GenerateDataKey} and {@code kms:CreateGrant}, and the one "who
- * rotates the master user password" for {@code secretsmanager:RotateSecret}. With enforcement off, nothing is checked.
+ * rotates the master user password" for {@code secretsmanager:RotateSecret}. Whoever names the key of a snapshot
+ * export is asked for {@code kms:DescribeKey} and {@code kms:CreateGrant} in the same way. With enforcement off,
+ * nothing is checked.
  */
 @ApplicationScoped
 public class RdsManagedSecretAccess {
@@ -100,9 +102,9 @@ public class RdsManagedSecretAccess {
 
     /**
      * Checks what RDS itself asks of KMS for the caller: to describe the key, the default one when null, and to be
-     * granted a customer managed one, which it rotates the secret with later.
+     * granted a customer managed one, which it rotates the secret, or encrypts a snapshot export, with later.
      */
-    private void requireCallerMayGiveKey(Caller caller, String kmsKeyId, String region) {
+    void requireCallerMayGiveKey(Caller caller, String kmsKeyId, String region) {
         String named = kmsKeyId == null ? DEFAULT_KEY : kmsKeyId;
         try {
             callerAccess.requireMayUseKey(caller, RDS, KEY_ACTIONS, named, region);

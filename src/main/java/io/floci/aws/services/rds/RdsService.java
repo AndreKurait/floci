@@ -3910,6 +3910,22 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 snapshot.getSnapshotCreateTime(), sqlDump);
     }
 
+    /**
+     * The ARN of the key {@code kmsKeyId} names for a snapshot export, which may be another account's: "You can use a
+     * cross-account AWS KMS key to encrypt Amazon S3 exports" (user guide, "Exporting DB snapshot data"). "The caller
+     * of this operation must be authorized to run" {@code kms:CreateGrant} and {@code kms:DescribeKey} on it (API
+     * reference, StartExportTask).
+     *
+     * @throws AwsException {@code KMSKeyNotAccessibleFault} for a key that does not exist, is not enabled or that
+     *         {@code caller} may not use
+     */
+    public String exportKeyArn(Caller caller, String kmsKeyId, String region) {
+        String effectiveRegion = effectiveRegion(region);
+        String keyArn = resolveKmsKeyArn(kmsKeyId, () -> kmsService.describeKeyOfAnyAccount(kmsKeyId, effectiveRegion));
+        secretAccess.requireCallerMayGiveKey(caller, kmsKeyId, effectiveRegion);
+        return keyArn;
+    }
+
     private static void requireExportable(String status, DatabaseEngine engine, String sourceArn) {
         if (!"available".equals(status)) {
             throw new AwsException("InvalidExportSourceState",
@@ -5666,6 +5682,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * the key ARN on the instance; a key it cannot use is one fault whatever the reason.
      */
     private String resolveKmsKeyArn(String kmsKeyId, String region) {
+        return resolveKmsKeyArn(kmsKeyId, () -> kmsService.describeKey(kmsKeyId, region));
+    }
+
+    private String resolveKmsKeyArn(String kmsKeyId, Supplier<KmsKey> named) {
         if (kmsKeyId == null || kmsKeyId.isBlank()) {
             return null;
         }
@@ -5675,7 +5695,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         KmsKey key;
         try {
-            key = kmsService.describeKey(kmsKeyId, region);
+            key = named.get();
         } catch (AwsException e) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }

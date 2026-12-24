@@ -455,6 +455,16 @@ public class KmsService implements ResourceProvider {
         return resolveKey(keyId, region);
     }
 
+    /**
+     * As above, for a service that takes a key of another account: one named by an ARN is read in the ARN's account,
+     * and any other in the caller's. Whether the caller may use it is the service's to check.
+     */
+    public KmsKey describeKeyOfAnyAccount(String keyId, String region) {
+        String owner = AwsArnUtils.isArnFor(keyId, "kms") ? AwsArnUtils.parse(keyId).accountId()
+                : regionResolver.getAccountId();
+        return RequestScopes.callInAccount(owner, region, () -> describeKey(keyId, region));
+    }
+
     public KmsKey replicateKey(String keyId, String description, String policy,
                                Map<String, String> tags, String replicaRegion, String primaryRegion) {
         return replicateKey(keyId, description, policy, tags, replicaRegion, primaryRegion, null);

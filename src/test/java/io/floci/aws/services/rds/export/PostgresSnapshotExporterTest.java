@@ -9,6 +9,7 @@ import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.ExportTask;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -55,6 +56,7 @@ import static org.mockito.Mockito.when;
 class PostgresSnapshotExporterTest {
 
     private static final String STAGING = "floci-rds-export-staging";
+    private static final String KEY = "arn:aws:kms:us-east-1:000000000000:key/export";
     private static final Instant FINISHED = Instant.parse("2026-10-13T09:05:00Z");
 
     private RdsContainerManager containerManager;
@@ -108,6 +110,7 @@ class PostgresSnapshotExporterTest {
         task.setExportTaskIdentifier("appdb-export");
         task.setRuntimeArn("arn:aws:rds:us-east-1:000000000000:export-task:appdb-export");
         task.setRuntimeVolumeId("export-0123456789abcdef");
+        task.setKmsKeyArn(KEY);
         task.setS3Bucket("exports");
         task.setS3Prefix("search/rds");
         task.setRegion("us-east-1");
@@ -142,11 +145,12 @@ class PostgresSnapshotExporterTest {
                 anyString(), any());
 
         ArgumentCaptor<String> exportKeys = ArgumentCaptor.forClass(String.class);
-        verify(s3Service, atLeastOnce()).putObject(eq("exports"), exportKeys.capture(), any(), anyString(), any());
+        verify(s3Service, atLeastOnce()).putObject(eq("exports"), exportKeys.capture(), any(), anyString(), any(),
+                any(PutObjectOptions.class));
         assertThat(exportKeys.getAllValues(), everyItem(startsWith("search/rds/appdb-export/")));
         assertThat(exportKeys.getAllValues(), everyItem(not(containsString("ndjson"))));
         ArgumentCaptor<String> parquetKey = ArgumentCaptor.forClass(String.class);
-        verify(s3Service).putObjectFromStream(eq("exports"), parquetKey.capture(), any(), anyString(), any());
+        verify(s3Service).putObjectFromStream(eq("exports"), parquetKey.capture(), any(), anyString(), any(), any());
         assertThat(parquetKey.getValue(),
                 matchesPattern("search/rds/appdb-export/appdb/public\\.items/1/part-00000-[0-9a-f-]{36}\\.gz\\.parquet"));
         verify(s3Service).deleteObject(STAGING, "rds-export/export-0123456789abcdef/1/part-0.ndjson");
@@ -163,7 +167,7 @@ class PostgresSnapshotExporterTest {
 
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service).putObject(eq("exports"), eq("search/rds/appdb-export/export_info_appdb-export.json"),
-                body.capture(), anyString(), any());
+                body.capture(), anyString(), any(), any(PutObjectOptions.class));
         JsonNode info = JacksonConfig.jsonMapper().readTree(body.getValue());
         assertThat(info.get("taskEndTime").asString(), equalTo("2026-10-13T09:05:00Z"));
     }
@@ -176,8 +180,9 @@ class PostgresSnapshotExporterTest {
 
         assertThrows(RuntimeException.class, () -> exporter.export(task(), source, progress));
 
-        verify(s3Service, never()).putObject(eq("exports"), anyString(), any(), anyString(), any());
-        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any());
+        verify(s3Service, never()).putObject(eq("exports"), anyString(), any(), anyString(), any(),
+                any(PutObjectOptions.class));
+        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any(), any());
         verify(s3Service).deleteObject(STAGING, "rds-export/export-0123456789abcdef/1/part-0.ndjson");
         verify(s3Service).deleteObject(STAGING, "rds-export/export-0123456789abcdef/1/data.gz.parquet");
         verify(containerManager).discardExport("export-0123456789abcdef");
@@ -209,8 +214,9 @@ class PostgresSnapshotExporterTest {
 
         exporter.export(task(), source, resetMidTable);
 
-        verify(s3Service, never()).putObject(eq("exports"), anyString(), any(), anyString(), any());
-        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any());
+        verify(s3Service, never()).putObject(eq("exports"), anyString(), any(), anyString(), any(),
+                any(PutObjectOptions.class));
+        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any(), any());
         verify(s3Service).deleteObject(STAGING, "rds-export/export-0123456789abcdef/1/data.gz.parquet");
     }
 
@@ -234,9 +240,10 @@ class PostgresSnapshotExporterTest {
 
         InOrder order = inOrder(s3Service);
         order.verify(s3Service).putObject(eq("exports"),
-                eq("search/rds/appdb-export/export_tables_info_appdb-export_from_1_to_1.json"), any(), anyString(), any());
+                eq("search/rds/appdb-export/export_tables_info_appdb-export_from_1_to_1.json"), any(), anyString(),
+                any(), any(PutObjectOptions.class));
         order.verify(s3Service).putObject(eq("exports"), eq("search/rds/appdb-export/export_info_appdb-export.json"),
-                any(), anyString(), any());
+                any(), anyString(), any(), any(PutObjectOptions.class));
     }
 
     @Test
@@ -271,7 +278,7 @@ class PostgresSnapshotExporterTest {
         exporter.export(task(), source, progress);
 
         verify(duckClient, never()).execute(anyString(), anyString(), any(), anyString());
-        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any());
+        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any(), any());
     }
 
     @Test
@@ -283,7 +290,7 @@ class PostgresSnapshotExporterTest {
         SnapshotExporter.Outcome outcome = exporter.export(task(), source, progress);
 
         assertThat(outcome.warnings(), contains(containsString("appdb.sales/eu.items was skipped")));
-        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any());
+        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any(), any());
     }
 
     @Test
@@ -297,7 +304,7 @@ class PostgresSnapshotExporterTest {
 
         assertThat(outcome.warnings(), contains(containsString("appdb.public.items was skipped because two of its"
                 + " column names differ only in case")));
-        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any());
+        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any(), any());
     }
 
     @Test
@@ -325,7 +332,7 @@ class PostgresSnapshotExporterTest {
         SnapshotExporter.Outcome outcome = exporter.export(task(), source, progress);
 
         assertThat(outcome.warnings(), contains(containsString("app/db.public.items was skipped")));
-        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any());
+        verify(s3Service, never()).putObjectFromStream(eq("exports"), anyString(), any(), anyString(), any(), any());
     }
 
     @Test
