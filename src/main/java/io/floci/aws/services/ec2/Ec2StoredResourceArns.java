@@ -73,6 +73,19 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         return tags;
     }
 
+    /** EC2 knows the resources it holds untagged too ({@link Ec2Service#holdsResource}). */
+    @Override
+    public Optional<Boolean> holds(String resource) {
+        Optional<Boolean> tagged = StoredResourceArns.super.holds(resource);
+        if (tagged.isPresent() || !AwsArnUtils.isArnFor(resource, "ec2")) {
+            return tagged;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+        String[] parts = arn.resource().split("/", 2);
+        String region = arn.region().isEmpty() ? regionResolver.getRegion() : arn.region();
+        return parts.length == 2 && ec2.holdsResource(region, parts[0], parts[1]) ? Optional.of(true) : tagged;
+    }
+
     /**
      * The VPC an AcceptVpcPeeringConnection request acts on through the peering connection it names
      * ({@code VpcPeeringConnectionId}): the connection's accepter VPC, in its own Region and account, which the VPC

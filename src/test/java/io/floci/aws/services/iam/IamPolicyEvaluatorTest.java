@@ -1921,6 +1921,19 @@ class IamPolicyEvaluatorTest {
                 + "\",\"Action\":\"wafv2:DeleteWebACL\"," + rest + "}]}";
     }
 
+    @Test
+    void aKeyExceptedFromTheOpenOnesIsAbsent() {
+        Map<String, List<String>> context = Map.of(IamPolicyEvaluator.OPEN_KEYS, List.of("wafv2:*",
+                IamPolicyEvaluator.NOT_OPEN + "wafv2:ResourceTag/*"));
+        String allow = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"%s\":\"a\"}}}]}";
+
+        assertEquals(Decision.ALLOW, evaluator.evaluate(CallerContext.of(List.of(allow.formatted("wafv2:Scope"))),
+                List.of(), "wafv2:DeleteWebACL", "*", context));
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(
+                allow.formatted("wafv2:ResourceTag/team"))), List.of(), "wafv2:DeleteWebACL", "*", context));
+    }
+
     private Decision decideOpen(String resource, String... policies) {
         return evaluator.evaluate(CallerContext.of(List.of(policies)), List.of(), "wafv2:DeleteWebACL", resource,
                 Map.of("aws:username", List.of("alice"), "wafv2:Known", List.of("alice"),

@@ -81,6 +81,8 @@ public final class CfnResourceAccesses {
         when(regions.getPartition()).thenReturn("aws");
         IamConditionContextResolver conditions = mock(IamConditionContextResolver.class);
         when(conditions.withResourceContext(any(), anyString(), anyString())).thenAnswer(call -> call.getArgument(0));
+        when(conditions.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), any()))
+                .thenAnswer(call -> call.getArgument(4));
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> Collections.emptyIterator());
         return new CfnResourceAccess(enforcement, callers, new RoleResourceAccessAuthorizer(iam,

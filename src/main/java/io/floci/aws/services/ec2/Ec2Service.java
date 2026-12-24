@@ -28414,6 +28414,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Whether the caller holds the resource of {@code type} under {@code id} in the Region, tagged or not: one
+     * {@link #heldResources} answers for, or one of the types no condition key but its tags reads. Reads only, too.
+     */
+    public boolean holdsResource(String region, String type, String id) {
+        return switch (type) {
+            case "transit-gateway-attachment" -> holdsVpcAttachment(region, id) || findPeeringAttachment(id)
+                    .filter(owned -> isPartyTo(owned.attachment(), callerAccountId(), region)).isPresent();
+            case "vpc-endpoint" -> vpcEndpoints.get(key(region, id)).isPresent();
+            case "vpc-endpoint-service" -> privateLinkServices != null && privateLinkServices.isResolvable()
+                    && privateLinkServices.get().owns(region, id);
+            default -> !heldResources(region, type, List.of(id)).isEmpty();
+        };
+    }
+
+    /**
      * The store holding the records of the resource type {@code type}, as the Service Reference names the type, under
      * the Region and id of each ({@link #key}), its records being what Describe answers for it; null for a type kept
      * otherwise or not at all. A network interface, a peering connection and an image are answered as their Describe

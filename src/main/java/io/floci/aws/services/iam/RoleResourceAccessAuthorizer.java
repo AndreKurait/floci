@@ -141,8 +141,8 @@ public class RoleResourceAccessAuthorizer {
      * Floci knows in part: each check of the action the request gives is decided by {@code decision} on the resource it
      * names, one of those held where that is the only one the rest of the ARN can be, and otherwise with the rest open
      * ({@link IamPolicyEvaluator#OPEN_RESOURCE}). A condition key of the service's own, or of a resource nothing holds,
-     * is open unless it is known. An operation AWS gives no resource type is checked on {@code *}, as the request made
-     * directly is.
+     * is open unless it is known: a tag that a resource its service holds does not have is absent. An operation AWS
+     * gives no resource type is checked on {@code *}, as the request made directly is.
      */
     public Optional<String> neededRefusal(Needed needed, SentRequest request, String partition, String region,
                                           String accountId, CheckDecision decision) {
@@ -155,8 +155,10 @@ public class RoleResourceAccessAuthorizer {
             List<Map<String, List<String>>> carried = operation == null || needed.tags() != null ? List.of(Map.of())
                     : checkContexts(operation, request, region, accountId, check);
             for (Map<String, List<String>> keys : carried) {
+                Map<String, List<String>> known = action.startsWith("ec2:")
+                        ? conditionContext.withEc2EntryContext(action, resource, region, accountId, keys) : keys;
                 Map<String, List<String>> context = new LinkedHashMap<>(
-                        conditionContext.withResourceContext(keys, action, resource));
+                        conditionContext.withResourceContext(known, action, resource));
                 needed.known().forEach(context::putIfAbsent);
                 List<String> open = new ArrayList<>(needed.open());
                 open.add(action.substring(0, action.indexOf(':') + 1) + "*");
@@ -165,6 +167,9 @@ public class RoleResourceAccessAuthorizer {
                     open.add("aws:Resource*");
                 } else if (!anyResource && !conditionContext.holds(resource)) {
                     open.add("aws:ResourceTag/*");
+                } else if (!anyResource) {
+                    conditionContext.resourceTagPrefixes(resource)
+                            .forEach(prefix -> open.add(IamPolicyEvaluator.NOT_OPEN + prefix + "*"));
                 }
                 context.put(IamPolicyEvaluator.OPEN_KEYS, open);
                 Optional<String> refused = decision.refusal(new RequestChecks.Check(action, resource,
@@ -177,7 +182,7 @@ public class RoleResourceAccessAuthorizer {
         return Optional.empty();
     }
 
-    /** The checks of the action the request gives, or one on {@code *} when the tables read none. */
+    /** The checks of the action the request gives, on any resource of the operation's type where it names none. */
     private List<RequestChecks.Check> neededChecks(Needed needed, SentRequest request, String partition,
                                                    String region, String accountId) {
         if (needed.on() != null) {
@@ -190,9 +195,21 @@ public class RoleResourceAccessAuthorizer {
                 .filter(check -> needed.action().equalsIgnoreCase(check.action()) && check.unresolved() == null)
                 .toList();
         if (checks.isEmpty() || needed.tags() != null && checks.size() > 1) {
-            return List.of(new RequestChecks.Check(needed.decided(), ANY_RESOURCE, Map.of()));
+            checks = List.of(new RequestChecks.Check(needed.decided(), ANY_RESOURCE, Map.of()));
         }
-        return checks;
+        if (operation == null || needed.tags() != null) {
+            return checks;
+        }
+        String any = anyOf(operation, partition, region, accountId);
+        return checks.stream().map(check -> !ANY_RESOURCE.equals(check.resource()) ? check
+                : new RequestChecks.Check(check.action(), any, check.context(), check.part())).toList();
+    }
+
+    /** The ARN of any resource of the one type AWS gives {@code operation}, or {@code *} where it gives several. */
+    private static String anyOf(String operation, String partition, String region, String accountId) {
+        List<String> formats = RequestResources.arnFormatsOf(operation);
+        return formats.size() != 1 ? ANY_RESOURCE : formats.getFirst().replace("${Partition}", partition)
+                .replace("${Region}", region).replace("${Account}", accountId).replaceAll("\\$\\{\\w+}", ANY_RESOURCE);
     }
 
     /** {@code resource}, or the one of {@code held} it is, where a part of it is open and only one can be meant. */

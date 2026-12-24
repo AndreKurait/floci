@@ -989,6 +989,13 @@ public class IamConditionContextResolver {
         return result;
     }
 
+    /** The prefixes of the condition keys that the tags of {@code resource} give under its own service's types. */
+    public List<String> resourceTagPrefixes(String resource) {
+        String namespace = AwsArnUtils.parse(resource).service();
+        return resourceTagPrefixes(namespace, resource,
+                RequestResourceMembers.table().resourceTagKeys().getOrDefault(namespace, Map.of()));
+    }
+
     /**
      * The resource-tag key prefixes {@code types} gives the namespace's type whose ARN format {@code resource} fits,
      * the longest format where several do (a type whose ARN extends another's is its own); none when it fits none.

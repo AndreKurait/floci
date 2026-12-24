@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -119,6 +120,71 @@ class CfnHandlerAccessTest {
                 on("Allow", "logs:DeleteLogStream", stream + "a|b"))));
 
         assertEquals(Optional.empty(), access.refusal("AWS::Logs::LogStream", Work.DELETE, "a|b", Map.of(), REGION));
+    }
+
+    /**
+     * The EC2 types that open a network or let others into it: running a stack gives nobody the direct request's right,
+     * and what is denied the resource that request is on is denied the stack.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            SecurityGroup | CREATE | CreateSecurityGroup | | {"VpcId": "vpc-1"} | vpc/vpc-1
+            SecurityGroup | UPDATE | AuthorizeSecurityGroupEgress | sg-1 | {} | security-group/sg-1
+            SecurityGroup | TAG | CreateTags | sg-1 | {} | security-group/sg-1
+            SecurityGroup | DELETE | DeleteSecurityGroup | sg-1 | {} | security-group/sg-1
+            SecurityGroupIngress | CREATE | AuthorizeSecurityGroupIngress | | {"GroupId": "sg-1"} | security-group/sg-1
+            SecurityGroupIngress | UPDATE | UpdateSecurityGroupRuleDescriptionsIngress | sgr-1 | {"GroupId": "sg-1"} \
+            | security-group/sg-1
+            SecurityGroupIngress | DELETE | RevokeSecurityGroupIngress | sgr-1 | {} | security-group/*
+            SecurityGroupEgress | CREATE | AuthorizeSecurityGroupEgress | | {"GroupId": "sg-1"} | security-group/sg-1
+            SecurityGroupEgress | UPDATE | UpdateSecurityGroupRuleDescriptionsEgress | sgr-1 | {"GroupId": "sg-1"} \
+            | security-group/sg-1
+            SecurityGroupEgress | DELETE | RevokeSecurityGroupEgress | sgr-1 | {} | security-group/*
+            NetworkAclEntry | UPDATE | ReplaceNetworkAclEntry | acl-1 | {"NetworkAclId": "acl-2"} | network-acl/acl-2
+            NetworkAclEntry | DELETE | DeleteNetworkAclEntry | acl-1 | {} | network-acl/*
+            VPCEndpointServicePermissions | CREATE | ModifyVpcEndpointServicePermissions | | {"ServiceId": "s-1"} \
+            | vpc-endpoint-service/s-1
+            VPCEndpointServicePermissions | UPDATE | ModifyVpcEndpointServicePermissions | s-1 | {} \
+            | vpc-endpoint-service/s-1
+            VPCEndpointServicePermissions | DELETE | ModifyVpcEndpointServicePermissions | s-1 | {} \
+            | vpc-endpoint-service/s-1
+            VPCEndpointService | CREATE | CreateVpcEndpointServiceConfiguration | | {} | vpc-endpoint-service/*
+            VPCEndpointService | UPDATE | ModifyVpcEndpointServiceConfiguration | s-1 | {} | vpc-endpoint-service/s-1
+            VPCEndpointService | DELETE | DeleteVpcEndpointServiceConfigurations | s-1 | {} | vpc-endpoint-service/s-1
+            VPCEndpoint | CREATE | CreateVpcEndpoint | | {"VpcId": "vpc-1"} | vpc/vpc-1
+            VPCEndpoint | UPDATE | ModifyVpcEndpoint | vpce-1 | {} | vpc-endpoint/vpce-1
+            VPCEndpoint | DELETE | DeleteVpcEndpoints | vpce-1 | {} | vpc-endpoint/vpce-1
+            TransitGatewayAttachment | CREATE | CreateTransitGatewayVpcAttachment | | {"VpcId": "vpc-1"} | vpc/vpc-1
+            TransitGatewayAttachment | DELETE | DeleteTransitGatewayVpcAttachment | a-1 | {} \
+            | transit-gateway-attachment/a-1
+            TransitGatewayVpcAttachment | CREATE | CreateTransitGatewayVpcAttachment | | {"VpcId": "vpc-1"} | vpc/vpc-1
+            TransitGatewayVpcAttachment | DELETE | DeleteTransitGatewayVpcAttachment | a-1 | {} \
+            | transit-gateway-attachment/a-1
+            TransitGatewayPeeringAttachment | CREATE | CreateTransitGatewayPeeringAttachment | \
+            | {"TransitGatewayId": "tgw-1"} | transit-gateway/tgw-1
+            TransitGatewayPeeringAttachment | DELETE | DeleteTransitGatewayPeeringAttachment | a-1 | {} \
+            | transit-gateway-attachment/a-1
+            VPCPeeringConnection | CREATE | CreateVpcPeeringConnection | | {"VpcId": "vpc-1"} | vpc/vpc-1
+            VPCPeeringConnection | DELETE | DeleteVpcPeeringConnection | pcx-1 | {} | vpc-peering-connection/pcx-1
+            """)
+    void anEc2TypeNeedsTheActionOfTheDirectRequestOnItsResource(String type, Work work, String action, String id,
+                                                                String properties, String resource) {
+        String arn = "arn:aws:ec2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":" + resource;
+        Function<String, Executable> run = statements -> () -> {
+            CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statements)));
+            JsonNode given = JacksonConfig.jsonMapper().readTree(properties);
+            if (work == Work.CREATE) {
+                access.requireCreate("AWS::EC2::" + type, given, UnaryOperator.identity(), Set.of(), REGION);
+            } else {
+                access.requireChange("AWS::EC2::" + type, List.of(work), given, UnaryOperator.identity(), id,
+                        Map.of(), REGION);
+            }
+        };
+
+        AwsException refused = assertRefused(run.apply(statement("Allow", "cloudformation:*")));
+        assertTrue(refused.getMessage().contains("ec2:" + action), refused.getMessage());
+        assertDoesNotThrow(run.apply(statement("Allow", "ec2:" + action)));
+        assertRefused(run.apply(statement("Allow", "*") + "," + on("Deny", "ec2:*", arn)));
     }
 
     /** Whether a stack's own tags are given to a resource is its type's, so one is neither there nor missing. */

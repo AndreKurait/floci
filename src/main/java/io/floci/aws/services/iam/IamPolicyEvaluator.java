@@ -269,9 +269,12 @@ public class IamPolicyEvaluator {
      * request could be allowed. A condition on one the context gives no value for, or a policy variable naming one, is
      * taken to hold for an Allow and not for a Deny, so an open key alone never refuses. It is for a check beside the
      * one that serves a request, never in its place. It is no condition key: it has no colon, so that no key a request
-     * carries, an identity provider's claim for one, can be it.
+     * carries, an identity provider's claim for one, can be it. A name after {@link #NOT_OPEN} is of keys that are not
+     * open whatever the others say.
      */
     public static final String OPEN_KEYS = "floci-open-keys";
+    /** What a name in {@link #OPEN_KEYS} starts with for the keys it excepts. */
+    public static final String NOT_OPEN = "!";
     /**
      * Present in a request context whose resource is open where its ARN has a {@code *}, for the same question as
      * {@link #OPEN_KEYS}: an Allow applies where its pattern matches some resource the ARN may stand for, a Deny only
@@ -2332,9 +2335,12 @@ public class IamPolicyEvaluator {
 
         boolean has(String key) {
             String lowered = key.toLowerCase(Locale.ROOT);
-            return names.stream().anyMatch(name -> name.endsWith("*")
-                    ? lowered.startsWith(name.substring(0, name.length() - 1)) : lowered.equals(name))
-                    && !given.contains(lowered);
+            return !given.contains(lowered) && names.stream().anyMatch(name -> names(name, lowered))
+                    && names.stream().noneMatch(name -> name.startsWith(NOT_OPEN) && names(name.substring(1), lowered));
+        }
+
+        private static boolean names(String name, String key) {
+            return name.endsWith("*") ? key.startsWith(name.substring(0, name.length() - 1)) : key.equals(name);
         }
     }
 

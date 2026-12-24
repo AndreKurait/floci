@@ -964,6 +964,11 @@ public class Ec2PrivateLinkService {
         return findOwned(region, serviceId).orElseThrow(() -> serviceNotFound(serviceId));
     }
 
+    /** Whether the endpoint service is the caller's in the Region. */
+    boolean owns(String region, String serviceId) {
+        return findOwned(region, serviceId).isPresent();
+    }
+
     private Optional<VpcEndpointServiceConfiguration> findOwned(String region, String serviceId) {
         String account = regionResolver.getAccountId();
         return services.getForAccount(account, key(region, serviceId))
