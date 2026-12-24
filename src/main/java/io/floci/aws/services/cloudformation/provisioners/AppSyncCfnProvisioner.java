@@ -108,6 +108,8 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             Pattern.compile(AppSyncResourceType.FUNCTION.resource("([^/]+)", "([^/]+)"));
     private static final Pattern RESOLVER_ARN =
             Pattern.compile(AppSyncResourceType.RESOLVER.resource("([^/]+)", "([^/]+)", "([^/]+)"));
+    private static final Pattern API_KEY_ARN =
+            Pattern.compile(AppSyncResourceType.API_KEY.resource("([^/]+)", "([^/]+)"));
 
     /**
      * Properties whose value is a free-form map, not a shape with member names: their keys are data
@@ -471,6 +473,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
     // ── ApiKey ───────────────────────────────────────────────────────────────
 
     private void provisionApiKey(StackResource r, JsonNode props, ProvisionContext ctx) {
+        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         Map<String, Object> req = camelisedProperties(props, ctx);
         String apiId = requiredApiId(req, API_KEY);
 
@@ -496,6 +499,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("ApiKeyId", key.getId());
         r.getAttributes().put("Arn", keyArn);
         r.getAttributes().put("ApiId", apiId);
+        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     // ── Rollback ─────────────────────────────────────────────────────────────
@@ -716,6 +720,11 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
                 Matcher parts = arnParts(RESOLVER_ARN, physicalId);
                 CfnDeletes.safeDelete("AppSync resolver", parts.group(3),
                         () -> appSyncService.deleteResolver(parts.group(1), parts.group(2), parts.group(3)), NOT_FOUND);
+            }
+            case API_KEY -> {
+                Matcher parts = arnParts(API_KEY_ARN, physicalId);
+                CfnDeletes.safeDelete("AppSync API key", parts.group(2),
+                        () -> appSyncService.deleteApiKey(parts.group(1), parts.group(2)), NOT_FOUND);
             }
             default -> throw new IllegalStateException("AppSyncCfnProvisioner replaces no " + resourceType);
         }

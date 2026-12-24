@@ -1359,7 +1359,7 @@ class AppSyncCfnProvisionerTest {
         r.getAttributes().put("ApiId", API_ID);
 
         provisioner.provision(r, mapper.readTree("{\"ApiId\":\"" + API_ID + "\",\"Expires\":1900000000}"),
-                updateCtx("da2-key", "{\"ApiId\":\"" + API_ID + "\",\"Description\":\"old\","
+                updateCtx(API_ARN + "/apikeys/da2-key", "{\"ApiId\":\"" + API_ID + "\",\"Description\":\"old\","
                         + "\"Expires\":1900000000}"));
 
         assertTrue(provisioner.rollbackUpdate(r));
@@ -1386,7 +1386,7 @@ class AppSyncCfnProvisionerTest {
         r.getAttributes().put("ApiId", API_ID);
 
         provisioner.provision(r, mapper.readTree("{\"ApiId\":\"" + API_ID + "\",\"Expires\":1950000000}"),
-                updateCtx("da2-key", "{\"ApiId\":\"" + API_ID + "\",\"Expires\":1900000000}"));
+                updateCtx(API_ARN + "/apikeys/da2-key", "{\"ApiId\":\"" + API_ID + "\",\"Expires\":1900000000}"));
         provisioner.rollbackUpdate(r);
 
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
@@ -1408,7 +1408,8 @@ class AppSyncCfnProvisionerTest {
 
         onRealService.provision(r, mapper.readTree("{\"ApiId\":\"" + created.getApiId()
                         + "\",\"Description\":\"after\",\"Expires\":" + laterExpiry + "}"),
-                updateCtx(key.getId(), "{\"ApiId\":\"" + created.getApiId() + "\",\"Description\":\"before\","
+                updateCtx("arn:aws:appsync:eu-west-1:000000000000:apis/" + created.getApiId() + "/apikeys/" + key.getId(),
+                        "{\"ApiId\":\"" + created.getApiId() + "\",\"Description\":\"before\","
                         + "\"Expires\":" + soonExpiry + "}"));
         // Three hours on, the prior expiry is under a day away, which the service no longer accepts.
         time.advance(Duration.ofHours(3));
@@ -1535,17 +1536,22 @@ class AppSyncCfnProvisionerTest {
     }
 
     @Test
-    void aReplacementLeavesNoSnapshotAndKeepsTheUnsupportedAnswer() throws Exception {
+    void aReplacementLeavesNoSnapshotAndRollsBackByDeletingTheNewKey() throws Exception {
         ApiKey created = new ApiKey();
         created.setId("da2-new");
         when(appSync.createApiKey(eq("other-api"), any())).thenReturn(created);
         StackResource r = resource("AWS::AppSync::ApiKey", "GraphQlApiKey");
         r.getAttributes().put("ApiId", API_ID);
 
-        provisioner.provision(r, mapper.readTree("{\"ApiId\":\"other-api\"}"), updateCtx("da2-key"));
+        provisioner.provision(r, mapper.readTree("{\"ApiId\":\"other-api\"}"),
+                updateCtx(API_ARN + "/apikeys/da2-key"));
 
         assertFalse(r.getAttributes().containsKey(SNAPSHOT));
-        assertFalse(provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+        // Catches: the rollback deleting the key the stack still names, or leaving the new one standing.
+        verify(appSync).deleteApiKey("other-api", "da2-new");
+        verify(appSync, never()).deleteApiKey(API_ID, "da2-key");
+        assertEquals(API_ARN + "/apikeys/da2-key", r.getPhysicalId());
     }
 
     @Test

@@ -38,7 +38,7 @@ AWS::AppConfig::Deployment	provisioner
 AWS::AppConfig::DeploymentStrategy	engine
 AWS::AppConfig::Environment	engine
 AWS::AppConfig::HostedConfigurationVersion	provisioner
-AWS::AppSync::ApiKey	unchecked:not read yet
+AWS::AppSync::ApiKey	provisioner
 AWS::AppSync::DataSource	provisioner
 AWS::AppSync::DomainName	engine
 AWS::AppSync::DomainNameApiAssociation	engine
