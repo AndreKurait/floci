@@ -199,7 +199,7 @@ AWS::ECR::Repository	provisioner
 AWS::ECR::RepositoryCreationTemplate	engine
 AWS::ECS::CapacityProvider	engine
 AWS::ECS::Cluster	engine
-AWS::ECS::ClusterCapacityProviderAssociations	unchecked:not read yet
+AWS::ECS::ClusterCapacityProviderAssociations	engine
 AWS::ECS::Service	engine
 AWS::ECS::TaskDefinition	engine
 AWS::EFS::AccessPoint	engine
