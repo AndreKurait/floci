@@ -238,26 +238,57 @@ class PreInitializedEnvironmentsTest {
         verify(launcher, after(200).never()).launch(orders);
     }
 
+    // Catches: a call five minutes after the last one, whose function has to start again.
     @Test
-    void anEnvironmentStaysUntilItsFirstCallAndIsWarmLikeAnyOtherAfterIt() {
+    void asManyAsTheConfigurationSaysStayWarmHoweverLongNoCallComes() {
         start("orders");
         LambdaFunction orders = function("orders");
-        ContainerHandle environment = environment("only");
-        when(launcher.launch(orders)).thenReturn(environment);
+        when(launcher.launch(orders)).thenReturn(environment("early"), environment("second"));
         pool.deployed(orders, null);
-        awaitWaiting(environment);
+        await().until(() -> pool.awaitsFirstCall("orders"));
 
         clock.advance(IDLE_TIMEOUT.multipliedBy(10));
         pool.evictIdleContainers();
-        verify(launcher, never()).stop(environment);
+        verify(launcher, never()).stop(any());
 
-        pool.release(pool.acquire(orders));
-        clock.advance(IDLE_TIMEOUT);
+        ContainerHandle one = pool.acquire(orders);
+        ContainerHandle other = pool.acquire(orders);
+        pool.release(one);
+        pool.release(other);
+        clock.advance(IDLE_TIMEOUT.multipliedBy(10));
         pool.evictIdleContainers();
-        verify(launcher).stop(environment);
+        verify(launcher, times(1)).stop(any());
+        pool.acquire(orders);
+        verify(launcher, times(2)).launch(orders);
     }
 
-    /** That call is its first one, so it is stopped like any other when none follows. */
+    @Test
+    void anAliasThatMovesKeepsNothingWarmOfTheVersionBefore() {
+        start("orders:live");
+        LambdaFunction before = version(1);
+        LambdaFunction after = version(2);
+        ContainerHandle first = environment("first");
+        ContainerHandle second = environment("second");
+        when(launcher.launch(before)).thenReturn(first);
+        when(launcher.launch(after)).thenReturn(second);
+        pool.deployed(before, "live");
+        awaitWaiting(first);
+        pool.deployed(after, "live");
+        awaitWaiting(second);
+
+        clock.advance(IDLE_TIMEOUT);
+        pool.evictIdleContainers();
+
+        verify(launcher).stop(first);
+        verify(launcher, never()).stop(second);
+    }
+
+    private static LambdaFunction version(int number) {
+        LambdaFunction version = function("orders");
+        version.setFunctionArn(version.getFunctionArn() + ":" + number);
+        return version;
+    }
+
     @Test
     void anEnvironmentThatIsReadyWhileACallWaitsForItsOwnServesThatCall() throws Exception {
         start("orders");
@@ -280,9 +311,6 @@ class PreInitializedEnvironmentsTest {
         pool.leaveOwn(orders, own);
         pool.release(ahead);
         assertFalse(pool.awaitsFirstCall("orders"));
-        clock.advance(IDLE_TIMEOUT);
-        pool.evictIdleContainers();
-        verify(launcher).stop(ahead);
     }
 
     @Test

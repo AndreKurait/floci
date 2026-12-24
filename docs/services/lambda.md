@@ -1397,9 +1397,8 @@ Each entry is `NAME[:QUALIFIER][=COUNT]`:
 
 The first entry that matches counts. The environments start in the background when the function is created or
 updated, the version published or the alias pointed at it, and calls that are starting an environment go first.
-Each stays until its first call, longer than `container-idle-timeout-seconds` if need be; after that it is a warm
-container like any other. One that fails to initialize is started once more. If that fails too, the first call starts
-its own as usual.
+As many stay warm, also when no call comes for longer than `container-idle-timeout-seconds`. One that fails to
+initialize is started once more. If that fails too, the first call starts its own as usual.
 
 An environment that starts this early runs its initialization code before resources that are created later exist.
 If that code reads one of them, leave the function out. With `ephemeral: true` the setting has no effect.
@@ -1421,7 +1420,8 @@ happens when none is available: "Lambda creates a new execution environment inst
 
 !!! note
     After an invocation the container stays warm so the next call skips the cold start, and is
-    reaped only after `container-idle-timeout-seconds` of inactivity. Each function keeps up to
+    reaped only after `container-idle-timeout-seconds` of inactivity, a few at a time so that calls
+    which start an environment go first. Each function keeps up to
     `warm-pool-max-per-function` idle containers across its versions within its account and region,
     independently of same-named functions owned elsewhere. Without a global cap, nothing limits the sum: a stack of many
     functions that fan out through streams and triggers can accumulate one warm container per

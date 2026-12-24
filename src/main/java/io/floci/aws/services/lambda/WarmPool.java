@@ -62,7 +62,7 @@ import java.util.function.Predicate;
  * alias are too busy for takes one of them in the same way.
  *
  * In the first mode, the functions {@code pre-initialized-functions} names get environments when they are deployed,
- * ahead of their calls. Each stays in the pool until its first call.
+ * ahead of their calls. As many stay in the pool, however long no call comes.
  */
 @ApplicationScoped
 @Startup
@@ -82,6 +82,11 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
      * returns. The start takes far longer than this and holds up the launches that share Docker with it.
      */
     long freedFirstMillis = 50;
+    /**
+     * How many idle environments are stopped together. Docker takes one container after another out of its network, so a
+     * call that starts an environment meanwhile waits behind them.
+     */
+    private static final int EVICTED_TOGETHER = 4;
     /** How often a call whose own environment did not start looks whether another one is still at work. */
     private static final long FREED_CHECK_MILLIS = 20;
 
@@ -97,6 +102,8 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     /** Few environments initialize ahead of calls at once, so that they leave the machine to the calls. */
     private final Semaphore initializingAhead =
             new Semaphore(Math.max(1, Runtime.getRuntime().availableProcessors() / 8));
+    /** The environments that stay in the pool, by the function and the qualifier that calls name to reach them. */
+    private final Map<String, Kept> kept = new ConcurrentHashMap<>();
     /** The environments in the pool that no call has used yet. */
     private final Set<ContainerHandle> awaitingFirstCall = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, PoolState> poolStates = new ConcurrentHashMap<>();
@@ -159,6 +166,9 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     }
 
     private record OwnStart(Lease lease, CompletableFuture<ContainerHandle> freed) {
+    }
+
+    private record Kept(String environmentKey, int environments) {
     }
 
     private record IdleEntry(PoolState poolState, String environmentKey,
@@ -837,6 +847,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
             }
             lease = lease(fn);
         }
+        kept.put(functionScope(fn) + ":" + qualifier, new Kept(lease.environmentKey(), environments));
         for (int i = 0; i < environments; i++) {
             Thread.ofVirtual().name("lambda-pre-initialize").start(() -> initializeAhead(fn, lease, admission));
         }
@@ -1373,8 +1384,10 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     }
 
     void evictIdleContainers() {
+        LifecycleState admission;
         synchronized (capLock) {
-            if (config == null || lifecycleState.stopped) {
+            admission = lifecycleState;
+            if (config == null || admission.stopped) {
                 return;
             }
         }
@@ -1385,38 +1398,52 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         if (idleTimeoutMs <= 0 || config.services().lambda().ephemeral()) {
             return;
         }
-        long now = clock.millis();
-        List<ContainerHandle> evicting = new ArrayList<>();
-
-        for (Map.Entry<String, PoolState> entry : poolStates.entrySet()) {
-            String functionName = entry.getKey();
-            PoolState poolState = entry.getValue();
-            List<ContainerHandle> toEvict = new ArrayList<>();
-
-            synchronized (poolState) {
-                for (ArrayDeque<ContainerHandle> idle : poolState.idleByEnvironment.values()) {
-                    idle.removeIf(handle -> {
-                        if (handle.getState() == ContainerState.WARM && !awaitingFirstCall.contains(handle)
-                                && (now - handle.getLastUsedMs()) >= idleTimeoutMs) {
-                            toEvict.add(handle);
-                            return true;
-                        }
-                        return false;
-                    });
+        try {
+            while (true) {
+                yieldToCalls(admission);
+                List<ContainerHandle> evicting = takeIdle(clock.millis() - idleTimeoutMs);
+                if (evicting.isEmpty()) {
+                    return;
                 }
-                poolState.idleByEnvironment.values().removeIf(ArrayDeque::isEmpty);
+                stopEvicted(evicting);
             }
-
-            if (!toEvict.isEmpty()) {
-                LOG.infov("Evicting {0} idle container(s) for function: {1}", toEvict.size(), functionName);
-                evicting.addAll(toEvict);
-            }
+        } catch (InterruptedException shutdown) {
+            Thread.currentThread().interrupt();
         }
-        stopEvicted(evicting);
     }
 
     /**
-     * Stops one sweep's evicted containers together and waits for all of them. A VPC function's container
+     * Takes up to {@link #EVICTED_TOGETHER} environments out of the pool that no call has used since {@code idleSince}.
+     * The others stay for calls until their turn comes, and as many of an environment as are {@link #kept} for good.
+     */
+    private List<ContainerHandle> takeIdle(long idleSince) {
+        List<ContainerHandle> taken = new ArrayList<>();
+        for (Map.Entry<String, PoolState> entry : poolStates.entrySet()) {
+            PoolState poolState = entry.getValue();
+            int before = taken.size();
+            synchronized (poolState) {
+                poolState.idleByEnvironment.forEach((environmentKey, idle) -> {
+                    int stay = kept.values().stream().filter(one -> one.environmentKey().equals(environmentKey))
+                            .mapToInt(Kept::environments).sum();
+                    for (ContainerHandle handle : List.copyOf(idle)) {
+                        if (taken.size() < EVICTED_TOGETHER && idle.size() > stay
+                                && handle.getState() == ContainerState.WARM && handle.getLastUsedMs() <= idleSince) {
+                            idle.remove(handle);
+                            taken.add(handle);
+                        }
+                    }
+                });
+                poolState.idleByEnvironment.values().removeIf(ArrayDeque::isEmpty);
+            }
+            if (taken.size() > before) {
+                LOG.infov("Evicting {0} idle container(s) for function: {1}", taken.size() - before, entry.getKey());
+            }
+        }
+        return taken;
+    }
+
+    /**
+     * Stops the containers together and waits for all of them. A VPC function's container
      * retires a security-group protected endpoint, and retirements that overlap share one refresh of every
      * peer's policy; stopped one after another, each eviction paid for a refresh of its own.
      */
