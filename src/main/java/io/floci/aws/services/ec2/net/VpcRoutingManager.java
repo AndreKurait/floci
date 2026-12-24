@@ -799,7 +799,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         return address.address;
     }
 
-    public synchronized Optional<String> publicAddress(String account, String region, String eni) {
+    /** Without the monitor, which a pass over many namespaces holds for seconds: Floci's DNS answers with it. */
+    public Optional<String> publicAddress(String account, String region, String eni) {
         PublicAddress address = publicAddresses.get(key(account, region, eni));
         return address == null ? Optional.empty() : Optional.of(address.address);
     }
