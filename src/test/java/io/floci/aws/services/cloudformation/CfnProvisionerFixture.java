@@ -970,7 +970,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2PlacementGroupCfnProvisioner(mock(Ec2PlacementGroupService.class)));
                 discovered.add(new Ec2NetworkAclCfnProvisioner(ec2Service));
                 discovered.add(new Ec2SecurityGroupCfnProvisioner(ec2Service));
-                discovered.add(new Ec2SecurityGroupRuleCfnProvisioner(ec2Service));
+                discovered.add(new Ec2SecurityGroupRuleCfnProvisioner(ec2Service, access));
                 discovered.add(new Ec2InstanceCfnProvisioner(ec2Service, access));
                 discovered.add(new Ec2LaunchTemplateCfnProvisioner(ec2Service));
                 discovered.add(new Ec2NetworkCfnProvisioner(ec2Service));

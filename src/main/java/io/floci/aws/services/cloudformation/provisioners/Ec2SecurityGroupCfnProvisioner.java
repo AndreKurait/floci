@@ -155,6 +155,12 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
                     implicitEgress.isEmpty() ? sg.getIpPermissionsEgress() : List.of(), engine, peerGroupId,
                     r.getAttributes().get(EGRESS_RULES_ATTR),
                     rule -> firstEgress && isDefaultEgress(rule));
+            if (!reused) {
+                // CreateSecurityGroup tags the group it makes, so its rules are asked for with its tags on it.
+                Ec2Tags.reconcileOwned(ec2Service, region, groupId, ownedTags, desiredTags);
+            }
+            requireRuleCalls(r, ctx, groupId, ingress, egress,
+                    !implicitEgress.isEmpty() || initialEgressDescription != null);
             if (reused && ctx.isUpdate()) {
                 snapshotInPlace(r, region, groupId, sg.getMaxRules(), ingress, egress, ownedTags, desiredTags);
             }
@@ -179,7 +185,9 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
                 ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
             }
             describeRules(region, groupId, ingress.describe(), egress.describe());
-            Ec2Tags.reconcileOwned(ec2Service, region, groupId, ownedTags, desiredTags);
+            if (reused) {
+                Ec2Tags.reconcileOwned(ec2Service, region, groupId, ownedTags, desiredTags);
+            }
             putRuleKeys(r, INGRESS_RULES_ATTR, ingress.declaredKeys());
             putRuleKeys(r, EGRESS_RULES_ATTR, egress.declaredKeys());
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
@@ -256,6 +264,26 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
      */
     private record RulePlan(List<IpPermission> authorize, List<IpPermission> revoke, List<IpPermission> describe,
                             List<IpPermission> described, Set<String> declaredKeys) {
+    }
+
+    /**
+     * Requires each request on the group's rules that the plans take. {@code replacesDefault} says that a new group's
+     * default egress rule goes for the declared ones, which takes a revoke and an authorize.
+     */
+    private static void requireRuleCalls(StackResource r, ProvisionContext ctx, String groupId, RulePlan ingress,
+                                         RulePlan egress, boolean replacesDefault) {
+        Map<String, Boolean> calls = new LinkedHashMap<>();
+        calls.put("ec2:RevokeSecurityGroupIngress", !ingress.revoke().isEmpty());
+        calls.put("ec2:AuthorizeSecurityGroupIngress", !ingress.authorize().isEmpty());
+        calls.put("ec2:UpdateSecurityGroupRuleDescriptionsIngress", !ingress.describe().isEmpty());
+        calls.put("ec2:RevokeSecurityGroupEgress", replacesDefault || !egress.revoke().isEmpty());
+        calls.put("ec2:AuthorizeSecurityGroupEgress", replacesDefault || !egress.authorize().isEmpty());
+        calls.put("ec2:UpdateSecurityGroupRuleDescriptionsEgress", !egress.describe().isEmpty());
+        calls.forEach((operation, made) -> {
+            if (made) {
+                ctx.requireCall(r, operation, MAPPER.createObjectNode().put("GroupId", groupId));
+            }
+        });
     }
 
     private void describeRules(String region, String groupId, List<IpPermission> ingress, List<IpPermission> egress) {

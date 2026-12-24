@@ -118,6 +118,7 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
         Boolean privateDns = privateDnsEnabled(props, ctx);
         String addressType = ipAddressType(props, ctx);
         VpcEndpointDnsOptions dns = dnsOptions(props, ctx);
+        requireJoined(r, held, routeTables, subnets, groups, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         Map<String, String> currentTags = Ec2Tags.current(ec2Service, region, id);
@@ -135,6 +136,27 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
             Ec2Tags.reconcileOwned(ec2Service, region, id, owned, tags, currentTags);
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         });
+    }
+
+    /** Requires the change of what the endpoint is joined to, which is asked for on each of those too. */
+    private static void requireJoined(StackResource r, VpcEndpoint held, List<String> routeTables, List<String> subnets,
+                                      List<String> groups, ProvisionContext ctx) {
+        ObjectNode request = MAPPER.createObjectNode();
+        put(request, "RouteTableIds", held.getRouteTableIds(), routeTables);
+        put(request, "SubnetIds", held.getSubnetIds(), subnets);
+        put(request, "SecurityGroupIds", held.getSecurityGroupIds(), groups);
+        if (!request.isEmpty()) {
+            ctx.requireCall(r, "ec2:ModifyVpcEndpoint", request.put("VpcEndpointId", held.getVpcEndpointId()));
+        }
+    }
+
+    private static void put(ObjectNode request, String ids, List<String> before, List<String> after) {
+        if (!without(after, before).isEmpty()) {
+            without(after, before).forEach(request.putArray("Add" + ids)::add);
+        }
+        if (!without(before, after).isEmpty()) {
+            without(before, after).forEach(request.putArray("Remove" + ids)::add);
+        }
     }
 
     private static List<String> without(List<String> values, List<String> others) {

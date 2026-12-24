@@ -2,17 +2,23 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
@@ -104,6 +110,44 @@ class Ec2VpcEndpointServiceCfnProvisionerTest {
                 () -> provisioner.provision(resource, props("{\"PayerResponsibility\": \"Consumer\"}"), ctx(null)));
 
         assertEquals("InvalidParameterValue", refused.getErrorCode());
+    }
+
+    @Test
+    void aServiceWhosePayerItsCallerMayNotSetIsNotLeftBehind() {
+        service();
+
+        StackResource refused = provisionAs("AWS::EC2::VPCEndpointService", null, "{\"PayerResponsibility\":"
+                + "\"ServiceOwner\"}", null, "ec2:CreateVpcEndpointServiceConfiguration", "*");
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertTrue(refused.getStatusReason().contains("ec2:ModifyVpcEndpointServicePayerResponsibility"),
+                refused.getStatusReason());
+        verify(privateLink).delete(REGION, List.of(SERVICE_ID));
+        verify(privateLink, never()).modifyPayerResponsibility(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void permissionsMoveToAnotherServiceOnlyWhereTheOldOnesMayBeRevoked() {
+        String permissions = "{\"ServiceId\":\"%s\",\"AllowedPrincipals\":[\"*\"]}";
+
+        StackResource refused = provisionAs("AWS::EC2::VPCEndpointServicePermissions", "vpce-svc-old",
+                permissions.formatted(SERVICE_ID), permissions.formatted("vpce-svc-old"),
+                "ec2:ModifyVpcEndpointServicePermissions", "arn:aws:ec2:*:*:vpc-endpoint-service/" + SERVICE_ID);
+
+        assertTrue(refused.getStatusReason().contains("vpc-endpoint-service/vpce-svc-old"), refused.getStatusReason());
+        verify(privateLink, never()).replaceAllPermissions(anyString(), anyString(), any(), any());
+    }
+
+    private StackResource provisionAs(String type, String prior, String properties, String priorProperties,
+                                      String action, String resource) {
+        CfnResourceAccess access = CfnResourceAccesses.enforcing("""
+                {"Statement": {"Effect": "Allow", "Action": "%s", "Resource": "%s"}}""".formatted(action, resource));
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
+                mock(CfnDynamicReferences.class), null, access).provision("Resource", type, props(properties),
+                CloudFormationTemplateEngine.standalone("000000000000", REGION, "my-stack", mapper, value -> value),
+                REGION, "000000000000", "my-stack", prior, prior == null ? null : Map.of(), event -> { },
+                priorProperties == null ? null : props(priorProperties));
     }
 
     @Test

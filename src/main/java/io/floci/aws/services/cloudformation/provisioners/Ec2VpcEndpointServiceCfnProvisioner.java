@@ -8,7 +8,10 @@ import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -62,8 +65,10 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
                 ctx.resolveStringList(props, "SupportedIpAddressTypes"),
                 ctx.resolveStringList(props, "SupportedRegions"),
                 Ec2Tags.validatedTags(tags), null);
+        String payerResponsibility = blankToNull(ctx.resolveOptional(props, "PayerResponsibility"));
         VpcEndpointServiceConfiguration service;
         if (ctx.isUpdate()) {
+            requireUpdate(r, spec, payerResponsibility, ctx.changes(SERVICE, props), ctx);
             privateLink.update(region, ctx.priorPhysicalId(), spec);
             Ec2Tags.reconcileOwned(ec2Service, region, ctx.priorPhysicalId(),
                     Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), tags);
@@ -71,12 +76,19 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
         } else {
             service = privateLink.create(region, spec);
         }
-        String payerResponsibility = blankToNull(ctx.resolveOptional(props, "PayerResponsibility"));
+        String serviceId = service.getServiceId();
+        r.setPhysicalId(serviceId);
         if (payerResponsibility != null) {
-            privateLink.modifyPayerResponsibility(region, service.getServiceId(), payerResponsibility);
+            boolean made = !ctx.isUpdate();
+            CfnRollback.guarded(r, ctx, made, () -> privateLink.delete(region, List.of(serviceId)), () -> { },
+                    () -> {
+                        if (made) {
+                            requirePayer(r, serviceId, payerResponsibility, ctx);
+                        }
+                        privateLink.modifyPayerResponsibility(region, serviceId, payerResponsibility);
+                    });
         }
         Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, tags);
-        r.setPhysicalId(service.getServiceId());
         r.getAttributes().put("ServiceId", service.getServiceId());
         for (String member : List.of("Name", "State", "Type", "Value")) {
             r.getAttributes().remove("PrivateDnsNameConfiguration." + member);
@@ -88,6 +100,36 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
             r.getAttributes().put("PrivateDnsNameConfiguration.Type", "TXT");
             r.getAttributes().put("PrivateDnsNameConfiguration.Value", service.getPrivateDnsVerificationValue());
         }
+    }
+
+    /** Requires each request the changed properties take: who pays has its own. */
+    private static void requireUpdate(StackResource r, Ec2PrivateLinkService.ServiceSpec spec,
+                                      String payerResponsibility, PropertyChanges changes, ProvisionContext ctx) {
+        Set<String> written = new HashSet<>(changes.written());
+        written.remove("Tags");
+        if (written.remove("PayerResponsibility") && payerResponsibility != null) {
+            requirePayer(r, ctx.priorPhysicalId(), payerResponsibility, ctx);
+        }
+        if (!written.isEmpty()) {
+            ObjectNode request = JsonNodeFactory.instance.objectNode().put("ServiceId", ctx.priorPhysicalId());
+            if (written.contains("AcceptanceRequired") && spec.acceptanceRequired() != null) {
+                request.put("AcceptanceRequired", spec.acceptanceRequired());
+            }
+            if (written.contains("PrivateDnsName")) {
+                if (spec.privateDnsName() == null) {
+                    request.put("RemovePrivateDnsName", true);
+                } else {
+                    request.put("PrivateDnsName", spec.privateDnsName());
+                }
+            }
+            ctx.requireCall(r, "ec2:ModifyVpcEndpointServiceConfiguration", request);
+        }
+    }
+
+    private static void requirePayer(StackResource r, String serviceId, String payerResponsibility,
+                                     ProvisionContext ctx) {
+        ctx.requireCall(r, "ec2:ModifyVpcEndpointServicePayerResponsibility", JsonNodeFactory.instance.objectNode()
+                .put("ServiceId", serviceId).put("PayerResponsibility", payerResponsibility));
     }
 
     private void provisionPermissions(StackResource r, JsonNode props, ProvisionContext ctx) {

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -57,6 +58,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     static final String DESCRIPTION_SNAPSHOT_ATTR = "__FlociSgRuleDescription";
 
     private final Ec2Service ec2Service;
+    private final CfnResourceAccess access;
     /**
      * The stack of each rule that a resource made since the start. Resources that are created side by side do not see
      * each other's attributes, so the one that repeats a rule of its stack learns it here.
@@ -66,8 +68,9 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     private final StripedLocks ruleCreation = new StripedLocks(64);
 
     @Inject
-    public Ec2SecurityGroupRuleCfnProvisioner(Ec2Service ec2Service) {
+    public Ec2SecurityGroupRuleCfnProvisioner(Ec2Service ec2Service, CfnResourceAccess access) {
         this.ec2Service = ec2Service;
+        this.access = access;
     }
 
     @Override
@@ -132,6 +135,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         // The rule this one replaces: the prior physical id an update names, else the one the resource records, as
         // upstream reads it, so a description-only change finds the previous rule in either case.
         String previousRuleId = ctx.priorPhysicalId() != null ? ctx.priorPhysicalId() : r.getPhysicalId();
+        boolean hadPrevious = previousRuleId != null && previousRuleId.startsWith("sgr-");
         if (ctx.isUpdate() && groupId != null && !groupId.isBlank()) {
             SecurityGroupRule current = ec2Service.describeSecurityGroupRules(
                             ctx.region(), List.of(groupId), List.of(previousRuleId)).stream()
@@ -156,10 +160,12 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
             }
             if (findSameCidrRule(ctx.region(), groupId, previousRuleId, perm).isEmpty()) {
                 ctx.requireCreate(r, props);
+                if (hadPrevious && !isNamedByAnother(previousRuleId, r, ctx)) {
+                    requireRevoke(ctx.region(), previousRuleId);
+                }
             }
         }
 
-        boolean hadPrevious = previousRuleId != null && previousRuleId.startsWith("sgr-");
         List<SecurityGroupRule> rules;
         try {
             rules = authorize(ingress, ctx, groupId, perm);
@@ -289,8 +295,18 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     }
 
     private void revoke(String region, String ruleId) {
+        requireRevoke(region, ruleId);
         ec2Service.deleteSecurityGroupRule(region, ruleId);
         stackByRuleId.remove(ruleId);
+    }
+
+    /** Requires what revoking the rule needs on its group, which the stack knows by the rule's ID alone. */
+    private void requireRevoke(String region, String ruleId) {
+        if (access.enforces()) {
+            ec2Service.describeSecurityGroupRules(region, List.of(), List.of(ruleId)).forEach(rule -> access.require(
+                    rule.isEgress() ? "ec2:RevokeSecurityGroupEgress" : "ec2:RevokeSecurityGroupIngress",
+                    JacksonConfig.jsonMapper().createObjectNode().put("GroupId", rule.getGroupId()), region));
+        }
     }
 
     private static String stackKey(ProvisionContext ctx) {

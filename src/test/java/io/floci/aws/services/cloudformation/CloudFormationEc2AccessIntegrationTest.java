@@ -1,0 +1,273 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.Filter;
+import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
+import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerSchemeEnum;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerTypeEnum;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/** A stack does to EC2's resources only what whoever runs it may do to them directly. */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFixture {
+
+    private static final String AUTHORIZE = "ec2:AuthorizeSecurityGroupIngress";
+    private static final String REVOKE = "ec2:RevokeSecurityGroupIngress";
+    private static final String CREATE_GROUP = allow("ec2:CreateSecurityGroup", "ec2:CreateTags");
+    private static final String OPEN = "[{\"IpProtocol\":\"tcp\",\"FromPort\":443,\"ToPort\":443,\"CidrIp\":\"%s\"}]";
+
+    private Ec2Client ec2;
+
+    @BeforeEach
+    void client() {
+        ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1, baseUri);
+    }
+
+    @AfterEach
+    void close() {
+        ec2.close();
+    }
+
+    @Test
+    void aGroupIsOpenedOnlyAsItsCallerMayOpenIt() {
+        String open = group("SecurityGroupIngress", "10.0.0.0/8");
+        assertCreateRefused(caller(STACKS_ONLY), open, "ec2:CreateSecurityGroup", "");
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, CREATE_GROUP), open, AUTHORIZE, "");
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, CREATE_GROUP, allow("ec2:AuthorizeSecurityGroupEgress")),
+                group("SecurityGroupEgress", "10.0.0.0/8"), "ec2:RevokeSecurityGroupEgress", "security-group/sg-");
+        deleteStack(root);
+
+        deploy("CreateStack", caller(STACKS_ONLY, CREATE_GROUP, tagged("Allow", AUTHORIZE, "aws:ResourceTag/team",
+                "red")), open, "CREATE_COMPLETE");
+        String id = ec2.describeSecurityGroups(request -> request.filters(filter("tag:team", "red")))
+                .securityGroups().getFirst().groupId();
+
+        String moved = group("SecurityGroupIngress", "172.16.0.0/12");
+        assertUpdateRefused(moved, REVOKE, allow(AUTHORIZE));
+        assertUpdateRefused(moved, AUTHORIZE, allow(REVOKE));
+        assertUpdateRefused(moved, AUTHORIZE, allow(REVOKE, AUTHORIZE),
+                tagged("Deny", AUTHORIZE, "ec2:ResourceTag/team", "red"));
+        assertUpdateRefused(moved, AUTHORIZE, allow(REVOKE), tagged("Allow", AUTHORIZE, "ec2:ResourceTag/cost", "1"));
+        assertEquals(Set.of("10.0.0.0/8"), sources(id, false));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(REVOKE, AUTHORIZE)), moved, "UPDATE_COMPLETE");
+        assertEquals(Set.of("172.16.0.0/12"), sources(id, false));
+
+        String delete = "ec2:DeleteSecurityGroup";
+        assertDeleteRefused(delete, tagged("Allow", delete, "aws:ResourceTag/cost", "1"));
+        assertDeleteRefused(delete, allow(delete), statement("Deny", delete, arn("security-group/" + id)));
+        deleteStack(caller(STACKS_ONLY, allow(delete)));
+    }
+
+    /** A rule lets traffic in or out of a group that another stack may have made: it is asked for on that group. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Ingress", "Egress"})
+    void aRuleIsMadeAndRevokedOnlyOnAGroupItsCallerMayChange(String direction) {
+        boolean egress = "Egress".equals(direction);
+        String authorize = "ec2:AuthorizeSecurityGroup" + direction;
+        String revoke = "ec2:RevokeSecurityGroup" + direction;
+        String id = ec2.createSecurityGroup(request -> request.groupName("shared-" + suffix).description("shared"))
+                .groupId();
+        String type = "AWS::EC2::SecurityGroup" + direction;
+        String rule = "\"GroupId\":\"" + id + "\",\"IpProtocol\":\"tcp\",\"FromPort\":443,\"ToPort\":443,\"CidrIp\":";
+
+        assertCreateRefused(caller(STACKS_ONLY, allow(authorize), statement("Deny", authorize,
+                arn("security-group/" + id))), resource(type, rule + "\"10.1.0.0/16\""), authorize, id);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow(authorize)), resource(type, rule + "\"10.1.0.0/16\""),
+                "CREATE_COMPLETE");
+
+        String moved = resource(type, rule + "\"10.2.0.0/16\"");
+        assertUpdateRefused(moved, revoke, allow(authorize));
+        assertUpdateRefused(moved, revoke, allow(authorize, revoke), statement("Deny", revoke,
+                arn("security-group/" + id)));
+        assertEquals(Set.of("10.1.0.0/16"), sources(id, egress));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(authorize, revoke)), moved, "UPDATE_COMPLETE");
+        assertEquals(Set.of("10.2.0.0/16"), sources(id, egress));
+
+        assertDeleteRefused(revoke, statement("Allow", revoke, arn("security-group/sg-0123456789abcdef0")));
+        deleteStack(caller(STACKS_ONLY, statement("Allow", revoke, arn("security-group/" + id))));
+        assertEquals(Set.of(), sources(id, egress));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS::EC2::TransitGatewayAttachment", "AWS::EC2::TransitGatewayVpcAttachment"})
+    void aVpcIsAttachedAndExtendedOnlyByWhoMay(String type) {
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.7.0.0/16")).vpc().vpcId();
+        String first = subnet(vpc, "10.7.1.0/24", "us-east-1a");
+        String second = subnet(vpc, "10.7.2.0/24", "us-east-1b");
+        String gateway = ec2.createTransitGateway(request -> { }).transitGateway().transitGatewayId();
+        String attached = "\"TransitGatewayId\":\"" + gateway + "\",\"VpcId\":\"" + vpc + "\",\"SubnetIds\":[\""
+                + first;
+        String plain = resource(type, attached + "\"]");
+        String extended = resource(type, attached + (type.contains("Vpc") ? "\"],\"AddSubnetIds\":[\"" : "\",\"")
+                + second + "\"]");
+        String create = "ec2:CreateTransitGatewayVpcAttachment";
+        String modify = "ec2:ModifyTransitGatewayVpcAttachment";
+        String delete = "ec2:DeleteTransitGatewayVpcAttachment";
+
+        assertCreateRefused(caller(STACKS_ONLY, allow(create), statement("Deny", create, arn("vpc/" + vpc))), plain,
+                create, vpc);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow(create)), plain, "CREATE_COMPLETE");
+        String id = ec2.describeTransitGatewayVpcAttachments(request -> request.filters(filter("vpc-id", vpc)))
+                .transitGatewayVpcAttachments().getFirst().transitGatewayAttachmentId();
+
+        assertUpdateRefused(extended, modify, allow(create, delete));
+        assertUpdateRefused(extended, modify, allow(modify), statement("Deny", modify, arn("subnet/" + second)));
+        assertUpdateRefused(extended, modify, tagged("Allow", modify, "aws:ResourceTag/team", "red"));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(modify)), extended, "UPDATE_COMPLETE");
+
+        assertDeleteRefused(delete, allow(delete), statement("Deny", delete, arn("transit-gateway-attachment/" + id)));
+        deleteStack(caller(STACKS_ONLY, allow(delete)));
+    }
+
+    @Test
+    void anEndpointIsMadeChangedAndDeletedOnlyByWhoMay() {
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.8.0.0/16")).vpc().vpcId();
+        String endpoint = "\"VpcId\":\"" + vpc + "\",\"ServiceName\":\"com.amazonaws.us-east-1.s3\"";
+        String limited = resource("AWS::EC2::VPCEndpoint", endpoint + ",\"PolicyDocument\":{\"Statement\":[]}");
+        String modify = "ec2:ModifyVpcEndpoint";
+        String delete = "ec2:DeleteVpcEndpoints";
+
+        assertCreateRefused(caller(STACKS_ONLY), resource("AWS::EC2::VPCEndpoint", endpoint),
+                "ec2:CreateVpcEndpoint", vpc);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("ec2:CreateVpcEndpoint")),
+                resource("AWS::EC2::VPCEndpoint", endpoint), "CREATE_COMPLETE");
+
+        assertUpdateRefused(limited, modify, allow("ec2:CreateVpcEndpoint", delete));
+        assertUpdateRefused(limited, modify, allow(modify), statement("Deny", modify, arn("vpc-endpoint/*")));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(modify)), limited, "UPDATE_COMPLETE");
+        String table = ec2.createRouteTable(request -> request.vpcId(vpc)).routeTable().routeTableId();
+        String routed = resource("AWS::EC2::VPCEndpoint", endpoint + ",\"RouteTableIds\":[\"" + table + "\"]");
+        assertUpdateRefused(routed, modify, allow(modify), statement("Deny", modify, arn("route-table/" + table)));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(modify)), routed, "UPDATE_COMPLETE");
+
+        assertDeleteRefused(delete, tagged("Allow", delete, "aws:ResourceTag/team", "red"));
+        deleteStack(caller(STACKS_ONLY, allow(delete)));
+    }
+
+    /** The service, who pays for it and who may connect to it are each changed by a request of their own. */
+    @Test
+    void anEndpointServiceIsOpenedOnlyByWhoMayOpenIt() {
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.9.0.0/16")).vpc().vpcId();
+        String balancer;
+        try (ElasticLoadBalancingV2Client elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), account,
+                Region.US_EAST_1, baseUri)) {
+            balancer = elb.createLoadBalancer(request -> request.name("svc-" + suffix)
+                    .type(LoadBalancerTypeEnum.NETWORK).scheme(LoadBalancerSchemeEnum.INTERNAL)
+                    .subnets(subnet(vpc, "10.9.1.0/24", "us-east-1a")))
+                    .loadBalancers().getFirst().loadBalancerArn();
+        }
+        String template = """
+                {"Resources": {
+                  "Service": {"Type": "AWS::EC2::VPCEndpointService", "Properties": {
+                    "NetworkLoadBalancerArns": ["%s"]%%s}},
+                  "Permissions": {"Type": "AWS::EC2::VPCEndpointServicePermissions", "Properties": {
+                    "ServiceId": {"Ref": "Service"}, "AllowedPrincipals": ["%%s"]}}}}""".formatted(balancer);
+        String principal = "arn:aws:iam::111122223333:root";
+        String plain = template.formatted("", principal);
+        String unasked = template.formatted(",\"AcceptanceRequired\":false", principal);
+        String paid = template.formatted(",\"PayerResponsibility\":\"ServiceOwner\"", principal);
+        String create = "ec2:CreateVpcEndpointServiceConfiguration";
+        String modify = "ec2:ModifyVpcEndpointServiceConfiguration";
+        String pay = "ec2:ModifyVpcEndpointServicePayerResponsibility";
+        String open = "ec2:ModifyVpcEndpointServicePermissions";
+        String delete = "ec2:DeleteVpcEndpointServiceConfigurations";
+
+        assertCreateRefused(caller(STACKS_ONLY, allow(open)), plain, create, "vpc-endpoint-service/");
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, allow(create, delete)), plain, open, "vpc-endpoint-service/vpce-svc-");
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, allow(create, open)), paid, pay, "vpc-endpoint-service/vpce-svc-");
+        deleteStack(root);
+        assertEquals(List.of(), ec2.describeVpcEndpointServiceConfigurations().serviceConfigurations());
+        deploy("CreateStack", caller(STACKS_ONLY, allow(create, open)), plain, "CREATE_COMPLETE");
+        String service = arn("vpc-endpoint-service/" + ec2.describeVpcEndpointServiceConfigurations()
+                .serviceConfigurations().getFirst().serviceId());
+
+        assertUpdateRefused(unasked, modify, allow(pay, open));
+        assertUpdateRefused(unasked, modify, allow(modify), statement("Deny", modify, service));
+        assertUpdateRefused(paid, pay, allow(modify, open));
+        String everyone = template.formatted("", "*");
+        assertUpdateRefused(everyone, open, allow(modify, pay));
+        assertUpdateRefused(everyone, open, tagged("Allow", open, "aws:ResourceTag/team", "red"));
+        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", open, service)), everyone, "UPDATE_COMPLETE");
+
+        assertDeleteRefused(delete, allow(open));
+        deleteStack(caller(STACKS_ONLY, statement("Allow", delete, service)));
+    }
+
+    private void assertUpdateRefused(String template, String action, String... statements) {
+        deploy("UpdateStack", deployer(statements), template, "UPDATE_ROLLBACK_COMPLETE");
+        String reason = CfnStackWaits.failedResourceReason(stack, root.get("Authorization"));
+        assertThat(reason, containsString("is not authorized to perform: ec2:"));
+        assertThat(reason, containsString(action));
+    }
+
+    private void assertDeleteRefused(String action, String... statements) {
+        cfn("DeleteStack", deployer(statements)).when().post("/").then().statusCode(200);
+        assertThat(CfnStackWaits.awaitStatus(stack, "DELETE_FAILED", root.get("Authorization")).status(),
+                containsString("DELETE_FAILED"));
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+    }
+
+    private Map<String, String> deployer(String... statements) {
+        return caller(STACKS_ONLY, String.join(",", statements));
+    }
+
+    private String group(String direction, String cidr) {
+        return resource("AWS::EC2::SecurityGroup", "\"GroupDescription\":\"stack\",\"Tags\":[{\"Key\":\"team\","
+                + "\"Value\":\"red\"}],\"" + direction + "\":" + OPEN.formatted(cidr));
+    }
+
+    private String subnet(String vpc, String cidr, String zone) {
+        return ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidr).availabilityZone(zone)).subnet()
+                .subnetId();
+    }
+
+    /** The sources of the group's rules on port 443 in that direction. */
+    private Set<String> sources(String group, boolean egress) {
+        List<SecurityGroupRule> rules = ec2.describeSecurityGroupRules(request -> request.filters(
+                filter("group-id", group))).securityGroupRules();
+        return rules.stream().filter(rule -> rule.isEgress() == egress && Integer.valueOf(443).equals(rule.toPort()))
+                .map(SecurityGroupRule::cidrIpv4).collect(Collectors.toSet());
+    }
+
+    private static Filter filter(String name, String value) {
+        return Filter.builder().name(name).values(value).build();
+    }
+
+    private String arn(String resource) {
+        return "arn:aws:ec2:us-east-1:" + account + ":" + resource;
+    }
+
+    private static String tagged(String effect, String action, String key, String value) {
+        return "{\"Effect\":\"" + effect + "\",\"Action\":\"" + action + "\",\"Resource\":\"*\",\"Condition\":{"
+                + "\"StringEquals\":{\"" + key + "\":\"" + value + "\"}}}";
+    }
+}

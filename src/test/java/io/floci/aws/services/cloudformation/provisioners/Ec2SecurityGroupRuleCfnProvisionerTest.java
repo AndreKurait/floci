@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -52,7 +53,8 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     private static final String EGRESS = "AWS::EC2::SecurityGroupEgress";
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
-    private final Ec2SecurityGroupRuleCfnProvisioner provisioner = new Ec2SecurityGroupRuleCfnProvisioner(ec2);
+    private final Ec2SecurityGroupRuleCfnProvisioner provisioner = new Ec2SecurityGroupRuleCfnProvisioner(ec2,
+            CfnResourceAccesses.unchecked());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {

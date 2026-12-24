@@ -171,8 +171,12 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Id", id);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         if (!added.isEmpty() || !removed.isEmpty()) {
+            TransitGatewayVpcAttachmentOptions unchanged = new TransitGatewayVpcAttachmentOptions();
             CfnRollback.guarded(r, ctx, true, () -> ec2.deleteTransitGatewayVpcAttachment(region, id), () -> { },
-                    () -> settleAttachment(region, id, added, removed, new TransitGatewayVpcAttachmentOptions()));
+                    () -> {
+                        requireSettle(r, ctx, id, added, removed, unchanged);
+                        settleAttachment(region, id, added, removed, unchanged);
+                    });
         }
     }
 
@@ -183,6 +187,7 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
         held.getSubnetIds().forEach(snapshot.putArray("subnets")::add);
         snapshot.set("options", MAPPER.valueToTree(held.getOptions()));
         TransitGatewayVpcAttachmentOptions options = attachmentOptions(props, ctx);
+        requireSettle(r, ctx, ctx.priorPhysicalId(), added, removed, options);
         changeInPlace(r, props, ctx, snapshot,
                 () -> settleAttachment(ctx.region(), ctx.priorPhysicalId(), added, removed, options));
     }
@@ -198,9 +203,32 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
         return options;
     }
 
+    /** Requires the request {@link #settleAttachment} makes, where it makes one. */
+    private void requireSettle(StackResource r, ProvisionContext ctx, String id, List<String> added,
+                               List<String> removed, TransitGatewayVpcAttachmentOptions options) {
+        AttachmentChange change = change(ctx.region(), id, added, removed, options);
+        if (change.differs()) {
+            ObjectNode request = MAPPER.createObjectNode().put("TransitGatewayAttachmentId", id);
+            change.more().forEach(request.putArray("AddSubnetIds")::add);
+            change.fewer().forEach(request.putArray("RemoveSubnetIds")::add);
+            ctx.requireCall(r, "ec2:ModifyTransitGatewayVpcAttachment", request);
+        }
+    }
+
     /** Asks for nothing when nothing differs, since only an available attachment can be modified. */
     private void settleAttachment(String region, String id, List<String> added, List<String> removed,
                                   TransitGatewayVpcAttachmentOptions options) {
+        AttachmentChange change = change(region, id, added, removed, options);
+        if (change.differs()) {
+            ec2.modifyTransitGatewayVpcAttachment(region, id, change.more(), change.fewer(), options);
+        }
+    }
+
+    /** The subnets that the attachment gets and loses, and whether these or its options differ from what it has. */
+    private record AttachmentChange(List<String> more, List<String> fewer, boolean differs) { }
+
+    private AttachmentChange change(String region, String id, List<String> added, List<String> removed,
+                                    TransitGatewayVpcAttachmentOptions options) {
         TransitGatewayVpcAttachment held = attachment(region, id);
         List<String> more = without(added, held.getSubnetIds());
         List<String> fewer = removed.stream().filter(held.getSubnetIds()::contains).toList();
@@ -208,9 +236,7 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
         boolean otherOptions = MAPPER.<JsonNode>valueToTree(options).properties().stream()
                 .anyMatch(option -> !option.getValue().isNull()
                         && !option.getValue().equals(heldOptions.path(option.getKey())));
-        if (!more.isEmpty() || !fewer.isEmpty() || otherOptions) {
-            ec2.modifyTransitGatewayVpcAttachment(region, id, more, fewer, options);
-        }
+        return new AttachmentChange(more, fewer, !more.isEmpty() || !fewer.isEmpty() || otherOptions);
     }
 
     private void createRouteTable(StackResource r, JsonNode props, ProvisionContext ctx) {

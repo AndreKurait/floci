@@ -97,6 +97,26 @@ class CloudFormationVpcPeeringEnforcementIntegrationTest extends CloudFormationE
                 "UPDATE_COMPLETE");
     }
 
+    /** Of two VPCs in one account, "the peering request is accepted without a peering role". */
+    @Test
+    void withinOneAccountWhoRunsTheStackAcceptsAndChangesBothSides() {
+        String peer = requester.createVpc(request -> request.cidrBlock("10.3.0.0/16")).vpc().vpcId();
+        String peers = "\"VpcId\":\"" + vpc + "\",\"PeerVpcId\":\"" + peer + "\"";
+        String options = peers + ",\"PeerVpcPeeringConnectionOptions\":{\"AllowDnsResolutionFromRemoteVpc\":true}";
+        String type = "AWS::EC2::VPCPeeringConnection";
+        assertCreateRefused(caller(STACKS_ONLY, PEERS), resource(type, peers), ACCEPT, "/pcx-");
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, PEERS, allow(ACCEPT)), resource(type, options), MODIFY, "/pcx-");
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, PEERS, allow(ACCEPT)), resource(type, peers), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY, PEERS, allow(ACCEPT, "sts:AssumeRole")), resource(type, options),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + MODIFY));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(MODIFY)), resource(type, options), "UPDATE_COMPLETE");
+    }
+
     @Test
     void aCallerWhoMayNotAssumeTheRolePeersNothing() {
         String role = role(PEER, "accept", account, allow(ACCEPT));

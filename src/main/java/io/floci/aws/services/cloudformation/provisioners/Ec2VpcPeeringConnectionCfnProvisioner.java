@@ -85,10 +85,16 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
         r.getAttributes().put("MultipathResilienceStatus", "disabled");
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         CfnRollback.guarded(r, ctx, true, () -> ec2.deleteVpcPeeringConnection(region, id), () -> { }, () -> {
-            asAccepter(made, role, "ec2:AcceptVpcPeeringConnection", Map.of(),
-                    peerRegion -> ec2.acceptVpcPeeringConnection(peerRegion, id));
-            settleOptions(region, id, role, dnsOption(props, "PeerVpcPeeringConnectionOptions", ctx),
-                    dnsOption(props, "VpcPeeringConnectionOptions", ctx));
+            String accept = "ec2:AcceptVpcPeeringConnection";
+            if (withinOneAccount(made)) {
+                access.require(accept, MAPPER.createObjectNode().put("VpcPeeringConnectionId", id),
+                        made.getAccepterVpcInfo().getRegion());
+            }
+            asAccepter(made, role, accept, Map.of(), peerRegion -> ec2.acceptVpcPeeringConnection(peerRegion, id));
+            Boolean accepterDns = dnsOption(props, "PeerVpcPeeringConnectionOptions", ctx);
+            Boolean requesterDns = dnsOption(props, "VpcPeeringConnectionOptions", ctx);
+            requireOwnOptions(r, connection(region, id), accepterDns, requesterDns, ctx);
+            settleOptions(region, id, role, accepterDns, requesterDns);
         });
     }
 
@@ -120,7 +126,7 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
                                           Boolean requesterDns, ProvisionContext ctx) {
         ObjectNode request = MAPPER.createObjectNode();
         if (accepterDns != null && accepterDns != held.isAccepterAllowRemoteVpcDnsResolution()
-                && held.getAccepterVpcInfo().getOwnerId().equals(held.getRequesterVpcInfo().getOwnerId())) {
+                && withinOneAccount(held)) {
             request.putObject("AccepterPeeringConnectionOptions").put(DNS_OPTION, accepterDns);
         }
         if (requesterDns != null && requesterDns != held.isRequesterAllowRemoteVpcDnsResolution()) {
@@ -152,7 +158,7 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
     private void asAccepter(VpcPeeringConnection connection, PeerRole role, String operation,
                             Map<String, String> parameters, Consumer<String> call) {
         VpcPeeringConnectionVpcInfo accepter = connection.getAccepterVpcInfo();
-        if (accepter.getOwnerId().equals(connection.getRequesterVpcInfo().getOwnerId())) {
+        if (withinOneAccount(connection)) {
             call.accept(accepter.getRegion());
             return;
         }
@@ -167,6 +173,10 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
             call.accept(accepter.getRegion());
             return null;
         });
+    }
+
+    private static boolean withinOneAccount(VpcPeeringConnection connection) {
+        return connection.getAccepterVpcInfo().getOwnerId().equals(connection.getRequesterVpcInfo().getOwnerId());
     }
 
     private static Boolean dnsOption(JsonNode props, String name, ProvisionContext ctx) {
