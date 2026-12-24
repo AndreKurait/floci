@@ -19,6 +19,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -47,6 +48,21 @@ class Ec2InstanceCredentialsTest {
                 identity.getEc2InstanceArn());
         assertEquals("arn:" + partition + ":iam::" + ACCOUNT + ":role/aws:ec2-instance", identity.getRoleArn());
         assertEquals(ACCOUNT + ":aws:ec2-instance:i-first", identity.getAssumedRoleId());
+    }
+
+    @Test
+    void theRolesCredentialsCarryWhatTheInstanceIs() {
+        Fixture fixture = fixture();
+        assertEquals(Map.of("ec2:SourceInstanceArn", "arn:aws:ec2:us-east-1:123456789012:instance/i-first",
+                "ec2:RoleDelivery", "2.0"), fixture.get(NOW).getCarriedKeys());
+
+        fixture.instance.setVpcId("vpc-1");
+        fixture.instance.setPrivateIpAddress("10.0.1.5");
+        assertEquals(Map.of("ec2:SourceInstanceArn", "arn:aws:ec2:us-east-1:123456789012:instance/i-first",
+                        "ec2:RoleDelivery", "1.0", "aws:Ec2InstanceSourceVpc", "vpc-1",
+                        "aws:Ec2InstanceSourcePrivateIPv4", "10.0.1.5"),
+                fixture.credentials.get(fixture.instance, "worker", RoleDelivery.IMDS_V1, NOW).orElseThrow()
+                        .credentials().getCarriedKeys());
     }
 
     @Test
