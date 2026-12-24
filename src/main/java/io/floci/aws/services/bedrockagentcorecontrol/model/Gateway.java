@@ -3,6 +3,7 @@ package io.floci.aws.services.bedrockagentcorecontrol.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -24,6 +25,8 @@ public class Gateway {
     private String protocolType;
     private String status;
     private String description;
+    private JsonNode settings;
+    private String clientToken;
     private String workloadIdentityArn;
     private Instant createdAt;
     private Instant updatedAt;
@@ -141,5 +144,22 @@ public class Gateway {
 
     public void setTargets(List<GatewayTarget> targets) {
         this.targets = targets;
+    }
+
+    /** The members a request gives that Floci keeps and returns without acting on them, by their API names. */
+    public JsonNode getSettings() {
+        return settings;
+    }
+
+    public void setSettings(JsonNode settings) {
+        this.settings = settings;
+    }
+
+    public String getClientToken() {
+        return clientToken;
+    }
+
+    public void setClientToken(String clientToken) {
+        this.clientToken = clientToken;
     }
 }

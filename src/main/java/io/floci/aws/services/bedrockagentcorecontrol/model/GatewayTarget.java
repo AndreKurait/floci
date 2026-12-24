@@ -18,6 +18,8 @@ public class GatewayTarget {
     private String status;
     private JsonNode targetConfiguration;
     private String description;
+    private JsonNode settings;
+    private String clientToken;
     private Instant createdAt;
     private Instant updatedAt;
 
@@ -43,6 +45,11 @@ public class GatewayTarget {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    /** What a client speaks to the target, by the kind of its configuration. */
+    public String protocolType() {
+        return targetConfiguration != null && targetConfiguration.has("http") ? "HTTP" : "MCP";
     }
 
     public JsonNode getTargetConfiguration() {
@@ -75,5 +82,22 @@ public class GatewayTarget {
 
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    /** The members a request gives that Floci keeps and returns without acting on them, by their API names. */
+    public JsonNode getSettings() {
+        return settings;
+    }
+
+    public void setSettings(JsonNode settings) {
+        this.settings = settings;
+    }
+
+    public String getClientToken() {
+        return clientToken;
+    }
+
+    public void setClientToken(String clientToken) {
+        this.clientToken = clientToken;
     }
 }

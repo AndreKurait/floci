@@ -107,6 +107,22 @@ Runtimes, runtime endpoints, gateways, memories, harnesses, custom browsers, bro
 code interpreters take tags through `/tags/{resourceArn}`. AWS's own `aws.browser.v1` and
 `aws.codeinterpreter.v1` take none.
 
+## Gateways
+
+A gateway and its targets are stored with the configuration a request gives and are `READY` at once.
+Floci routes no MCP or HTTP traffic through them and applies none of their authorizers,
+interceptors, policy engines or rules.
+
+- `name`, `authorizerType` and `roleArn` are required, and `authorizerConfiguration` for `CUSTOM_JWT`.
+  A second gateway of the same name in the Region is a `ConflictException`, and so is a second target
+  of the same name on a gateway. A repeated `clientToken` answers what the first call created.
+- `UpdateGateway` replaces the whole configuration: an optional member it leaves out is reset. The
+  `name` it gives has to be the one the gateway has.
+- `UpdateGatewayTarget` leaves a member the request does not give as it is. AWS does not document that
+  case.
+- A target's `protocolType` is `HTTP` for an `http` configuration and `MCP` for any other.
+- A rule takes up to three conditions, on principals, paths or models.
+
 ## Memory events
 
 The event data plane is backed by real storage, so what a read returns is what was written rather

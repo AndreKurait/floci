@@ -37,7 +37,8 @@ class BedrockAgentCoreTagLockTest {
                 () -> service.tagByArn(REGION, arn, Map.of("env", "dev")),
                 "untag".equals(other)
                         ? () -> service.untagByArn(REGION, arn, List.of("owner"))
-                        : () -> service.update(gateway.getGatewayId(), null, null, null, "described", REGION));
+                        : () -> service.update(gateway.getGatewayId(), "tagged", "AWS_IAM", ROLE, "described", null,
+                                REGION));
 
         Map<String, String> expected = "untag".equals(other) ? Map.of("env", "dev") : Map.of("owner", "platform", "env", "dev");
         assertEquals(expected, service.getTagsByArn(REGION, arn));

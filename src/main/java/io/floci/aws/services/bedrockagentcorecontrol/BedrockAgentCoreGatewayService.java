@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Gateway;
@@ -14,6 +15,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -35,6 +38,14 @@ public class BedrockAgentCoreGatewayService {
     private static final String LOWER = "abcdefghijklmnopqrstuvwxyz0123456789";
     private static final int DEFAULT_PAGE = 100;
     private static final int MAX_PAGE = 1000;
+    private static final String CUSTOM_JWT = "CUSTOM_JWT";
+    private static final List<String> AUTHORIZER_TYPES =
+            List.of(CUSTOM_JWT, "AWS_IAM", "NONE", "AUTHENTICATE_ONLY");
+    private static final List<String> GATEWAY_SETTINGS = List.of("protocolConfiguration", "authorizerConfiguration",
+            "kmsKeyArn", "customTransformConfiguration", "interceptorConfigurations", "policyEngineConfiguration",
+            "exceptionLevel", "wafConfiguration", "domainOverride", "workloadIdentityTemplateArn");
+    private static final List<String> TARGET_SETTINGS = List.of("credentialProviderConfigurations",
+            "metadataConfiguration", "privateEndpoint", "certificateConfigurations");
 
     private final StorageBackend<String, Gateway> storage;
     private final RegionResolver regionResolver;
@@ -52,14 +63,25 @@ public class BedrockAgentCoreGatewayService {
 
     public Gateway create(String name, String authorizerType, String roleArn, String description,
                           Map<String, String> tags, String region) {
-        if (name == null || name.isBlank()) {
-            throw new AwsException("ValidationException", "name is required", 400);
+        return create(name, authorizerType, roleArn, description, null, tags, null, region);
+    }
+
+    /** Creates a gateway with the settings {@code request} has ({@link Gateway#getSettings}). */
+    public synchronized Gateway create(String name, String authorizerType, String roleArn, String description,
+                                       JsonNode request, Map<String, String> tags, String clientToken,
+                                       String region) {
+        ObjectNode settings = settings(request, GATEWAY_SETTINGS);
+        validate(name, authorizerType, roleArn, settings);
+        List<Gateway> held = storage.scan(k -> k.startsWith(keyPrefix(region)));
+        if (clientToken != null) {
+            for (Gateway gateway : held) {
+                if (clientToken.equals(gateway.getClientToken())) {
+                    return gateway;
+                }
+            }
         }
-        if (authorizerType == null || authorizerType.isBlank()) {
-            throw new AwsException("ValidationException", "authorizerType is required", 400);
-        }
-        if (roleArn == null || roleArn.isBlank()) {
-            throw new AwsException("ValidationException", "roleArn is required", 400);
+        if (held.stream().anyMatch(gateway -> name.equals(gateway.getName()))) {
+            throw new AwsException("ConflictException", "A gateway with name '" + name + "' already exists.", 409);
         }
         Instant now = Instant.now();
         String id = sanitize(name) + "-" + BedrockAgentCoreControllerSupport.random(LOWER, 10);
@@ -71,6 +93,8 @@ public class BedrockAgentCoreGatewayService {
         gateway.setProtocolType("MCP");
         gateway.setStatus(STATUS_READY);
         gateway.setDescription(description);
+        gateway.setSettings(settings);
+        gateway.setClientToken(clientToken);
         gateway.setGatewayUrl("https://" + id + ".gateway." + AwsEndpoints.host("bedrock-agentcore", region));
         gateway.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
                 BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(id)));
@@ -82,6 +106,35 @@ public class BedrockAgentCoreGatewayService {
         }
         storage.put(key(region, id), gateway);
         return gateway;
+    }
+
+    private static void validate(String name, String authorizerType, String roleArn, ObjectNode settings) {
+        if (name == null || name.isBlank()) {
+            throw new AwsException("ValidationException", "name is required", 400);
+        }
+        if (authorizerType == null || authorizerType.isBlank()) {
+            throw new AwsException("ValidationException", "authorizerType is required", 400);
+        }
+        if (!AUTHORIZER_TYPES.contains(authorizerType)) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notInEnum(authorizerType, "authorizerType", AUTHORIZER_TYPES));
+        }
+        if (roleArn == null || roleArn.isBlank()) {
+            throw new AwsException("ValidationException", "roleArn is required", 400);
+        }
+        if (CUSTOM_JWT.equals(authorizerType) && settings.path("authorizerConfiguration").isEmpty()) {
+            throw new AwsException("ValidationException",
+                    "authorizerConfiguration is required when authorizerType is CUSTOM_JWT", 400);
+        }
+    }
+
+    private static ObjectNode settings(JsonNode request, List<String> names) {
+        ObjectNode settings = JsonNodeFactory.instance.objectNode();
+        if (request != null) {
+            names.stream().filter(request::hasNonNull)
+                    .forEach(name -> settings.set(name, request.get(name).deepCopy()));
+        }
+        return settings;
     }
 
     // ── Tagging ──
@@ -122,21 +175,19 @@ public class BedrockAgentCoreGatewayService {
                         "Gateway not found: " + id, 404));
     }
 
+    /** Gives the gateway what the request has in place of all it had: a member left out is reset. */
     public synchronized Gateway update(String id, String name, String authorizerType, String roleArn,
-                          String description, String region) {
+                                       String description, JsonNode request, String region) {
         Gateway gateway = get(id, region);
-        if (name != null) {
-            gateway.setName(name);
+        ObjectNode settings = settings(request, GATEWAY_SETTINGS);
+        validate(name, authorizerType, roleArn, settings);
+        if (!name.equals(gateway.getName())) {
+            throw new AwsException("ValidationException", "The name of a gateway cannot be changed.", 400);
         }
-        if (authorizerType != null) {
-            gateway.setAuthorizerType(authorizerType);
-        }
-        if (roleArn != null) {
-            gateway.setRoleArn(roleArn);
-        }
-        if (description != null) {
-            gateway.setDescription(description);
-        }
+        gateway.setAuthorizerType(authorizerType);
+        gateway.setRoleArn(roleArn);
+        gateway.setDescription(description);
+        gateway.setSettings(settings);
         gateway.setUpdatedAt(Instant.now());
         storage.put(key(region, id), gateway);
         return gateway;
@@ -168,12 +219,22 @@ public class BedrockAgentCoreGatewayService {
 
     // ── Targets ──
 
+    /** Creates a target with the settings {@code request} has ({@link GatewayTarget#getSettings}). */
     public synchronized GatewayTarget createTarget(String gatewayId, String name, JsonNode targetConfiguration,
-                                      String description, String region) {
+                                                   String description, JsonNode request, String clientToken,
+                                                   String region) {
         if (targetConfiguration == null || targetConfiguration.isNull()) {
             throw new AwsException("ValidationException", "targetConfiguration is required", 400);
         }
         Gateway gateway = get(gatewayId, region);
+        if (clientToken != null) {
+            for (GatewayTarget held : gateway.getTargets()) {
+                if (clientToken.equals(held.getClientToken())) {
+                    return held;
+                }
+            }
+        }
+        requireFreeName(gateway, name, null);
         Instant now = Instant.now();
         GatewayTarget target = new GatewayTarget();
         target.setTargetId(BedrockAgentCoreControllerSupport.randomAlphanumeric(10));
@@ -181,6 +242,8 @@ public class BedrockAgentCoreGatewayService {
         target.setStatus(STATUS_READY);
         target.setTargetConfiguration(targetConfiguration);
         target.setDescription(description);
+        target.setSettings(settings(request, TARGET_SETTINGS));
+        target.setClientToken(clientToken);
         target.setCreatedAt(now);
         target.setUpdatedAt(now);
         gateway.getTargets().add(target);
@@ -192,16 +255,29 @@ public class BedrockAgentCoreGatewayService {
         return findTarget(get(gatewayId, region), targetId);
     }
 
-    public synchronized GatewayTarget updateTarget(String gatewayId, String targetId, JsonNode targetConfiguration,
-                                      String description, String region) {
+    /** Changes what the request has of the target and leaves the rest as it is. */
+    public synchronized GatewayTarget updateTarget(String gatewayId, String targetId, String name,
+                                                   JsonNode targetConfiguration, String description,
+                                                   JsonNode request, String region) {
+        GatewayTarget target = getTarget(gatewayId, targetId, region);
+        ObjectNode settings = settings(target.getSettings(), TARGET_SETTINGS);
+        settings.setAll(settings(request, TARGET_SETTINGS));
+        return replaceTarget(gatewayId, targetId, name != null ? name : target.getName(),
+                targetConfiguration != null ? targetConfiguration : target.getTargetConfiguration(),
+                description != null ? description : target.getDescription(), settings, region);
+    }
+
+    /** Gives the target these values in place of all it had. */
+    public synchronized GatewayTarget replaceTarget(String gatewayId, String targetId, String name,
+                                                    JsonNode targetConfiguration, String description,
+                                                    JsonNode settings, String region) {
         Gateway gateway = get(gatewayId, region);
         GatewayTarget target = findTarget(gateway, targetId);
-        if (targetConfiguration != null) {
-            target.setTargetConfiguration(targetConfiguration);
-        }
-        if (description != null) {
-            target.setDescription(description);
-        }
+        requireFreeName(gateway, name, targetId);
+        target.setName(name);
+        target.setTargetConfiguration(targetConfiguration);
+        target.setDescription(description);
+        target.setSettings(settings);
         target.setUpdatedAt(Instant.now());
         storage.put(key(region, gatewayId), gateway);
         return target;
@@ -226,6 +302,14 @@ public class BedrockAgentCoreGatewayService {
                 DEFAULT_PAGE,
                 MAX_PAGE,
                 "ValidationException");
+    }
+
+    private static void requireFreeName(Gateway gateway, String name, String targetId) {
+        if (name != null && gateway.getTargets().stream()
+                .anyMatch(held -> name.equals(held.getName()) && !held.getTargetId().equals(targetId))) {
+            throw new AwsException("ConflictException",
+                    "A target with name '" + name + "' already exists on the gateway.", 409);
+        }
     }
 
     private GatewayTarget findTarget(Gateway gateway, String targetId) {

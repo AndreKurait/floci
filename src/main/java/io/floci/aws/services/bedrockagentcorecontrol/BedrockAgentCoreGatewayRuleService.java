@@ -21,9 +21,16 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class BedrockAgentCoreGatewayRuleService {
+
+    private static final int MAX_CONDITIONS = 3;
+    private static final int MAX_MODELS = 100;
+    private static final int MAX_MODEL = 2048;
+    private static final Pattern MODEL =
+            Pattern.compile("[a-zA-Z0-9\\-._*?@:]+(/[a-zA-Z0-9\\-._*?@:]+)*");
 
     private final StorageBackend<String, ObjectNode> storage;
     private final BedrockAgentCoreGatewayService gatewayService;
@@ -71,8 +78,8 @@ public class BedrockAgentCoreGatewayRuleService {
             throw new AwsException("ValidationException", "priority must be between 1 and 1000000", 400);
         }
         JsonNode conditions = request.get("conditions");
-        if (conditions != null && (!conditions.isArray() || conditions.size() > 2)) {
-            throw new AwsException("ValidationException", "conditions must contain at most 2 items", 400);
+        if (conditions != null && (!conditions.isArray() || conditions.size() > MAX_CONDITIONS)) {
+            throw tooManyConditions();
         }
         if (conditions != null) {
             validateConditions(conditions);
@@ -122,8 +129,8 @@ public class BedrockAgentCoreGatewayRuleService {
         }
         if (request.has("conditions")) {
             JsonNode conditions = request.get("conditions");
-            if (conditions == null || !conditions.isArray() || conditions.size() > 2) {
-                throw new AwsException("ValidationException", "conditions must contain at most 2 items", 400);
+            if (conditions == null || !conditions.isArray() || conditions.size() > MAX_CONDITIONS) {
+                throw tooManyConditions();
             }
             validateConditions(conditions);
             rule.set("conditions", conditions.deepCopy());
@@ -151,6 +158,12 @@ public class BedrockAgentCoreGatewayRuleService {
         return rule.deepCopy();
     }
 
+    /** Puts back {@code rule}, which {@link #get} gave before an update. */
+    public void restore(String gatewayId, String ruleId, ObjectNode rule, String region) {
+        get(gatewayId, ruleId, region);
+        storage.put(key(region, gatewayId, ruleId), rule.deepCopy());
+    }
+
     public ObjectNode delete(String gatewayId, String ruleId, String region) {
         ObjectNode rule = get(gatewayId, ruleId, region);
         storage.delete(key(region, gatewayId, ruleId));
@@ -158,6 +171,11 @@ public class BedrockAgentCoreGatewayRuleService {
         response.put("ruleId", ruleId);
         response.put("status", "DELETING");
         return response;
+    }
+
+    private static AwsException tooManyConditions() {
+        return new AwsException("ValidationException",
+                "conditions must contain at most " + MAX_CONDITIONS + " items", 400);
     }
 
     private static void validateActions(JsonNode actions) {
@@ -279,6 +297,8 @@ public class BedrockAgentCoreGatewayRuleService {
                 }
             } else if (condition.has("matchPrincipals")) {
                 validatePrincipals(condition.get("matchPrincipals"));
+            } else if (condition.has("matchModels")) {
+                validateModels(condition.get("matchModels"));
             } else {
                 throw new AwsException("ValidationException", "condition union member is invalid", 400);
             }
@@ -299,11 +319,30 @@ public class BedrockAgentCoreGatewayRuleService {
             if (arn.length() > 2048 || !arn.matches("(arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}|\\*):(" + IamResourceType.USER.segment() + "|" + IamResourceType.ROLE.segment() + ")/[\\w+=,.@*?/-]+|arn:" + AwsArnUtils.PARTITION_REGEX + ":sts::(\\d{12}|\\*):" + StsResourceType.ASSUMED_ROLE.prefix() + "[\\w+=,.@*?/-]+)")) {
                 throw new AwsException("ValidationException", "iamPrincipal.arn is invalid", 400);
             }
-            if (principal.hasNonNull("operator")) {
-                String operator = JsonNodes.asText(principal.get("operator"));
-                if (!"StringEquals".equals(operator) && !"StringLike".equals(operator)) {
-                    throw new AwsException("ValidationException", "iamPrincipal.operator is invalid", 400);
-                }
+            validateOperator(principal, "iamPrincipal.operator");
+        }
+    }
+
+    private static void validateModels(JsonNode matchModels) {
+        JsonNode anyOf = matchModels == null ? null : matchModels.get("anyOf");
+        if (anyOf == null || !anyOf.isArray() || anyOf.isEmpty() || anyOf.size() > MAX_MODELS) {
+            throw new AwsException("ValidationException",
+                    "matchModels.anyOf must contain between 1 and " + MAX_MODELS + " items", 400);
+        }
+        for (JsonNode model : anyOf) {
+            String value = requiredText(model, "value", "matchModels.value");
+            if (value.length() > MAX_MODEL || !MODEL.matcher(value).matches()) {
+                throw new AwsException("ValidationException", "matchModels.value is invalid", 400);
+            }
+            validateOperator(model, "matchModels.operator");
+        }
+    }
+
+    private static void validateOperator(JsonNode entry, String displayName) {
+        if (entry.hasNonNull("operator")) {
+            String operator = JsonNodes.asText(entry.get("operator"));
+            if (!"StringEquals".equals(operator) && !"StringLike".equals(operator)) {
+                throw new AwsException("ValidationException", displayName + " is invalid", 400);
             }
         }
     }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,8 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 
 @QuarkusTest
@@ -246,6 +249,82 @@ class BedrockAgentCoreGatewayIntegrationTest {
                 .body("description", equalTo("t2"))
                 .body("targetConfiguration.mcp.lambda.arn", equalTo("x"));
     }
+
+    @Test
+    void aGatewayHasTheSettingsItIsGivenAndLosesThoseAnUpdateLeavesOut() {
+        String jwt = """
+                "authorizerType": "CUSTOM_JWT", "authorizerConfiguration": {"customJWTAuthorizer": {"discoveryUrl":
+                "https://idp.example.com/.well-known/openid-configuration", "allowedClients": ["web"]}},""";
+        String id = post("/gateways/", """
+                {"name": "configured", "roleArn": "arn:aws:iam::000000000000:role/gw", %s
+                 "protocolConfiguration": {"mcp": {"instructions": "use it", "searchType": "SEMANTIC"}},
+                 "interceptorConfigurations": [{"interceptor": {"lambda": {"arn":
+                   "arn:aws:lambda:us-east-1:000000000000:function:check"}}, "interceptionPoints": ["REQUEST"]}],
+                 "exceptionLevel": "DEBUG", "description": "first"}""".formatted(jwt)).statusCode(202)
+                .body("name", equalTo("configured"))
+                .body("createdAt", notNullValue())
+                .body("authorizerConfiguration.customJWTAuthorizer.allowedClients[0]", equalTo("web"))
+                .body("interceptorConfigurations[0].interceptionPoints[0]", equalTo("REQUEST"))
+                .extract().path("gatewayId");
+        gateway(id).body("protocolConfiguration.mcp.instructions", equalTo("use it"))
+                .body("exceptionLevel", equalTo("DEBUG"))
+                .body("workloadIdentityDetails.workloadIdentityArn", containsString(":workload-identity-directory/"));
+
+        put("/gateways/" + id + "/", """
+                {"name": "configured", "roleArn": "arn:aws:iam::000000000000:role/gw", %s
+                 "wafConfiguration": {"failureMode": "FAIL_CLOSE"}}""".formatted(jwt)).statusCode(202);
+        gateway(id).body("wafConfiguration.failureMode", equalTo("FAIL_CLOSE"))
+                .body("authorizerType", equalTo("CUSTOM_JWT"))
+                .body("$", not(hasKey("description")))
+                .body("$", not(hasKey("protocolConfiguration")))
+                .body("$", not(hasKey("exceptionLevel")));
+        given().delete("/gateways/" + id + "/").then().statusCode(202);
+    }
+
+    @Test
+    void aGatewaysNameIsItsOwnAndStays() {
+        String token = "0123456789abcdef0123456789abcdef-gw";
+        String settings = "\"authorizerType\": \"NONE\", \"roleArn\": \"arn:aws:iam::000000000000:role/gw\"}";
+        String named = "{\"name\": \"alone\", " + settings;
+        String again = named.replace("{", "{\"clientToken\": \"" + token + "\", ");
+        String id = post("/gateways/", again).statusCode(202).extract().path("gatewayId");
+        post("/gateways/", again).statusCode(202).body("gatewayId", equalTo(id));
+        post("/gateways/", named).statusCode(409).body("__type", equalTo("ConflictException"));
+        put("/gateways/" + id + "/", "{\"name\": \"other\", " + settings).statusCode(400);
+        put("/gateways/" + id + "/", named.replace("NONE", "CUSTOM_JWT")).statusCode(400)
+                .body("message", containsString("authorizerConfiguration"));
+        put("/gateways/" + id + "/", named.replace("NONE", "OTHER")).statusCode(400)
+                .body("message", containsString("authorizerType"));
+
+        String targets = "/gateways/" + id + "/targets/";
+        String target = post(targets, """
+                {"name": "web", "targetConfiguration": {"http": {"agentcoreRuntime": {"arn": "x"}}},
+                 "credentialProviderConfigurations": [{"credentialProviderType": "GATEWAY_IAM_ROLE"}],
+                 "metadataConfiguration": {"allowedRequestHeaders": ["x-trace"]}}""").statusCode(202)
+                .body("protocolType", equalTo("HTTP"))
+                .body("credentialProviderConfigurations[0].credentialProviderType", equalTo("GATEWAY_IAM_ROLE"))
+                .extract().path("targetId");
+        String lambda = "{\"name\": \"web\", \"targetConfiguration\": {\"mcp\": {\"lambda\": {}}}}";
+        post(targets, lambda).statusCode(409).body("__type", equalTo("ConflictException"));
+        put(targets + target + "/", lambda.replace("web", "tools")).statusCode(202)
+                .body("name", equalTo("tools"))
+                .body("protocolType", equalTo("MCP"))
+                .body("metadataConfiguration.allowedRequestHeaders[0]", equalTo("x-trace"));
+        given().delete("/gateways/" + id + "/").then().statusCode(202);
+    }
+
+    private static ValidatableResponse post(String path, String body) {
+        return given().contentType("application/json").body(body).post(path).then();
+    }
+
+    private static ValidatableResponse put(String path, String body) {
+        return given().contentType("application/json").body(body).put(path).then();
+    }
+
+    private static ValidatableResponse gateway(String id) {
+        return given().get("/gateways/" + id + "/").then().statusCode(200);
+    }
+
     @Test
     @Order(9)
     void deleteTargetAndGateway() {

@@ -57,16 +57,9 @@ public class BedrockAgentCoreGatewayController {
         try {
             JsonNode req = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
             Gateway gateway = service.create(text(req, "name"), text(req, "authorizerType"),
-                    text(req, "roleArn"), text(req, "description"), stringMap(req.get("tags")), region);
-            ObjectNode out = objectMapper.createObjectNode();
-            out.put("gatewayArn", service.gatewayArn(gateway, region));
-            out.put("gatewayId", gateway.getGatewayId());
-            out.put("gatewayUrl", gateway.getGatewayUrl());
-            out.put("status", gateway.getStatus());
-            out.putArray("statusReasons");
-            ObjectNode wi = out.putObject("workloadIdentityDetails");
-            wi.put("workloadIdentityArn", gateway.getWorkloadIdentityArn());
-            return Response.status(202).entity(out).build();
+                    text(req, "roleArn"), text(req, "description"), req, stringMap(req.get("tags")),
+                    text(req, "clientToken"), region);
+            return Response.status(202).entity(gatewayNode(gateway, region)).build();
         } catch (Exception e) {
             return error(e, "creating gateway");
         }
@@ -77,7 +70,7 @@ public class BedrockAgentCoreGatewayController {
     public Response getGateway(@Context HttpHeaders headers, @PathParam("gatewayIdentifier") String id) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            return Response.ok(gatewayNode(service.get(id, region), region, true)).build();
+            return Response.ok(gatewayNode(service.get(id, region), region)).build();
         } catch (Exception e) {
             return error(e, "getting gateway");
         }
@@ -91,8 +84,8 @@ public class BedrockAgentCoreGatewayController {
         try {
             JsonNode req = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
             Gateway gateway = service.update(id, text(req, "name"), text(req, "authorizerType"),
-                    text(req, "roleArn"), text(req, "description"), region);
-            return Response.status(202).entity(gatewayNode(gateway, region, false)).build();
+                    text(req, "roleArn"), text(req, "description"), req, region);
+            return Response.status(202).entity(gatewayNode(gateway, region)).build();
         } catch (Exception e) {
             return error(e, "updating gateway");
         }
@@ -154,9 +147,10 @@ public class BedrockAgentCoreGatewayController {
         try {
             JsonNode req = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
             GatewayTarget target = service.createTarget(id, text(req, "name"),
-                    obj(req, "targetConfiguration"), text(req, "description"), region);
+                    obj(req, "targetConfiguration"), text(req, "description"), req, text(req, "clientToken"),
+                    region);
             Gateway gateway = service.get(id, region);
-            return Response.status(202).entity(targetNode(gateway, target, region, false)).build();
+            return Response.status(202).entity(targetNode(gateway, target, region)).build();
         } catch (Exception e) {
             return error(e, "creating gateway target");
         }
@@ -170,7 +164,7 @@ public class BedrockAgentCoreGatewayController {
         try {
             Gateway gateway = service.get(id, region);
             GatewayTarget target = service.getTarget(id, targetId, region);
-            return Response.ok(targetNode(gateway, target, region, true)).build();
+            return Response.ok(targetNode(gateway, target, region)).build();
         } catch (Exception e) {
             return error(e, "getting gateway target");
         }
@@ -183,10 +177,10 @@ public class BedrockAgentCoreGatewayController {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode req = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
-            GatewayTarget target = service.updateTarget(id, targetId,
-                    obj(req, "targetConfiguration"), text(req, "description"), region);
+            GatewayTarget target = service.updateTarget(id, targetId, text(req, "name"),
+                    obj(req, "targetConfiguration"), text(req, "description"), req, region);
             Gateway gateway = service.get(id, region);
-            return Response.status(202).entity(targetNode(gateway, target, region, true)).build();
+            return Response.status(202).entity(targetNode(gateway, target, region)).build();
         } catch (Exception e) {
             return error(e, "updating gateway target");
         }
@@ -243,48 +237,55 @@ public class BedrockAgentCoreGatewayController {
 
     // ── Helpers ──
 
-    private ObjectNode gatewayNode(Gateway gateway, String region, boolean full) {
+    private ObjectNode gatewayNode(Gateway gateway, String region) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("gatewayArn", service.gatewayArn(gateway, region));
         node.put("gatewayId", gateway.getGatewayId());
         node.put("gatewayUrl", gateway.getGatewayUrl());
         node.put("status", gateway.getStatus());
         node.putArray("statusReasons");
-        if (full) {
-            node.put("name", gateway.getName());
-            node.put("roleArn", gateway.getRoleArn());
-            node.put("authorizerType", gateway.getAuthorizerType());
-            node.put("protocolType", gateway.getProtocolType());
-            if (gateway.getDescription() != null) {
-                node.put("description", gateway.getDescription());
-            }
-            putInstant(node, "createdAt", gateway.getCreatedAt());
-            putInstant(node, "updatedAt", gateway.getUpdatedAt());
+        node.putObject("workloadIdentityDetails").put("workloadIdentityArn", gateway.getWorkloadIdentityArn());
+        node.put("name", gateway.getName());
+        node.put("roleArn", gateway.getRoleArn());
+        node.put("authorizerType", gateway.getAuthorizerType());
+        node.put("protocolType", gateway.getProtocolType());
+        if (gateway.getDescription() != null) {
+            node.put("description", gateway.getDescription());
         }
+        putInstant(node, "createdAt", gateway.getCreatedAt());
+        putInstant(node, "updatedAt", gateway.getUpdatedAt());
+        putSettings(node, gateway.getSettings());
         return node;
     }
 
-    private ObjectNode targetNode(Gateway gateway, GatewayTarget target, String region, boolean full) {
+    private ObjectNode targetNode(Gateway gateway, GatewayTarget target, String region) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("targetId", target.getTargetId());
         node.put("gatewayArn", service.gatewayArn(gateway, region));
         node.put("status", target.getStatus());
-        node.put("protocolType", "MCP");
+        node.put("protocolType", target.protocolType());
         node.putArray("statusReasons");
-        if (full) {
-            if (target.getName() != null) {
-                node.put("name", target.getName());
-            }
-            if (target.getTargetConfiguration() != null) {
-                node.set("targetConfiguration", target.getTargetConfiguration());
-            }
-            if (target.getDescription() != null) {
-                node.put("description", target.getDescription());
-            }
-            putInstant(node, "createdAt", target.getCreatedAt());
-            putInstant(node, "updatedAt", target.getUpdatedAt());
+        if (target.getName() != null) {
+            node.put("name", target.getName());
         }
+        if (target.getTargetConfiguration() != null) {
+            node.set("targetConfiguration", target.getTargetConfiguration());
+        }
+        if (target.getDescription() != null) {
+            node.put("description", target.getDescription());
+        }
+        putInstant(node, "createdAt", target.getCreatedAt());
+        putInstant(node, "updatedAt", target.getUpdatedAt());
+        node.putArray("credentialProviderConfigurations");
+        putSettings(node, target.getSettings());
         return node;
+    }
+
+    /** The settings of a gateway or a target, which one stored before Floci kept them has none of. */
+    private static void putSettings(ObjectNode node, JsonNode settings) {
+        if (settings != null) {
+            settings.properties().forEach(setting -> node.set(setting.getKey(), setting.getValue()));
+        }
     }
 
     private static void putInstant(ObjectNode node, String field, Instant instant) {

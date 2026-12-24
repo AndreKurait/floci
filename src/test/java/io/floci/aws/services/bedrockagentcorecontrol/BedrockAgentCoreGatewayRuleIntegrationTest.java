@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -109,6 +110,25 @@ class BedrockAgentCoreGatewayRuleIntegrationTest {
                 .statusCode(200)
                 .body("priority", equalTo(20))
                 .body("description", equalTo("updated rule"));
+    }
+
+    @Test
+    @Order(5)
+    void aRuleMatchesUpToThreeConditionsModelsAmongThem() {
+        String models = "{\"matchModels\": {\"anyOf\": [{\"value\": \"anthropic.claude-*\", \"operator\": \"%s\"}]}}";
+        String paths = "{\"matchPaths\": {\"anyOf\": [\"/web/*\"]}}";
+        conditions(models.formatted("StringLike") + ", " + paths + ", " + paths).statusCode(202)
+                .body("conditions[0].matchModels.anyOf[0].value", equalTo("anthropic.claude-*"));
+        conditions(models.formatted("Like")).statusCode(400).body("message", containsString("matchModels.operator"));
+        conditions(models.replace("anthropic", "a b").formatted("StringLike")).statusCode(400)
+                .body("message", containsString("matchModels.value"));
+        conditions(String.join(", ", paths, paths, paths, paths)).statusCode(400)
+                .body("message", containsString("at most 3"));
+    }
+
+    private static ValidatableResponse conditions(String conditions) {
+        return given().contentType("application/json").body("{\"conditions\": [" + conditions + "]}")
+                .patch("/gateways/" + gatewayId + "/rules/" + ruleId).then();
     }
 
     @Test
