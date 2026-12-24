@@ -732,7 +732,6 @@ class CfnHandlerAccessTest {
         assertRefused(() -> change(all + "," + on("Deny", "s3tables:*", BUCKET + "sales"), Work.UPDATE));
     }
 
-    /** A schema does not say which of the actions a change makes, so a role that may make one is let through. */
     /** Whichever way the template lists them, a key is checked on each value the resource is made with. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
@@ -765,6 +764,7 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(allow, type, properties.formatted("allowed")));
     }
 
+    /** A schema does not say which of the actions a change makes, so a role that may make one is let through. */
     @Test
     void anUpdateNeedsOneOfTheActionsItsHandlerMayNeed() {
         assertDoesNotThrow(() -> change(statement("Allow", "s3tables:DeleteTableBucketReplication"), Work.UPDATE));
@@ -849,13 +849,14 @@ class CfnHandlerAccessTest {
     private static void grant(String resource, Map<String, List<Grant>> grants, Map<String, String> held) {
         new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(on("Allow", "dynamodb:PutResourcePolicy",
                 resource)))).requireGrants("AWS::DynamoDB::Table", grants, null, UnaryOperator.identity(), "orders",
-                held, REGION);
+                held, CfnUpdatedValues.NONE, REGION);
     }
 
     private static void write(String action, String type, Grant grant, String... properties) {
         new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statement("Allow", action)))).requireWritten(type,
                 Arrays.stream(properties).collect(Collectors.toMap(UnaryOperator.identity(),
-                        property -> List.of(grant))), null, UnaryOperator.identity(), "a", Map.of(), REGION);
+                        property -> List.of(grant))), null, UnaryOperator.identity(), "a", Map.of(),
+                CfnUpdatedValues.NONE, REGION);
     }
 
     /** The request that makes the resource does not take each of its properties. */
@@ -977,7 +978,8 @@ class CfnHandlerAccessTest {
                 "{\"SecurityGroupIds\": [\"sg-1\"], \"GroupSet\": [\"sg-1\"], \"SubnetId\": \"%s\"}".formatted(id));
         Function<String, Executable> run = statements -> () -> new CfnHandlerAccess(
                 CfnResourceAccesses.enforcing(policy(statements))).requireGrants("AWS::EC2::" + type,
-                Map.of(property, List.of(Grant.GIVE)), given, UnaryOperator.identity(), id, Map.of(), REGION);
+                Map.of(property, List.of(Grant.GIVE)), given, UnaryOperator.identity(), id, Map.of(),
+                CfnUpdatedValues.NONE, REGION);
 
         AwsException refused = assertRefused(run.apply(statement("Allow", "ec2:CreateTags")));
         assertTrue(refused.getMessage().contains("ec2:" + action), refused.getMessage());
@@ -1019,7 +1021,7 @@ class CfnHandlerAccessTest {
     private static void changeRules(String action, Grant... grants) {
         new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statement("Allow", action)))).requireGrants(
                 "AWS::EC2::SecurityGroup", Map.of("SecurityGroupIngress", List.of(grants)), null,
-                UnaryOperator.identity(), "sg-0123456789abcdef0", Map.of(), REGION);
+                UnaryOperator.identity(), "sg-0123456789abcdef0", Map.of(), CfnUpdatedValues.NONE, REGION);
     }
 
     @Test

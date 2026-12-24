@@ -9,6 +9,7 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
@@ -20,6 +21,7 @@ import software.amazon.awssdk.services.ram.model.ResourceShareAssociation;
 import software.amazon.awssdk.services.ram.model.ResourceShareAssociationType;
 
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -31,6 +33,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** With IAM enforcement on, a stack shares the account's resources only for who may share them directly. */
@@ -47,6 +50,9 @@ class CloudFormationRamIamIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Inject
+    CloudFormationService stacks;
 
     @Test
     void eachChangeOfASharesUsersNeedsThePermissionOfTheDirectCall() {
@@ -134,10 +140,54 @@ class CloudFormationRamIamIntegrationTest {
         }
     }
 
-    private static String share(String name, String principal) {
+    /** A principal is one of a request only where the update, or its rollback, gives it to the share. */
+    @Test
+    void aStackSharesWithNoPrincipalThatAPolicyKeepsOut() {
+        String iam = auth(ACCOUNT, "iam");
+        String user = uniqueName("cfn-");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
+        EnforcementFixtures.putUserPolicy(RestAssured.port, iam, user, "stacks", policyOf(
+                statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "ram:*", "*") + """
+                ,{"Effect": "Deny", "Action": "ram:AssociateResourceShare", "Resource": "*", "Condition": {
+                  "ForAnyValue:StringEquals": {"ram:RequestedPrincipals": "222222222222"}}}"""));
+        try (RamClient ram = AwsTestClients.create(RamClient.builder(), ACCOUNT, Region.US_EAST_1);
+                CloudFormationClient owner =
+                        AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+                CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
+                        credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String name = uniqueName("share-");
+            String stack = uniqueName("principals-");
+            CfnStackWaits.createStack(caller, stack, share(name, "111111111111"), "CREATE_COMPLETE");
+            String made = ram.getResourceShares(r -> r.resourceOwner(ResourceOwner.SELF).name(name)).resourceShares()
+                    .getFirst().resourceShareArn();
+
+            String both = share(name, "111111111111", "222222222222");
+            CfnStackWaits.updateStack(caller, stack, both, "UPDATE_ROLLBACK_COMPLETE");
+            assertReason(owner, stack, ASSOCIATE);
+            assertEquals(Set.of("111111111111"), principals(ram, made));
+
+            CfnStackWaits.updateStack(owner, stack, both, "UPDATE_COMPLETE");
+            CfnStackWaits.updateStack(caller, stack, share(name, "222222222222", "333333333333"), "UPDATE_COMPLETE");
+            assertEquals(Set.of("222222222222", "333333333333"), principals(ram, made));
+            Map<String, String> kept = stacks.describeStacks(stack, "us-east-1", ACCOUNT).getFirst().getResources()
+                    .get("Share").getAttributes();
+            assertFalse(kept.containsKey("__FlociHandlerValues"), kept::toString);
+
+            String failing = share(name, "333333333333").replace("}}}}",
+                    "}}" + CfnStackWaits.failingResourceAfter("Share") + "}}");
+            CfnStackWaits.updateStack(caller, stack, failing, "UPDATE_ROLLBACK_FAILED");
+            assertEquals(Set.of("333333333333"), principals(ram, made));
+            owner.continueUpdateRollback(request -> request.stackName(stack));
+            CfnStackWaits.awaitStatus(owner, stack, "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(Set.of("222222222222", "333333333333"), principals(ram, made));
+            CfnStackWaits.deleteStack(owner, stack);
+        }
+    }
+
+    private static String share(String name, String... principals) {
         return """
                 {"Resources": {"Share": {"Type": "AWS::RAM::ResourceShare", "Properties": {
-                  "Name": "%s", "Principals": ["%s"]}}}}""".formatted(name, principal);
+                  "Name": "%s", "Principals": ["%s"]}}}}""".formatted(name, String.join("\", \"", principals));
     }
 
     private static void assertRefused(CloudFormationClient owner, CloudFormationClient caller, String template,

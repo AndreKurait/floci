@@ -943,6 +943,9 @@
             "members": {
               "restApiId": "RestApiId",
               "authorizerId": "AuthorizerId"
+            },
+            "changed": {
+              "authorizerUri": "AuthorizerUri"
             }
           }
         ],
@@ -1240,6 +1243,9 @@
               "restApiId": "RestApiId",
               "resourceId": "ResourceId",
               "httpMethod": "HttpMethod"
+            },
+            "changed": {
+              "apiKeyRequired": "ApiKeyRequired"
             }
           }
         ],
@@ -1641,6 +1647,9 @@
             "call": "apigateway:UpdateApi",
             "members": {
               "ApiId": "ApiId"
+            },
+            "changed": {
+              "disableExecuteApiEndpoint": "DisableExecuteApiEndpoint"
             }
           },
           {
@@ -1768,6 +1777,10 @@
             "members": {
               "ApiId": "ApiId",
               "AuthorizerId": "AuthorizerId"
+            },
+            "changed": {
+              "authorizerType": "AuthorizerType",
+              "authorizerUri": "AuthorizerUri"
             }
           }
         ],
@@ -2000,6 +2013,9 @@
             "members": {
               "ApiId": "ApiId",
               "RouteId": "RouteId"
+            },
+            "changed": {
+              "apiKeyRequired": "ApiKeyRequired"
             }
           }
         ],
@@ -3267,6 +3283,11 @@
             "call": "autoscaling:UpdateAutoScalingGroup",
             "members": {
               "AutoScalingGroupName": "AutoScalingGroupName"
+            },
+            "changed": {
+              "LaunchConfigurationName": "LaunchConfigurationName",
+              "MaxSize": "MaxSize",
+              "MinSize": "MinSize"
             }
           },
           {
@@ -3303,6 +3324,9 @@
             "members": {
               "TargetGroupARNs[]": "TargetGroupARNs",
               "AutoScalingGroupName": "AutoScalingGroupName"
+            },
+            "changed": {
+              "TargetGroupARNs[]": "TargetGroupARNs"
             }
           },
           {
@@ -3311,6 +3335,9 @@
             "members": {
               "TargetGroupARNs[]": "TargetGroupARNs",
               "AutoScalingGroupName": "AutoScalingGroupName"
+            },
+            "changed": {
+              "TargetGroupARNs[]": "TargetGroupARNs"
             }
           },
           {
@@ -3318,6 +3345,9 @@
             "call": "autoscaling:AttachLoadBalancers",
             "members": {
               "AutoScalingGroupName": "AutoScalingGroupName"
+            },
+            "changed": {
+              "LoadBalancerNames[]": "LoadBalancerNames"
             }
           },
           {
@@ -3325,6 +3355,9 @@
             "call": "autoscaling:DetachLoadBalancers",
             "members": {
               "AutoScalingGroupName": "AutoScalingGroupName"
+            },
+            "changed": {
+              "LoadBalancerNames[]": "LoadBalancerNames"
             }
           },
           {
@@ -3512,6 +3545,9 @@
               "members": {
                 "TargetGroupARNs[]": "TargetGroupARNs",
                 "AutoScalingGroupName": "AutoScalingGroupName"
+              },
+              "changed": {
+                "TargetGroupARNs[]": "TargetGroupARNs"
               }
             },
             {
@@ -3529,6 +3565,9 @@
               "members": {
                 "TargetGroupARNs[]": "TargetGroupARNs",
                 "AutoScalingGroupName": "AutoScalingGroupName"
+              },
+              "changed": {
+                "TargetGroupARNs[]": "TargetGroupARNs"
               }
             },
             {
@@ -3547,6 +3586,9 @@
               "call": "autoscaling:AttachLoadBalancers",
               "members": {
                 "AutoScalingGroupName": "AutoScalingGroupName"
+              },
+              "changed": {
+                "LoadBalancerNames[]": "LoadBalancerNames"
               }
             },
             {
@@ -3563,6 +3605,9 @@
               "call": "autoscaling:DetachLoadBalancers",
               "members": {
                 "AutoScalingGroupName": "AutoScalingGroupName"
+              },
+              "changed": {
+                "LoadBalancerNames[]": "LoadBalancerNames"
               }
             },
             {
@@ -3742,6 +3787,10 @@
             "call": "autoscaling:PutScheduledUpdateGroupAction",
             "members": {
               "AutoScalingGroupName": "AutoScalingGroupName"
+            },
+            "changed": {
+              "MaxSize": "MaxSize",
+              "MinSize": "MinSize"
             }
           }
         ],
@@ -4198,6 +4247,10 @@
             "call": "backup:PutBackupVaultLockConfiguration",
             "members": {
               "BackupVaultName": "BackupVaultName"
+            },
+            "changed": {
+              "MaxRetentionDays": "MaxRetentionDays",
+              "MinRetentionDays": "MinRetentionDays"
             }
           }
         ],
@@ -4329,6 +4382,9 @@
             "call": "backup:UpdateReportPlan",
             "members": {
               "ReportPlanName": "ReportPlanName"
+            },
+            "changed": {
+              "ReportSetting.FrameworkArns[]": "ReportSetting/FrameworkArns"
             }
           }
         ],
@@ -5691,6 +5747,9 @@
             "call": "cloudformation:UpdateStackSet",
             "members": {
               "StackSetName": "StackSetId"
+            },
+            "changed": {
+              "TemplateURL": "TemplateURL"
             }
           },
           {
@@ -6617,6 +6676,9 @@
             "call": "cloudwatch:PutMetricAlarm",
             "members": {
               "AlarmName": "AlarmName"
+            },
+            "changed": {
+              "AlarmActions[]": "AlarmActions"
             }
           }
         ],
@@ -6698,6 +6760,9 @@
             "call": "cloudwatch:PutCompositeAlarm",
             "members": {
               "AlarmName": "AlarmName"
+            },
+            "changed": {
+              "AlarmActions[]": "AlarmActions"
             }
           }
         ],
@@ -6933,7 +6998,10 @@
         "update": [
           {
             "action": "cloudwatch:UpdateResourceMetricsConfiguration",
-            "call": "cloudwatch:UpdateResourceMetricsConfiguration"
+            "call": "cloudwatch:UpdateResourceMetricsConfiguration",
+            "changed": {
+              "ResourceArn": "ResourceArn"
+            }
           }
         ],
         "delete": [
@@ -7295,6 +7363,11 @@
             "call": "codebuild:UpdateProject",
             "members": {
               "name": "Name"
+            },
+            "changed": {
+              "autoRetryLimit": "AutoRetryLimit",
+              "concurrentBuildLimit": "ConcurrentBuildLimit",
+              "encryptionKey": "EncryptionKey"
             }
           },
           {
@@ -7476,7 +7549,13 @@
         "update": [
           {
             "action": "codebuild:ImportSourceCredentials",
-            "call": "codebuild:ImportSourceCredentials"
+            "call": "codebuild:ImportSourceCredentials",
+            "changed": {
+              "authType": "AuthType",
+              "serverType": "ServerType",
+              "token": "Token",
+              "username": "Username"
+            }
           }
         ],
         "delete": [
@@ -7485,7 +7564,10 @@
             "call": "codebuild:DeleteSourceCredentials"
           }
         ]
-      }
+      },
+      "secrets": [
+        "Token"
+      ]
     },
     "AWS::CodeDeploy::Application": {
       "identifier": [
@@ -10045,6 +10127,9 @@
               "DBClusterIdentifier": "DBClusterIdentifier",
               "DBClusterParameterGroupName": "DBClusterParameterGroupName",
               "DBSubnetGroupName": "DBSubnetGroupName"
+            },
+            "changed": {
+              "ManageMasterUserPassword": "ManageMasterUserPassword"
             }
           },
           {
@@ -10188,6 +10273,9 @@
             "call": "rds:ModifyDBInstance",
             "members": {
               "DBInstanceIdentifier": "DBInstanceIdentifier"
+            },
+            "changed": {
+              "DBInstanceClass": "DBInstanceClass"
             }
           }
         ],
@@ -10827,6 +10915,11 @@
             "call": "ec2:ModifyCapacityReservation",
             "members": {
               "CapacityReservationId": "Id"
+            },
+            "changed": {
+              "EndDateType": "EndDateType",
+              "InstanceCount": "InstanceCount",
+              "InstanceMatchCriteria": "InstanceMatchCriteria"
             }
           },
           {
@@ -10942,6 +11035,14 @@
               "SecurityGroupIds[]": "SecurityGroupIds",
               "VpcId": "VpcId",
               "ClientVpnEndpointId": "Id"
+            },
+            "changed": {
+              "Description": "Description",
+              "DisconnectOnSessionTimeout": "DisconnectOnSessionTimeout",
+              "SelfServicePortal": "SelfServicePortal",
+              "SessionTimeoutHours": "SessionTimeoutHours",
+              "SplitTunnel": "SplitTunnel",
+              "VpnPort": "VpnPort"
             }
           },
           {
@@ -10949,6 +11050,9 @@
             "call": "ec2:ModifyClientVpnEndpointAuthorizationPolicy",
             "members": {
               "ClientVpnEndpointId": "Id"
+            },
+            "changed": {
+              "Description": "Description"
             }
           },
           {
@@ -11406,6 +11510,13 @@
             "call": "ec2:ModifyHosts",
             "members": {
               "HostIds[]": "HostId"
+            },
+            "changed": {
+              "AutoPlacement": "AutoPlacement",
+              "HostMaintenance": "HostMaintenance",
+              "HostRecovery": "HostRecovery",
+              "InstanceFamily": "InstanceFamily",
+              "InstanceType": "InstanceType"
             }
           }
         ],
@@ -11456,11 +11567,20 @@
             "call": "ec2:ModifyIpam",
             "members": {
               "IpamId": "IpamId"
+            },
+            "changed": {
+              "Description": "Description",
+              "EnablePrivateGua": "EnablePrivateGua",
+              "MeteredAccount": "MeteredAccount",
+              "Tier": "Tier"
             }
           },
           {
             "action": "ec2:ModifyIpamResourceDiscovery",
-            "call": "ec2:ModifyIpamResourceDiscovery"
+            "call": "ec2:ModifyIpamResourceDiscovery",
+            "changed": {
+              "Description": "Description"
+            }
           }
         ],
         "delete": [
@@ -11551,6 +11671,13 @@
             "call": "ec2:ModifyIpamPool",
             "members": {
               "IpamPoolId": "IpamPoolId"
+            },
+            "changed": {
+              "AllocationDefaultNetmaskLength": "AllocationDefaultNetmaskLength",
+              "AllocationMaxNetmaskLength": "AllocationMaxNetmaskLength",
+              "AllocationMinNetmaskLength": "AllocationMinNetmaskLength",
+              "AutoImport": "AutoImport",
+              "Description": "Description"
             }
           },
           {
@@ -11724,6 +11851,10 @@
               "HostId": "HostId",
               "InstanceId": "InstanceId",
               "GroupName": "PlacementGroupName"
+            },
+            "changed": {
+              "Affinity": "Affinity",
+              "Tenancy": "Tenancy"
             }
           },
           {
@@ -12314,6 +12445,9 @@
               "AssociatedSubnetIds[]": "SubnetId",
               "Groups[]": "GroupSet",
               "NetworkInterfaceId": "Id"
+            },
+            "changed": {
+              "EnablePrimaryIpv6": "EnablePrimaryIpv6"
             }
           },
           {
@@ -12428,6 +12562,9 @@
                 "AssociatedSubnetIds[]": "SubnetId",
                 "Groups[]": "GroupSet",
                 "NetworkInterfaceId": "Id"
+              },
+              "changed": {
+                "EnablePrimaryIpv6": "EnablePrimaryIpv6"
               }
             }
           ],
@@ -12439,6 +12576,9 @@
                 "AssociatedSubnetIds[]": "SubnetId",
                 "Groups[]": "GroupSet",
                 "NetworkInterfaceId": "Id"
+              },
+              "changed": {
+                "EnablePrimaryIpv6": "EnablePrimaryIpv6"
               }
             }
           ]
@@ -12452,6 +12592,9 @@
                 "AssociatedSubnetIds[]": "SubnetId",
                 "Groups[]": "GroupSet",
                 "NetworkInterfaceId": "Id"
+              },
+              "changed": {
+                "EnablePrimaryIpv6": "EnablePrimaryIpv6"
               }
             }
           ],
@@ -12463,6 +12606,9 @@
                 "AssociatedSubnetIds[]": "SubnetId",
                 "Groups[]": "GroupSet",
                 "NetworkInterfaceId": "Id"
+              },
+              "changed": {
+                "EnablePrimaryIpv6": "EnablePrimaryIpv6"
               }
             }
           ]
@@ -12572,6 +12718,10 @@
             "call": "ec2:ModifyManagedPrefixList",
             "members": {
               "PrefixListId": "PrefixListId"
+            },
+            "changed": {
+              "MaxEntries": "MaxEntries",
+              "PrefixListName": "PrefixListName"
             }
           }
         ],
@@ -13037,6 +13187,9 @@
             "call": "ec2:ModifySubnetAttribute",
             "members": {
               "SubnetId": "SubnetId"
+            },
+            "changed": {
+              "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex"
             }
           },
           {
@@ -13118,6 +13271,9 @@
               "members": {
                 "SubnetId": "SubnetId"
               },
+              "changed": {
+                "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex"
+              },
               "unless": "false"
             }
           ],
@@ -13127,6 +13283,9 @@
               "call": "ec2:ModifySubnetAttribute",
               "members": {
                 "SubnetId": "SubnetId"
+              },
+              "changed": {
+                "EnableLniAtDeviceIndex": "EnableLniAtDeviceIndex"
               },
               "unless": "false"
             }
@@ -13282,6 +13441,9 @@
             "call": "ec2:ModifyTransitGateway",
             "members": {
               "TransitGatewayId": "Id"
+            },
+            "changed": {
+              "Description": "Description"
             }
           }
         ],
@@ -13687,6 +13849,9 @@
             "call": "ec2:ModifyVpcTenancy",
             "members": {
               "VpcId": "VpcId"
+            },
+            "changed": {
+              "InstanceTenancy": "InstanceTenancy"
             }
           }
         ],
@@ -13821,6 +13986,11 @@
             "call": "ec2:ModifyVpcEndpoint",
             "members": {
               "VpcEndpointId": "Id"
+            },
+            "changed": {
+              "IpAddressType": "IpAddressType",
+              "PolicyDocument": "PolicyDocument",
+              "PrivateDnsEnabled": "PrivateDnsEnabled"
             }
           }
         ],
@@ -13875,6 +14045,10 @@
             "call": "ec2:ModifyVpcEndpointServiceConfiguration",
             "members": {
               "ServiceId": "ServiceId"
+            },
+            "changed": {
+              "AcceptanceRequired": "AcceptanceRequired",
+              "PrivateDnsName": "PrivateDnsName"
             }
           },
           {
@@ -13882,6 +14056,9 @@
             "call": "ec2:ModifyVpcEndpointServicePayerResponsibility",
             "members": {
               "ServiceId": "ServiceId"
+            },
+            "changed": {
+              "PayerResponsibility": "PayerResponsibility"
             }
           }
         ],
@@ -14196,6 +14373,11 @@
             "call": "ec2:ModifyVpnConnection",
             "members": {
               "VpnConnectionId": "VpnConnectionId"
+            },
+            "changed": {
+              "CustomerGatewayId": "CustomerGatewayId",
+              "TransitGatewayId": "TransitGatewayId",
+              "VpnGatewayId": "VpnGatewayId"
             }
           },
           {
@@ -14203,6 +14385,13 @@
             "call": "ec2:ModifyVpnConnectionOptions",
             "members": {
               "VpnConnectionId": "VpnConnectionId"
+            },
+            "changed": {
+              "LocalIpv4NetworkCidr": "LocalIpv4NetworkCidr",
+              "LocalIpv6NetworkCidr": "LocalIpv6NetworkCidr",
+              "RemoteIpv4NetworkCidr": "RemoteIpv4NetworkCidr",
+              "RemoteIpv6NetworkCidr": "RemoteIpv6NetworkCidr",
+              "TunnelBandwidth": "TunnelBandwidth"
             }
           },
           {
@@ -14210,6 +14399,9 @@
             "call": "ec2:ModifyVpnTunnelOptions",
             "members": {
               "VpnConnectionId": "VpnConnectionId"
+            },
+            "changed": {
+              "PreSharedKeyStorage": "PreSharedKeyStorage"
             }
           }
         ],
@@ -14390,6 +14582,14 @@
             "call": "ec2:ModifyVolume",
             "members": {
               "VolumeId": "VolumeId"
+            },
+            "changed": {
+              "Iops": "Iops",
+              "MultiAttachEnabled": "MultiAttachEnabled",
+              "Size": "Size",
+              "Throughput": "Throughput",
+              "TrimOnAttach": "TrimOnAttach",
+              "VolumeType": "VolumeType"
             }
           },
           {
@@ -15032,6 +15232,11 @@
             "members": {
               "cluster": "Cluster",
               "service": "ServiceName"
+            },
+            "changed": {
+              "enableECSManagedTags": "EnableECSManagedTags",
+              "enableExecuteCommand": "EnableExecuteCommand",
+              "taskDefinition": "TaskDefinition"
             }
           }
         ],
@@ -15675,6 +15880,9 @@
             "call": "eks:UpdateClusterConfig",
             "members": {
               "name": "Name"
+            },
+            "changed": {
+              "deletionProtection": "DeletionProtection"
             }
           },
           {
@@ -17299,6 +17507,9 @@
             "call": "elasticloadbalancing:AttachLoadBalancerToSubnets",
             "members": {
               "LoadBalancerName": "LoadBalancerName"
+            },
+            "changed": {
+              "Subnets[]": "Subnets"
             }
           },
           {
@@ -17341,6 +17552,9 @@
             "call": "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer",
             "members": {
               "LoadBalancerName": "LoadBalancerName"
+            },
+            "changed": {
+              "SecurityGroups[]": "SecurityGroups"
             }
           },
           {
@@ -17532,6 +17746,9 @@
               "call": "elasticloadbalancing:AttachLoadBalancerToSubnets",
               "members": {
                 "LoadBalancerName": "LoadBalancerName"
+              },
+              "changed": {
+                "Subnets[]": "Subnets"
               }
             }
           ]
@@ -17563,6 +17780,9 @@
               "call": "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer",
               "members": {
                 "LoadBalancerName": "LoadBalancerName"
+              },
+              "changed": {
+                "SecurityGroups[]": "SecurityGroups"
               }
             }
           ],
@@ -17572,6 +17792,9 @@
               "call": "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer",
               "members": {
                 "LoadBalancerName": "LoadBalancerName"
+              },
+              "changed": {
+                "SecurityGroups[]": "SecurityGroups"
               }
             }
           ]
@@ -17833,6 +18056,10 @@
             "call": "elasticloadbalancing:SetSubnets",
             "members": {
               "LoadBalancerArn": "LoadBalancerArn"
+            },
+            "changed": {
+              "SubnetMappings": "SubnetMappings",
+              "Subnets[]": "Subnets"
             }
           },
           {
@@ -17854,6 +18081,9 @@
             "call": "elasticloadbalancing:SetSecurityGroups",
             "members": {
               "LoadBalancerArn": "LoadBalancerArn"
+            },
+            "changed": {
+              "SecurityGroups[]": "SecurityGroups"
             }
           }
         ],
@@ -18377,6 +18607,9 @@
             "call": "events:PutTargets",
             "members": {
               "EventBusName": "EventBusName"
+            },
+            "changed": {
+              "Targets": "Targets"
             }
           }
         ],
@@ -18845,6 +19078,9 @@
             "call": "glue:UpdateConnection",
             "members": {
               "Name": "Name"
+            },
+            "changed": {
+              "ConnectionInput.ConnectionType": "ConnectionInput/ConnectionType"
             }
           }
         ],
@@ -21929,6 +22165,9 @@
             "call": "kms:EnableKeyRotation",
             "members": {
               "KeyId": "KeyId"
+            },
+            "changed": {
+              "RotationPeriodInDays": "RotationPeriodInDays"
             }
           },
           {
@@ -21936,6 +22175,9 @@
             "call": "kms:PutKeyPolicy",
             "members": {
               "KeyId": "KeyId"
+            },
+            "changed": {
+              "BypassPolicyLockoutSafetyCheck": "BypassPolicyLockoutSafetyCheck"
             }
           },
           {
@@ -22009,6 +22251,9 @@
               "call": "kms:PutKeyPolicy",
               "members": {
                 "KeyId": "KeyId"
+              },
+              "changed": {
+                "BypassPolicyLockoutSafetyCheck": "BypassPolicyLockoutSafetyCheck"
               }
             }
           ],
@@ -22018,6 +22263,9 @@
               "call": "kms:PutKeyPolicy",
               "members": {
                 "KeyId": "KeyId"
+              },
+              "changed": {
+                "BypassPolicyLockoutSafetyCheck": "BypassPolicyLockoutSafetyCheck"
               }
             }
           ]
@@ -22976,6 +23224,11 @@
               "KMSKeyArn": "KmsKeyArn",
               "FunctionName": "FunctionName",
               "Layers[]": "Layers"
+            },
+            "changed": {
+              "Layers[]": "Layers",
+              "VpcConfig.SecurityGroupIds[]": "VpcConfig/SecurityGroupIds",
+              "VpcConfig.SubnetIds[]": "VpcConfig/SubnetIds"
             }
           },
           {
@@ -22997,6 +23250,9 @@
             "call": "lambda:PutFunctionCodeSigningConfig",
             "members": {
               "FunctionName": "FunctionName"
+            },
+            "changed": {
+              "CodeSigningConfigArn": "CodeSigningConfigArn"
             }
           },
           {
@@ -23394,6 +23650,9 @@
             "members": {
               "Qualifier": "Qualifier",
               "FunctionName": "TargetFunctionArn"
+            },
+            "changed": {
+              "AuthType": "AuthType"
             }
           }
         ],
@@ -23525,6 +23784,9 @@
             "members": {
               "endpointName": "EndpointName",
               "functionName": "FunctionName"
+            },
+            "changed": {
+              "authType": "AuthType"
             }
           }
         ],
@@ -25520,6 +25782,9 @@
               "DBInstanceIdentifier": "DBInstanceIdentifier",
               "DBParameterGroupName": "DBParameterGroupName",
               "DBSubnetGroupName": "DBSubnetGroupName"
+            },
+            "changed": {
+              "DBInstanceClass": "DBInstanceClass"
             }
           },
           {
@@ -26048,6 +26313,9 @@
             "call": "oam:UpdateLink",
             "members": {
               "Identifier": "Arn"
+            },
+            "changed": {
+              "ResourceTypes[]": "ResourceTypes"
             }
           }
         ],
@@ -26864,6 +27132,9 @@
             "call": "ram:UpdateResourceShare",
             "members": {
               "resourceShareArn": "Arn"
+            },
+            "changed": {
+              "allowExternalPrincipals": "AllowExternalPrincipals"
             }
           },
           {
@@ -26875,12 +27146,20 @@
             "call": "ram:AssociateResourceShare",
             "members": {
               "resourceArns[]": "ResourceArns"
+            },
+            "changed": {
+              "principals[]": "Principals",
+              "resourceArns[]": "ResourceArns"
             }
           },
           {
             "action": "ram:DisassociateResourceShare",
             "call": "ram:DisassociateResourceShare",
             "members": {
+              "resourceArns[]": "ResourceArns"
+            },
+            "changed": {
+              "principals[]": "Principals",
               "resourceArns[]": "ResourceArns"
             }
           }
@@ -27084,6 +27363,12 @@
               "DBClusterParameterGroupName": "DBClusterParameterGroupName",
               "DBInstanceParameterGroupName": "DBInstanceParameterGroupName",
               "DBSubnetGroupName": "DBSubnetGroupName"
+            },
+            "changed": {
+              "AllocatedStorage": "AllocatedStorage",
+              "DBClusterInstanceClass": "DBClusterInstanceClass",
+              "Iops": "Iops",
+              "ManageMasterUserPassword": "ManageMasterUserPassword"
             }
           },
           {
@@ -27091,6 +27376,11 @@
             "call": "rds:ModifyDBInstance",
             "members": {
               "DBSubnetGroupName": "DBSubnetGroupName"
+            },
+            "changed": {
+              "AllocatedStorage": "AllocatedStorage",
+              "Iops": "Iops",
+              "ManageMasterUserPassword": "ManageMasterUserPassword"
             }
           },
           {
@@ -27498,6 +27788,13 @@
               "DBSecurityGroups[]": "DBSecurityGroups",
               "DBSubnetGroupName": "DBSubnetGroupName",
               "DomainAuthSecretArn": "DomainAuthSecretArn"
+            },
+            "changed": {
+              "AllocatedStorage": "AllocatedStorage",
+              "DBInstanceClass": "DBInstanceClass",
+              "Iops": "Iops",
+              "ManageMasterUserPassword": "ManageMasterUserPassword",
+              "MultiAZ": "MultiAZ"
             }
           },
           {
@@ -33162,6 +33459,9 @@
             "call": "ssm:PutParameter",
             "members": {
               "Name": "Name"
+            },
+            "changed": {
+              "Policies": "Policies"
             }
           }
         ],
@@ -33311,6 +33611,9 @@
             "call": "ssm:UpdateResourceDataSync",
             "members": {
               "SyncName": "SyncName"
+            },
+            "changed": {
+              "SyncType": "SyncType"
             }
           }
         ],
@@ -33786,6 +34089,9 @@
             "call": "sagemaker:UpdateDomain",
             "members": {
               "DomainId": "DomainId"
+            },
+            "changed": {
+              "AppNetworkAccessType": "AppNetworkAccessType"
             }
           }
         ],
@@ -34133,6 +34439,9 @@
             "call": "secretsmanager:PutResourcePolicy",
             "members": {
               "SecretId": "SecretId"
+            },
+            "changed": {
+              "BlockPublicPolicy": "BlockPublicPolicy"
             }
           }
         ],
@@ -34172,6 +34481,9 @@
             "members": {
               "RotationLambdaARN": "RotationLambdaARN",
               "SecretId": "SecretId"
+            },
+            "changed": {
+              "ExternalSecretRotationRoleArn": "ExternalSecretRotationRoleArn"
             }
           }
         ],
@@ -34240,6 +34552,11 @@
             "call": "secretsmanager:UpdateSecret",
             "members": {
               "SecretId": "Id"
+            },
+            "changed": {
+              "Description": "Description",
+              "KmsKeyId": "KmsKeyId",
+              "Type": "Type"
             }
           },
           {

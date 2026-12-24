@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.CfnPropertyValues;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnUpdatedValues;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.PropertyChange;
@@ -22,7 +23,9 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
@@ -30,8 +33,8 @@ import java.util.stream.Collectors;
  * What one provision of a resource needs of its handler ({@link CfnHandlerAccess}), asked for before the provisioner
  * runs, and what the provisioner itself asks for once it knows its requests: the handler may need any one of several
  * actions for an update, a request needs its own. The resource remembers what an update needed, as undoing it needs
- * the same and nothing else: a rollback by who made the update is never refused what the update was allowed, and one
- * by somebody else is.
+ * the same and nothing else: a rollback by who made the update is never refused what the update was allowed, but for a
+ * former value that a condition key refuses, and one by somebody else is.
  */
 public final class CfnHandlerWork {
 
@@ -41,9 +44,12 @@ public final class CfnHandlerWork {
     static final String WRITTEN_ATTR = "__FlociHandlerWritten";
     /** The properties saying who may use the resource that it gave or took away, comma separated. */
     static final String GRANTS_ATTR = "__FlociHandlerGrants";
+    /** What the rollback puts back of the values condition keys read, a JSON object, until the update is done. */
+    static final String VALUES_ATTR = "__FlociHandlerValues";
     /** The requests the provisioner asked for in it, a JSON list. */
     static final String CALLS_ATTR = "__FlociHandlerCalls";
-    private static final List<String> NEEDED_ATTRS = List.of(WORK_ATTR, WRITTEN_ATTR, GRANTS_ATTR, CALLS_ATTR);
+    private static final List<String> NEEDED_ATTRS = List.of(WORK_ATTR, WRITTEN_ATTR, GRANTS_ATTR, VALUES_ATTR,
+            CALLS_ATTR);
     /** The update left the resource as it was. */
     static final String NONE = "NONE";
     /** The create failed after it made the resource, which a stack kept with {@code DisableRollback} still holds. */
@@ -109,18 +115,41 @@ public final class CfnHandlerWork {
             resource.getAttributes().put(WORK_ATTR, NONE);
             return false;
         }
+        CfnUpdatedValues updated = updated(changes, recovers, ctx);
         handlers.requireGrants(type, grants, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
-                resource.getAttributes(), ctx.region());
+                resource.getAttributes(), updated, ctx.region());
         handlers.requireWritten(type, writes, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
-                resource.getAttributes(), ctx.region());
+                resource.getAttributes(), updated, ctx.region());
         handlers.requireChange(type, works, properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
         remember(resource, GRANTS_ATTR, grants.keySet());
         remember(resource, WRITTEN_ATTR, writes.keySet());
+        remember(resource, VALUES_ATTR, Optional.ofNullable(updated.undo(type)).stream().toList());
         // Undoing a change of tags takes away what it added or puts back what it took.
         remember(resource, WORK_ATTR, works.stream().map(work -> work == Work.TAG ? Work.UNTAG : work)
                 .map(Work::name).toList());
         return true;
+    }
+
+    /** @param again whether those are written again that did not change */
+    private static CfnUpdatedValues updated(PropertyChanges changes, boolean again, ProvisionContext ctx) {
+        return new CfnUpdatedValues(given(changes, false, PropertyChange::prior, ctx.priorEngine()),
+                given(changes, again, PropertyChange::current, ctx.engine()), again);
+    }
+
+    /** What {@code side} of the changes gives a property that is written, or the part of one. */
+    private static Function<String, JsonNode> given(PropertyChanges changes, boolean again,
+                                                    Function<PropertyChange, JsonNode> side,
+                                                    CloudFormationTemplateEngine engine) {
+        return name -> {
+            String property = CfnPropertyValues.property(name);
+            if (!again && !changes.written().contains(property)) {
+                return null;
+            }
+            PropertyChange change = changes.byName().get(property);
+            JsonNode value = change == null ? null : value(side.apply(change), engine);
+            return value == null || name.equals(property) ? value : CfnPropertyValues.part(name, value).get("");
+        };
     }
 
     /**
@@ -363,15 +392,16 @@ public final class CfnHandlerWork {
                     .toList(), null, UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(),
                     region);
         }
+        CfnUpdatedValues undone = CfnUpdatedValues.undoing(resource.getAttributes().get(VALUES_ATTR));
         String written = resource.getAttributes().get(WRITTEN_ATTR);
         if (written != null) {
-            handlers.requireWritten(resource.getResourceType(), taken(written), null, UnaryOperator.identity(),
-                    resource.getPhysicalId(), resource.getAttributes(), region);
+            handlers.requireWritten(resource.getResourceType(), undone(resource, written, undone), null,
+                    UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(), undone, region);
         }
         String grants = resource.getAttributes().get(GRANTS_ATTR);
         if (grants != null) {
-            handlers.requireGrants(resource.getResourceType(), taken(grants), null, UnaryOperator.identity(),
-                    resource.getPhysicalId(), resource.getAttributes(), region);
+            handlers.requireGrants(resource.getResourceType(), undone(resource, grants, undone), null,
+                    UnaryOperator.identity(), resource.getPhysicalId(), resource.getAttributes(), undone, region);
         }
         for (JsonNode call : calls(resource)) {
             access.require(JsonNodes.asText(call.path("operation")), call.path("body"), region);
@@ -379,10 +409,18 @@ public final class CfnHandlerWork {
         return true;
     }
 
-    /** Undoing one given takes it away or gives the former one, so what allowed the update allows either. */
-    private static Map<String, List<Grant>> taken(String properties) {
-        return Arrays.stream(properties.split(",")).collect(
-                Collectors.toMap(UnaryOperator.identity(), property -> List.of(Grant.TAKE)));
+    /**
+     * Undoing one given takes it away or gives the former one, so what allowed the update allows either, but for a
+     * former value that a condition key reads: that is given.
+     */
+    private static Map<String, List<Grant>> undone(StackResource resource, String properties, CfnUpdatedValues undone) {
+        return Arrays.stream(properties.split(",")).collect(Collectors.toMap(UnaryOperator.identity(), property ->
+                List.of(undone.gives(resource.getResourceType(), property) ? Grant.GIVE : Grant.TAKE)));
+    }
+
+    /** The update is done, so nothing of it is undone any more. */
+    static void done(StackResource resource) {
+        resource.getAttributes().remove(VALUES_ATTR);
     }
 
     private static ArrayNode calls(StackResource resource) {

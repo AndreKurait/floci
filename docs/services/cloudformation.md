@@ -760,11 +760,13 @@ are all it may need, more than one request takes, so Floci asks for less:
   its `SubnetMappings` and its `SecurityGroups`, a Lambda function with its `Layers` and with the `SubnetIds` and
   `SecurityGroupIds` of its `VpcConfig`, and an OpenSearch domain with those of its `VPCOptions`. A list counts entry by
   entry however the template gives it, as text or by `Fn::Split` too.
-- An update that gives a load balancer other subnets or security groups, or a Lambda function other subnets, security
-  groups or layers, is checked with those before anything is changed: `elasticloadbalancing:SetSubnets` and
-  `SetSecurityGroups`, for a Classic one `AttachLoadBalancerToSubnets` with the subnets it adds and
-  `ApplySecurityGroupsToLoadBalancer`, and `lambda:UpdateFunctionConfiguration`. Its rollback is checked with those it
-  puts back. An update of anything else does not ask about them.
+- An update is checked with the new value of each such property that it changes, before anything is changed: a function
+  URL with its `AuthType`, an ECS service with its `EnableExecuteCommand` and `TaskDefinition`, a load balancer with its
+  `Subnets` and `SecurityGroups`, and a Lambda function with those of its `VpcConfig` and its `Layers`. Where one action
+  adds entries of a list and another takes them away, as of the `Principals` of a resource share, each is checked with
+  the entries it adds or takes away. What an update leaves as it is refuses nothing, but for the `VpcConfig` and `Layers`
+  of a function that gets another of either. The rollback of an update is checked with the values it puts back, but for
+  a secret such as the `Token` of a source credential, which the stack doesn't keep.
 - The tags of the template are `aws:RequestTag` keys of a create, and a tag that neither the template nor the stack has
   is missing, so a `Deny` of creates without it holds in a stack too. The stack's own tags decide nothing and ask for no
   tagging action, since [which resources get them](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)

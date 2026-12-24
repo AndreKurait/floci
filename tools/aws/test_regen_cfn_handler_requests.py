@@ -121,15 +121,50 @@ def test_a_stacks_load_balancer_is_checked_with_its_subnets_and_security_groups(
         **network, "SubnetMappings": "SubnetMappings"}
 
 
-def test_an_update_gives_the_member_associating_its_resource_with_another_and_no_other():
+def test_an_update_gives_the_member_associating_its_resource_with_another_and_any_other_where_it_changes():
     # UpdateEventSourceMapping's FunctionName, by lambda:FunctionArn, moves the mapping to another function.
     needed, _ = needs({"update": ["test:UpdateThing"]}, properties=("ThingName", "Size", "OwnerName"),
                       keys={"test:UpdateThing": {"test:Size": ["Size"], "test:OwnerArn": ["OwnerName"]}},
                       associated={"test:UpdateThing": {"test:OwnerArn": {"type": "owner"}}})
     assert needed["update"][0]["conditions"] == {"OwnerName": "OwnerName"}
+    assert needed["update"][0]["changed"] == {"Size": "Size"}
     needed = json.loads(r.OUTPUT.read_text())["types"]["AWS::Lambda::EventSourceMapping"]["needs"]
     assert [needed[work][0].get("conditions") for work in ("create", "update", "delete")] == [
         {"FunctionName": "FunctionName"}, {"FunctionName": "FunctionName"}, None]
+
+
+def test_only_an_update_has_members_it_gives_where_their_property_changes():
+    keys = {f"test:{verb}Thing": {"test:Size": ["Size"]} for verb in ("Create", "Update", "Delete")}
+    needed, _ = needs({"create": ["test:CreateThing"], "update": ["test:UpdateThing"], "delete": ["test:DeleteThing"]},
+                      keys=keys)
+    assert [(needed[work][0].get("conditions"), needed[work][0].get("changed"))
+            for work in ("create", "update", "delete")] == [({"Size": "Size"}, None), (None, {"Size": "Size"}),
+                                                            (None, None)]
+
+
+def test_a_changed_property_that_the_sdk_keeps_out_of_its_logs_is_a_secret():
+    types = json.loads(r.OUTPUT.read_text())["types"]
+    assert {name: entry["secrets"] for name, entry in types.items() if "secrets" in entry} == {
+        "AWS::CodeBuild::SourceCredential": ["Token"]}
+
+
+def test_no_action_writes_a_changed_property_that_a_condition_key_reads_of_another_one_alone():
+    # Any one of the actions writing a property will do for it, so one whose request has no member for it would let
+    # through what the key on another refuses. AWS lists two requests that attach a group's load balancers, of which
+    # one has no such key.
+    either = {"autoscaling:AttachTrafficSources", "autoscaling:DetachTrafficSources"}
+    for resource_type, entry in json.loads(r.OUTPUT.read_text())["types"].items():
+        for name, needs_of in entry.get("granting", {}).items():
+            for kind in ("give", "take"):
+                reading = {need["action"]: name in {each.split("/")[0] for each in need.get("changed", {}).values()}
+                           for need in needs_of.get(kind, ())}
+                without = {action for action, reads in reading.items() if not reads}
+                assert not any(reading.values()) or without <= either, (resource_type, name, kind)
+        update = entry.get("needs", {}).get("update", [])
+        read = {need["action"]: {name.split("/")[0] for name in need.get("changed", {}).values()} for need in update}
+        for name in set().union(*read.values()) - entry.get("granting", {}).keys():
+            writers = [action for action, names in entry.get("writes", {}).items() if name in names] or list(read)
+            assert all(name in read[action] for action in writers), (resource_type, name)
 
 
 def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():

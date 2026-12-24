@@ -786,6 +786,7 @@ public class CfnResourceDispatcher {
 
     /** As {@link #completeUpdate(StackResource, String)}, with the {@link #claimingPeers} of the resource. */
     public UpdateCleanupResult completeUpdate(StackResource resource, String region, Collection<StackResource> peers) {
+        CfnHandlerWork.done(resource);
         refuseCleanup(resource, region);
         return registry.forType(resource.getResourceType())
                 .map(owner -> peers == null ? owner.completeUpdate(resource) : owner.completeUpdate(resource, peers))

@@ -182,7 +182,7 @@ public final class CfnHandlerAccess {
                               String region) {
         for (Work work : works) {
             refuse(refusal(resourceType, needs(resourceType, work), physicalId, attributes,
-                    CfnPropertyValues.given(properties, resolve), region));
+                    CfnPropertyValues.given(properties, resolve), CfnUpdatedValues.NONE, region));
         }
     }
 
@@ -190,15 +190,16 @@ public final class CfnHandlerAccess {
      * Requires what changing each of {@code written}, properties of the resource, needs, by what is done to it: one of
      * the actions that do, as far as AWS says which ({@link CfnHandlerRequests#writing}).
      *
+     * @param updated what it gives the condition keys of its requests
      * @throws AwsException {@code AccessDenied} when one of them is not allowed
      */
     public void requireWritten(String resourceType, Map<String, List<Grant>> written, JsonNode properties,
                                UnaryOperator<JsonNode> resolve, String physicalId, Map<String, String> attributes,
-                               String region) {
+                               CfnUpdatedValues updated, String region) {
         written.entrySet().stream().flatMap(property -> property.getValue().stream()
                         .map(grant -> CfnHandlerRequests.writing(resourceType, property.getKey(), grant))).distinct()
                 .forEach(needs -> refuse(refusal(resourceType, new ArrayList<>(needs), physicalId, attributes,
-                        CfnPropertyValues.given(properties, resolve), region)));
+                        CfnPropertyValues.given(properties, resolve), updated, region)));
     }
 
     /**
@@ -207,18 +208,19 @@ public final class CfnHandlerAccess {
      * resource another has all it takes, and an entry of a list what takes one away, as giving another leaves it; a
      * property with no action of its own needs none.
      *
+     * @param updated what the update gives the condition keys of its requests
      * @throws AwsException {@code AccessDenied} when one of them is not allowed
      */
     public void requireGrants(String resourceType, Map<String, List<Grant>> grants, JsonNode properties,
                               UnaryOperator<JsonNode> resolve, String physicalId, Map<String, String> attributes,
-                              String region) {
+                              CfnUpdatedValues updated, String region) {
         grants.forEach((property, each) -> each.forEach(grant -> {
             List<Need> needs = new ArrayList<>(CfnHandlerRequests.needs(resourceType, property, grant));
             if (grant == Grant.TAKE) {
                 needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
             }
             refuse(refusal(resourceType, needs, physicalId, attributes,
-                    CfnPropertyValues.given(properties, resolve), region));
+                    CfnPropertyValues.given(properties, resolve), updated, region));
         }));
     }
 
@@ -237,7 +239,7 @@ public final class CfnHandlerAccess {
                 needs.removeIf(told.negate());
             }
         }
-        return refusal(resourceType, needs, physicalId, attributes, property -> null, region);
+        return refusal(resourceType, needs, physicalId, attributes, property -> null, CfnUpdatedValues.NONE, region);
     }
 
     private static JsonNode kept(Map<String, String> attributes) {
@@ -256,7 +258,7 @@ public final class CfnHandlerAccess {
 
     private Optional<String> refusal(String resourceType, List<Need> needs, String physicalId,
                                      Map<String, String> attributes, Function<String, JsonNode> template,
-                                     String region) {
+                                     CfnUpdatedValues updated, String region) {
         if (needs.isEmpty() || !enforces() || asksItself.test(resourceType)) {
             return Optional.empty();
         }
@@ -283,11 +285,11 @@ public final class CfnHandlerAccess {
                         .findFirst().orElse(null);
         needs.removeIf(need -> on(need, known).filter(arn -> !AwsArnUtils.isArnFor(arn, service(need.action())))
                 .isPresent());
-        return anyRefusal(needs, need -> refusal(resourceType, need, known, arns, region));
+        return anyRefusal(needs, need -> refusal(resourceType, need, known, arns, updated, region));
     }
 
     private Optional<String> refusal(String resourceType, Need need, Function<String, JsonNode> known,
-                                     List<String> arns, String region) {
+                                     List<String> arns, CfnUpdatedValues updated, String region) {
         String on = on(need, known).orElse(null);
         List<Need> deletes = CfnHandlerRequests.needs(resourceType, Work.DELETE);
         if (on == null && deletes.size() == 1 && takesArnOfNamed(need, resourceType, deletes.getFirst(), known)
@@ -297,8 +299,10 @@ public final class CfnHandlerAccess {
             return refusal(new Needed(delete.action(), delete.call(), need.action(), null, List.of(), Map.of(),
                     ANY_TAGS), bodiesOfHeld(delete, known), region);
         }
+        List<ObjectNode> bodies = bodiesOfHeld(need, known);
+        bodies.forEach(body -> updated.addTo(body, resourceType, need));
         return refusal(new Needed(need.action(), need.call(), null, on, need.apart() ? List.of() : arns, Map.of(),
-                ANY_TAGS), bodiesOfHeld(need, known), region);
+                ANY_TAGS), bodies, region);
     }
 
     /**

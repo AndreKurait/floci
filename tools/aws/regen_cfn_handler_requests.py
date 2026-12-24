@@ -30,11 +30,13 @@ The table answers two questions, each from what its sources can say:
                                                             "call": "<service>:<Operation>",
                                                             "members": {"<request member>": "<property>"},
                                                             "conditions": {"<request member>": "<property>"},
+                                                            "changed": {"<request member>": "<property>"},
                                                             "requestTags": true, "tagsIncluded": true,
                                                             "with": ["<property>", ...],
                                                             "without": ["<property>", ...],
                                                             "on": "<property>"}, ...]},
       "tags": "<pointer>",
+      "secrets": ["<property>", ...],
       "writes": {"<service>:<Action>": ["<property>", ...]},
       "missing": {"<property>": <what a template without it says>},
       "granting": {"<property>": {"<create, give or take>": [<a need>, ...]}}
@@ -135,9 +137,12 @@ structure is given where the property's schema has it by its own name at its own
 `VpcConfig/SubnetIds`, and a list of structures as a whole, as `SubnetMappings`, each with its `SubnetId`. Any other key
 is not given, since no source says what the handler sends.
 An update's are those a key on what its resource is associated with reads (`associatedKeys`), as they associate it with
-another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`. Where no
-property gives a create's and the key has the type's own service as one of its values (`keyValues`), that is its value
-(`fixed`): the `Engine` of the DocDB and Neptune types, by `rds:DatabaseEngine`.
+another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`. The others
+its keys read are in `changed`, in the same form: no source says whether a handler sends a property that the update
+leaves as it is, so its request is known to have the member only where the property changes. `secrets` are the
+properties giving those members that the SDK's model marks as sensitive (`Token`, of a SourceCredential): their values
+are not to be kept anywhere. Where no property gives a create's and the key has the type's own service as one of its
+values (`keyValues`), that is its value (`fixed`): the `Engine` of the DocDB and Neptune types, by `rds:DatabaseEngine`.
 
 `generated` are the properties naming what a create makes that its schema does not require: one a request leaves out is
 given a generated name.
@@ -1121,6 +1126,7 @@ class Models:
 
     def __init__(self, data: Path):
         self.requests: dict[str, dict[str, dict[str, list[str]]]] = {}
+        self.secrets: set[tuple[str, str]] = set()
         for client in sorted(path for path in data.iterdir() if path.is_dir()):
             version = latest_version(client)
             model = load_model(version) if version and service_model(version) else {"metadata": {}, "operations": {}}
@@ -1131,11 +1137,17 @@ class Models:
                 for namespace in {client.name, model["metadata"]["endpointPrefix"],
                                   model["metadata"].get("signingName", client.name)}:
                     self.requests.setdefault(namespace, {}).setdefault(name, {}).update(members)
+                    self.secrets |= {(f"{namespace}:{name}", member) for member, held in given.items()
+                                     if shapes[held["shape"]].get("sensitive")}
 
     def members(self, call: str) -> dict[str, list[str]]:
         """The members of the call's request, each with those of the structure it is; none for a call the SDK lacks."""
         namespace, name = call.split(":")
         return self.requests.get(namespace, {}).get(name, {})
+
+    def secret(self, call: str, member: str) -> bool:
+        """Whether the SDK keeps the member of the call's request, or the structure it is in, out of its logs."""
+        return (call, member.removesuffix(LISTED).split(".")[0]) in self.secrets
 
 
 class Needs:
@@ -1536,9 +1548,11 @@ class Needs:
         if listed and operation != CREATE and given:
             members[listed] = given
         named = {step for member in members for step in (member, member.split(".")[0])}
-        read = conditions({key: paths for key, paths in self.condition_keys.get(call, {}).items()
-                           if operation == CREATE or operation == UPDATE and key in self.associated.get(call, {})},
-                          named, properties, self.inputs.get(call), holding(self.shapes, resource_type))
+        keys = self.condition_keys.get(call, {})
+        always = {key for key in keys if operation == CREATE or key in self.associated.get(call, {})}
+        read, changed = (conditions({key: keys[key] for key in chosen}, named, properties, self.inputs.get(call),
+                                    holding(self.shapes, resource_type)) if operation in (CREATE, UPDATE) else {}
+                         for chosen in (always, keys.keys() - always))
         if operation == CREATE:
             # A service that is itself one of the values of a key its request gives makes nothing of another: the
             # `Engine` of the CreateDBInstance of a DocDB type, by `rds:DatabaseEngine`, is `docdb`.
@@ -1550,6 +1564,7 @@ class Needs:
         return {"action": action, "call": call, **({"members": members} if members else {}),
                 **({"fixed": fixed} if fixed else {}),
                 **({"conditions": read} if read else {}),
+                **({"changed": changed} if changed else {}),
                 **{given: [*page[given][action]] for given in ("with", "without") if action in page.get(given, {})},
                 **({"requestTags": True} if tagged.get("requestTags") else {}),
                 **({"tagsIncluded": True} if tagged and not tagged["tagging"] and not through else {})}
@@ -1700,7 +1715,8 @@ def joins(action: str, type_name: str, operation: str) -> bool:
 def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, levels: dict, tag_on_create: dict,
           authorized: dict, routes: dict, properties: dict[str, list[str]],
           members: Callable[[str], dict[str, list[str]]] = lambda call: {},
-          shapes: dict[str, dict] | None = None) -> dict:
+          shapes: dict[str, dict] | None = None,
+          secret: Callable[[str, str], bool] = lambda call, member: False) -> dict:
     types, left_out = {}, {f"provider {name}": "names its resource type by no constant" for name in calls["unread"]}
     for resource_type, entry in calls["types"].items():
         handlers = permissions["types"][resource_type]["handlers"]
@@ -1742,6 +1758,12 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             creating = needs.creating(resource_type, granting)
             if creating:
                 entry["creating"] = creating
+            updates = [*found.get(UPDATE, ()), *(need for each in granting.values() for kind in ("give", "take")
+                                                 for need in each.get(kind, ()))]
+            secrets = sorted({given for need in updates for member, given in need.get("changed", {}).items()
+                              if secret(need["call"], member)})
+            if secrets:
+                entry["secrets"] = secrets
     return {
         "_source": {
             "generator": "tools/aws/regen_cfn_handler_requests.py",
@@ -1774,7 +1796,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     models = Models(resolve_botocore_data(args.botocore_data)[0])
     built = build(*(json.loads(path.read_text(encoding="utf-8")) for path in SOURCES), provisioned_properties(),
-                  models.members, json.loads(PROPERTY_TYPES.read_text(encoding="utf-8"))["shapes"])
+                  models.members, json.loads(PROPERTY_TYPES.read_text(encoding="utf-8"))["shapes"], models.secret)
     text = json.dumps(built, indent=2) + "\n"
     if args.check:
         if not args.output.exists() or args.output.read_text(encoding="utf-8") != text:

@@ -85,6 +85,8 @@ public final class CfnHandlerRequests {
      * @param members      the property giving each request member that names the resource, as far as one does
      * @param conditions   the property, or the part of one, giving each other request member a condition key of the
      *                     call reads
+     * @param changed      as {@code conditions}, those of an update whose request is known to have the member only where
+     *                     it changes the property
      * @param requestTags  whether the tags of the request, a create, are {@code aws:RequestTag} keys of it
      * @param tagsIncluded whether AWS names no other action for a create with tags
      * @param on           the property giving the ARN the action is needed on, for one of another service than the
@@ -97,14 +99,15 @@ public final class CfnHandlerRequests {
      *                     gives
      */
     public record Need(String action, String call, Map<String, String> members, Map<String, String> conditions,
-                       boolean requestTags, boolean tagsIncluded, String on, String unless, boolean apart,
-                       List<String> with, List<String> without, Map<String, String> fixed) {
+                       Map<String, String> changed, boolean requestTags, boolean tagsIncluded, String on,
+                       String unless, boolean apart, List<String> with, List<String> without,
+                       Map<String, String> fixed) {
     }
 
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
                                 Map<Work, List<Need>> needs, Writers writers, Map<String, List<Need>> creating,
                                 Map<String, Map<Grant, List<Need>>> granting, Map<String, Set<String>> parts,
-                                JsonNode missing, String tags) {
+                                JsonNode missing, String tags, Set<String> secrets) {
     }
 
     /** The needs of an update that write each property, that take it away and that drop an entry of it. */
@@ -204,6 +207,44 @@ public final class CfnHandlerRequests {
     public static Set<String> granting(String resourceType) {
         ResourceType type = Holder.TYPES.get(resourceType);
         return type == null ? Set.of() : type.granting().keySet();
+    }
+
+    /** The needs of an update that condition keys read what it changes of ({@link Need#changed}). */
+    static List<Need> changing(String resourceType) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        return type == null ? List.of() : Stream.concat(type.needs().getOrDefault(Work.UPDATE, List.of()).stream(),
+                        type.granting().values().stream().flatMap(granting -> Stream.of(Grant.GIVE, Grant.TAKE)
+                                .flatMap(grant -> granting.getOrDefault(grant, List.of()).stream())))
+                .filter(need -> !need.changed().isEmpty()).distinct().toList();
+    }
+
+    /** Whether {@code property}, or the part of one, that an update gives a condition key is a secret. */
+    static boolean secret(String resourceType, String property) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        return type != null && type.secrets().contains(property);
+    }
+
+    /**
+     * Which entries of {@code property}, a list, the request of {@code action} is about: {@link Grant#GIVE} where it
+     * gives the resource others and one of another action takes one away, {@link Grant#DROP} where it is that one, and
+     * null where it puts the list as a whole.
+     */
+    static Grant entries(String resourceType, String property, String action) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        if (type == null) {
+            return null;
+        }
+        Map<Grant, List<Need>> granting = type.granting().get(property);
+        Set<String> giving = actions(granting == null ? type.writers().writes().get(property)
+                : granting.get(Grant.GIVE));
+        Set<String> dropping = actions(granting == null ? type.writers().drops().get(property)
+                : granting.get(Grant.TAKE));
+        return dropping.isEmpty() || dropping.stream().anyMatch(giving::contains) ? null
+                : dropping.contains(action) ? Grant.DROP : Grant.GIVE;
+    }
+
+    private static Set<String> actions(List<Need> needs) {
+        return needs == null ? Set.of() : needs.stream().map(Need::action).collect(Collectors.toSet());
     }
 
     static boolean hasNeeds(String resourceType) {
@@ -342,7 +383,13 @@ public final class CfnHandlerRequests {
         return body;
     }
 
-    private static void add(ObjectNode body, String member, JsonNode given) {
+    /** Whether {@code member} of a request is a list of values. */
+    static boolean lists(String member) {
+        return member.endsWith(LIST_MEMBER);
+    }
+
+    /** Gives {@code member} of a request {@code given}, or leaves it out where that is no value. */
+    static void add(ObjectNode body, String member, JsonNode given) {
         if (given == null || given.isMissingNode() || given.isNull()) {
             return;
         }
@@ -352,7 +399,7 @@ public final class CfnHandlerRequests {
             holder = structure(holder, steps[i]);
         }
         String last = steps[steps.length - 1];
-        if (last.endsWith(LIST_MEMBER)) {
+        if (lists(last)) {
             String list = last.substring(0, last.length() - LIST_MEMBER.length());
             holder.set(list, given.isArray() ? given : holder.arrayNode().add(given));
         } else {
@@ -368,7 +415,7 @@ public final class CfnHandlerRequests {
     public static ObjectNode body(Map<String, String> members, Map<String, String> conditions,
                                   Function<String, JsonNode> value, Function<String, JsonNode> given) {
         ObjectNode body = body(members, value);
-        conditions.forEach((member, property) -> add(body, member, member.endsWith(LIST_MEMBER)
+        conditions.forEach((member, property) -> add(body, member, lists(member)
                 ? CfnPropertyValues.entries(given.apply(property)) : given.apply(property)));
         return body;
     }
@@ -423,7 +470,8 @@ public final class CfnHandlerRequests {
                     .collect(Collectors.groupingBy(CfnPropertyValues::property, Collectors.toCollection(TreeSet::new)));
             found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork, writers, creating,
                     granting, parts, entry.path("missing"),
-                    entry.has("tags") ? text(type.getKey(), entry.path("tags")) : null));
+                    entry.has("tags") ? text(type.getKey(), entry.path("tags")) : null,
+                    Set.copyOf(texts(type.getKey(), entry.path("secrets")))));
         }
         return Map.copyOf(found);
     }
@@ -477,6 +525,7 @@ public final class CfnHandlerRequests {
                     need.has("call") ? action(resourceType, need.path("call")) : null,
                     properties(resourceType, need.path("members")),
                     properties(resourceType, need.path("conditions")),
+                    properties(resourceType, need.path("changed")),
                     flag(resourceType, need, "requestTags"), flag(resourceType, need, "tagsIncluded"),
                     need.has("on") ? text(resourceType, need.path("on")) : null,
                     need.has("unless") ? text(resourceType, need.path("unless")) : null,

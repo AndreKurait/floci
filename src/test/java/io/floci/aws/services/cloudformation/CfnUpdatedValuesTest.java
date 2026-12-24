@@ -1,0 +1,210 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
+import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class CfnUpdatedValuesTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String SHARE = "AWS::RAM::ResourceShare";
+    private static final String ALARM = "AWS::CloudWatch::Alarm";
+
+    /**
+     * Each key of the table refuses the request of an update that changes what it reads, and none of one that leaves it
+     * as it is. Where another request does as well, as an Auto Scaling group's target groups are attached by either of
+     * two, that one is denied.
+     */
+    @TestFactory
+    Stream<DynamicTest> aKeyRefusesTheUpdateThatChangesWhatItReads() throws IOException {
+        JsonNode keys = json("aws/request-condition-keys.json");
+        return json("aws/cfn-handler-requests.json").path("types").propertyNames().stream()
+                .flatMap(type -> CfnHandlerRequests.changing(type).stream().flatMap(need -> need.changed().entrySet()
+                        .stream().filter(read -> writes(type, read.getValue(), need))
+                        .map(read -> DynamicTest.dynamicTest(type + " " + need.action() + " " + read.getKey(),
+                                () -> refusesTheChange(keys, type, need, read.getKey(), read.getValue())))));
+    }
+
+    /** Whether the update of a property makes the request, which may be of another one alone and have it too. */
+    private static boolean writes(String type, String property, Need need) {
+        return writing(type, CfnPropertyValues.property(property), need).contains(need);
+    }
+
+    private static List<Need> writing(String type, String property, Need need) {
+        Grant grant = grant(type, property, need.action());
+        return CfnHandlerRequests.granting(type).contains(property) ? CfnHandlerRequests.needs(type, property, grant)
+                : CfnHandlerRequests.writing(type, property, grant);
+    }
+
+    private static Grant grant(String type, String property, String action) {
+        return CfnHandlerRequests.entries(type, property, action) == Grant.DROP ? Grant.DROP : Grant.GIVE;
+    }
+
+    private static void refusesTheChange(JsonNode keys, String type, Need need, String member, String property) {
+        String path = member.replace("[]", "");
+        JsonNode inputs = keys.path("inputMembers").path(need.call());
+        List<String> reading = keys.path("members").path(need.call()).properties().stream()
+                .filter(key -> key.getValue().valueStream().map(JsonNode::stringValue)
+                        .map(wire -> inputs.path(wire).asString(wire))
+                        .anyMatch(wire -> wire.equals(path) || wire.startsWith(path + ".")))
+                .map(Map.Entry::getKey).toList();
+        assertFalse(reading.isEmpty());
+        String whole = CfnPropertyValues.property(property);
+        Stream<String> others = writing(type, whole, need).stream().map(Need::action)
+                .filter(action -> !action.equals(need.action()))
+                .map(action -> "{\"Effect\": \"Deny\", \"Action\": \"" + action + "\", \"Resource\": \"*\"}");
+        String deny = allowed() + "," + Stream.concat(others, reading.stream().map(key -> """
+                        {"Effect": "Deny", "Action": "%s", "Resource": "*", "Condition": {"Null": {"%s": "false"}}}"""
+                        .formatted(need.action(), key))).collect(Collectors.joining(","));
+        boolean onOrOff = keys.path("memberTypes").path(need.call()).properties().stream()
+                .anyMatch(wire -> inputs.path(wire.getKey()).asString(wire.getKey()).equals(path)
+                        && "boolean".equals(wire.getValue().stringValue()));
+        boolean arn = keys.path("keyTypes").path(reading.getFirst()).path(0).asString("").endsWith("ARN");
+        String form = switch (member) {
+            case "SubnetMappings" -> "[{\"SubnetId\": \"%s\"}]";
+            case "Targets" -> "[{\"Arn\": \"arn:aws:sqs:us-east-1:000000000000:%s\"}]";
+            case "taskDefinition" -> "\"arn:aws:ecs:us-east-1:000000000000:task-definition/a:%s\"";
+            default -> arn ? "\"arn:aws:sns:us-east-1:000000000000:%s\"" : "\"%s\"";
+        };
+        JsonNode one = tree(form.formatted(onOrOff ? "false" : "1"));
+        JsonNode other = tree(form.formatted(onOrOff ? "true" : "2"));
+        Grant grant = grant(type, whole, need.action());
+
+        assertThrows(AwsException.class, () -> update(deny, type, whole, grant, only(property, one),
+                only(property, other)), type + " " + need.action() + " " + member + " " + reading);
+        assertDoesNotThrow(() -> update(deny, type, whole, grant, only(property, one), only(property, one)));
+        assertDoesNotThrow(() -> update(deny, type, whole, grant, name -> null, name -> null));
+    }
+
+    /** Principals are given and taken away one by one, and the actions of an alarm are put as a whole. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::RAM::ResourceShare | Principals   | ram:AssociateResourceShare    | ram:RequestedPrincipals | 1,2 | 1,2,3 | 3
+            AWS::RAM::ResourceShare | Principals   | ram:DisassociateResourceShare | ram:RequestedPrincipals | 1,2 | 2,3   | 1
+            AWS::CloudWatch::Alarm  | AlarmActions | cloudwatch:PutMetricAlarm     | cloudwatch:AlarmActions | 1,2 | 1,2,3 | 1,2,3
+            AWS::CloudWatch::Alarm  | AlarmActions | cloudwatch:PutMetricAlarm     | cloudwatch:AlarmActions | 1,2 | 2     | 2
+            """)
+    void aKeyIsCheckedOnTheEntriesTheRequestIsAbout(String type, String property, String action, String key,
+                                                    String before, String after, String checked) {
+        Grant grant = grant(type, property, action);
+        for (String entry : List.of("1", "2", "3")) {
+            String deny = allowed() + """
+                    ,{"Effect": "Deny", "Action": "%s", "Resource": "*",
+                      "Condition": {"ForAnyValue:StringEquals": {"%s": "%s"}}}""".formatted(action, key, entry);
+            Runnable update = () -> update(deny, type, property, grant, only(property, text(before)),
+                    only(property, text(after)));
+            if (List.of(checked.split(",")).contains(entry)) {
+                assertThrows(AwsException.class, update::run, entry);
+            } else {
+                assertDoesNotThrow(update::run, entry);
+            }
+        }
+    }
+
+    @Test
+    void aListInAnotherOrderAndASwitchGivenAsTextAreNoChange() {
+        assertFalse(new CfnUpdatedValues(only("AlarmActions", text("1,2")), only("AlarmActions", tree("[\"2\", \"1\"]")),
+                false).gives(ALARM, "AlarmActions"));
+        assertFalse(new CfnUpdatedValues(only("AllowExternalPrincipals", tree("true")),
+                only("AllowExternalPrincipals", text("true")), false).gives(SHARE, "AllowExternalPrincipals"));
+        assertTrue(new CfnUpdatedValues(only("AllowExternalPrincipals", tree("false")),
+                only("AllowExternalPrincipals", text("true")), false).gives(SHARE, "AllowExternalPrincipals"));
+    }
+
+    /** A resource provisioned again after a failed undo is given all it has, as nothing says what it is left with. */
+    @Test
+    void whatIsWrittenAgainIsGivenWithoutAChange() {
+        CfnUpdatedValues again = new CfnUpdatedValues(only("Principals", text("1")), only("Principals", text("1")),
+                true);
+
+        assertTrue(again.gives(SHARE, "Principals"));
+        assertTrue(CfnUpdatedValues.undoing(again.undo(SHARE)).gives(SHARE, "Principals"));
+    }
+
+    /** The rollback gives back what the update took away, and takes away what it gave. */
+    @Test
+    void anUndoGivesTheFormerValues() {
+        assertTrue(undo("AuthType", "NONE", "AWS_IAM", "AWS::Lambda::Url"));
+        assertTrue(undo("Principals", "1,2", "1", SHARE));
+        assertFalse(undo("Principals", "1", "1,2", SHARE));
+        assertFalse(undo("Principals", null, "1", SHARE));
+        assertNull(new CfnUpdatedValues(name -> null, only("Principals", text("1")), false).undo(SHARE));
+        assertNull(new CfnUpdatedValues(only("Name", text("a")), only("Name", text("b")), false).undo(SHARE));
+        assertFalse(CfnUpdatedValues.undoing(null).gives(SHARE, "Principals"));
+        assertEquals("{\"Principals\":{\"after\":\"1\",\"before\":\"2\"}}",
+                new CfnUpdatedValues(only("Principals", text("1")), only("Principals", text("2")), false).undo(SHARE));
+    }
+
+    @Test
+    void aSecretIsCheckedAndNotKept() {
+        String type = "AWS::CodeBuild::SourceCredential";
+        CfnUpdatedValues updated = new CfnUpdatedValues(only("Token", text("former")), only("Token", text("new")),
+                false);
+
+        assertTrue(updated.gives(type, "Token"));
+        assertNull(updated.undo(type));
+    }
+
+    private static boolean undo(String property, String before, String after, String type) {
+        return CfnUpdatedValues.undoing(new CfnUpdatedValues(only(property, before == null ? null : text(before)),
+                only(property, text(after)), false).undo(type)).gives(type, property);
+    }
+
+    private static void update(String statements, String type, String property, Grant grant,
+                               Function<String, JsonNode> before, Function<String, JsonNode> after) {
+        CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(
+                "{\"Version\": \"2012-10-17\", \"Statement\": [" + statements + "]}"));
+        CfnUpdatedValues updated = new CfnUpdatedValues(before, after, false);
+        Map<String, List<Grant>> written = Map.of(property, List.of(grant));
+        if (CfnHandlerRequests.granting(type).contains(property)) {
+            access.requireGrants(type, written, null, UnaryOperator.identity(), "a", Map.of(), updated, REGION);
+        } else {
+            access.requireWritten(type, written, null, UnaryOperator.identity(), "a", Map.of(), updated, REGION);
+        }
+    }
+
+    private static String allowed() {
+        return "{\"Effect\": \"Allow\", \"Action\": \"*\", \"Resource\": \"*\"}";
+    }
+
+    private static Function<String, JsonNode> only(String property, JsonNode value) {
+        return name -> name.equals(property) ? value : null;
+    }
+
+    private static JsonNode text(String value) {
+        return JacksonConfig.jsonMapper().getNodeFactory().stringNode(value);
+    }
+
+    private static JsonNode tree(String json) {
+        return JacksonConfig.jsonMapper().readTree(json);
+    }
+
+    private static JsonNode json(String resource) throws IOException {
+        try (InputStream in = CfnUpdatedValuesTest.class.getClassLoader().getResourceAsStream(resource)) {
+            return JacksonConfig.jsonMapper().readTree(in);
+        }
+    }
+}

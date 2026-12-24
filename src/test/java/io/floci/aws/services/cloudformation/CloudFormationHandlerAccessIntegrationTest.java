@@ -26,6 +26,7 @@ import software.amazon.awssdk.services.elasticloadbalancing.model.LoadBalancerDe
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.AvailabilityZone;
 import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.GetFunctionUrlConfigResponse;
 
 import java.net.URI;
 import java.util.List;
@@ -371,6 +372,40 @@ class CloudFormationHandlerAccessIntegrationTest {
                   "Condition": {"ForAnyValue:StringEquals": {"lambda:SubnetIds": "%s"}}}""".formatted(closed));
 
         CfnStackWaits.updateStack(deployer, stack, function(role, closed, "second"), "UPDATE_COMPLETE");
+    }
+
+    /** An update is asked for with the values it changes, and not with those it leaves. */
+    @Test
+    void aFunctionUrlIsOpenedToAllOnlyByWhoMayDoThat() {
+        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+        CfnStackWaits.createStack(root, stack, functionUrl(role, "AWS_IAM", "BUFFERED"), "CREATE_COMPLETE");
+        grantStatements(statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "lambda:*", "*") + """
+                ,{"Effect": "Deny", "Action": "lambda:UpdateFunctionUrlConfig", "Resource": "*",
+                  "Condition": {"StringEquals": {"lambda:FunctionUrlAuthType": "NONE"}}}""");
+
+        CfnStackWaits.updateStack(deployer, stack, functionUrl(role, "NONE", "BUFFERED"), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "lambda:UpdateFunctionUrlConfig");
+        assertEquals("AWS_IAM BUFFERED", urlConfig());
+
+        CfnStackWaits.updateStack(root, stack, functionUrl(role, "NONE", "BUFFERED"), "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, functionUrl(role, "NONE", "RESPONSE_STREAM"), "UPDATE_COMPLETE");
+        assertEquals("NONE RESPONSE_STREAM", urlConfig());
+    }
+
+    private String urlConfig() {
+        try (LambdaClient functions = AwsTestClients.create(LambdaClient.builder(), "test", Region.US_EAST_1)) {
+            GetFunctionUrlConfigResponse url = functions.getFunctionUrlConfig(request -> request.functionName(stack));
+            return url.authTypeAsString() + " " + url.invokeModeAsString();
+        }
+    }
+
+    private String functionUrl(String role, String authType, String invokeMode) {
+        return """
+                {"Resources": {"Set": {"Type": "AWS::Lambda::Function", "Properties": {"FunctionName": "%s",
+                  "Runtime": "nodejs22.x", "Handler": "index.handler", "Role": "%s",
+                  "Code": {"ZipFile": "exports.handler = async () => 1;"}}},
+                  "Url": {"Type": "AWS::Lambda::Url", "Properties": {"TargetFunctionArn": {"Fn::GetAtt": ["Set", "Arn"]},
+                  "AuthType": "%s", "InvokeMode": "%s"}}}}""".formatted(stack, role, authType, invokeMode);
     }
 
     private String function(String role, String subnet, String description) {
