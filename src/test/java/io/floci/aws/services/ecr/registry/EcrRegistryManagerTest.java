@@ -76,7 +76,9 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -636,6 +638,59 @@ class EcrRegistryManagerTest {
         manager.ensureStarted();
 
         assertEquals("http://172.18.0.9:5000", manager.httpClient().baseUrl());
+    }
+
+    @Test
+    void httpClient_isOneClientWhoseConnectionsAreReusedWhileTheEndpointStaysTheSame() {
+        // Every call building its own java.net.http.HttpClient left one idle keep-alive connection per call: dozens
+        // within a second of a push, which exhausted a bounded relay in front of the registry.
+        List<RegistryHttpClient> real = recordRealClients();
+
+        manager.httpClient();
+        manager.httpClient();
+        manager.httpClient();
+
+        assertEquals(3, real.size());
+        assertSame(real.get(0), real.get(1));
+        assertSame(real.get(0), real.get(2));
+    }
+
+    @Test
+    void httpClient_isANewClientOnlyWhenTheRegistryEndpointChanges() {
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        when(storage.pruneVolumesOnDelete()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                containerAt("old-container", "172.18.0.3"), containerAt("new-container", "172.18.0.9"));
+        List<RegistryHttpClient> real = recordRealClients();
+        manager.ensureStarted();
+        manager.httpClient();
+        RegistryHttpClient old = real.get(real.size() - 1);
+        manager.httpClient();
+        assertSame(old, real.get(real.size() - 1));
+
+        manager.pruneStorage();
+        manager.ensureStarted();
+        manager.httpClient();
+        RegistryHttpClient replaced = real.get(real.size() - 1);
+
+        assertNotSame(old, replaced);
+        assertEquals("http://172.18.0.9:5000", replaced.baseUrl());
+        manager.httpClient();
+        assertSame(replaced, real.get(real.size() - 1));
+    }
+
+    /** Spies the manager and records the clients its real httpClient() returns, each behind a spy that is ready. */
+    private List<RegistryHttpClient> recordRealClients() {
+        manager = Mockito.spy(manager);
+        List<RegistryHttpClient> real = new ArrayList<>();
+        Mockito.doAnswer(invocation -> {
+            RegistryHttpClient client = (RegistryHttpClient) invocation.callRealMethod();
+            real.add(client);
+            RegistryHttpClient spied = Mockito.spy(client);
+            Mockito.doReturn(true).when(spied).ready();
+            return spied;
+        }).when(manager).httpClient();
+        return real;
     }
 
     private static ContainerLifecycleManager.ContainerInfo containerAt(String containerId, String ip) {
