@@ -459,6 +459,40 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
         assertTrue(r.getAttributes().containsKey(CfnRollback.EVENT_INVOKE_CONFIG_SNAPSHOT_ATTR));
     }
 
+    // Catches: a rollback that fails, or makes the alias again, for a qualifier the stack removed after the snapshot,
+    // when the put answers ResourceNotFoundException for it.
+    @Test
+    void aRestoreOntoAQualifierThatIsGoneLeavesNothingToPutBackAndSpendsTheSnapshot() {
+        doReturn(config(2, 21600, null, null)).when(lambda).getEventInvokeConfig(REGION, "orders", "live");
+        StackResource r = provision("""
+                {"FunctionName": "orders", "Qualifier": "live", "MaximumRetryAttempts": 0}
+                """, "orders|live");
+        doThrow(new AwsException("ResourceNotFoundException", "Alias not found: live", 404))
+                .when(lambda).putEventInvokeConfig(eq(REGION), eq("orders"), eq("live"), anyMap());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertFalse(r.getAttributes().containsKey(CfnRollback.EVENT_INVOKE_CONFIG_SNAPSHOT_ATTR));
+    }
+
+    // Catches: a create the service refuses for an alias that does not exist that is swallowed, leaving a
+    // resource with an id and no configuration.
+    @Test
+    void aCreateOnAnAliasThatDoesNotExistFailsAndSetsNoId() {
+        doThrow(new AwsException("ResourceNotFoundException", "Alias not found: live", 404))
+                .when(lambda).putEventInvokeConfig(eq(REGION), eq("orders"), eq("live"), anyMap());
+        StackResource r = resource();
+        r.setAttributes(new HashMap<>());
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"FunctionName": "orders", "Qualifier": "live"}
+                """), new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK)));
+
+        assertEquals("ResourceNotFoundException", e.getErrorCode());
+        assertNull(r.getPhysicalId());
+        assertTrue(provisioner.rollbackUpdate(r), "nothing was written, so nothing is left to undo");
+    }
+
     /** Settings the configuration did not carry are restored as absent, not as defaults. */
     @Test
     void rollbackRestoresAbsentSettingsAsAbsent() {

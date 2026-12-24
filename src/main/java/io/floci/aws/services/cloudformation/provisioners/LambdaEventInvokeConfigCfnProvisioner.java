@@ -8,6 +8,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -42,6 +43,7 @@ import java.util.Set;
 @ApplicationScoped
 public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final Logger LOG = Logger.getLogger(LambdaEventInvokeConfigCfnProvisioner.class);
     private static final String TYPE = "AWS::Lambda::EventInvokeConfig";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int MIN_RETRY_ATTEMPTS = 0;
@@ -339,10 +341,25 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
         // A refused update of another account's configuration changed nothing, so its undo asks for no right to put.
         if (!functions.isAnotherAccounts(functionName)
                 || !settings.equals(storedSettings(functionName, qualifier, region))) {
-            put(region, functionName, qualifier, settingsFrom(settings));
+            restore(region, functionName, qualifier, settingsFrom(settings));
         }
         resource.getAttributes().remove(CfnRollback.EVENT_INVOKE_CONFIG_SNAPSHOT_ATTR);
         return true;
+    }
+
+    /**
+     * Puts the settings back. A put names a version or alias that exists, so one the stack has removed since
+     * the snapshot (its settings went with it) is not made again to hold them.
+     */
+    private void restore(String region, String functionName, String qualifier, Map<String, Object> settings) {
+        try {
+            put(region, functionName, qualifier, settings);
+        } catch (AwsException e) {
+            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            LOG.debugv("Event invoke config of {0}:{1} not restored: {2}", functionName, qualifier, e.getMessage());
+        }
     }
 
     private static Map<String, Object> settingsFrom(JsonNode settings) {

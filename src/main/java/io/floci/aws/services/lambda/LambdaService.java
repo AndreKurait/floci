@@ -6389,6 +6389,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // before a delete must not store settings the delete has already swept.
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             fn = getFunction(region, functionName);
+            requireQualifierExists(region, fn, named);
             String key = eventInvokeKey(region, fn.getFunctionArn(), named);
             FunctionEventInvokeConfig cfg = new FunctionEventInvokeConfig();
             cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), named));
@@ -6397,6 +6398,18 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             eventInvokeConfigs.put(key, cfg);
             return cfg;
         }
+    }
+
+    /**
+     * A version or alias the request names must exist: PutFunctionEventInvokeConfig lists
+     * ResourceNotFoundException for a resource that does not, so settings are never stored under a
+     * name before the alias is made (and then held by the alias made later).
+     */
+    private void requireQualifierExists(String region, LambdaFunction fn, String named) {
+        if (named == null || named.startsWith("$LATEST")) {
+            return;
+        }
+        targetResolver.resolveReadTarget(region, fn.getFunctionName(), named);
     }
 
     public FunctionEventInvokeConfig updateEventInvokeConfig(String region, String functionName,

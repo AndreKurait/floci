@@ -6,6 +6,7 @@ import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,7 +30,8 @@ class LambdaEventInvokeConfigTest {
         WarmPool warmPool = new WarmPool();
         CodeStore codeStore = new CodeStore(Path.of("target/test-data/lambda-code"));
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
-        service = new LambdaService(store, warmPool, codeStore, new ZipExtractor(), regionResolver);
+        service = new LambdaService(store, warmPool, codeStore, new ZipExtractor(), null, regionResolver,
+                new InMemoryStorageFactory("000000000000"));
 
         createImageFunction("test-fn");
     }
@@ -116,8 +118,9 @@ class LambdaEventInvokeConfigTest {
 
     @Test
     void listReturnsAllConfigsForFunction() {
+        LambdaFunction version = service.publishVersion(REGION, "test-fn", null);
         service.putEventInvokeConfig(REGION, "test-fn", null, Map.of("MaximumRetryAttempts", 1));
-        service.putEventInvokeConfig(REGION, "test-fn", "1", Map.of("MaximumRetryAttempts", 0));
+        service.putEventInvokeConfig(REGION, "test-fn", version.getVersion(), Map.of("MaximumRetryAttempts", 0));
 
         List<FunctionEventInvokeConfig> configs = service.listEventInvokeConfigs(REGION, "test-fn");
 
@@ -141,10 +144,64 @@ class LambdaEventInvokeConfigTest {
                 cfg.getDestinationConfig().getOnFailure().getDestination());
     }
 
+    // Catches: settings stored under an alias name before the alias exists, which the alias made under that name
+    // later would hold without anyone having put them on it.
+    @Test
+    void putOnAnAliasThatDoesNotExistAnswersResourceNotFoundAndStoresNothing() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.putEventInvokeConfig(REGION, "test-fn", "live", Map.of("MaximumRetryAttempts", 1)));
+
+        assertEquals("ResourceNotFoundException", refused.getErrorCode());
+        assertEquals(404, refused.getHttpStatus());
+        assertTrue(service.listEventInvokeConfigs(REGION, "test-fn").isEmpty());
+        service.createAlias(REGION, "test-fn", "live", "$LATEST", null, null);
+        AwsException absent = assertThrows(AwsException.class,
+                () -> service.getEventInvokeConfig(REGION, "test-fn", "live"));
+        assertEquals("ResourceNotFoundException", absent.getErrorCode());
+    }
+
+    // Catches: settings stored for a version number that was never published, or that is named by a qualified
+    // function name rather than the Qualifier parameter.
+    @Test
+    void putOnAVersionThatDoesNotExistAnswersResourceNotFoundAndStoresNothing() {
+        LambdaFunction version = service.publishVersion(REGION, "test-fn", null);
+        String missing = Integer.toString(Integer.parseInt(version.getVersion()) + 1);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.putEventInvokeConfig(REGION, "test-fn", missing, Map.of("MaximumRetryAttempts", 1)));
+        AwsException qualifiedName = assertThrows(AwsException.class,
+                () -> service.putEventInvokeConfig(REGION, "test-fn:" + missing, null,
+                        Map.of("MaximumRetryAttempts", 1)));
+
+        assertEquals("ResourceNotFoundException", refused.getErrorCode());
+        assertEquals(404, refused.getHttpStatus());
+        assertEquals("ResourceNotFoundException", qualifiedName.getErrorCode());
+        assertTrue(service.listEventInvokeConfigs(REGION, "test-fn").isEmpty());
+    }
+
+    // Catches: a refusal that also turns away the qualifiers that do exist.
+    @Test
+    void putOnAnExistingAliasVersionOrLatestIsStored() {
+        LambdaFunction version = service.publishVersion(REGION, "test-fn", null);
+        service.createAlias(REGION, "test-fn", "live", version.getVersion(), null, null);
+
+        service.putEventInvokeConfig(REGION, "test-fn", "live", Map.of("MaximumRetryAttempts", 0));
+        service.putEventInvokeConfig(REGION, "test-fn", version.getVersion(), Map.of("MaximumRetryAttempts", 1));
+        service.putEventInvokeConfig(REGION, "test-fn", "$LATEST", Map.of("MaximumRetryAttempts", 2));
+        service.putEventInvokeConfig(REGION, "test-fn:" + version.getVersion(), null,
+                Map.of("MaximumRetryAttempts", 1));
+
+        assertEquals(3, service.listEventInvokeConfigs(REGION, "test-fn").size());
+        assertEquals(0, service.getEventInvokeConfig(REGION, "test-fn", "live").getMaximumRetryAttempts());
+    }
+
     @Test
     void invokedAliasConfigTakesPrecedenceAndFallsBackToExecutedVersion() {
         String versionDestination = "arn:aws:sqs:us-east-1:000000000000:version-queue";
         String aliasDestination = "arn:aws:sqs:us-east-1:000000000000:alias-queue";
+        LambdaFunction published = service.publishVersion(REGION, "test-fn", null);
+        assertEquals("1", published.getVersion());
+        service.createAlias(REGION, "test-fn", "prod", "1", null, null);
         service.putEventInvokeConfig(REGION, "test-fn", "1", Map.of(
                 "DestinationConfig", Map.of("OnSuccess", Map.of("Destination", versionDestination))));
         service.putEventInvokeConfig(REGION, "test-fn", "prod", Map.of(
@@ -165,6 +222,8 @@ class LambdaEventInvokeConfigTest {
 
     @Test
     void deletingTheFunctionDeletesItsEventInvokeConfigs() {
+        service.createAlias(REGION, "test-fn", "prod", service.publishVersion(REGION, "test-fn", null).getVersion(),
+                null, null);
         service.putEventInvokeConfig(REGION, "test-fn", null, Map.of("MaximumRetryAttempts", 0));
         service.putEventInvokeConfig(REGION, "test-fn", "prod", Map.of("MaximumRetryAttempts", 1));
 
@@ -186,6 +245,8 @@ class LambdaEventInvokeConfigTest {
 
     @Test
     void deletingTheFunctionRemovesItsEventInvokeConfigsForEveryQualifier() {
+        service.createAlias(REGION, "test-fn", "prod", service.publishVersion(REGION, "test-fn", null).getVersion(),
+                null, null);
         service.putEventInvokeConfig(REGION, "test-fn", null, Map.of("MaximumRetryAttempts", 0));
         service.putEventInvokeConfig(REGION, "test-fn", "prod", Map.of("MaximumRetryAttempts", 1));
         createImageFunction("test-fn-sibling");

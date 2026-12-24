@@ -141,7 +141,9 @@ class LambdaServicePersistenceTest {
         first.createFunction(REGION, baseRequest("gone-fn"));
         first.createFunction(REGION, baseRequest("gone-fn-neighbor"));
         first.createFunction("eu-west-1", baseRequest("gone-fn"));
-        for (String qualifier : List.of("$LATEST", "1", "production")) {
+        String version = first.publishVersion(REGION, "gone-fn", null).getVersion();
+        first.createAlias(REGION, "gone-fn", "production", version, null, null);
+        for (String qualifier : List.of("$LATEST", version, "production")) {
             first.putEventInvokeConfig(REGION, "gone-fn", qualifier,
                     new HashMap<>(Map.of("MaximumRetryAttempts", 1)));
         }

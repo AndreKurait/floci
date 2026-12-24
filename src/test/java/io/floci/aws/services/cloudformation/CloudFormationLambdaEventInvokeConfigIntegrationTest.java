@@ -237,6 +237,64 @@ class CloudFormationLambdaEventInvokeConfigIntegrationTest {
         CfnStackWaits.awaitStackDeleted(functionStack);
     }
 
+    // Catches: a configuration put under an alias name before the alias exists, which the alias made under that name
+    // later would hold, for a stack that reports the resource created.
+    @Test
+    void aCreateNamingAnAliasThatDoesNotExistFailsTheResourceAndStoresNothing() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String functionStack = "cfn-event-invoke-na-fn-" + suffix;
+        String stack = "cfn-event-invoke-na-" + suffix;
+        String fn = "event-invoke-na-fn-" + suffix;
+        String version = createFunctionStack(functionStack, fn);
+
+        cloudFormation(stack, "CreateStack", CONFIG_TEMPLATE.formatted(fn, DLQ_ARN, ""), Map.of("Qualifier", "later"));
+
+        CfnStackWaits.awaitStatus(stack, "ROLLBACK_COMPLETE", CFN_AUTH);
+        assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH), containsString("later"));
+        given().contentType("application/json").body(Map.of("Name", "later", "FunctionVersion", version))
+            .when().post("/2015-03-31/functions/" + fn + "/aliases").then().statusCode(201);
+        getConfig(fn, "later").then()
+            .statusCode(404)
+            .body("__type", equalTo("ResourceNotFoundException"));
+
+        cloudFormation(stack, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(stack);
+        given().when().delete("/2015-03-31/functions/" + fn + "/aliases/later").then().statusCode(204);
+        cloudFormation(functionStack, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(functionStack);
+    }
+
+    // Catches: a move onto a version that was never published that is stored and reported done, so the stack
+    // answers for a configuration of a version that does not exist.
+    @Test
+    void aMoveOntoAVersionThatDoesNotExistFailsAndKeepsThePriorConfiguration() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String functionStack = "cfn-event-invoke-nv-fn-" + suffix;
+        String stack = "cfn-event-invoke-nv-" + suffix;
+        String fn = "event-invoke-nv-fn-" + suffix;
+        String version = createFunctionStack(functionStack, fn);
+        String missing = Integer.toString(Integer.parseInt(version) + 40);
+
+        cloudFormation(stack, "CreateStack", CONFIG_TEMPLATE.formatted(fn, DLQ_ARN, ""), Map.of());
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        cloudFormation(stack, "UpdateStack", CONFIG_TEMPLATE.formatted(fn, DLQ_ARN, ""), Map.of("Qualifier", missing));
+
+        String rolledBack = describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(fn + "|$LATEST", outputValue(rolledBack, "ConfigRef"),
+                "the resource still names the configuration it had");
+        assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH), containsString(missing));
+        getConfig(fn, "$LATEST").then()
+            .statusCode(200)
+            .body("MaximumRetryAttempts", equalTo(1));
+        getConfig(fn, missing).then().statusCode(404);
+
+        cloudFormation(stack, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(stack);
+        cloudFormation(functionStack, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(functionStack);
+    }
+
     /** Creates the function stack and returns the number of the version it published. */
     private static String createFunctionStack(String stack, String fn) {
         cloudFormation(stack, "CreateStack", FUNCTION_TEMPLATE.formatted(fn), Map.of());

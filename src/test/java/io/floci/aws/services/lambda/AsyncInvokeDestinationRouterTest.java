@@ -16,6 +16,7 @@ import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
@@ -375,13 +376,16 @@ class AsyncInvokeDestinationRouterTest {
                 new WarmPool(),
                 new CodeStore(Path.of("target/test-data/lambda-code")),
                 new ZipExtractor(),
-                new RegionResolver("us-east-1", "000000000000"));
+                null,
+                new RegionResolver("us-east-1", "000000000000"),
+                new InMemoryStorageFactory("000000000000"));
         realService.createFunction("us-east-1", Map.of(
                 "FunctionName", "bank-pawnshop",
                 "PackageType", "Image",
                 "Role", "arn:aws:iam::000000000000:role/test-role",
                 "Code", Map.of("ImageUri", "public.ecr.aws/lambda/nodejs:20")));
         LambdaFunction version = realService.publishVersion("us-east-1", "bank-pawnshop", null);
+        realService.createAlias("us-east-1", "bank-pawnshop", "prod", version.getVersion(), null, null);
         realService.putEventInvokeConfig("us-east-1", "bank-pawnshop", version.getVersion(), Map.of(
                 "DestinationConfig", Map.of("OnSuccess", Map.of("Destination", versionBusArn))));
         realService.putEventInvokeConfig("us-east-1", "bank-pawnshop", "prod", Map.of(

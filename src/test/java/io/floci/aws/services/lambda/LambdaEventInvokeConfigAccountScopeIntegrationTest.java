@@ -55,6 +55,8 @@ class LambdaEventInvokeConfigAccountScopeIntegrationTest {
                             "Role", "arn:aws:iam::" + scope[0] + ":role/test-role",
                             "Code", Map.of("ImageUri", "public.ecr.aws/lambda/nodejs:20")));
                     created.add(scope);
+                    lambdaService.createAlias(scope[1], scope[2], "prod",
+                            lambdaService.publishVersion(scope[1], scope[2], null).getVersion(), null, null);
                     lambdaService.putEventInvokeConfig(scope[1], scope[2], "$LATEST",
                             Map.of("MaximumRetryAttempts", 1));
                     lambdaService.putEventInvokeConfig(scope[1], scope[2], "prod",
