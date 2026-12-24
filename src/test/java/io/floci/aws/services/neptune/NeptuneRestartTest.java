@@ -279,6 +279,49 @@ class NeptuneRestartTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"orders, true", "orders-1, false"})
+    void aStartKilledWhileItFinishesARenameLeavesItToTheNextOne(String id, boolean cluster, @TempDir Path directory) {
+        boolean killed = true;
+        for (int writes = 0; killed; writes++) {
+            Path files = directory.resolve("killed-after-" + writes);
+            KilledProcess renaming = new KilledProcess();
+            NeptuneService before = storedIn(files, renaming);
+            String volume = before.createDbCluster("orders", null, false).getVolumeId();
+            before.createDbInstance("orders-1", "orders", null, null, false);
+            renaming.killAfter(1);
+            assertTrue(KilledProcess.cutsShort(() -> {
+                if (cluster) {
+                    before.renameDbCluster(id, "renamed");
+                } else {
+                    before.renameDbInstance(id, "renamed");
+                }
+            }));
+
+            KilledProcess finishing = new KilledProcess();
+            NeptuneService started = storedIn(files, finishing);
+            finishing.killAfter(writes);
+            // Only what a start does before it returns is killed: that is where it finishes the renames.
+            killed = KilledProcess.cutsShort(() -> started.restorePersistedRuntime()
+                    .exceptionally(failure -> null).join());
+            service = storedIn(files, new KilledProcess());
+            service.restorePersistedRuntime().join();
+
+            String orders = cluster ? "renamed" : "orders";
+            String member = cluster ? "orders-1" : "renamed";
+            assertEquals(List.of(orders), service.listDbClusters(null).stream()
+                    .map(NeptuneCluster::getDbClusterIdentifier).toList());
+            assertEquals(List.of(member), service.listDbInstances(null).stream()
+                    .map(NeptuneInstance::getDbInstanceIdentifier).toList());
+            assertEquals(List.of(member), service.getDbCluster(orders).getDbClusterMembers());
+            assertEquals(orders, service.getDbInstance(member).getDbClusterIdentifier());
+            assertEquals("available", service.getDbInstance(member).getStatus());
+            assertEquals(volume, service.getDbCluster(orders).getVolumeId());
+            assertNull(service.getDbCluster(orders).getRenamedFrom());
+            assertNull(service.getDbInstance(member).getRenamedFrom());
+        }
+    }
+
     @Test
     void aClusterWhoseContainerKeepsTheFormerNameIsNotStartedBesideIt(@TempDir Path directory) {
         KilledProcess process = new KilledProcess();

@@ -8676,6 +8676,45 @@ class RdsServiceTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"orders, true", "orders-1, false"})
+    void aStartKilledWhileItFinishesARenameLeavesItToTheNextOne(String id, boolean cluster, @TempDir Path directory) {
+        boolean killed = true;
+        for (int writes = 0; killed; writes++) {
+            Path files = directory.resolve("killed-after-" + writes);
+            KilledProcess renaming = new KilledProcess();
+            RdsService service = storedIn(files, renaming);
+            createOrders(service, true);
+            service.createDbInstance("orders-1", "aurora-postgresql", "16.3", null, null, "dbname", "db.r5.large", 0,
+                    false, null, null, "orders");
+            service.createDbProxy("front", "POSTGRESQL", true, false, PROXY_ROLE_ARN, PROXY_SUBNET_IDS, List.of(),
+                    PROXY_AUTH, Map.of());
+            service.registerDbProxyTargets("front", null, List.of("orders"), List.of(), 0, 0);
+            renaming.killAfter(1);
+            assertTrue(KilledProcess.cutsShort(() -> renameTo("renamed", service, id, cluster)));
+
+            KilledProcess finishing = new KilledProcess();
+            RdsService started = storedIn(files, finishing);
+            finishing.killAfter(writes);
+            killed = KilledProcess.cutsShort(started::restorePersistedRuntime);
+            RdsService restarted = storedIn(files, new KilledProcess());
+            restarted.restorePersistedRuntime();
+
+            String orders = cluster ? "renamed" : "orders";
+            String member = cluster ? "orders-1" : "renamed";
+            assertEquals(List.of(orders), restarted.listDbClusters(null, "us-east-1").stream()
+                    .map(DbCluster::getDbClusterIdentifier).toList());
+            assertEquals(List.of(member), restarted.listDbInstances(null, "us-east-1").stream()
+                    .map(DbInstance::getDbInstanceIdentifier).toList());
+            assertEquals(List.of(member), restarted.getDbCluster(orders).getDbClusterMembers());
+            assertEquals(orders, restarted.getDbInstance(member).getDbClusterIdentifier());
+            assertEquals(List.of(orders), restarted.describeDbProxyTargets("front", "default").stream()
+                    .map(DbProxyTarget::getRdsResourceId).toList());
+            assertNull(restarted.getDbCluster(orders).getRenamedFrom());
+            assertNull(restarted.getDbInstance(member).getRenamedFrom());
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({"true, true", "true, false", "false, true", "false, false"})
     void aRenameLeftUnfinishedIsFinishedBeforeTheNextOneUnlessItsNameIsTaken(boolean cluster, boolean taken,
                                                                              @TempDir Path directory) {
