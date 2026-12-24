@@ -1,0 +1,16 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html"
+    ],
+    "fetcher": "tools/aws/fetch_elbv2_cognito_permissions.py",
+    "retrieved": "2026-12-24",
+    "note": "The sentence of the page on authenticating users saying what a user configuring a load balancer to use Amazon Cognito must be granted, copied as it stands, with the action it names."
+  },
+  "permissions": [
+    {
+      "action": "cognito-idp:DescribeUserPoolClient",
+      "sentence": "To enable a user to configure a load balancer to use Amazon Cognito to authenticate users, you must grant the user permission to call the cognito-idp:DescribeUserPoolClient action."
+    }
+  ]
+}

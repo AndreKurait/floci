@@ -3243,6 +3243,60 @@
         }
       ]
     },
+    "elasticloadbalancing": {
+      "CreateListener": [
+        {
+          "action": "cognito-idp:DescribeUserPoolClient",
+          "member": "DefaultActions.*.AuthenticateCognitoConfig.UserPoolArn",
+          "on": [
+            "DefaultActions.*.AuthenticateCognitoConfig.UserPoolArn"
+          ],
+          "types": [
+            "userpool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateRule": [
+        {
+          "action": "cognito-idp:DescribeUserPoolClient",
+          "member": "Actions.*.AuthenticateCognitoConfig.UserPoolArn",
+          "on": [
+            "Actions.*.AuthenticateCognitoConfig.UserPoolArn"
+          ],
+          "types": [
+            "userpool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ModifyListener": [
+        {
+          "action": "cognito-idp:DescribeUserPoolClient",
+          "member": "DefaultActions.*.AuthenticateCognitoConfig.UserPoolArn",
+          "on": [
+            "DefaultActions.*.AuthenticateCognitoConfig.UserPoolArn"
+          ],
+          "types": [
+            "userpool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ModifyRule": [
+        {
+          "action": "cognito-idp:DescribeUserPoolClient",
+          "member": "Actions.*.AuthenticateCognitoConfig.UserPoolArn",
+          "on": [
+            "Actions.*.AuthenticateCognitoConfig.UserPoolArn"
+          ],
+          "types": [
+            "userpool"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "emr-serverless": {
       "GetDashboardForJobRun": [
         {

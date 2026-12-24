@@ -1835,7 +1835,8 @@ public class IamConditionContextResolver {
     /**
      * The values the request gives the member at {@code member}, spelled as the request condition key table spells it:
      * {@code ?name} a query parameter, {@code ^Name} a header, {@code /label} the label of the route the request
-     * matches, and a bare name a Query form's parameter or a JSON body's member. A query parameter or a header gives
+     * matches, and a bare name a Query form's parameter, or those a path into its lists names ({@link #formValues}), or
+     * a JSON body's member. A query parameter or a header gives
      * the one value a handler binding it reads, the first of a repeated parameter, and none when it is blank, as a
      * handler takes a blank one for none (CodeArtifact's {@code duration}). Empty when the request names none.
      */
@@ -1852,11 +1853,8 @@ public class IamConditionContextResolver {
             return Optional.ofNullable(IamActionRegistry.pathLabels(credentialScope, ctx).get(name)).map(List::of)
                     .orElse(List.of());
         }
-        String form = formParameters(ctx).get(name);
-        if (form != null) {
-            return List.of(form);
-        }
-        return bodyValues(name, PassedRoles.jsonBody(ctx));
+        List<String> form = formValues(formParameters(ctx), name);
+        return form.isEmpty() ? bodyValues(name, PassedRoles.jsonBody(ctx)) : form;
     }
 
     /**

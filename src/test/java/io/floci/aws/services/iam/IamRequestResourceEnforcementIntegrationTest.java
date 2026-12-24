@@ -23,6 +23,8 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
@@ -289,6 +291,55 @@ class IamRequestResourceEnforcementIntegrationTest {
         user.policy(CONTROLLER_LISTENERS + "," + CONTROLLER_TAG_LISTENERS);
         createListener(user).statusCode(400).body(containsString("LoadBalancerNotFound"));
         createRule(user).statusCode(400).body(containsString("ListenerNotFound"));
+    }
+
+    /**
+     * A request configuring a load balancer to use Amazon Cognito also needs {@code cognito-idp:DescribeUserPoolClient}
+     * on each user pool its actions name, as the Application Load Balancers guide says; one naming none does not.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "CreateListener, LoadBalancerArn, loadbalancer/app/res-none/0123456789abcdef, DefaultActions, LoadBalancer",
+            "ModifyListener, ListenerArn, listener/app/res-none/0123456789abcdef/0123456789abcdef, DefaultActions, Listener",
+            "CreateRule, ListenerArn, listener/app/res-none/0123456789abcdef/0123456789abcdef, Actions, Listener",
+            "ModifyRule, RuleArn, listener-rule/app/res-none/0123456789abcdef/0123456789abcdef/0123456789abcdef, Actions, "
+                    + "Rule"})
+    void aSignInWithAUserPoolNeedsTheCallersReadOfItsClient(String operation, String member, String resource,
+                                                            String actions, String missing) {
+        String describe = "cognito-idp:DescribeUserPoolClient";
+        String pools = "arn:aws:cognito-idp:" + REGION + ":" + ACCOUNT + ":userpool/" + REGION + "_";
+        String writes = allowOn("elasticloadbalancing:" + operation, "*");
+        User user = user("res-sign-in");
+        user.policy(writes);
+        refused(signInWith(user, operation, member, ELB + resource, actions, List.of(pools + "one")), describe);
+        // Authorized, a request on what does not exist is refused by Elastic Load Balancing.
+        signInWith(user, operation, member, ELB + resource, actions, List.of())
+                .statusCode(400).body(containsString(missing + "NotFound"));
+
+        user.policy(writes + "," + allowOn(describe, pools + "one"));
+        signInWith(user, operation, member, ELB + resource, actions, List.of(pools + "one"))
+                .statusCode(400).body(containsString(missing + "NotFound"));
+        refused(signInWith(user, operation, member, ELB + resource, actions, List.of(pools + "one", pools + "two")),
+                describe);
+    }
+
+    /** A request whose actions sign users in with each of the user pools, and then answer themselves. */
+    private static ValidatableResponse signInWith(User user, String operation, String member, String resource,
+                                                  String actions, List<String> pools) {
+        RequestSpecification request = user.query("elasticloadbalancing", operation).formParam("Version", "2015-12-01")
+                .formParam(member, resource).formParam("Protocol", "HTTP").formParam("Port", "80")
+                .formParam("Priority", "1").formParam("Conditions.member.1.Field", "path-pattern")
+                .formParam("Conditions.member.1.Values.member.1", "/x");
+        int number = 1;
+        for (String pool : pools) {
+            String action = actions + ".member." + number++ + ".";
+            request.formParam(action + "Type", "authenticate-cognito")
+                    .formParam(action + "AuthenticateCognitoConfig.UserPoolArn", pool)
+                    .formParam(action + "AuthenticateCognitoConfig.UserPoolClientId", "client")
+                    .formParam(action + "AuthenticateCognitoConfig.UserPoolDomain", "domain");
+        }
+        return request.formParam(actions + ".member." + number + ".Type", "fixed-response")
+                .formParam(actions + ".member." + number + ".FixedResponseConfig.StatusCode", "200").post("/").then();
     }
 
     /**

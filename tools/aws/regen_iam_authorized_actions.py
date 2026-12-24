@@ -271,6 +271,13 @@ the guardrail condition key page says applies a guardrail (tools/aws/sources/bed
 needs both on the guardrail its request names, the resource `bedrock:GuardrailIdentifier` holds the ARN of
 (`keyResource`), and nothing more when it names none.
 
+The Application Load Balancers guide's page on authenticating users says "To enable a user to configure a load balancer
+to use Amazon Cognito to authenticate users, you must grant the user permission to call the
+cognito-idp:DescribeUserPoolClient action", copied into tools/aws/sources/elbv2-cognito-permissions.json by
+tools/aws/fetch_elbv2_cognito_permissions.py. Each Elastic Load Balancing operation whose request in botocore names an
+ARN of a type the reference gives that action then needs it on what the request names there (`on`,
+`Actions.*.AuthenticateCognitoConfig.UserPoolArn`), and nothing more when it names none.
+
 A package manager reads from an AWS CodeArtifact repository through the repository's endpoint, with a token
 GetAuthorizationToken gave, in requests that are no operation of botocore's. The guide's permissions reference says
 which action those reads need: "codeartifact:ReadFromRepository  Required to read from a repository using a package
@@ -367,6 +374,7 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import http_fetch
 from regen_partitions import latest_version, resolve_botocore_data
@@ -500,6 +508,9 @@ SSM_SECRET_REFERENCES = REPO_ROOT / "tools/aws/sources/ssm-secret-references.jso
 # The Application Load Balancers guide's access log bucket policies and the accounts its legacy policy grants by Region:
 # tools/aws/fetch_elbv2_access_log_delivery.py copies them. The Regions are read by the names partitions.json gives.
 ELBV2_ACCESS_LOG_DELIVERY = REPO_ROOT / "tools/aws/sources/elbv2-access-log-delivery.json"
+# The Application Load Balancers guide's sentence on what a user configuring a load balancer to authenticate users with
+# Amazon Cognito needs: tools/aws/fetch_elbv2_cognito_permissions.py copies it.
+ELBV2_COGNITO_PERMISSIONS = REPO_ROOT / "tools/aws/sources/elbv2-cognito-permissions.json"
 PARTITIONS_FILE = REPO_ROOT / "src/main/resources/aws/partitions.json"
 # The Amazon Cognito developer guide's sentences on the sending authorization policy an SES identity a user pool sends
 # from needs, the statement each principal gets and its Regions table: tools/aws/fetch_cognito_ses_senders.py copies
@@ -1785,6 +1796,13 @@ def load_vended_log_delivery_permissions(source: Path = VENDED_LOG_DELIVERY_PERM
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_elbv2_cognito_permissions(source: Path = ELBV2_COGNITO_PERMISSIONS) -> dict:
+    """The vendored Application Load Balancers guide's sentence on what a user configuring a load balancer to use Amazon
+    Cognito needs. The file is required: without it a rule would sign users in with a user pool its author may not
+    read a client of."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
     """The vendored AWS KMS developer guide's sentences on the AWS KMS permissions a Parameter Store caller needs for a
     SecureString value. The file is required: without it a read that decrypts would need nothing beside its
@@ -2888,6 +2906,49 @@ def vended_log_companions(documents: list[dict], source: dict | None, models: di
     return found
 
 
+def load_balancer_cognito_companions(documents: list[dict], source: dict | None,
+                                     models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The action a request configuring a load balancer to use Amazon Cognito needs beside its own, from the Application
+    Load Balancers guide (`source`, `ELBV2_COGNITO_PERMISSIONS`): "To enable a user to configure a load balancer to use
+    Amazon Cognito to authenticate users, you must grant the user permission to call the
+    `cognito-idp:DescribeUserPoolClient` action". Each operation of the guide's service, the namespace its address
+    names, whose request holds a structure naming an ARN of a type the Service Reference gives the action (`_arn_paths`:
+    `UserPoolArn`, of `userpool`) needs it on what the request names there: CreateRule's
+    `Actions.*.AuthenticateCognitoConfig.UserPoolArn`. Every operation of every client the reference lists it for is
+    read, in botocore's model of the client (`models` by client, botocore's own unless given).
+
+    An action the reference does not list or gives no type, or one no request names a resource of, fails the
+    generation. A reference giving no document of the guide's namespace or the action's gives none."""
+    if not source:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    page = source["_source"]["pages"][0]
+    namespace = urlsplit(page).path.split("/")[1]
+    found: dict[str, dict[str, list[dict]]] = {}
+    for action in (each["action"] for each in source["permissions"]):
+        if namespace not in by_name or action.split(":", 1)[0] not in by_name:
+            continue
+        types = _action_and_types(by_name, action)[1]
+        for operation in by_name[namespace].get("Operations") or []:
+            paths: dict[str, list[str]] = {}
+            for client in sorted(_sdk_clients(namespace, operation)):
+                model = _client_model(client, models)
+                request = (model["operations"].get(operation["Name"]) or {}).get("input", {}).get("shape")
+                if request is None:
+                    continue
+                paths.update({".".join((*path, arn)): of_types for path, structure in _structures(model, request)
+                              for arn, of_types in _arn_paths(model, model["shapes"][structure].get("members") or {},
+                                                              types)})
+            for path, of_types in sorted(paths.items()):
+                _companion_entry(found, namespace, operation["Name"],
+                                 {"action": action, "member": path, "on": [path], "types": of_types,
+                                  "callerPolicyWhenChained": False})
+        if not found:
+            raise ValueError(f"{page} says a user needs {action}, which the reference gives {types or 'no type'}, but "
+                             f"no request of {namespace} names a resource of it")
+    return found
+
+
 # The sentence botocore documents a structure naming a secret with ("You must have secretsmanager:GetSecretValue
 # permission on the secret and kms:Decrypt permission on its key."), and the one it documents a key of a JSON document
 # with, whose value is another structure's under names of another case ("OtlpDestination The OTLP endpoint to deliver
@@ -3377,10 +3438,11 @@ def _record_members(model: dict, operation: str) -> dict[str, dict]:
 def _arn_paths(model: dict, members: dict[str, dict], types: list[str],
                own: str | None = None) -> list[tuple[str, list[str]]]:
     """The paths of the members, or each element of a list member, holding an ARN of one of `types` by their name: a
-    string member named for the type, its last words the type's or the type's its own, followed by `Arn`, or a list of
-    them named so followed by `Arns`, each with the types its name gives (`includedPortalProductArns.*` of
-    `PortalProduct`, `domainNameArn` of `PrivateDomainName`). A record's member named for the record's own noun
-    (`own`), as a domain name's `domainNameArn` is, is the ARN of the resource itself, not one it holds."""
+    string member named for the type, its last words the type's or the type's its own, or its words the type's one
+    (`UserPoolArn` of `userpool`), followed by `Arn`, or a list of them named so followed by `Arns`, each with the types
+    its name gives (`includedPortalProductArns.*` of `PortalProduct`, `domainNameArn` of `PrivateDomainName`). A
+    record's member named for the record's own noun (`own`), as a domain name's `domainNameArn` is, is the ARN of the
+    resource itself, not one it holds."""
     found = []
     for name, member in sorted(members.items()):
         words = _name_words(name)
@@ -3389,7 +3451,8 @@ def _arn_paths(model: dict, members: dict[str, dict], types: list[str],
         if member.get("location") or not words or words[-1] != ("arns" if listed else "arn") \
                 or not listed and shape.get("type") != "string" or own is not None and words[:-1] == _name_words(own):
             continue
-        named = [each for each in types if _ends_alike(_name_words(each), words[:-1])]
+        named = [each for each in types
+                 if _ends_alike(_name_words(each), words[:-1]) or each == "".join(words[:-1])]
         if named:
             found.append((member.get("locationName", name) + (".*" if listed else ""), named))
     return found
@@ -6401,7 +6464,8 @@ def companions(documents: list[dict], page: dict | None,
                refusals: dict | None = None, data_api: dict | None = None,
                overrides: dict | None = None, deed: dict | None = None,
                bulk: dict | None = None, vended: dict | None = None,
-               secret_keys: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               secret_keys: dict | None = None,
+               sign_in: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -6434,7 +6498,8 @@ def companions(documents: list[dict], page: dict | None,
     `ses_deed_companions`). And what starting DynamoDB's bulk put items needs (`bulk`,
     `DYNAMODB_REQUIRED_PERMISSIONS`, `bulk_companions`). And the read of a secret botocore says a structure of the
     request needs, with the request to AWS KMS that read makes (`secret_keys`, `SECRETSMANAGER_KMS_PERMISSIONS`,
-    `secret_and_key_companions`).
+    `secret_and_key_companions`). And what configuring a load balancer to use Amazon Cognito needs (`sign_in`,
+    `ELBV2_COGNITO_PERMISSIONS`, `load_balancer_cognito_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
     boolean member named after them, where it sets it to true (`member_flag_companions`). Each request is read in
@@ -6459,6 +6524,7 @@ def companions(documents: list[dict], page: dict | None,
                                   *rds_data_companions(documents, data_api, models).items(),
                                   *vended_log_companions(documents, vended, models).items(),
                                   *secret_and_key_companions(documents, secret_keys, models).items(),
+                                  *load_balancer_cognito_companions(documents, sign_in, models).items(),
                                   *ses_override_companions(documents, overrides, models).items(),
                                   *ses_deed_companions(documents, deed, None, models).items(),
                                   *bulk_companions(documents, bulk, renamed).items()]:
@@ -6857,7 +6923,8 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         refusals=load_refusals(INSTANCE_SCHEDULER_PERMISSIONS),
         data_api=load_rds_data_secret_permissions(), overrides=load_ses_override_permissions(),
         deed=load_ses_deed_permissions(), bulk=load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS),
-        vended=load_vended_log_delivery_permissions(), secret_keys=load_secretsmanager_kms_permissions())
+        vended=load_vended_log_delivery_permissions(), secret_keys=load_secretsmanager_kms_permissions(),
+        sign_in=load_elbv2_cognito_permissions())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -8551,6 +8618,8 @@ def main(argv: list[str] | None = None) -> int:
                          RDS_DATA_SECRET_PERMISSIONS, "Aurora user guide"),
                         (load_vended_log_delivery_permissions(), fetch_vended_log_delivery_permissions,
                          VENDED_LOG_DELIVERY_PERMISSIONS, "CloudWatch Logs, Amazon S3 and AWS Context user guides"),
+                        (load_elbv2_cognito_permissions(), fetch_elbv2_cognito_permissions,
+                         ELBV2_COGNITO_PERMISSIONS, "Application Load Balancers guide"),
                         (load_mwaa_kms_permissions(), fetch_mwaa_kms_permissions, MWAA_KMS_PERMISSIONS,
                          "MWAA user guide and the AWS KMS developer guide")):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):

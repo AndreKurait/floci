@@ -6829,6 +6829,58 @@ def test_guides_naming_the_check_otherwise_fail_the_generation(source, member):
 
 
 # --------------------------------------------------------------------------- #
+# companions: the user pool a load balancer signs users in with
+# --------------------------------------------------------------------------- #
+
+LOAD_BALANCING = {"Name": "elasticloadbalancing", "Operations": [
+    {"Name": name, "AuthorizedActions": [{"Service": "elasticloadbalancing", "Name": name}], "SDK": [{"Name": "elbv2"}]}
+    for name in ("CreateRule", "DeleteRule")]}
+USER_POOLS = {"Name": "cognito-idp", "Actions": [
+    {"Name": "DescribeUserPoolClient", "Resources": [{"Name": "userpool"}]}, {"Name": "ListUserPools"}]}
+
+
+def sign_in_models(pool: str = "UserPoolArn") -> dict:
+    """botocore's CreateRule request, each of whose actions may name a user pool, and a DeleteRule request."""
+    return {"elbv2": {"operations": {"CreateRule": {"input": {"shape": "CreateRuleInput"}},
+                                     "DeleteRule": {"input": {"shape": "DeleteRuleInput"}}},
+                      "shapes": {"Arn": {"type": "string"},
+                                 "DeleteRuleInput": {"type": "structure", "members": {"RuleArn": {"shape": "Arn"}}},
+                                 "CreateRuleInput": {"type": "structure", "members": {
+                                     "ListenerArn": {"shape": "Arn"}, "Actions": {"shape": "Actions"}}},
+                                 "Actions": {"type": "list", "member": {"shape": "Action"}},
+                                 "Action": {"type": "structure", "members": {
+                                     "TargetGroupArn": {"shape": "Arn"}, "Cognito": {"shape": "CognitoConfig"}}},
+                                 "CognitoConfig": {"type": "structure", "members": {pool: {"shape": "Arn"}}}}}}
+
+
+def sign_in_source(action: str = "cognito-idp:DescribeUserPoolClient") -> dict:
+    return {"_source": {"pages": ["https://docs.aws.amazon.com/elasticloadbalancing/latest/application/page.html"]},
+            "permissions": [{"action": action}]}
+
+
+def test_a_request_naming_the_user_pool_to_sign_users_in_with_needs_the_guides_action_on_it():
+    assert r.load_balancer_cognito_companions([LOAD_BALANCING, USER_POOLS], sign_in_source(), sign_in_models()) == {
+        "elasticloadbalancing": {"CreateRule": [
+            {"action": "cognito-idp:DescribeUserPoolClient", "member": "Actions.*.Cognito.UserPoolArn",
+             "on": ["Actions.*.Cognito.UserPoolArn"], "types": ["userpool"], "callerPolicyWhenChained": False}]}}
+    assert r.load_balancer_cognito_companions([LOAD_BALANCING, USER_POOLS], None) == {}
+    # A reference of some namespaces only, as a verification reads, gives none without either.
+    for documents in ([LOAD_BALANCING], [USER_POOLS]):
+        assert r.load_balancer_cognito_companions(documents, sign_in_source(), sign_in_models()) == {}
+
+
+@pytest.mark.parametrize("source, models", [
+    # An action the reference does not list, one it gives no type, or one no request names a resource of.
+    (sign_in_source("cognito-idp:DescribeUserPool"), sign_in_models()),
+    (sign_in_source("cognito-idp:ListUserPools"), sign_in_models()),
+    (sign_in_source(), sign_in_models(pool="UserPoolDomain")),
+])
+def test_an_action_the_guide_names_that_no_request_calls_for_fails_the_generation(source, models):
+    with pytest.raises(ValueError, match="no request of elasticloadbalancing names a resource of it"):
+        r.load_balancer_cognito_companions([LOAD_BALANCING, USER_POOLS], source, models)
+
+
+# --------------------------------------------------------------------------- #
 # companions: the secret a structure of the request names, and the key it is encrypted with
 # --------------------------------------------------------------------------- #
 
