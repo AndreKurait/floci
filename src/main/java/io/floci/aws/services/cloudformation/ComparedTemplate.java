@@ -202,7 +202,7 @@ final class ComparedTemplate {
     private boolean subReadsResource(String text, JsonNode variables) {
         Matcher matcher = SUB_VARIABLE.matcher(text);
         while (matcher.find()) {
-            String name = matcher.group(1);
+            String name = CloudFormationTemplateEngine.subVariable(matcher.group(1));
             if (!name.startsWith("!") && !variables.has(name)) {
                 int dot = name.indexOf('.');
                 if (resourceIds.contains(dot < 0 ? name : name.substring(0, dot))) {
@@ -222,7 +222,7 @@ final class ComparedTemplate {
         Matcher matcher = SUB_VARIABLE.matcher(text);
         StringBuilder result = new StringBuilder();
         while (matcher.find()) {
-            String name = matcher.group(1);
+            String name = CloudFormationTemplateEngine.subVariable(matcher.group(1));
             int dot = name.indexOf('.');
             boolean readsResource = !name.startsWith("!")
                     && resourceIds.contains(dot < 0 ? name : name.substring(0, dot));

@@ -2106,7 +2106,8 @@ public class CloudFormationService implements ResourceProvider {
         }
         String json = resourceDef.toString();
         for (String name : parameterNames) {
-            if (json.contains("\"Ref\":\"" + name + "\"") || json.contains("${" + name + "}")) {
+            if (json.contains("\"Ref\":\"" + name + "\"")
+                    || Pattern.compile("\\$\\{\\s*" + Pattern.quote(name) + "\\s*}").matcher(json).find()) {
                 return true;
             }
         }
@@ -9073,7 +9074,7 @@ public class CloudFormationService implements ResourceProvider {
 
         Matcher matcher = SUB_VAR_PATTERN.matcher(template);
         while (matcher.find()) {
-            String varName = matcher.group(1);
+            String varName = CloudFormationTemplateEngine.subVariable(matcher.group(1));
             // ${!Name} is Fn::Sub's escape for a literal ${Name}, never a read.
             if (varName.startsWith("!") || CloudFormationTemplateEngine.isPseudoParameter(varName)
                     || explicitVars.contains(varName)) {
