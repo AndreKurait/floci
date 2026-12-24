@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.core.common.PassedRoles.PassedRole;
+import io.floci.aws.services.apigatewayv2.ApiGatewayV2OpenApiImporter;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -1536,6 +1537,8 @@ class PassedRolesTest {
         PassedRoles.Lookups lookup = mock(PassedRoles.Lookups.class);
         when(lookup.importedHttpApiRoles(document)).thenReturn(
                 List.of(ROLES + "teams/import", "arn:aws:iam::*:user/*"));
+        when(lookup.openApiDefinitions(any(), any())).thenAnswer(inv -> new ApiGatewayV2OpenApiImporter(null)
+                .openApiDefinitions(inv.getArgument(0), inv.getArgument(1), "us-east-1"));
         String envelope = JacksonConfig.jsonMapper().writeValueAsString(Map.of("body", document));
         for (String body : List.of(document, envelope)) {
             for (String path : List.of("/v2/apis", "/v2/apis/api/")) {

@@ -61,6 +61,12 @@ public final class ResteasyRequests {
                 ? request : null;
     }
 
+    /** Whether a filter has answered the request already, so no resource serves it; false for a synthetic context. */
+    public static boolean isAborted(ContainerRequestContext ctx) {
+        ResteasyReactiveRequestContext request = of(ctx);
+        return request != null && request.getContainerRequestContext().isAborted();
+    }
+
     /**
      * {@link jakarta.ws.rs.core.UriInfo#getQueryParameters()} read once per request, since each call copies
      * the map. A request with no query string gets a shared empty map.

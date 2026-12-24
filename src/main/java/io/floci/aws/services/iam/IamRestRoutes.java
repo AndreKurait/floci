@@ -95,10 +95,12 @@ final class IamRestRoutes {
      * every request of the route needs besides its operation's ({@code companions}, none for most), the model whose
      * route it is, the API version of that model the route is of: the latest, or an older one an SDK built on it still
      * sends, and the key the generated tables give that API version under ({@code modelKey}): the model's name for its
-     * latest, {@code <model>@<apiVersion>} for an older one.
+     * latest, {@code <model>@<apiVersion>} for an older one, and whether its model gives the operation's body as a
+     * payload of its caller's rather than a document of its members ({@code rawBody}).
      */
     record Match(String operation, Map<String, String> labels, Map<String, String> located, boolean documented,
-                 List<IamAuthorizedActions.Companion> companions, String model, String apiVersion, String modelKey) {
+                 List<IamAuthorizedActions.Companion> companions, String model, String apiVersion, String modelKey,
+                 boolean rawBody) {
     }
 
     /**
@@ -134,14 +136,14 @@ final class IamRestRoutes {
      * rank, the query it names, the members it locates elsewhere than its model does, whether its model is a
      * documented one, the actions every request of it needs besides its operation's, the query parameters and headers
      * its operation's request must carry where several operations share the route ({@code requires}), whether
-     * botocore marks the operation deprecated, its model, the API version of the model it is of, and the key the
-     * generated tables give that API version under.
+     * botocore marks the operation deprecated, its model, the API version of the model it is of, the key the
+     * generated tables give that API version under, and whether the operation's body is a payload of its caller's.
      */
     private record Route(String operation, String template, Pattern path, Pattern spanning, List<String> labels,
                          int[] ranks, Map<String, String> query, Map<String, String> located, boolean documented,
                          List<IamAuthorizedActions.Companion> companions, Set<String> requiredQuery,
                          Set<String> requiredHeaders, boolean deprecated, String model, String apiVersion,
-                         String modelKey) {
+                         String modelKey, boolean rawBody) {
 
         /** The route's pattern: each label taking one segment, or, spanning, the segments its value spans. */
         Pattern pattern(boolean spanned) {
@@ -389,7 +391,7 @@ final class IamRestRoutes {
         return best == null ? Optional.empty()
                 : Optional.of(new Match(best.operation(), spelled(best.model(), ranked.labels() != null ? ranked.labels()
                         : best.labelValues(requestPath, ranked.spanned())), best.located(), best.documented(),
-                        best.companions(), best.model(), best.apiVersion(), best.modelKey()));
+                        best.companions(), best.model(), best.apiVersion(), best.modelKey(), best.rawBody()));
     }
 
     /**
@@ -690,6 +692,7 @@ final class IamRestRoutes {
                         + operation.getKey() + " no HTTP method or no request URI");
             }
             JsonNode requires = operation.getValue().path("requires");
+            boolean rawBody = JsonNodes.asBoolean(operation.getValue().path("rawBody"), false);
             JsonNode routeMembers = operation.getValue().path("located");
             if (!routeMembers.isMissingNode() && !routeMembers.isObject()) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey()
@@ -701,7 +704,7 @@ final class IamRestRoutes {
                             documented, companions(operation.getValue().path("companions"), operation.getKey()),
                             names(requires.path("query")), names(requires.path("headers")),
                             JsonNodes.asBoolean(operation.getValue().path("deprecated"), false), model, apiVersion,
-                            modelKey));
+                            modelKey, rawBody));
             JsonNode alternatives = operation.getValue().path("alternatives");
             if (!alternatives.isMissingNode() && !alternatives.isArray()) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey()
@@ -719,7 +722,7 @@ final class IamRestRoutes {
                 routes.get(scope).computeIfAbsent(alternativeMethod, ignored -> new ArrayList<>())
                         .add(route(operation.getKey(), uri, located(members, uri, operation.getKey()), documented,
                                 companions(alternative.path("companions"), operation.getKey()), Set.of(), Set.of(),
-                                false, model, apiVersion, modelKey));
+                                false, model, apiVersion, modelKey, rawBody));
             });
         });
     }
@@ -796,7 +799,7 @@ final class IamRestRoutes {
     private static Route route(String operation, String requestUri, Map<String, String> located, boolean documented,
                                List<IamAuthorizedActions.Companion> companions, Set<String> requiredQuery,
                                Set<String> requiredHeaders, boolean deprecated, String model, String apiVersion,
-                               String modelKey) {
+                               String modelKey, boolean rawBody) {
         int question = requestUri.indexOf('?');
         String path = IamActionRegistry.withoutTrailingSlash(question < 0 ? requestUri : requestUri.substring(0, question));
         List<String> segments = path.equals("/") ? List.of() : List.of(path.substring(1).split("/", -1));
@@ -840,7 +843,7 @@ final class IamRestRoutes {
         return new Route(operation, path, Pattern.compile(pattern.isEmpty() ? "/" : pattern.toString()),
                 Pattern.compile(spanning.isEmpty() ? "/" : spanning.toString()), List.copyOf(labels), ranks,
                 Map.copyOf(query), located, documented, companions, requiredQuery, requiredHeaders, deprecated, model,
-                apiVersion, modelKey);
+                apiVersion, modelKey, rawBody);
     }
 
     /**

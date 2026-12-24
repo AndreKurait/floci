@@ -14,7 +14,6 @@ import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
-import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SigV4CredentialScope;
@@ -3013,7 +3012,10 @@ public class ResourceArnBuilder {
 
     // ── Helpers ──────────────────────────────────────────────────────────────────
 
-    /** The request's JSON or CBOR body, buffered so the handler still reads it, or null when it has none. */
+    /**
+     * The request's JSON or CBOR body, buffered so the handler still reads it, or null when it has none. One that is
+     * no document is refused where its operation takes one ({@link RequestBodyReader#document}).
+     */
     public JsonNode readJsonBody(ContainerRequestContext ctx) {
         Object cached = ctx.getProperty("floci.bufferedJsonBody");
         if (cached instanceof JsonNode node) {
@@ -3034,16 +3036,11 @@ public class ResourceArnBuilder {
             return null;
         }
         ctx.setEntityStream(new ByteArrayInputStream(body));
-        if (body.length == 0) {
-            return null;
-        }
-        try {
-            JsonNode node = RequestBodyReader.readTree(body, ResteasyRequests.mediaType(ctx), objectMapper);
+        JsonNode node = RequestBodyReader.document(ctx, body, objectMapper);
+        if (node != null) {
             ctx.setProperty("floci.bufferedJsonBody", node);
-            return node;
-        } catch (Exception e) {
-            return null;
         }
+        return node;
     }
 
     /**

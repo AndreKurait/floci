@@ -605,18 +605,21 @@ public class IamActionRegistry {
      * of the generated table read for its API alone name, the key the generated tables give that API version under
      * ({@code modelKey}): the model's name for its latest, {@code <model>@<apiVersion>} for an older one, whether the
      * model is one AWS documents on a page of its own ({@code documented}), whose request carries the operation's
-     * members only where its route locates them, and the actions every request of the route needs besides its
+     * members only where its route locates them, the actions every request of the route needs besides its
      * operation's ({@code companions}), as the page documenting its model lists them, each on resources of the types
-     * the Service Reference gives it; none for most.
+     * the Service Reference gives it; none for most, and whether the operation's body is a payload of its caller's
+     * ({@code rawBody}: Lambda's Invoke, the IoT data plane's Publish) rather than a document of its members.
      */
     public record RouteMembers(Map<String, String> located, String model, String apiVersion, String modelKey,
-                               boolean documented, List<IamAuthorizedActions.Companion> companions) {
+                               boolean documented, List<IamAuthorizedActions.Companion> companions,
+                               boolean rawBody) {
         /**
          * A position of a route's JSON body a member is located at: {@code body} and the keys leading to it, each
          * after a dot ({@code body.source.namespace}), the keys in its group.
          */
         public static final Pattern BODY_POSITION = Pattern.compile("body((?:\\.[A-Za-z0-9_-]+)+)");
-        static final RouteMembers NONE = new RouteMembers(Map.of(), null, null, null, false, List.of());
+        static final RouteMembers NONE = new RouteMembers(Map.of(), null, null, null, false, List.of(),
+                false);
     }
 
     /**
@@ -649,7 +652,7 @@ public class IamActionRegistry {
                         withoutInternalPrefix(ctx, routedPath(ctx)), ctx.getUriInfo().getQueryParameters(),
                         movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx))
                 .map(match -> new RouteMembers(match.located(), match.model(), match.apiVersion(), match.modelKey(),
-                        match.documented(), match.companions()))
+                        match.documented(), match.companions(), match.rawBody()))
                 .orElse(RouteMembers.NONE);
     }
 

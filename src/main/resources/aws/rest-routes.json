@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore 1.45.5 (local/aws/botocore)"},
+  "_source": {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore 1.45.5 (installed package)"},
   "models": {
     "accessanalyzer": {
       "credentialScope": "access-analyzer",
@@ -215,15 +215,15 @@
         "GetUsagePlans": {"method": "GET", "requestUri": "/usageplans"},
         "GetVpcLink": {"method": "GET", "requestUri": "/vpclinks/{vpclink_id}"},
         "GetVpcLinks": {"method": "GET", "requestUri": "/vpclinks"},
-        "ImportApiKeys": {"method": "POST", "requestUri": "/apikeys?mode=import"},
-        "ImportDocumentationParts": {"method": "PUT", "requestUri": "/restapis/{restapi_id}/documentation/parts"},
-        "ImportRestApi": {"method": "POST", "requestUri": "/restapis?mode=import"},
+        "ImportApiKeys": {"method": "POST", "requestUri": "/apikeys?mode=import", "rawBody": true},
+        "ImportDocumentationParts": {"method": "PUT", "requestUri": "/restapis/{restapi_id}/documentation/parts", "rawBody": true},
+        "ImportRestApi": {"method": "POST", "requestUri": "/restapis?mode=import", "rawBody": true},
         "PutGatewayResponse": {"method": "PUT", "requestUri": "/restapis/{restapi_id}/gatewayresponses/{response_type}"},
         "PutIntegration": {"method": "PUT", "requestUri": "/restapis/{restapi_id}/resources/{resource_id}/methods/{http_method}/integration"},
         "PutIntegrationResponse": {"method": "PUT", "requestUri": "/restapis/{restapi_id}/resources/{resource_id}/methods/{http_method}/integration/responses/{status_code}"},
         "PutMethod": {"method": "PUT", "requestUri": "/restapis/{restapi_id}/resources/{resource_id}/methods/{http_method}"},
         "PutMethodResponse": {"method": "PUT", "requestUri": "/restapis/{restapi_id}/resources/{resource_id}/methods/{http_method}/responses/{status_code}"},
-        "PutRestApi": {"method": "PUT", "requestUri": "/restapis/{restapi_id}"},
+        "PutRestApi": {"method": "PUT", "requestUri": "/restapis/{restapi_id}", "rawBody": true},
         "RejectDomainNameAccessAssociation": {"method": "POST", "requestUri": "/rejectdomainnameaccessassociations"},
         "TagResource": {"method": "PUT", "requestUri": "/tags/{resource_arn+}", "alternatives": [{"method": "POST", "requestUri": "/tags", "located": {"resourceArn": "body"}}]},
         "TestInvokeAuthorizer": {"method": "POST", "requestUri": "/restapis/{restapi_id}/authorizers/{authorizer_id}"},
@@ -374,7 +374,7 @@
         "CreateExperimentDefinition": {"method": "POST", "requestUri": "/applications/{ApplicationIdentifier}/experimentdefinitions"},
         "CreateExtension": {"method": "POST", "requestUri": "/extensions"},
         "CreateExtensionAssociation": {"method": "POST", "requestUri": "/extensionassociations"},
-        "CreateHostedConfigurationVersion": {"method": "POST", "requestUri": "/applications/{ApplicationId}/configurationprofiles/{ConfigurationProfileId}/hostedconfigurationversions"},
+        "CreateHostedConfigurationVersion": {"method": "POST", "requestUri": "/applications/{ApplicationId}/configurationprofiles/{ConfigurationProfileId}/hostedconfigurationversions", "rawBody": true},
         "DeleteApplication": {"method": "DELETE", "requestUri": "/applications/{ApplicationId}"},
         "DeleteConfigurationProfile": {"method": "DELETE", "requestUri": "/applications/{ApplicationId}/configurationprofiles/{ConfigurationProfileId}"},
         "DeleteDeploymentStrategy": {"method": "DELETE", "requestUri": "/deployementstrategies/{DeploymentStrategyId}"},
@@ -1108,7 +1108,7 @@
         "GetWorkloadAccessTokenForUserId": {"method": "POST", "requestUri": "/identities/GetWorkloadAccessTokenForUserId"},
         "IngestData": {"method": "POST", "requestUri": "/memories/{memoryId}/ingest"},
         "InitiatePaymentIntent": {"method": "POST", "requestUri": "/payments/initiatePaymentIntent"},
-        "InvokeAgentRuntime": {"method": "POST", "requestUri": "/runtimes/{agentRuntimeArn}/invocations"},
+        "InvokeAgentRuntime": {"method": "POST", "requestUri": "/runtimes/{agentRuntimeArn}/invocations", "rawBody": true},
         "InvokeAgentRuntimeCommand": {"method": "POST", "requestUri": "/runtimes/{agentRuntimeArn}/commands"},
         "InvokeBrowser": {"method": "POST", "requestUri": "/browsers/{browserIdentifier}/sessions/invoke"},
         "InvokeCodeInterpreter": {"method": "POST", "requestUri": "/code-interpreters/{codeInterpreterIdentifier}/tools/invoke"},
@@ -1386,9 +1386,9 @@
         "CountTokens": {"method": "POST", "requestUri": "/model/{modelId}/count-tokens"},
         "GetAsyncInvoke": {"method": "GET", "requestUri": "/async-invoke/{invocationArn}"},
         "InvokeGuardrailChecks": {"method": "POST", "requestUri": "/guardrail-checks/invoke"},
-        "InvokeModel": {"method": "POST", "requestUri": "/model/{modelId}/invoke"},
-        "InvokeModelWithBidirectionalStream": {"method": "POST", "requestUri": "/model/{modelId}/invoke-with-bidirectional-stream"},
-        "InvokeModelWithResponseStream": {"method": "POST", "requestUri": "/model/{modelId}/invoke-with-response-stream"},
+        "InvokeModel": {"method": "POST", "requestUri": "/model/{modelId}/invoke", "rawBody": true},
+        "InvokeModelWithBidirectionalStream": {"method": "POST", "requestUri": "/model/{modelId}/invoke-with-bidirectional-stream", "rawBody": true},
+        "InvokeModelWithResponseStream": {"method": "POST", "requestUri": "/model/{modelId}/invoke-with-response-stream", "rawBody": true},
         "ListAsyncInvokes": {"method": "GET", "requestUri": "/async-invoke"},
         "StartAsyncInvoke": {"method": "POST", "requestUri": "/async-invoke"}
       }
@@ -2221,7 +2221,7 @@
         "ListRepositoriesInDomain": {"method": "POST", "requestUri": "/v1/domain/repositories"},
         "ListSubPackageGroups": {"method": "POST", "requestUri": "/v1/package-groups/sub-groups"},
         "ListTagsForResource": {"method": "POST", "requestUri": "/v1/tags"},
-        "PublishPackageVersion": {"method": "POST", "requestUri": "/v1/package/version/publish"},
+        "PublishPackageVersion": {"method": "POST", "requestUri": "/v1/package/version/publish", "rawBody": true},
         "PutDomainPermissionsPolicy": {"method": "PUT", "requestUri": "/v1/domain/permissions/policy"},
         "PutPackageOriginConfiguration": {"method": "POST", "requestUri": "/v1/package"},
         "PutRepositoryPermissionsPolicy": {"method": "PUT", "requestUri": "/v1/repository/permissions/policy"},
@@ -3560,9 +3560,9 @@
         "ListNamedShadowsForThing": {"method": "GET", "requestUri": "/api/things/shadow/ListNamedShadowsForThing/{thingName}"},
         "ListRetainedMessages": {"method": "GET", "requestUri": "/retainedMessage"},
         "ListSubscriptions": {"method": "GET", "requestUri": "/connections/{clientId}/subscriptions"},
-        "Publish": {"method": "POST", "requestUri": "/topics/{topic}"},
-        "SendDirectMessage": {"method": "POST", "requestUri": "/connections/{clientId}/messages"},
-        "UpdateThingShadow": {"method": "POST", "requestUri": "/things/{thingName}/shadow"}
+        "Publish": {"method": "POST", "requestUri": "/topics/{topic}", "rawBody": true},
+        "SendDirectMessage": {"method": "POST", "requestUri": "/connections/{clientId}/messages", "rawBody": true},
+        "UpdateThingShadow": {"method": "POST", "requestUri": "/things/{thingName}/shadow", "rawBody": true}
       }
     },
     "iot-jobs-data": {
@@ -3788,7 +3788,7 @@
             "ListFunctions": {"method": "GET", "requestUri": "/2014-11-13/functions/"},
             "RemoveEventSource": {"method": "DELETE", "requestUri": "/2014-11-13/event-source-mappings/{UUID}"},
             "UpdateFunctionConfiguration": {"method": "PUT", "requestUri": "/2014-11-13/functions/{FunctionName}/configuration"},
-            "UploadFunction": {"method": "PUT", "requestUri": "/2014-11-13/functions/{FunctionName}"}
+            "UploadFunction": {"method": "PUT", "requestUri": "/2014-11-13/functions/{FunctionName}", "rawBody": true}
           }
         }
       },
@@ -3843,9 +3843,9 @@
         "GetProvisionedConcurrencyConfig": {"method": "GET", "requestUri": "/2019-09-30/functions/{FunctionName}/provisioned-concurrency"},
         "GetResourcePolicy": {"method": "GET", "requestUri": "/2026-07-09/resource-policy/{ResourceArn}"},
         "GetRuntimeManagementConfig": {"method": "GET", "requestUri": "/2021-07-20/functions/{FunctionName}/runtime-management-config"},
-        "Invoke": {"method": "POST", "requestUri": "/2015-03-31/functions/{FunctionName}/invocations"},
-        "InvokeAsync": {"method": "POST", "requestUri": "/2014-11-13/functions/{FunctionName}/invoke-async"},
-        "InvokeWithResponseStream": {"method": "POST", "requestUri": "/2021-11-15/functions/{FunctionName}/response-streaming-invocations"},
+        "Invoke": {"method": "POST", "requestUri": "/2015-03-31/functions/{FunctionName}/invocations", "rawBody": true},
+        "InvokeAsync": {"method": "POST", "requestUri": "/2014-11-13/functions/{FunctionName}/invoke-async", "rawBody": true},
+        "InvokeWithResponseStream": {"method": "POST", "requestUri": "/2021-11-15/functions/{FunctionName}/response-streaming-invocations", "rawBody": true},
         "ListAliases": {"method": "GET", "requestUri": "/2015-03-31/functions/{FunctionName}/aliases"},
         "ListCapacityProviders": {"method": "GET", "requestUri": "/2025-11-30/capacity-providers"},
         "ListCodeSigningConfigs": {"method": "GET", "requestUri": "/2020-04-22/code-signing-configs"},
@@ -3878,7 +3878,7 @@
         "ResumeDurableExecution": {"method": "POST", "requestUri": "/2025-12-01/durable-executions/{DurableExecutionArn}/resume"},
         "SendDurableExecutionCallbackFailure": {"method": "POST", "requestUri": "/2025-12-01/durable-execution-callbacks/{CallbackId}/fail"},
         "SendDurableExecutionCallbackHeartbeat": {"method": "POST", "requestUri": "/2025-12-01/durable-execution-callbacks/{CallbackId}/heartbeat"},
-        "SendDurableExecutionCallbackSuccess": {"method": "POST", "requestUri": "/2025-12-01/durable-execution-callbacks/{CallbackId}/succeed"},
+        "SendDurableExecutionCallbackSuccess": {"method": "POST", "requestUri": "/2025-12-01/durable-execution-callbacks/{CallbackId}/succeed", "rawBody": true},
         "StopDurableExecution": {"method": "POST", "requestUri": "/2025-12-01/durable-executions/{DurableExecutionArn}/stop"},
         "StopDurableExecutionsByFunction": {"method": "POST", "requestUri": "/2025-12-01/functions/{FunctionName}/durable-executions/stop"},
         "TagResource": {"method": "POST", "requestUri": "/2017-03-31/tags/{Resource}"},
@@ -4102,8 +4102,8 @@
         "GetSession": {"method": "GET", "requestUri": "/bots/{botId}/botAliases/{botAliasId}/botLocales/{localeId}/sessions/{sessionId}"},
         "PutSession": {"method": "POST", "requestUri": "/bots/{botId}/botAliases/{botAliasId}/botLocales/{localeId}/sessions/{sessionId}"},
         "RecognizeText": {"method": "POST", "requestUri": "/bots/{botId}/botAliases/{botAliasId}/botLocales/{localeId}/sessions/{sessionId}/text"},
-        "RecognizeUtterance": {"method": "POST", "requestUri": "/bots/{botId}/botAliases/{botAliasId}/botLocales/{localeId}/sessions/{sessionId}/utterance"},
-        "StartConversation": {"method": "POST", "requestUri": "/bots/{botId}/botAliases/{botAliasId}/botLocales/{localeId}/sessions/{sessionId}/conversation"}
+        "RecognizeUtterance": {"method": "POST", "requestUri": "/bots/{botId}/botAliases/{botAliasId}/botLocales/{localeId}/sessions/{sessionId}/utterance", "rawBody": true},
+        "StartConversation": {"method": "POST", "requestUri": "/bots/{botId}/botAliases/{botAliasId}/botLocales/{localeId}/sessions/{sessionId}/conversation", "rawBody": true}
       }
     },
     "macie2": {
@@ -5281,15 +5281,15 @@
         "PutBucketNotification": {"method": "PUT", "requestUri": "/{Bucket}?notification", "deprecated": true},
         "PutBucketNotificationConfiguration": {"method": "PUT", "requestUri": "/{Bucket}?notification"},
         "PutBucketOwnershipControls": {"method": "PUT", "requestUri": "/{Bucket}?ownershipControls"},
-        "PutBucketPolicy": {"method": "PUT", "requestUri": "/{Bucket}?policy"},
+        "PutBucketPolicy": {"method": "PUT", "requestUri": "/{Bucket}?policy", "rawBody": true},
         "PutBucketReplication": {"method": "PUT", "requestUri": "/{Bucket}?replication"},
         "PutBucketRequestPayment": {"method": "PUT", "requestUri": "/{Bucket}?requestPayment"},
         "PutBucketTagging": {"method": "PUT", "requestUri": "/{Bucket}?tagging"},
         "PutBucketVersioning": {"method": "PUT", "requestUri": "/{Bucket}?versioning"},
         "PutBucketWebsite": {"method": "PUT", "requestUri": "/{Bucket}?website"},
-        "PutObject": {"method": "PUT", "requestUri": "/{Bucket}/{Key+}"},
+        "PutObject": {"method": "PUT", "requestUri": "/{Bucket}/{Key+}", "rawBody": true},
         "PutObjectAcl": {"method": "PUT", "requestUri": "/{Bucket}/{Key+}?acl"},
-        "PutObjectAnnotation": {"method": "PUT", "requestUri": "/{Bucket}/{Key+}?annotation"},
+        "PutObjectAnnotation": {"method": "PUT", "requestUri": "/{Bucket}/{Key+}?annotation", "rawBody": true},
         "PutObjectLegalHold": {"method": "PUT", "requestUri": "/{Bucket}/{Key+}?legal-hold"},
         "PutObjectLockConfiguration": {"method": "PUT", "requestUri": "/{Bucket}?object-lock"},
         "PutObjectRetention": {"method": "PUT", "requestUri": "/{Bucket}/{Key+}?retention"},
@@ -5302,7 +5302,7 @@
         "UpdateBucketMetadataInventoryTableConfiguration": {"method": "PUT", "requestUri": "/{Bucket}?metadataInventoryTable"},
         "UpdateBucketMetadataJournalTableConfiguration": {"method": "PUT", "requestUri": "/{Bucket}?metadataJournalTable"},
         "UpdateObjectEncryption": {"method": "PUT", "requestUri": "/{Bucket}/{Key+}?encryption"},
-        "UploadPart": {"method": "PUT", "requestUri": "/{Bucket}/{Key+}", "requires": {"query": ["partNumber", "uploadId"]}},
+        "UploadPart": {"method": "PUT", "requestUri": "/{Bucket}/{Key+}", "rawBody": true, "requires": {"query": ["partNumber", "uploadId"]}},
         "UploadPartCopy": {"method": "PUT", "requestUri": "/{Bucket}/{Key+}", "requires": {"query": ["partNumber", "uploadId"], "headers": ["x-amz-copy-source"]}}
       }
     },
@@ -5458,7 +5458,7 @@
         "ListTableMigrations": {"method": "GET", "requestUri": "/list-table-migrations"},
         "ListTables": {"method": "GET", "requestUri": "/tables/{tableBucketARN}"},
         "ListTagsForResource": {"method": "GET", "requestUri": "/tag/{resourceArn}"},
-        "PutRows": {"method": "POST", "requestUri": "/tables/rows"},
+        "PutRows": {"method": "POST", "requestUri": "/tables/rows", "rawBody": true},
         "PutStorageLensConfiguration": {"method": "PUT", "requestUri": "/storagelens/{storageLensId}"},
         "PutTableBucketEncryption": {"method": "PUT", "requestUri": "/buckets/{tableBucketARN}/encryption"},
         "PutTableBucketLogging": {"method": "PUT", "requestUri": "/buckets/{tableBucketARN}/logging"},
@@ -5534,9 +5534,9 @@
       "credentialScope": "sagemaker",
       "apiVersion": "2017-05-13",
       "operations": {
-        "InvokeEndpoint": {"method": "POST", "requestUri": "/endpoints/{EndpointName}/invocations"},
-        "InvokeEndpointAsync": {"method": "POST", "requestUri": "/endpoints/{EndpointName}/async-invocations"},
-        "InvokeEndpointWithResponseStream": {"method": "POST", "requestUri": "/endpoints/{EndpointName}/invocations-response-stream"}
+        "InvokeEndpoint": {"method": "POST", "requestUri": "/endpoints/{EndpointName}/invocations", "rawBody": true},
+        "InvokeEndpointAsync": {"method": "POST", "requestUri": "/endpoints/{EndpointName}/async-invocations", "rawBody": true},
+        "InvokeEndpointWithResponseStream": {"method": "POST", "requestUri": "/endpoints/{EndpointName}/invocations-response-stream", "rawBody": true}
       }
     },
     "scheduler": {

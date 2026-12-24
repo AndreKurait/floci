@@ -271,6 +271,21 @@ def test_a_deprecated_operation_yields_to_the_current_one_of_its_route_and_condi
         r.build({"s3": both}, "botocore test")
 
 
+@pytest.mark.parametrize("payload, raw", [
+    ({"type": "blob"}, True), ({"type": "string"}, True), ({"type": "structure", "eventstream": True}, True),
+    ({"type": "structure"}, False), ({"type": "list"}, False),
+])
+def test_an_operation_whose_body_is_a_payload_of_the_callers_is_marked(payload, raw):
+    lambda_ = shaped(model("rest-json", "2015-03-31", Invoke=("POST", "/invoke"), Create=("POST", "/create"),
+                           List=("GET", "/list")), "Invoke", {})
+    lambda_["shapes"]["InvokeRequest"] |= {"payload": "Payload", "members": {"Payload": {"shape": "Payload"}}}
+    lambda_["shapes"]["Payload"] = payload
+    shaped(lambda_, "Create", {})
+    operations = r.build({"lambda": lambda_}, "botocore")["models"]["lambda"]["operations"]
+    assert operations["Invoke"].get("rawBody", False) is raw
+    assert "rawBody" not in operations["Create"] and "rawBody" not in operations["List"]
+
+
 def test_an_operation_signed_for_another_service_on_every_request_is_left_out_of_the_scope():
     from botocore.loaders import Loader
     partitions = Loader().load_data("partitions")

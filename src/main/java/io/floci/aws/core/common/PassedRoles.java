@@ -8,7 +8,6 @@ import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.RequestBodyReader;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import jakarta.ws.rs.container.ContainerRequestContext;
-import jakarta.ws.rs.core.HttpHeaders;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -16,7 +15,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -163,6 +161,8 @@ final class PassedRoles {
 
     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** Reads a request's body, within the limits the handlers' mapper has. */
+    private static final ObjectMapper BODY_MAPPER = JacksonConfig.largePayloadMapperBuilder().build();
     /**
      * Reads a whole text as one JSON value, refusing what follows it, so YAML opening with a quoted key ({@code
      * "assumeRole": ...}) is not taken for the JSON string that key is.
@@ -1130,16 +1130,11 @@ final class PassedRoles {
         }
         if ("apigateway:PUT".equals(action)
                 && ("/v2/apis".equals(path) || V2_API.matcher(path).matches())) {
-            byte[] body = IamConditionContextResolver.bufferEntity(ctx);
-            if (body == null) {
-                return List.of();
-            }
-            String document = new String(body, StandardCharsets.UTF_8);
-            JsonNode envelope = jsonBody(ctx);
-            if (envelope != null && envelope.path("body").isString()) {
-                document = JsonNodes.asText(envelope.path("body"));
-            }
-            return passed(lookups.importedHttpApiRoles(document), API_GATEWAY);
+            // The definition is found in the body's text as the import finds it, in its envelope or as the whole body.
+            String text = IamConditionContextResolver.bodyText(ctx);
+            return text == null ? List.of() : lookups.openApiDefinitions("apigateway:ImportApi", text).stream()
+                    .flatMap(definition -> passed(lookups.importedHttpApiRoles(definition), API_GATEWAY).stream())
+                    .distinct().toList();
         }
         return switch (action) {
             case "apigateway:PUT" -> REST_INTEGRATION.matcher(path).matches()
@@ -1303,9 +1298,8 @@ final class PassedRoles {
     }
 
     /**
-     * The request's JSON or CBOR body, read once and kept where the other request readers look for it.
-     * A gzip-encoded body is decompressed first, as {@code AwsJsonCborController} decompresses it before
-     * running the request.
+     * The request's JSON or CBOR body, read once and kept where the other request readers look for it. One that is no
+     * document is refused where its operation takes one ({@link RequestBodyReader#document}).
      */
     static JsonNode jsonBody(ContainerRequestContext ctx) {
         if (ctx.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY) instanceof JsonNode cached) {
@@ -1314,7 +1308,7 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = parsed(ctx, IamConditionContextResolver.bufferEntity(ctx));
+        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.bufferEntity(ctx), BODY_MAPPER);
         if (node != null) {
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
         }
@@ -1324,7 +1318,7 @@ final class PassedRoles {
     /**
      * The JSON or CBOR body the request sends, read once, whatever its members are read as: a request a route a page
      * documents takes reads as naming none ({@link IamConditionContextResolver#readNoMembers}), yet its route may
-     * locate one at a position of its body.
+     * locate one at a position of its body, so a body that is no document is refused.
      */
     static JsonNode sentJsonBody(ContainerRequestContext ctx) {
         if (ctx.getProperty(SENT_JSON_BODY) instanceof JsonNode cached) {
@@ -1333,30 +1327,12 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = parsed(ctx, IamConditionContextResolver.sentEntity(ctx));
+        JsonNode node = RequestBodyReader.requiredDocument(ctx, IamConditionContextResolver.sentEntity(ctx),
+                BODY_MAPPER);
         if (node != null) {
             ctx.setProperty(SENT_JSON_BODY, node);
         }
         return node;
-    }
-
-    /** A JSON or CBOR body, decompressed first where gzip-encoded; none for an empty one or one that is neither. */
-    private static JsonNode parsed(ContainerRequestContext ctx, byte[] body) {
-        if (body == null || body.length == 0) {
-            return null;
-        }
-        try {
-            String encoding = ctx.getHeaderString(HttpHeaders.CONTENT_ENCODING);
-            if (!Boolean.TRUE.equals(ctx.getProperty(AwsJsonGzipBody.DECODED_PROPERTY))
-                    && encoding != null && AwsJsonCborController.isGZipped(List.of(encoding))) {
-                body = AwsJsonCborController.decodeBody(body);
-            }
-            return RequestBodyReader.readTree(body, ResteasyRequests.mediaType(ctx), MAPPER);
-        } catch (IOException | JacksonException | AwsException e) {
-            // The operation refuses a body it cannot decompress or parse itself; nothing here names a role.
-            LOG.debugv(e, "Request body cannot be read, so it passes no role");
-            return null;
-        }
     }
 
     private static String blankToNull(String value) {

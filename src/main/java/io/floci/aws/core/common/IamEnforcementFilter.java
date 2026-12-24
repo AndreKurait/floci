@@ -167,7 +167,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /** AWS's wording for a signature that does not follow its format. */
     private static final String INCOMPLETE_SIGNATURE = "The request signature does not conform to AWS standards.";
     // The operation the request was matched to ("s3:ListObjectsV2"), which names the CloudTrail event of a denial.
-    static final String RESOLVED_OPERATION_PROPERTY = "floci.iam.resolvedOperation";
+    public static final String RESOLVED_OPERATION_PROPERTY = "floci.iam.resolvedOperation";
     // The resource policies resolved for the request, by credential scope, action and resource.
     private static final String RESOLVED_POLICIES_PROPERTY = "floci.iam.resolvedPolicies";
 
@@ -352,9 +352,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     @Override
     public void filter(ContainerRequestContext ctx) {
-        if (!config.services().iam().enforcementEnabled()) {
-            return;
+        if (config.services().iam().enforcementEnabled()) {
+            RequestBodyReader.decide(ctx, () -> decide(ctx));
         }
+    }
+
+    private void decide(ContainerRequestContext ctx) {
         // The services the request is made to, recorded before anything below can return: a check made while it is
         // served is routed through a VPC endpoint only for one of these (routed).
         requestContext.setServedScopes(routeScopes());

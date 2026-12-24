@@ -1,12 +1,17 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsJsonCborController;
+import io.floci.aws.core.common.AwsProtocolClaimFilter;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ProtocolClaim;
 import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.QueryFormDecoder;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.WireProtocol;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -16,14 +21,32 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CoderResult;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Set;
 
 public final class RequestBodyReader {
 
     private static final Logger LOG = Logger.getLogger(RequestBodyReader.class);
     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
+    /** The first bytes of a CBOR list, map or tagged item: major types 4 to 6 (RFC 8949, section 3.1). */
+    private static final int CBOR_FIRST_LIST = 0x80;
+    private static final int CBOR_LAST_TAG = 0xDB;
+    /**
+     * The REST operations that take an API definition as the body itself, JSON or YAML, beside the document botocore
+     * sends it in. The definition names roles alone, which IAM reads from the body's text as the import does.
+     */
+    private static final Set<String> TAKING_A_DEFINITION = Set.of("apigateway:ImportApi", "apigateway:ReimportApi");
     private static final String BUFFERED_BODY_PROPERTY = RequestBodyReader.class.getName() + ".bufferedBody";
+    /** Set while {@link #decide} runs: the refusal of an unreadable body it has met, or {@link #NONE_UNREADABLE}. */
+    private static final String UNREADABLE_BODY_PROPERTY = RequestBodyReader.class.getName() + ".unreadableBody";
+    private static final Object NONE_UNREADABLE = new Object();
 
     private RequestBodyReader() {
     }
@@ -81,77 +104,139 @@ public final class RequestBodyReader {
 
     /** The buffered JSON or CBOR input object, refusing unreadable input instead of choosing a default owner. */
     public static JsonNode objectDocument(ContainerRequestContext ctx, ObjectMapper objectMapper) {
-        byte[] body = buffer(ctx);
-        if (body.length == 0) {
+        JsonNode document = parsed(ctx, buffer(ctx), objectMapper);
+        if (document == null || document.isMissingNode()) {
             return objectMapper.createObjectNode();
         }
+        if (!document.isObject()) {
+            throw new AwsException("SerializationException", "Request body must be an object", 400);
+        }
+        return document;
+    }
+
+    /**
+     * The JSON or CBOR document {@code body} holds, as the operation the request is served by reads it; null for an
+     * empty body, and for one that is no document where the operation takes none: a payload of its caller's (Lambda's
+     * Invoke), a form, or a body no botocore model describes. A body that is no document is refused where the
+     * operation reads its members from one, since a request is never decided on fewer members than it may be served
+     * with; in {@link #decide}, once the request is decided.
+     */
+    public static JsonNode document(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
         try {
-            MediaType mediaType = ResteasyRequests.mediaType(ctx);
-            JsonNode document;
-            if (isCbor(mediaType)) {
-                document = readTree(body, mediaType, objectMapper);
-            } else {
-                Charset charset = mediaType == null ? StandardCharsets.UTF_8 : resolveCharset(mediaType);
-                String json = new String(body, charset);
-                if (json.isBlank()) {
-                    return objectMapper.createObjectNode();
-                }
-                document = objectMapper.readTree(json);
+            return parsed(ctx, body, json);
+        } catch (AwsException e) {
+            if (takesDocument(ctx)) {
+                return refused(ctx, e);
             }
-            if (document == null || !document.isObject()) {
-                throw new AwsException("SerializationException", "Request body must be an object", 400);
-            }
-            return document;
-        } catch (IOException | JacksonException error) {
-            LOG.debugv(error, "Failed to parse request document for authorization");
+            LOG.debugv(e, "Request body is no document, and its operation reads none");
+            return null;
+        }
+    }
+
+    /** As {@link #document}, refusing any body that is no document. */
+    public static JsonNode requiredDocument(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+        try {
+            return parsed(ctx, body, json);
+        } catch (AwsException e) {
+            return refused(ctx, e);
+        }
+    }
+
+    /**
+     * Runs {@code decision}, which decides whether the caller may make the request, and then refuses the request if it
+     * was let through on a body that {@link #document} or {@link #requiredDocument} couldn't read. The decision reads
+     * such a body as naming nothing, so a caller who may not make the request is told so, whatever its body holds.
+     */
+    public static void decide(ContainerRequestContext ctx, Runnable decision) {
+        ctx.setProperty(UNREADABLE_BODY_PROPERTY, NONE_UNREADABLE);
+        Object found;
+        try {
+            decision.run();
+        } finally {
+            found = ctx.getProperty(UNREADABLE_BODY_PROPERTY);
+            ctx.removeProperty(UNREADABLE_BODY_PROPERTY);
+        }
+        if (found instanceof AwsException refusal && !ResteasyRequests.isAborted(ctx)) {
+            throw refusal;
+        }
+    }
+
+    /** Leaves {@code refusal} to {@link #decide} where that runs, reading the body as none, or throws it. */
+    private static JsonNode refused(ContainerRequestContext ctx, AwsException refusal) {
+        if (ctx.getProperty(UNREADABLE_BODY_PROPERTY) == null) {
+            throw refusal;
+        }
+        ctx.setProperty(UNREADABLE_BODY_PROPERTY, refusal);
+        return null;
+    }
+
+    private static JsonNode parsed(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+        if (body == null || body.length == 0) {
+            return null;
+        }
+        try {
+            return readTree(decompressed(ctx, body), json);
+        } catch (IOException | JacksonException e) {
+            LOG.debugv(e, "Request body is no JSON or CBOR document");
             throw new AwsException("SerializationException", "Unable to parse request body", 400);
         }
     }
 
-    static String documentField(ContainerRequestContext ctx, ObjectMapper objectMapper, String key) {
-        MediaType mt = ResteasyRequests.mediaType(ctx);
-        if (mt == null || !"application".equalsIgnoreCase(mt.getType())
-                || mt.getSubtype() == null || (!isCbor(mt) && !mt.getSubtype().startsWith("x-amz-json"))) {
-            return null;
+    /**
+     * Whether the operation the request is served by reads its members from a document in the body: any of a JSON or
+     * CBOR protocol, and one of a botocore REST model that does not model its body as a payload, unless it takes
+     * another body too ({@link #TAKING_A_DEFINITION}).
+     */
+    private static boolean takesDocument(ContainerRequestContext ctx) {
+        WireProtocol protocol = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                ? claim.protocol() : null;
+        if (protocol != null && protocol != WireProtocol.REST) {
+            return protocol != WireProtocol.AWS_QUERY;
         }
-        byte[] body = buffer(ctx);
-        if (body.length == 0) {
-            return null;
+        if (!(ctx.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY) instanceof String operation)
+                || TAKING_A_DEFINITION.contains(operation)) {
+            return false;
         }
-        try {
-            JsonNode value = readTree(body, mt, objectMapper).path(key);
-            return value.isString() ? JsonNodes.asText(value) : null;
-        } catch (IOException | JacksonException e) {
-            LOG.debugv(e, "Failed to parse request document for IAM enforcement");
-            return null;
-        }
+        IamActionRegistry.RouteMembers route = IamActionRegistry.routeMembers(operation, ctx);
+        return route.model() != null && !route.documented() && !route.rawBody();
     }
 
-    /** Both CBOR wire protocols carry the same document members as JSON requests. */
-    static boolean isCbor(MediaType mediaType) {
-        return mediaType != null
-                && "application".equalsIgnoreCase(mediaType.getType())
-                && ("cbor".equalsIgnoreCase(mediaType.getSubtype())
-                        || "x-amz-cbor-1.1".equalsIgnoreCase(mediaType.getSubtype()));
+    /** The body decompressed where it is compressed and says so; a handler that takes no compressed one refuses it. */
+    private static byte[] decompressed(ContainerRequestContext ctx, byte[] body) {
+        String encoding = ctx.getHeaderString(HttpHeaders.CONTENT_ENCODING);
+        boolean gzip = body.length > 1 && (body[0] & 0xFF) == 0x1F && (body[1] & 0xFF) == 0x8B;
+        return gzip && encoding != null && AwsJsonCborController.isGZipped(List.of(encoding))
+                ? AwsJsonCborController.decodeBody(body) : body;
     }
 
     /**
-     * The JSON or CBOR document a body holds. An operation whose route takes any content type reads its body as JSON
-     * whatever the type says, so a body said to be CBOR that is no CBOR map or list, which no JSON text reads as, is
-     * read as JSON too: the members a request is decided on are then those its operation acts on.
+     * The document a body holds, told by its bytes and not by its {@code Content-Type}, which only some operations
+     * look at: one whose route takes any content type reads its body as JSON whatever the type says. A CBOR map, list
+     * or tagged item starts with a byte no JSON text starts with. Every JSON body is read as UTF-8 whatever charset
+     * its type gives, and its invalid bytes are replaced by some operations and refused by others, so a body with any
+     * holds no document.
      */
-    public static JsonNode readTree(byte[] body, MediaType mediaType, ObjectMapper json) throws IOException {
-        if (isCbor(mediaType)) {
-            try {
-                JsonNode document = CBOR_MAPPER.readTree(body);
-                if (document.isContainer()) {
-                    return document;
-                }
-            } catch (JacksonException e) {
-                LOG.debugv(e, "Request body is no CBOR document, so it is read as JSON");
-            }
+    static JsonNode readTree(byte[] body, ObjectMapper json) throws IOException {
+        int first = body.length == 0 ? 0 : body[0] & 0xFF;
+        if (first >= CBOR_FIRST_LIST && first <= CBOR_LAST_TAG) {
+            return CBOR_MAPPER.readTree(body);
         }
+        requireUtf8(body);
         return json.readTree(body);
+    }
+
+    private static void requireUtf8(byte[] body) throws CharacterCodingException {
+        CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder();
+        ByteBuffer bytes = ByteBuffer.wrap(body);
+        CharBuffer characters = CharBuffer.allocate(8192);
+        CoderResult result;
+        do {
+            characters.clear();
+            result = decoder.decode(bytes, characters, true);
+        } while (result.isOverflow());
+        if (result.isError()) {
+            result.throwException();
+        }
     }
 
     private static Charset resolveCharset(MediaType mt) {

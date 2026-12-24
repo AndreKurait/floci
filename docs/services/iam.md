@@ -2864,6 +2864,12 @@ Policy evaluation follows the standard AWS precedence:
 5. If a permission boundary is present, it must also explicitly allow the request
 6. No matching effective allow results in an implicit deny
 
+A request is decided on what its body names as its operation reads the body: JSON or CBOR told by its bytes,
+whatever `Content-Type` and `Content-Encoding` it is sent with. A body that is neither, or is JSON that isn't
+UTF-8, is refused with HTTP 400 `SerializationException` where the operation's input is a document, unless the caller
+may not make the request at all, which it is told first. An operation whose input is a payload of the caller's own, such
+as Lambda's `Invoke` or IoT's `Publish`, takes any body.
+
 IAM authorization denials return HTTP 400 `AccessDeniedException` for AWS JSON 1.0/1.1
 requests, SSM's and KMS's included. REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query and S3
 requests retain HTTP 403 XML `AccessDenied` responses, except SNS's, which return HTTP 403
