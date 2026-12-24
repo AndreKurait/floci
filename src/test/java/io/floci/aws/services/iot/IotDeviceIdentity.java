@@ -18,6 +18,7 @@ import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
+import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -92,6 +93,11 @@ final class IotDeviceIdentity {
         return region == null ? given() : given().header("Authorization", auth(accessKeyId, region, "iot"));
     }
 
+    /** A request that attaches a policy to this device's certificate or detaches one from it. */
+    RequestSpecification targetRequest() {
+        return request().contentType("application/json").body(Map.of("target", certificateArn));
+    }
+
     private RequestSpecification request() {
         return request(region, accessKeyId);
     }
@@ -118,10 +124,10 @@ final class IotDeviceIdentity {
                 .when().post("/policies/" + policy)
                 .then().statusCode(200);
         cleanup.register(() -> {
-            request().queryParam("target", certificateArn).when().post("/target-policies/" + policy).then().statusCode(200);
+            targetRequest().when().post("/target-policies/" + policy).then().statusCode(200);
             request().when().delete("/policies/" + policy).then().statusCode(200);
         });
-        request().queryParam("target", certificateArn).when().put("/target-policies/" + policy).then().statusCode(200);
+        targetRequest().when().put("/target-policies/" + policy).then().statusCode(200);
         return policy;
     }
 

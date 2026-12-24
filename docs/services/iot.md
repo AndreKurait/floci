@@ -536,6 +536,12 @@ Floci holds on a policy, a topic rule, a thing group, a thing type, a command, a
 configuration, a package or a package version. A topic rule's payload sent wrapped under `topicRulePayload`, which Floci
 also takes, is checked as the body AWS's wire form sends.
 
+Attaching and detaching is checked on what is attached to. `AttachPolicy` and `DetachPolicy` are checked on the
+certificate or thing group in the body's `target`, and `AttachThingPrincipal`, `DetachThingPrincipal`,
+`ListPrincipalThings` and `ListPrincipalThingsV2` on the certificate in the `x-amzn-principal` header. Floci reads them
+nowhere else, and refuses a request without one or with more than one principal with `InvalidRequestException` (400).
+`ListAttachedPolicies` acts on no resource, as on AWS, so only a statement on `*` allows it.
+
 The IoT Data plane signs as `iotdata` and the Jobs Data plane as `iot-jobs-data`, neither an IAM namespace, so each is
 checked under the namespace the Service Authorization Reference lists its actions in: the IoT Data plane's requests as
 `iot:` actions (`Publish` on its topic, a shadow on its thing), and the Jobs Data plane's as `iotjobsdata:` actions on

@@ -199,6 +199,10 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   (`SnapshotClusterIdentifier` for a snapshot), and a variable the reference names `ResourceId` is the type's own
   id; a type whose one variable is `ResourceId`, in a REST request, is found by its path's labels and the member
   named after it (a QuickSight user);
+- a member holds the ARN of the action's types that the documentation of any member of its botocore shape spells as valid
+  values, however short its own is: "Valid principals are CertificateArn (arn:aws:iot:<region>:<accountId>:cert/
+  <certificateId>), thingGroupArn (...) and CognitoId (...)" says it of IoT's `Principal` and `PolicyTarget`, so
+  AttachPolicy's `target` and AttachThingPrincipal's `principal`, a header, name a certificate or a thing group;
 - an ARN member whose pattern takes another service's ARNs names none of the action's resources;
 - a member that says only what a simulation evaluates or leaves out names none either (SimulatePrincipalPolicy's
   `ResourceArns` and `PolicyExclusionList`, beside the principal its `PolicySourceArn` names);
@@ -8655,6 +8659,53 @@ def simulated_members(models: dict[str, dict], operation: str) -> set[str]:
     return {member for member, lead in member_leads(models, operation).items() if SIMULATED_RE.search(lead)}
 
 
+# The values a member may hold, as its documentation lists them: "Valid principals are CertificateArn
+# (arn:aws:iot:<i>region</i>:<i>accountId</i>:cert/<i>certificateId</i>), thingGroupArn (arn:aws:iot:<i>region</i>:
+# <i>accountId</i>:thinggroup/<i>groupName</i>) and CognitoId (<i>region</i>:<i>id</i>).", with each ARN whose variable
+# parts are set in italics.
+VALID_VALUES_RE = re.compile(r"\bValid [a-z]+(?: [a-z]+)* are (?P<values>.*)", re.DOTALL)
+VALID_ARN_RE = re.compile(r"\((?P<arn>arn:[^:()]+:[^:()]+:<i>[^<>]+</i>:<i>[^<>]+</i>:[^()]*<i>[^<>]+</i>)\)")
+
+
+def valid_arn_shapes(model: dict) -> dict[str, set[str]]:
+    """The ARN forms the documentation of a structure's member lists as valid values of its botocore shape, by the
+    shape, each from its service on and with `{}` for a variable part: `iot:cert/{}`. The shape is the value's own, so
+    what one operation's page says of it holds where another's says less (AttachPolicy's `target`, "The identity to
+    which the policy is attached", and ListAttachedPolicies', which lists them)."""
+    found: dict[str, set[str]] = {}
+    for structure in model["shapes"].values():
+        for member in structure.get("members", {}).values() if structure["type"] == "structure" else ():
+            listed = VALID_VALUES_RE.search(member.get("documentation") or "")
+            if listed is None or model["shapes"][member["shape"]]["type"] != "string":
+                continue
+            for arn in VALID_ARN_RE.finditer(listed.group("values")):
+                _, _, service, _, _, resource = re.sub(r"<i>[^<>]+</i>", "{}", arn.group("arn")).split(":", 5)
+                found.setdefault(member["shape"], set()).add(f"{service}:{resource}")
+    return found
+
+
+def with_valid_arns(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                    models: dict[str, dict]) -> list[dict]:
+    """The resources, with those of the action's types a top-level member's shape is documented to hold the ARN of
+    (`valid_arn_shapes`), unless the rules read that member already."""
+    read = {resource["arn"] for resource in resources if "arn" in resource}
+    read |= {path for resource in resources for path in resource.get("fill", {}).values()}
+    found = []
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        shapes = valid_arn_shapes(model)
+        for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            if name in read or (member.get("location") not in BODY_LOCATIONS and _located(member) is None):
+                continue
+            kinds = [kind for kind in types if kind in formats and formats[kind].split(":")[2] + ":"
+                     + VARIABLE_RE.sub("{}", _resource(formats[kind])) in shapes.get(member["shape"], set())]
+            if kinds and {"types": kinds, "arn": name} not in found:
+                found.append({"types": kinds, "arn": name})
+    return resources + found
+
+
 def read_resources(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
     """The resources the rules read from the request of the clients given."""
     name = operation.split(":", 1)[1]
@@ -8679,6 +8730,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                             requested_members(models), member_leads(models, name)),
                                  types, members, through_members(models, formats))
         resources = with_documented(operation, types, formats, models, resources)
+    resources = with_valid_arns(resources, name, types, formats, models)
     resources = with_nested_record_find(resources, types, formats, members, models)
     resources = with_find_scope(resources, models, name, formats)
     resources = with_typed_targets(resources, formats, typed_target_fields(models, name))

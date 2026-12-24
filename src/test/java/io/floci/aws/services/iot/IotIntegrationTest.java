@@ -468,7 +468,8 @@ class IotIntegrationTest {
             .body("policies.policyName", hasItem("phase-four-policy"));
 
         given()
-            .queryParam("target", certificateArn)
+            .contentType("application/json")
+            .body(Map.of("target", certificateArn))
         .when()
             .put("/target-policies/phase-four-policy")
         .then()
@@ -476,7 +477,7 @@ class IotIntegrationTest {
 
         String thingArn = createThingAndReturnArn("phase-four-principal-thing");
         given()
-            .queryParam("principal", certificateArn)
+            .header("x-amzn-principal", certificateArn)
         .when()
             .put("/things/phase-four-principal-thing/principals")
         .then()
@@ -490,14 +491,15 @@ class IotIntegrationTest {
             .body("principals", hasItem(certificateArn));
 
         given()
-            .queryParam("principal", certificateArn)
+            .header("x-amzn-principal", certificateArn)
         .when()
             .delete("/things/phase-four-principal-thing/principals")
         .then()
             .statusCode(200);
 
         given()
-            .queryParam("target", certificateArn)
+            .contentType("application/json")
+            .body(Map.of("target", certificateArn))
         .when()
             .post("/target-policies/phase-four-policy")
         .then()
@@ -611,7 +613,7 @@ class IotIntegrationTest {
 
         createThingAndReturnArn("mvp1-attached-cert-thing");
         given()
-            .queryParam("principal", certificateArn)
+            .header("x-amzn-principal", certificateArn)
         .when()
             .put("/things/mvp1-attached-cert-thing/principals")
         .then()
@@ -625,7 +627,7 @@ class IotIntegrationTest {
             .body("__type", equalTo("InvalidRequestException"));
 
         given()
-            .queryParam("principal", certificateArn)
+            .header("x-amzn-principal", certificateArn)
         .when()
             .get("/principals/things")
         .then()
@@ -716,7 +718,8 @@ class IotIntegrationTest {
             .path("certificateArn");
 
         given()
-            .queryParam("target", certificateArn)
+            .contentType("application/json")
+            .body(Map.of("target", certificateArn))
         .when()
             .put("/target-policies/mvp1-policy")
         .then()
@@ -744,7 +747,8 @@ class IotIntegrationTest {
             .body("__type", equalTo("InvalidRequestException"));
 
         given()
-            .queryParam("target", certificateArn)
+            .contentType("application/json")
+            .body(Map.of("target", certificateArn))
         .when()
             .post("/target-policies/mvp1-policy")
         .then()
@@ -900,7 +904,7 @@ class IotIntegrationTest {
         createThingAndReturnArn("v2-principal-thing-b");
         for (String thingName : List.of("v2-principal-thing-a", "v2-principal-thing-b")) {
             given()
-                .queryParam("principal", certificateArn)
+                .header("x-amzn-principal", certificateArn)
             .when()
                 .put("/things/" + thingName + "/principals")
             .then()

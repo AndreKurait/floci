@@ -3,6 +3,8 @@ package io.floci.aws.services.iot;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -65,14 +67,15 @@ class IotMvpAcceptanceIntegrationTest {
             .body("policyName", equalTo(policyName));
 
         given()
-            .queryParam("target", certificateArn)
+            .contentType("application/json")
+            .body(Map.of("target", certificateArn))
         .when()
             .put("/target-policies/" + policyName)
         .then()
             .statusCode(200);
 
         given()
-            .queryParam("principal", certificateArn)
+            .header("x-amzn-principal", certificateArn)
         .when()
             .put("/things/" + thingName + "/principals")
         .then()

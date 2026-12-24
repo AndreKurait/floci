@@ -1020,18 +1020,23 @@ public class IotService {
 
     public void attachThingPrincipal(String thingName, String principal, String region) {
         describeThing(thingName, region);
-        if (principal == null || principal.isBlank()) {
-            throw new AwsException("InvalidRequestException", "Principal is required", 400);
-        }
+        requirePrincipal(principal);
         Set<String> principals = new HashSet<>(thingPrincipalStore.get(thingPrincipalKey(region, thingName)).orElse(Set.of()));
         principals.add(principal);
         thingPrincipalStore.put(thingPrincipalKey(region, thingName), principals);
     }
 
     public void detachThingPrincipal(String thingName, String principal, String region) {
+        requirePrincipal(principal);
         Set<String> principals = new HashSet<>(thingPrincipalStore.get(thingPrincipalKey(region, thingName)).orElse(Set.of()));
         principals.remove(principal);
         thingPrincipalStore.put(thingPrincipalKey(region, thingName), principals);
+    }
+
+    private static void requirePrincipal(String principal) {
+        if (principal == null || principal.isBlank()) {
+            throw new AwsException("InvalidRequestException", "Principal is required", 400);
+        }
     }
 
     public Set<String> listThingPrincipals(String thingName, String region) {
@@ -1040,6 +1045,7 @@ public class IotService {
     }
 
     public Set<String> listPrincipalThings(String principal, String region) {
+        requirePrincipal(principal);
         String prefix = "thing-principal:" + region + ":";
         Set<String> things = new TreeSet<>();
         for (String key : thingPrincipalStore.keys()) {
@@ -1058,9 +1064,7 @@ public class IotService {
 
     public Page<String> listPrincipalThingsV2(String principal, String thingPrincipalType, String region,
                                               Integer maxResults, String nextToken) {
-        if (principal == null || principal.isBlank()) {
-            throw new AwsException("InvalidRequestException", "Principal is required", 400);
-        }
+        requirePrincipal(principal);
         validateV2PageSize(maxResults);
         return paginate(ofThingPrincipalType(thingPrincipalType, listPrincipalThings(principal, region)), maxResults, nextToken);
     }

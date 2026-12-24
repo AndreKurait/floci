@@ -18796,13 +18796,19 @@
         "create": [
           {
             "action": "iot:AttachPrincipalPolicy",
-            "call": "iot:AttachPrincipalPolicy"
+            "call": "iot:AttachPrincipalPolicy",
+            "members": {
+              "principal": "Principal"
+            }
           }
         ],
         "delete": [
           {
             "action": "iot:DetachPrincipalPolicy",
-            "call": "iot:DetachPrincipalPolicy"
+            "call": "iot:DetachPrincipalPolicy",
+            "members": {
+              "principal": "Principal"
+            }
           }
         ]
       }
@@ -19077,13 +19083,19 @@
         "create": [
           {
             "action": "iot:AttachThingPrincipal",
-            "call": "iot:AttachThingPrincipal"
+            "call": "iot:AttachThingPrincipal",
+            "members": {
+              "principal": "Principal"
+            }
           }
         ],
         "delete": [
           {
             "action": "iot:DetachThingPrincipal",
-            "call": "iot:DetachThingPrincipal"
+            "call": "iot:DetachThingPrincipal",
+            "members": {
+              "principal": "Principal"
+            }
           }
         ]
       }

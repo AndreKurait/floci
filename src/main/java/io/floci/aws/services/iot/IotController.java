@@ -53,6 +53,8 @@ public class IotController {
     private static final Logger LOG = Logger.getLogger(IotController.class);
     /** The header CreateTopicRule's {@code tags} member is sent in. */
     private static final String TAGGING_HEADER = "x-amz-tagging";
+    /** The one place AWS documents for the certificate or Cognito ID a thing request is about. */
+    private static final String PRINCIPAL_HEADER = "x-amzn-principal";
 
     private final IotService iotService;
     private final IotTagHandler iotTagHandler;
@@ -379,9 +381,8 @@ public class IotController {
     @Consumes(MediaType.WILDCARD)
     public Response attachPolicy(@Context HttpHeaders headers,
                                  @PathParam("policyName") String policyName,
-                                 @QueryParam("target") String target,
                                  String body) {
-        iotService.attachPolicy(policyName, parseTarget(target, body), regionResolver.resolveRegion(headers));
+        iotService.attachPolicy(policyName, parseTarget(body), regionResolver.resolveRegion(headers));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -390,9 +391,8 @@ public class IotController {
     @Consumes(MediaType.WILDCARD)
     public Response detachPolicy(@Context HttpHeaders headers,
                                  @PathParam("policyName") String policyName,
-                                 @QueryParam("target") String target,
                                  String body) {
-        iotService.detachPolicy(policyName, parseTarget(target, body), regionResolver.resolveRegion(headers));
+        iotService.detachPolicy(policyName, parseTarget(body), regionResolver.resolveRegion(headers));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -449,9 +449,8 @@ public class IotController {
     @Consumes(MediaType.WILDCARD)
     public Response attachThingPrincipal(@Context HttpHeaders headers,
                                          @PathParam("thingName") String thingName,
-                                         @HeaderParam("x-amzn-principal") String principalHeader,
-                                         @QueryParam("principal") String principal) {
-        iotService.attachThingPrincipal(thingName, principalHeader != null ? principalHeader : principal, regionResolver.resolveRegion(headers));
+                                         @HeaderParam(PRINCIPAL_HEADER) List<String> principal) {
+        iotService.attachThingPrincipal(thingName, onePrincipal(principal), regionResolver.resolveRegion(headers));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -460,9 +459,8 @@ public class IotController {
     @Consumes(MediaType.WILDCARD)
     public Response detachThingPrincipal(@Context HttpHeaders headers,
                                          @PathParam("thingName") String thingName,
-                                         @HeaderParam("x-amzn-principal") String principalHeader,
-                                         @QueryParam("principal") String principal) {
-        iotService.detachThingPrincipal(thingName, principalHeader != null ? principalHeader : principal, regionResolver.resolveRegion(headers));
+                                         @HeaderParam(PRINCIPAL_HEADER) List<String> principal) {
+        iotService.detachThingPrincipal(thingName, onePrincipal(principal), regionResolver.resolveRegion(headers));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -479,11 +477,10 @@ public class IotController {
     @GET
     @Path("/principals/things")
     public Response listPrincipalThings(@Context HttpHeaders headers,
-                                        @HeaderParam("x-amzn-principal") String principalHeader,
-                                        @QueryParam("principal") String principal) {
+                                        @HeaderParam(PRINCIPAL_HEADER) List<String> principal) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode things = response.putArray("things");
-        iotService.listPrincipalThings(principalHeader != null ? principalHeader : principal, regionResolver.resolveRegion(headers)).forEach(things::add);
+        iotService.listPrincipalThings(onePrincipal(principal), regionResolver.resolveRegion(headers)).forEach(things::add);
         return Response.ok(response).build();
     }
 
@@ -502,12 +499,12 @@ public class IotController {
     @GET
     @Path("/principals/things-v2")
     public Response listPrincipalThingsV2(@Context HttpHeaders headers,
-                                          @HeaderParam("x-amzn-principal") String principal,
+                                          @HeaderParam(PRINCIPAL_HEADER) List<String> principal,
                                           @QueryParam("thingPrincipalType") String thingPrincipalType,
                                           @QueryParam("maxResults") Integer maxResults,
                                           @QueryParam("nextToken") String nextToken) {
         return Response.ok(buildThingPrincipalPage(iotService.listPrincipalThingsV2(
-                principal, thingPrincipalType, regionResolver.resolveRegion(headers), maxResults, nextToken),
+                onePrincipal(principal), thingPrincipalType, regionResolver.resolveRegion(headers), maxResults, nextToken),
                 "principalThingObjects", "thingName")).build();
     }
 
@@ -1006,16 +1003,27 @@ public class IotController {
         return tagKeys;
     }
 
-    private String parseTarget(String queryTarget, String body) {
-        if (queryTarget != null && !queryTarget.isBlank()) {
-            return queryTarget;
+    /** The one principal a request's header names, null for none; a request naming several is refused, not read in part. */
+    private static String onePrincipal(List<String> principals) {
+        if (principals.size() > 1) {
+            throw new AwsException("InvalidRequestException", "Only one principal can be given", 400);
         }
+        return principals.isEmpty() ? null : principals.getFirst();
+    }
+
+    /** The certificate or thing group a policy is attached to or detached from, which the body alone names. */
+    private String parseTarget(String body) {
+        String target;
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            return JsonNodes.asText(request.path("target"), null);
+            target = JsonNodes.asText(request.path("target"), null);
         } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
+        if (target == null || target.isBlank()) {
+            throw new AwsException("InvalidRequestException", "Target is required", 400);
+        }
+        return target;
     }
 
     private Map<String, String> parseStatusDetails(String body) {

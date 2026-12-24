@@ -4351,6 +4351,69 @@ def test_a_member_whose_documentation_says_it_is_an_arn_holds_one():
         "the amazon resource name (arn)", None)
 
 
+PRINCIPALS = ("The principal. Valid principals are TrailArn (arn:aws:svc:<i>region</i>:<i>accountId</i>:trail/<i>trailId"
+              "</i>), dashboardArn (arn:aws:svc:<i>region</i>:<i>accountId</i>:dashboard/<i>name</i>) and CognitoId "
+              "(<i>region</i>:<i>id</i>).")
+
+
+def attaching(fields: dict[str, dict], other: str = PRINCIPALS) -> dict[str, dict]:
+    """A model whose Attach takes the members given, beside a Test whose own of the shape `Principal` is documented."""
+    shapes = {"Principal": {"type": "string"}, "String": {"type": "string"},
+              "AttachIn": {"type": "structure", "members": fields},
+              "TestIn": {"type": "structure", "members": {"principal": {"shape": "Principal", "documentation": other}}}}
+    return {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": "rest-json", "endpointPrefix": "svc"},
+                    "operations": {"Attach": {"input": {"shape": "AttachIn"}}, "Test": {"input": {"shape": "TestIn"}}},
+                    "shapes": shapes}}
+
+
+def test_a_member_holds_the_arns_the_documentation_of_its_shape_lists_as_valid_values():
+    types = ["dashboard", "pipeline", "trail"]
+    body = attaching({"target": {"shape": "Principal", "documentation": "What it is attached to."}})
+    assert r.valid_arn_shapes(body["svc"]) == {"Principal": {"svc:trail/{}", "svc:dashboard/{}"}}
+    # The other operation's page says it of the shape; of the action's types only those it lists.
+    assert r.with_valid_arns([], "Attach", types, DOCUMENTED, body) == [{"types": ["dashboard", "trail"], "arn": "target"}]
+    header = attaching({"target": {"shape": "Principal", "location": "header", "locationName": "x-principal"}})
+    assert r.with_valid_arns([], "Attach", ["trail"], DOCUMENTED, header) == [{"types": ["trail"], "arn": "target"}]
+
+
+def test_a_member_of_another_shape_or_an_action_of_another_type_is_not_read_by_valid_values():
+    body = attaching({"target": {"shape": "Principal"}})
+    assert r.with_valid_arns([], "Attach", ["pipeline"], DOCUMENTED, body) == []
+    assert r.with_valid_arns([], "Attach", ["trail"], DOCUMENTED, attaching({"target": {"shape": "String"}})) == []
+    # An ARN of the same name in another service, or one a sentence gives as an example, is no valid value.
+    elsewhere = PRINCIPALS.replace("arn:aws:svc:", "arn:aws:other:")
+    assert r.with_valid_arns([], "Attach", ["trail"], DOCUMENTED,
+                             attaching({"target": {"shape": "Principal"}}, elsewhere)) == []
+    example = PRINCIPALS.replace("Valid principals are", "For example,")
+    assert r.valid_arn_shapes(attaching({}, example)["svc"]) == {}
+
+
+def test_a_member_the_rules_read_already_is_not_read_again_by_its_valid_values():
+    body = attaching({"target": {"shape": "Principal"}})
+    for held in ([{"types": ["trail"], "arn": "target"}], [{"type": "trail", "fill": {"TrailName": "target"}}]):
+        assert r.with_valid_arns(held, "Attach", ["trail"], DOCUMENTED, body) == held
+
+
+def test_the_vendored_table_checks_an_iot_principal_where_its_request_sends_it():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    apis = ["rest-json/2015-05-28"]
+    for operation in ("AttachPolicy", "DetachPolicy"):
+        entry = table["iot:" + operation]
+        assert entry["resources"] == [{"types": ["cert", "thinggroup"], "arn": "target", "apis": apis}]
+        assert "located" not in entry
+    headers = {"x-amzn-iot-principal": ("AttachPrincipalPolicy", "DetachPrincipalPolicy"),
+               "x-amzn-principal": ("AttachThingPrincipal", "DetachThingPrincipal", "ListPrincipalThings",
+                                    "ListPrincipalThingsV2")}
+    for header, operations in headers.items():
+        for operation in operations:
+            entry = table["iot:" + operation]
+            assert entry["resources"] == [{"types": ["cert"], "arn": "principal", "apis": apis}], operation
+            assert entry["located"] == {"principal": "^" + header}, operation
+    # The Service Reference gives these no resource type, whatever principal they name.
+    for operation in ("ListPrincipalPolicies", "ListAttachedPolicies", "ListPolicyPrincipals"):
+        assert table["iot:" + operation]["types"] == [] and table["iot:" + operation]["resources"] == [], operation
+
+
 def test_an_arn_member_whose_pattern_takes_another_services_arns_names_none_of_the_actions_resources():
     models = {"svc": documented("CreatePipeline", {"roleArn": ("RoleArn", "The role it assumes.")})}
     assert r.with_documented("svc:CreatePipeline", ["pipeline"], DOCUMENTED, models,

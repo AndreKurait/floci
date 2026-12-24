@@ -132,7 +132,7 @@ class IotMqttMutualTlsIntegrationTest {
         first.disconnect();
         first.close();
 
-        given().queryParam("target", device.certificateArn).when().post("/target-policies/" + policy).then().statusCode(200);
+        device.targetRequest().when().post("/target-policies/" + policy).then().statusCode(200);
 
         assertNotAuthorized(() -> connectTls(device, "detach-2-" + System.nanoTime()));
     }
