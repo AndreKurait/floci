@@ -1360,7 +1360,7 @@ public final class RequestResources {
             }
             for (String value : IamConditionContextResolver.keyValues(operation, resource.key(), request)) {
                 addNamed(arns, render(format.format(), Map.of(resource.variable(), value), partition, region,
-                        accountId), format.awsOwned(), partition, region, accountId, stored);
+                        accountId), format, partition, region, accountId, stored);
             }
         }
         return List.copyOf(arns);
@@ -1396,7 +1396,7 @@ public final class RequestResources {
                     // An ARN fitting a customer's format and one AWS owns is AWS's: the account `aws` tells them apart.
                     resource.types().stream().map(formats::get).filter(format -> format.pattern().matcher(named).matches())
                             .min(Comparator.comparing(format -> !format.awsOwned()))
-                            .ifPresent(format -> addNamed(arns, format.checked(named), format.awsOwned(),
+                            .ifPresent(format -> addNamed(arns, format.checked(named), format,
                                     resource.inItsAccount(), partition, region, accountId, stored));
                 }
             } else if (resource.statement() != null) {
@@ -1765,7 +1765,7 @@ public final class RequestResources {
                 String under = parent.resource().substring(created.parentWord().length());
                 addNamed(arns, new AwsArnUtils.Arn(parent.partition(), parent.service(), parent.region(),
                         parent.accountId(), created.childWord() + under + created.infix() + "*").toString(),
-                        false, partition, region, accountId, null);
+                        parentFormat, partition, region, accountId, null);
             }
         }
         return List.copyOf(arns);
@@ -2420,7 +2420,7 @@ public final class RequestResources {
             given = true;
             List<String> asArns = fromRequest != null ? List.of() : values.stream()
                     .filter(value -> !isArnOf(named, value) && format.pattern().matcher(value).matches()).toList();
-            asArns.forEach(value -> addNamed(arns, resource.checked(format, value), format.awsOwned(),
+            asArns.forEach(value -> addNamed(arns, resource.checked(format, value), format,
                     resource.inItsAccount(), partition, region, accountId, stored));
             if (resource.fill().size() == 1) {
                 values = values.stream().filter(value -> !asArns.contains(value)).toList();
@@ -2467,13 +2467,13 @@ public final class RequestResources {
                 // that account and as the caller's of that name, whichever its handler acts on.
                 addNamed(arns, withId(operation, resource.checked(format, format.named(render(format.format(),
                         filling.variables(), partition, region, account))), format, resource.types().getFirst(),
-                        filling.variables(), null, region), format.awsOwned(), resource.inItsAccount(), partition,
+                        filling.variables(), null, region), format, resource.inItsAccount(), partition,
                         region, accountId, stored);
             } else {
                 addNamed(arns, withId(operation, resource.checked(format, format.named(render(format.format(),
                         filling.variables(), from.partition(), from.region().isEmpty() ? region : from.region(),
                         from.accountId().isEmpty() ? accountId : from.accountId()))), format,
-                        resource.types().getFirst(), filling.variables(), null, region), format.awsOwned(),
+                        resource.types().getFirst(), filling.variables(), null, region), format,
                         resource.inItsAccount(), partition, region, accountId, stored);
             }
         }
@@ -2843,10 +2843,7 @@ public final class RequestResources {
         }
         String arn = stored == null ? rendered : stored.spelled(rendered).orElse(rendered);
         if (stored != null) {
-            // A service may resolve an ARN to a resource of another type, which is not the one asked for: a KMS alias
-            // to the key it points at.
-            Optional<String> resolved = stored.resolveStoredArn(arn)
-                    .filter(found -> format.pattern().matcher(found).matches());
+            Optional<String> resolved = resolved(format, arn, stored);
             if (resolved.isPresent()) {
                 return resolved.get();
             }
@@ -2855,6 +2852,15 @@ public final class RequestResources {
             return arn + "/*";
         }
         return format.mintedSuffix() != null ? arn + format.mintedSuffix() : arn;
+    }
+
+    /**
+     * The resource of the type a service resolves the ARN to; none when it resolves it to one of another type, which is
+     * not the one asked for: a KMS alias to the key it points at.
+     */
+    private static Optional<String> resolved(RequestResourceMembers.ArnFormat format, String arn,
+                                             StoredResourceArns stored) {
+        return stored.resolveStoredArn(arn).filter(found -> format.pattern().matcher(found).matches());
     }
 
     /**
@@ -3012,15 +3018,15 @@ public final class RequestResources {
      * ({@link StoredResourceArns#spelled}), and, when it names another partition, account or Region than the request's,
      * as each resource of that name in the request's partition, in the ARN's account or the caller's and the ARN's
      * Region or the request's, whichever its handler acts on. An ARN with no account or Region keeps none, and one of a
-     * type AWS owns ({@code awsOwned}) its account, {@code aws}, which is no caller's. One naming another account whose
+     * type AWS owns ({@code format}) its account, {@code aws}, which is no caller's. One naming another account whose
      * resource {@code stored} says the service acts on there (an OAM sink a link is made to, a RAM invitation sent to
      * the caller) is that resource alone. When the service resolves the complete ARN to a stored resource, that stored
      * ARN alone is checked: a layer version in its own coordinates, or the secret a full or partial ARN names in the
      * ARN's Region, as its handler reads it.
      */
-    private static void addNamed(Set<String> arns, String arn, boolean awsOwned, String partition, String region,
-                                 String accountId, StoredResourceArns stored) {
-        addNamed(arns, arn, awsOwned, false, partition, region, accountId, stored);
+    private static void addNamed(Set<String> arns, String arn, RequestResourceMembers.ArnFormat format,
+                                 String partition, String region, String accountId, StoredResourceArns stored) {
+        addNamed(arns, arn, format, false, partition, region, accountId, stored);
     }
 
     /**
@@ -3031,11 +3037,12 @@ public final class RequestResources {
      * service reaches there, and a handler reading its account and name alone acts on the one in the request's, so it
      * is checked as that too.
      */
-    private static void addNamed(Set<String> arns, String given, boolean awsOwned, boolean inItsAccount,
-                                 String partition, String region, String accountId, StoredResourceArns stored) {
+    private static void addNamed(Set<String> arns, String given, RequestResourceMembers.ArnFormat format,
+                                 boolean inItsAccount, String partition, String region, String accountId,
+                                 StoredResourceArns stored) {
         String arn = stored == null ? given : stored.spelled(given).orElse(given);
         if (stored != null) {
-            Optional<String> resolved = stored.resolveStoredArn(arn);
+            Optional<String> resolved = resolved(format, arn, stored);
             if (resolved.isPresent()) {
                 arns.add(resolved.get());
                 return;
@@ -3049,11 +3056,11 @@ public final class RequestResources {
         if (inItsAccount && named.partition().equals(partition)) {
             return;
         }
-        if (!awsOwned && stored != null && !named.accountId().isEmpty() && !named.accountId().equals(accountId)
+        if (!format.awsOwned() && stored != null && !named.accountId().isEmpty() && !named.accountId().equals(accountId)
                 && stored.reachedInItsAccount(arn, accountId)) {
             return;
         }
-        List<String> accounts = named.accountId().isEmpty() || awsOwned ? List.of(named.accountId())
+        List<String> accounts = named.accountId().isEmpty() || format.awsOwned() ? List.of(named.accountId())
                 : List.of(named.accountId(), accountId);
         List<String> regions = named.region().isEmpty() ? List.of("") : List.of(named.region(), region);
         for (String account : accounts) {
