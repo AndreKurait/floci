@@ -272,10 +272,9 @@ final class IamPolicyDocuments {
             // refuses. Either spelling of the element is one: the IAM reference puts them in one
             // sentence, "You cannot use the NotPrincipal element in an IAM identity-based policy
             // nor in an IAM role trust policy", and the recorded sentence is this package's answer
-            // to both, the one AWS gives for the element it was recorded on. A "Principal": {} names
-            // nobody: tools that write the element into every statement send it, and IAM takes it.
-            boolean emptyPrincipal = statement.path("Principal").isObject() && statement.path("Principal").isEmpty();
-            if (statement.has("Principal") && !emptyPrincipal || statement.has("NotPrincipal")) {
+            // to both, the one AWS gives for the element it was recorded on. Of either, an empty object
+            // is taken, also recorded on CreatePolicy, and {"AWS": []} is refused as one with an entry.
+            if (namesPrincipal(statement, "Principal") || namesPrincipal(statement, "NotPrincipal")) {
                 throw malformed(IDENTITY_WITH_PRINCIPAL);
             }
             for (String action : elementValues(statement, "Action", "NotAction")) {
@@ -360,6 +359,11 @@ final class IamPolicyDocuments {
      * Whether a statement names anything under any of {@code spellings}. An element that is absent,
      * null or an empty list names nothing, so it satisfies no requirement of the grammar.
      */
+    private static boolean namesPrincipal(JsonNode statement, String spelling) {
+        JsonNode element = statement.get(spelling);
+        return element != null && !(element.isObject() && element.isEmpty());
+    }
+
     private static boolean namesSomething(JsonNode statement, String... spellings) {
         for (String spelling : spellings) {
             JsonNode element = statement.get(spelling);
