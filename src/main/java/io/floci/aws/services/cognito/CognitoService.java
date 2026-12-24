@@ -4317,6 +4317,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         Map<String, String> resolvedAttributes = attributes == null
                 ? new HashMap<>() : new HashMap<>(attributes);
         requireMutableAttributes(resolvedAttributes.keySet());
+        requireNoVerificationFlag(resolvedAttributes);
         String canonicalUsername = username;
         if (aliasPool) {
             String aliasAttribute = aliasAttributeForValue(pool, username);
@@ -5655,15 +5656,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         String username = token.username();
         String poolId = token.poolId();
 
-        String verificationStatusAttribute = attributes.containsKey("email_verified")
-                ? "email_verified"
-                : attributes.containsKey("phone_number_verified") ? "phone_number_verified" : null;
-        if (verificationStatusAttribute != null) {
-            throw new AwsException("InvalidParameterException",
-                    "Invalid user attributes: " + verificationStatusAttribute
-                            + ": Attribute cannot be updated.",
-                    400);
-        }
+        requireNoVerificationFlag(attributes);
 
         List<AttributeCodeMessage> messages = new ArrayList<>();
         List<Map<String, Object>> deliveryDetails;
@@ -5781,6 +5774,19 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         updatedUser.setLastModifiedDate(System.currentTimeMillis() / 1000L);
         userStore.put(userKey(poolId, updatedUser.getUsername()), updatedUser);
         return deliveryDetails;
+    }
+
+    /**
+     * Refuses a user's own {@code email_verified} or {@code phone_number_verified}: only an administrator, or a
+     * trigger's own response, may mark a contact as verified.
+     */
+    static void requireNoVerificationFlag(Map<String, String> attributes) {
+        for (String name : List.of("email_verified", "phone_number_verified")) {
+            if (attributes.containsKey(name)) {
+                throw new AwsException("InvalidParameterException",
+                        "Invalid user attributes: " + name + ": Attribute cannot be updated.", 400);
+            }
+        }
     }
 
     static void validateSchemaAttributes(UserPool pool, Map<String, String> attributes) {

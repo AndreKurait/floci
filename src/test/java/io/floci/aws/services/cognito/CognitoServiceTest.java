@@ -6372,6 +6372,49 @@ class CognitoServiceTest {
         assertEquals("CONFIRMED", user.getUserStatus());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"email_verified", "phone_number_verified"})
+    void newPasswordAnswerRefusesAUserWhoMarksItsOwnContactVerified(String name) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "VerifiedFlagPool"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "dave", Map.of("email", "dave@example.com"), "TempPass1!");
+        UserPoolClient client = openClient(service, pool.getId(), "verified-answer-client", false);
+        Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "dave", "PASSWORD", "TempPass1!"));
+        String session = (String) challenge.get("Session");
+        Map<String, String> responses = new HashMap<>();
+        responses.put("USERNAME", "dave");
+        responses.put("NEW_PASSWORD", "Permanent99!");
+        responses.put("userAttributes." + name, "true");
+
+        AwsException error = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", session, responses));
+
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals("Invalid user attributes: " + name + ": Attribute cannot be updated.", error.getMessage());
+        CognitoUser user = service.adminGetUser(pool.getId(), "dave");
+        assertEquals("FORCE_CHANGE_PASSWORD", user.getUserStatus());
+        assertNull(user.getAttributes().get(name));
+
+        responses.remove("userAttributes." + name);
+        Map<String, Object> tokens = service.respondToAuthChallenge(
+                client.getClientId(), "NEW_PASSWORD_REQUIRED", session, responses);
+        assertNotNull(((Map<String, Object>) tokens.get("AuthenticationResult")).get("AccessToken"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"email_verified", "phone_number_verified"})
+    void signUpRefusesAUserWhoMarksItsOwnContactVerified(String name) {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "verified-signup-client", false);
+
+        AwsException error = assertThrows(AwsException.class, () -> service.signUp(client.getClientId(),
+                "newcomer", "Pass1234!", Map.of("email", "newcomer@example.com", name, "true"), Map.of(), Map.of()));
+
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals("Invalid user attributes: " + name + ": Attribute cannot be updated.", error.getMessage());
+        assertThrows(AwsException.class, () -> service.adminGetUser(pool.getId(), "newcomer"));
+    }
+
     // =========================================================================
     // SECRET_HASH validation
     // =========================================================================
