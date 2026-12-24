@@ -243,6 +243,7 @@ controls do not promise that all queued proxy bytes are rejected after recreatio
 | `FLOCI_SERVICES_ECR_REGISTRY_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for the backing registry container; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_ECR_REGISTRY_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for the backing registry container; 1024 is one CPU; unset preserves the Docker daemon default. A surviving registry whose limits differ from a configured one is recreated on its existing data volume; with no limit configured it is adopted as is. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
 | `FLOCI_SERVICES_ECR_REGISTRY_CONTAINER_NAME` | `floci-ecr-registry` | Container name used for idempotent reuse across restarts |
+| `FLOCI_SERVICES_ECR_REGISTRY_VOLUME` | _(unset)_ | Docker volume for the registry's data in place of Floci's own; see [Images that outlive Floci](#images-that-outlive-floci) |
 | `FLOCI_SERVICES_ECR_REGISTRY_BASE_PORT` | `5100` | First private loopback port for the backing registry |
 | `FLOCI_SERVICES_ECR_REGISTRY_MAX_PORT` | `5199` | Last private loopback port for the backing registry |
 | `FLOCI_SERVICES_ECR_DATA_PATH` | `./data/ecr` | Bind-mount root for the registry data directory |
@@ -256,6 +257,20 @@ controls do not promise that all queued proxy bytes are rejected after recreatio
 | `FLOCI_SERVICES_ECR_TLS_ENABLED` | `false` | Reserved for future ACM-backed TLS |
 
 When Docker reports the chosen registry port as already in use, for example by another emulator on the same daemon, Floci tries the next free port in the range. When no port in the range is free, startup fails and the error names the ports Docker refused. Any other startup error, such as an unreachable Docker daemon or a failed image pull, fails at once.
+
+### Images that outlive Floci
+
+A Floci that starts with nothing each time, as in a CI job, needs all images pushed again at each start. `FLOCI_SERVICES_ECR_REGISTRY_VOLUME` names a Docker volume for the registry's data that stays instead:
+
+```bash
+docker run -d -p 4566:4566 -v /var/run/docker.sock:/var/run/docker.sock \
+  -e FLOCI_SERVICES_ECR_REGISTRY_VOLUME=shared-images floci/floci
+```
+
+- The next Floci with the volume has the images, with their tags, as soon as a repository of the same name is created in the same account and Region. `docker push` then sends only what is new.
+- Repositories themselves are not taken over from the volume. Until somebody creates one, `DescribeRepositories` does not list it, and a stack that creates it does not find it there already.
+- Floci never removes the volume, also not in `memory` mode or with `prune-volumes-on-delete: true`. Remove it yourself when no Floci uses it: `docker volume rm shared-images`. Docker makes it again at the next start.
+- Give it to one Floci at a time: what one deletes is gone for the others, too.
 
 ### The backing registry
 
