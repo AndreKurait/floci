@@ -212,6 +212,8 @@ suffix when present. These checks do not verify resource existence or permission
 A target takes one of `Input`, `InputPath` and `InputTransformer`; `PutTargets` refuses a target with more, and an
 `Input` that is not JSON: text needs its quotes, `"order placed"`.
 `InputPath` gives the JSON at its path, so a string keeps its quotes: `"alice"`.
+`PutTargets` also refuses an `Arn` of more than 1,600 characters, an `Input` of more than 8,192, an `InputPath` of more
+than 256 and a `MessageGroupId` of more than 100.
 
 ## Input Transformers
 

@@ -269,6 +269,44 @@ class EventBridgeInputTransformerIntegrationTest {
                     "Only one of Input, InputPath, or InputTransformer must be provided for target T0."));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            arn                          | 1600 | "Arn":"%s"
+            input                        | 8192 | "Arn":"arn:aws:sqs:us-east-1:000000000000:q","Input":"%s"
+            inputPath                    | 256  | "Arn":"arn:aws:sqs:us-east-1:000000000000:q","InputPath":"%s"
+            sqsParameters.messageGroupId | 100  | "Arn":"arn:aws:sqs:us-east-1:000000000000:q.fifo",\
+            "SqsParameters":{"MessageGroupId":"%s"}
+            """)
+    void aMemberLongerThanTheApiTakesIsRefused(String member, int limit, String members) {
+        String value = "x".repeat(limit + 1);
+        request("AWSEvents.PutTargets",
+                "{\"Rule\":\"eb-it-limits\",\"Targets\":[{\"Id\":\"T0\"," + members.formatted(value) + "}]}")
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '" + value + "' at 'targets.1.member." + member
+                    + "' failed to satisfy constraint: Member must have length less than or equal to " + limit));
+    }
+
+    @Test
+    void aTargetAtTheLimitsOfTheApiIsStored() {
+        call("AWSEvents.PutRule", """
+                {"Name":"eb-it-at-limit","EventPattern":"{\\"source\\":[\\"eb-it-at-limit\\"]}"}
+                """);
+        String input = "\"" + "x".repeat(8190) + "\"";
+        String path = "$.detail." + "p".repeat(247);
+        String group = "g".repeat(100);
+
+        call("AWSEvents.PutTargets", new ObjectMapper().writeValueAsString(Map.of("Rule", "eb-it-at-limit", "Targets",
+                List.of(Map.of("Id", "input", "Arn", "arn:aws:sqs:us-east-1:000000000000:q.fifo", "Input", input,
+                                "SqsParameters", Map.of("MessageGroupId", group)),
+                        Map.of("Id", "path", "Arn", "arn:aws:sqs:us-east-1:000000000000:q", "InputPath", path)))));
+
+        JsonPath stored = call("AWSEvents.ListTargetsByRule", "{\"Rule\":\"eb-it-at-limit\"}");
+        assertEquals(input, stored.getString("Targets.find { it.Id == 'input' }.Input"));
+        assertEquals(group, stored.getString("Targets.find { it.Id == 'input' }.SqsParameters.MessageGroupId"));
+        assertEquals(path, stored.getString("Targets.find { it.Id == 'path' }.InputPath"));
+    }
+
     @Test
     void anInputThatIsNotJsonIsRefused() {
         request("AWSEvents.PutTargets", """
