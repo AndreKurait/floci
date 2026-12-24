@@ -50,6 +50,11 @@ public class LogsDeliveryCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of(SOURCE, Set.of("ResourceArns"));
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         ReplacementCleanup.endRollbackRetry(r);
         r.getAttributes().remove(SNAPSHOT_ATTR);

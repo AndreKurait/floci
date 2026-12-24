@@ -44,6 +44,11 @@ public class GlobalAcceleratorCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of(ACCELERATOR, Set.of("Ipv4Addresses", "Ipv6Addresses"));
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         boolean stub = begin(r, ctx);
         String type = r.getResourceType();

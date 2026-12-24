@@ -46,6 +46,11 @@ public class NetworkFirewallCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of(FIREWALL, Set.of("EndpointIds"));
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         boolean stub = begin(r, ctx);
         String type = r.getResourceType();

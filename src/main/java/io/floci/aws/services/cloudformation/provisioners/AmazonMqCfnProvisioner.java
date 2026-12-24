@@ -56,6 +56,12 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of(BROKER, Set.of("AmqpEndpoints", "ConsoleURLs", "IpAddresses", "MqttEndpoints",
+                "OpenWireEndpoints", "StompEndpoints", "WssEndpoints"));
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         boolean stub = begin(r, ctx);
         boolean creates = !ctx.isUpdate() || stub || ctx.changes(r.getResourceType(), props).requiresReplacement();
