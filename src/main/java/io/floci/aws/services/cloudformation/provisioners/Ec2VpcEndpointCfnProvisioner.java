@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -11,6 +12,8 @@ import io.floci.aws.services.ec2.model.VpcEndpointExtras;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -23,13 +26,16 @@ import java.util.stream.Collectors;
 /**
  * CloudFormation provisioning for {@code AWS::EC2::VPCEndpoint}.
  *
- * <p>Updates are handled as replacement: a new endpoint is created and the previous one is
- * deleted, so re-deploys do not accumulate orphaned endpoints. {@code Ec2Service} has no
- * modify operation, so mutable-property updates also replace; this matches how the other
- * EC2 networking types behave here while still cleaning up the prior endpoint.
+ * <p>An update changes the endpoint as {@code ModifyVpcEndpoint} does, and replaces it where the VPC, the service,
+ * the type or one of the ARNs changes.
  */
 @ApplicationScoped
 public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
+
+    private static final String TYPE = "AWS::EC2::VPCEndpoint";
+    private static final String SNAPSHOT_ATTR = "__FlociEc2VpcEndpointUpdateSnapshot";
+    private static final String TAG_KEYS_ATTR = "__FlociEc2VpcEndpointTagKeys";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** Same rendering DescribeVpcEndpoints uses, so the attribute reads as the API reports it. */
     private static final DateTimeFormatter ISO_FMT =
@@ -44,39 +50,109 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::EC2::VPCEndpoint");
+        return Set.of(TYPE);
     }
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+        boolean update = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        String digest = SettledValues.digest(props, ctx);
+        if (update && SettledValues.unchanged(r, props, digest, ctx)) {
+            return;
+        }
+        VpcEndpoint held = update && !ctx.changes(TYPE, props).requiresReplacement()
+                ? held(ctx.region(), ctx.priorPhysicalId()) : null;
+        if (held != null) {
+            update(r, props, held, ctx);
+        } else {
+            create(r, props, ctx);
+        }
+        SettledValues.record(r, digest);
+    }
+
+    private VpcEndpoint held(String region, String id) {
+        try {
+            return ec2Service.describeVpcEndpoints(region, List.of(id), Map.of()).stream().findFirst().orElse(null);
+        } catch (AwsException e) {
+            if ("InvalidVpcEndpointId.NotFound".equals(e.getErrorCode())) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    private void create(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String vpcId = ctx.resolveOptional(props, "VpcId");
         String serviceName = ctx.resolveOptional(props, "ServiceName");
         String endpointType = ctx.resolveOptional(props, "VpcEndpointType");
-        // Resolve through the engine so Refs/parameters work, not just literal booleans. When the
-        // property is absent, pass null and let Ec2Service apply its own default (true for an
-        // Interface endpoint of a service with a private DNS name), matching the AWS default.
-        String privateDns = ctx.resolveOptional(props, "PrivateDnsEnabled");
-        Boolean privateDnsEnabled = privateDns != null && !privateDns.isBlank()
-                ? Boolean.parseBoolean(privateDns)
-                : null;
-        JsonNode addressTypeNode = ctx.engine().resolveNodeOmittingNoValue(props.get("IpAddressType"));
-        String ipAddressType = addressTypeNode == null || addressTypeNode.isNull() || addressTypeNode.isMissingNode()
-                ? null : JsonNodes.asText(addressTypeNode);
-        if ("not-specified".equals(ipAddressType)) {
-            ipAddressType = null;
-        }
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         VpcEndpoint endpoint = ec2Service.createVpcEndpoint(ctx.region(), vpcId, serviceName,
                 endpointType != null ? endpointType : "Gateway",
                 resolveIdList(props, "RouteTableIds", ctx),
                 resolveIdList(props, "SubnetIds", ctx),
                 resolveIdList(props, "SecurityGroupIds", ctx),
-                privateDnsEnabled,
+                privateDnsEnabled(props, ctx),
                 policyDocument(props, ctx),
-                Ec2Tags.validatedTags(ctx.resolveTags(props, "Tags")), List.of(), ipAddressType, false,
+                Ec2Tags.validatedTags(tags), List.of(), ipAddressType(props, ctx), false,
                 new VpcEndpointExtras(ctx.resolveOptional(props, "ServiceRegion"),
                         ctx.resolveOptional(props, "ResourceConfigurationArn"),
                         ctx.resolveOptional(props, "ServiceNetworkArn"), dnsOptions(props, ctx)));
+        publish(r, endpoint);
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+        // The displaced endpoint is deleted once the update commits, and kept if a later resource fails it.
+        ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    /** Leaves the private DNS and the DNS options as they are where the template says nothing of them. */
+    private void update(StackResource r, JsonNode props, VpcEndpoint held, ProvisionContext ctx) {
+        String region = ctx.region();
+        String id = held.getVpcEndpointId();
+        List<String> routeTables = resolveIdList(props, "RouteTableIds", ctx);
+        List<String> subnets = resolveIdList(props, "SubnetIds", ctx);
+        List<String> groups = resolveIdList(props, "SecurityGroupIds", ctx);
+        String policy = policyDocument(props, ctx);
+        Boolean privateDns = privateDnsEnabled(props, ctx);
+        String addressType = ipAddressType(props, ctx);
+        VpcEndpointDnsOptions dns = dnsOptions(props, ctx);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+        Map<String, String> currentTags = Ec2Tags.current(ec2Service, region, id);
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
+        snapshot.set("endpoint", MAPPER.valueToTree(held));
+        Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
+            publish(r, ec2Service.modifyVpcEndpoint(region, id,
+                    without(routeTables, held.getRouteTableIds()), without(held.getRouteTableIds(), routeTables),
+                    without(subnets, held.getSubnetIds()), without(held.getSubnetIds(), subnets),
+                    without(groups, held.getSecurityGroupIds()), without(held.getSecurityGroupIds(), groups),
+                    policy, policy == null, privateDns, List.of(), addressType != null ? addressType : "ipv4", false,
+                    dns));
+            Ec2Tags.reconcileOwned(ec2Service, region, id, owned, tags, currentTags);
+            Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+        });
+    }
+
+    private static List<String> without(List<String> values, List<String> others) {
+        return values.stream().filter(value -> !others.contains(value)).toList();
+    }
+
+    private void undoInPlace(StackResource r) {
+        JsonNode before = CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
+        if (before == null) {
+            return;
+        }
+        String region = CfnRollback.snapshotText(before, "region");
+        VpcEndpoint endpoint = MAPPER.treeToValue(before.path("endpoint"), VpcEndpoint.class);
+        ec2Service.restoreVpcEndpoint(region, endpoint);
+        Ec2Tags.restoreOwned(ec2Service, region, endpoint.getVpcEndpointId(), r, TAG_KEYS_ATTR, before);
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+    }
+
+    private void publish(StackResource r, VpcEndpoint endpoint) {
         r.setPhysicalId(endpoint.getVpcEndpointId());
         r.getAttributes().put("Id", endpoint.getVpcEndpointId());
         // An unset attribute resolves to the literal "LogicalId.CreationTimestamp" rather than
@@ -87,8 +163,18 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("DnsEntries", ec2Service.endpointDnsEntries(endpoint).stream()
                 .map(entry -> entry.hostedZoneId() + ":" + entry.dnsName())
                 .collect(Collectors.joining(",")));
-        // The displaced endpoint is deleted once the update commits, and kept if a later resource fails it.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    /** Null where the template says nothing, which leaves it to the service. */
+    private static Boolean privateDnsEnabled(JsonNode props, ProvisionContext ctx) {
+        String privateDns = ctx.resolveOptional(props, "PrivateDnsEnabled");
+        return privateDns == null || privateDns.isBlank() ? null : Boolean.parseBoolean(privateDns);
+    }
+
+    private static String ipAddressType(JsonNode props, ProvisionContext ctx) {
+        JsonNode type = ctx.engine().resolveNodeOmittingNoValue(props.get("IpAddressType"));
+        String given = type == null || type.isNull() || type.isMissingNode() ? null : JsonNodes.asText(type);
+        return "not-specified".equals(given) ? null : given;
     }
 
     @Override
@@ -98,16 +184,27 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return ReplacementCleanup.rollback(resource, this::delete);
+        SettledValues.forget(resource);
+        if (!ReplacementCleanup.rollback(resource, this::delete)) {
+            undoInPlace(resource);
+        }
+        return true;
+    }
+
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        SettledValues.carryFailedUndo(previous, attempted, SNAPSHOT_ATTR);
     }
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 

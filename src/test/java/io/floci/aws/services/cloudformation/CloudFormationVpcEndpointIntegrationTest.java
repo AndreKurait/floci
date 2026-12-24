@@ -1,16 +1,25 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.Tag;
+import software.amazon.awssdk.services.ec2.model.VpcEndpoint;
+
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -68,6 +77,69 @@ class CloudFormationVpcEndpointIntegrationTest {
             given().header("Authorization", EC2_AUTH).formParam("Action", "DeleteVpc")
                     .formParam("VpcId", vpc).post("/").then().statusCode(200);
         }
+    }
+
+    /** Every change here is one "without interruption", so the endpoint keeps its ID, and a rollback puts it back. */
+    @Test
+    void anUpdateChangesTheEndpointInPlaceAndARollbackPutsItBack() {
+        String stack = "cfn-vpce-in-place-" + Long.toString(System.nanoTime(), 36);
+        String bare = "\"RouteTableIds\": [{\"Ref\": \"First\"}]";
+        String full = """
+                "RouteTableIds": [{"Ref": "Second"}], "IpAddressType": "dualstack",
+                "PolicyDocument": {"Statement": [{"Effect": "Deny", "Principal": "*", "Action": "*", "Resource": "*"}]},
+                "DnsOptions": {"DnsRecordIpType": "dualstack"}, "Tags": [{"Key": "team", "Value": "a"}]""";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+                Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stack, inPlace(bare, ""), "CREATE_COMPLETE");
+            VpcEndpoint made = endpoint(cfn, ec2, stack);
+            ec2.createTags(request -> request.resources(made.vpcEndpointId())
+                    .tags(Tag.builder().key("outside").value("b").build()));
+            VpcEndpoint tagged = endpoint(cfn, ec2, stack);
+
+            CfnStackWaits.updateStack(cfn, stack, inPlace(full, CfnStackWaits.failingResourceAfter("Endpoint")),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(tagged, endpoint(cfn, ec2, stack));
+
+            CfnStackWaits.updateStack(cfn, stack, inPlace(full, ""), "UPDATE_COMPLETE");
+            VpcEndpoint changed = endpoint(cfn, ec2, stack);
+            assertEquals(made.vpcEndpointId(), changed.vpcEndpointId());
+            assertEquals(List.of(resourceId(cfn, stack, "Second")), changed.routeTableIds());
+            assertEquals("dualstack", changed.ipAddressTypeAsString());
+            assertEquals("dualstack", changed.dnsOptions().dnsRecordIpTypeAsString());
+            assertTrue(changed.policyDocument().contains("Deny"), changed.policyDocument());
+            assertEquals(2, changed.tags().size(), changed.tags()::toString);
+
+            CfnStackWaits.updateStack(cfn, stack, inPlace(bare, ""), "UPDATE_COMPLETE");
+            VpcEndpoint back = endpoint(cfn, ec2, stack);
+            assertEquals(made.vpcEndpointId(), back.vpcEndpointId());
+            assertEquals(tagged.routeTableIds(), back.routeTableIds());
+            assertEquals(tagged.policyDocument(), back.policyDocument());
+            assertEquals(tagged.tags(), back.tags());
+
+            CfnStackWaits.updateStack(cfn, stack, inPlace(bare, "").replace(".s3", ".dynamodb"), "UPDATE_COMPLETE");
+            assertNotEquals(made.vpcEndpointId(), endpoint(cfn, ec2, stack).vpcEndpointId());
+            CfnStackWaits.deleteStack(cfn, stack);
+        }
+    }
+
+    private static String inPlace(String properties, String more) {
+        return """
+                {"Resources": {
+                  "Net": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.66.0.0/16"}},
+                  "First": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": {"Ref": "Net"}}},
+                  "Second": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": {"Ref": "Net"}}},
+                  "Endpoint": {"Type": "AWS::EC2::VPCEndpoint", "Properties": {"VpcId": {"Ref": "Net"},
+                    "ServiceName": "com.amazonaws.us-east-1.s3", %s}}%s}}""".formatted(properties, more);
+    }
+
+    private static VpcEndpoint endpoint(CloudFormationClient cfn, Ec2Client ec2, String stack) {
+        return ec2.describeVpcEndpoints(request -> request.vpcEndpointIds(resourceId(cfn, stack, "Endpoint")))
+                .vpcEndpoints().getFirst();
+    }
+
+    private static String resourceId(CloudFormationClient cfn, String stack, String logicalId) {
+        return cfn.describeStackResource(request -> request.stackName(stack).logicalResourceId(logicalId))
+                .stackResourceDetail().physicalResourceId();
     }
 
     @Test

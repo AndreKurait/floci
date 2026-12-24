@@ -13535,6 +13535,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Gives an endpoint the settings of {@code before} again, for a stack update that is undone. Unlike
+     * ModifyVpcEndpoint it also takes away DNS options {@code before} did not have.
+     */
+    public void restoreVpcEndpoint(String region, VpcEndpoint before) {
+        String id = before.getVpcEndpointId();
+        VpcEndpoint restored;
+        synchronized (attachmentTopologyLock(region)) {
+            synchronized (lockFor(key(region, id))) {
+                restored = getRequiredVpcEndpoint(region, id);
+                for (String securityGroupId : before.getSecurityGroupIds()) {
+                    getRequiredSecurityGroup(region, securityGroupId);
+                }
+                restored.setRouteTableIds(new ArrayList<>(before.getRouteTableIds()));
+                restored.setSubnetIds(new ArrayList<>(before.getSubnetIds()));
+                restored.setSubnetConfigurations(new ArrayList<>(before.getSubnetConfigurations()));
+                restored.setSecurityGroupIds(new ArrayList<>(before.getSecurityGroupIds()));
+                restored.setPolicyDocument(before.getPolicyDocument());
+                restored.setPrivateDnsEnabled(before.isPrivateDnsEnabled());
+                restored.setIpAddressType(before.getIpAddressType());
+                restored.setDnsOptions(before.getDnsOptions());
+                vpcEndpoints.put(key(region, id), restored);
+            }
+        }
+        syncPrivateLink(callerAccountId(), restored);
+        notifyGatewayEndpointChanged(restored);
+    }
+
+    /**
      * Whether an endpoint gets private DNS when a request asks for {@code requested}, null when it does not say. It is
      * on by default where Floci knows the service's private DNS name. At a service that has none there is nothing to
      * turn on, so asking for it is refused.
