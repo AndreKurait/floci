@@ -512,6 +512,10 @@ An `AWS::CertificateManager::Certificate` whose `DomainValidationOptions` name a
 `route53:ChangeResourceRecordSets` on that zone for the validation record it writes there. Without it no certificate is
 left behind. An update writes the record again only when it changes `DomainValidationOptions`.
 
+An `AWS::CloudTrail::Trail` needs `cloudtrail:StartLogging` or `cloudtrail:StopLogging` when `IsLogging` starts or stops
+it, and an `AWS::CloudFront::Function` with `AutoPublish: true` needs `cloudfront:PublishFunction` for its create and
+every update that changes it. Without them nothing of the resource changes.
+
 A document the template keeps in Amazon S3, `BodyS3Location` of an `AWS::ApiGateway::RestApi` or
 `AWS::ApiGatewayV2::Api`, `DefinitionS3Location` of an `AWS::StepFunctions::StateMachine` or
 `AWS::AppSync::GraphQLSchema`, or the code and mapping templates of an `AWS::AppSync::Resolver` or

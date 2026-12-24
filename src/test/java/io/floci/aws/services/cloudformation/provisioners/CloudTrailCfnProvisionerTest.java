@@ -131,13 +131,20 @@ class CloudTrailCfnProvisionerTest {
                 .put("TrailName", "audit-trail")
                 .put("S3BucketName", "dest-bucket")
                 .put("IsLogging", false);
+        when(trailService.getTrailStatus("us-east-1", updated.trailArn()))
+                .thenReturn(new CloudTrailService.TrailStatus(true, 1L, null),
+                        new CloudTrailService.TrailStatus(false, 1L, 2L));
         StackResource resource = resource();
-        resource.setPhysicalId("arn:aws:cloudtrail:us-east-1:111122223333:trail/audit-trail");
+        resource.setPhysicalId(updated.trailArn());
 
         provisioner.provision(resource, props, context());
 
-        verify(trailService).stopLogging("us-east-1", "arn:aws:cloudtrail:us-east-1:111122223333:trail/audit-trail");
+        verify(trailService).stopLogging("us-east-1", updated.trailArn());
         verify(trailService, never()).startLogging(anyString(), anyString());
+
+        // A trail that is stopped already gets no request for it.
+        provisioner.provision(resource, props, context());
+        verify(trailService).stopLogging("us-east-1", updated.trailArn());
     }
 
     @Test

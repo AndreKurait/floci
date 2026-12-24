@@ -28,6 +28,7 @@ import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -565,6 +566,10 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                 : null;
         if (prior == null) {
             ctx.requireCreate(r, props);
+        }
+        if (autoPublish) {
+            // What viewers run changes with this request alone, so no other action of an update covers it.
+            ctx.requireCall(r, "cloudfront:PublishFunction", JsonNodeFactory.instance.objectNode().put("Name", name));
         }
         CloudFrontFunction provisioned = prior == null
                 ? cloudFrontService.createFunction(fn)

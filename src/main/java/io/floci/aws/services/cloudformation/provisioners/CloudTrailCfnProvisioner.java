@@ -11,6 +11,7 @@ import io.floci.aws.services.cloudtrail.model.Trail;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.List;
 import java.util.Map;
@@ -56,12 +57,16 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             boolean isMultiRegionTrail = JsonNodes.asBoolean(resolved.path("IsMultiRegionTrail"), false);
             boolean enableLogFileValidation = JsonNodes.asBoolean(resolved.path("EnableLogFileValidation"), false);
             boolean isOrganizationTrail = JsonNodes.asBoolean(resolved.path("IsOrganizationTrail"), false);
+            boolean startsLogging = JsonNodes.asBoolean(resolved.path("IsLogging"), false);
+            if (startsLogging) {
+                requireLogging(resource, name, true, ctx);
+            }
             trail = trailService.createTrail(ctx.region(), name, s3BucketName, s3KeyPrefix, snsTopicName,
                     includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail,
                     ctx.resolveTags(props, "Tags"), kmsKeyId, logGroupArn, logsRoleArn);
             resource.setPhysicalId(trail.trailArn());
             applySelectors(resolved, ctx.region(), name, false);
-            if (JsonNodes.asBoolean(resolved.path("IsLogging"), false)) {
+            if (startsLogging) {
                 trailService.startLogging(ctx.region(), name);
             }
         } else {
@@ -76,6 +81,13 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
                     : ctx.previouslyDeclared("EnableLogFileValidation") ? Boolean.FALSE : null;
             Boolean isOrganizationTrail = resolved.has("IsOrganizationTrail")
                     ? JsonNodes.asBoolean(resolved.path("IsOrganizationTrail"), false) : null;
+            boolean logs = JsonNodes.asBoolean(resolved.path("IsLogging"), false);
+            boolean switchesLogging = resolved.has("IsLogging")
+                    && logs != trailService.getTrailStatus(ctx.region(), previousPhysicalId).logging();
+            if (switchesLogging) {
+                String trailName = previousPhysicalId.substring(previousPhysicalId.lastIndexOf('/') + 1);
+                requireLogging(resource, trailName, logs, ctx);
+            }
             Set<String> dropped = ctx.changes(CLOUDTRAIL_TRAIL, props).dropped();
             // UpdateTrail keeps a setting given as null and removes one given as an empty string, so a key or a
             // log group the template drops is cleared, and one nobody declared stays.
@@ -91,8 +103,8 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
                 reconcileTags(trail.trailArn(), ctx.resolveTags(props, "Tags"));
             }
             applySelectors(resolved, ctx.region(), previousPhysicalId, ctx.previouslyDeclared("EventSelectors"));
-            if (resolved.has("IsLogging")) {
-                if (JsonNodes.asBoolean(resolved.path("IsLogging"), false)) {
+            if (switchesLogging) {
+                if (logs) {
                     trailService.startLogging(ctx.region(), previousPhysicalId);
                 } else {
                     trailService.stopLogging(ctx.region(), previousPhysicalId);
@@ -118,6 +130,12 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
         if (exists) {
             trailService.deleteTrail(region, physicalId);
         }
+    }
+
+    /** Starting and stopping a trail are requests with an action each, which no other change of the trail covers. */
+    private static void requireLogging(StackResource resource, String trailName, boolean logs, ProvisionContext ctx) {
+        ctx.requireCall(resource, logs ? "cloudtrail:StartLogging" : "cloudtrail:StopLogging",
+                JsonNodeFactory.instance.objectNode().put("Name", trailName));
     }
 
     private static String clearedWhenDropped(String declared, boolean dropped) {

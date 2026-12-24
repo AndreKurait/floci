@@ -1,0 +1,108 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
+import software.amazon.awssdk.services.cloudfront.model.FunctionStage;
+import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
+
+import java.util.List;
+
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/** A property that switches something on or off needs the action of the request its value leads to. */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationSwitchAccessIntegrationTest extends CloudFormationEnforcementFixture {
+
+    @Test
+    void aTrailStartsAndStopsLoggingOnlyAsTheCallerMay() {
+        String start = "cloudtrail:StartLogging";
+        String stop = "cloudtrail:StopLogging";
+        String name = "trail-" + suffix;
+        String arn = "arn:aws:cloudtrail:us-east-1:" + account + ":trail/" + name;
+        try (CloudTrailClient trails = AwsTestClients.create(CloudTrailClient.builder(), account, Region.US_EAST_1,
+                baseUri)) {
+            assertCreateRefused(caller(STACKS_ONLY, allow("cloudtrail:CreateTrail", stop)), trail(name, "one", true),
+                    start, name);
+            assertEquals(List.of(), trails.describeTrails().trailList());
+            deleteStack(root);
+            assertCreateRefused(caller(STACKS_ONLY, allow("cloudtrail:CreateTrail"),
+                    statement("Allow", start, arn + "-other")), trail(name, "one", true), start, name);
+            deleteStack(root);
+            deploy("CreateStack", caller(STACKS_ONLY, allow("cloudtrail:CreateTrail"), statement("Allow", start, arn)),
+                    trail(name, "one", true), "CREATE_COMPLETE");
+
+            assertUpdateRefused(trail(name, "two", false), stop, allow("cloudtrail:UpdateTrail", start));
+            assertEquals(true, trails.getTrailStatus(request -> request.name(name)).isLogging());
+            assertEquals("one", trails.getTrail(request -> request.name(name)).trail().s3BucketName());
+
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("cloudtrail:UpdateTrail")), trail(name, "two", true),
+                    "UPDATE_COMPLETE");
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("cloudtrail:UpdateTrail"), statement("Allow", stop, arn)),
+                    trail(name, "two", false), "UPDATE_COMPLETE");
+            assertEquals(false, trails.getTrailStatus(request -> request.name(name)).isLogging());
+        }
+        deleteStack(root);
+    }
+
+    @Test
+    void aFunctionIsPublishedOnlyByWhoMayPublishIt() {
+        String publish = "cloudfront:PublishFunction";
+        String name = "function-" + suffix;
+        String arn = "arn:aws:cloudfront::" + account + ":function/" + name;
+        try (CloudFrontClient cloudFront = AwsTestClients.create(CloudFrontClient.builder(), account, Region.US_EAST_1,
+                baseUri)) {
+            assertCreateRefused(caller(STACKS_ONLY, allow("cloudfront:CreateFunction")), function(name, "one", true),
+                    publish, name);
+            assertEquals(List.of(), cloudFront.listFunctions(request -> { }).functionList().items());
+            deleteStack(root);
+            deploy("CreateStack", caller(STACKS_ONLY, allow("cloudfront:CreateFunction"),
+                    statement("Allow", publish, arn)), function(name, "one", true), "CREATE_COMPLETE");
+
+            assertUpdateRefused(function(name, "two", true), publish, allow("cloudfront:UpdateFunction"),
+                    statement("Allow", publish, arn + "-other"));
+            assertEquals("one", code(cloudFront, name, FunctionStage.DEVELOPMENT));
+            assertEquals("one", code(cloudFront, name, FunctionStage.LIVE));
+
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("cloudfront:UpdateFunction")), function(name, "two", false),
+                    "UPDATE_COMPLETE");
+            assertEquals("two", code(cloudFront, name, FunctionStage.DEVELOPMENT));
+            assertEquals("one", code(cloudFront, name, FunctionStage.LIVE));
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("cloudfront:UpdateFunction"),
+                    statement("Allow", publish, arn)), function(name, "two", true), "UPDATE_COMPLETE");
+            assertEquals("two", code(cloudFront, name, FunctionStage.LIVE));
+        }
+        deleteStack(root);
+    }
+
+    private void assertUpdateRefused(String template, String action, String... statements) {
+        deploy("UpdateStack", caller(STACKS_ONLY, String.join(",", statements)), template,
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + action));
+    }
+
+    private static String trail(String name, String bucket, boolean logs) {
+        return resource("AWS::CloudTrail::Trail", "\"TrailName\":\"" + name + "\",\"S3BucketName\":\"" + bucket
+                + "\",\"IsLogging\":" + logs);
+    }
+
+    private static String function(String name, String code, boolean publishes) {
+        return resource("AWS::CloudFront::Function", "\"Name\":\"" + name + "\",\"AutoPublish\":" + publishes
+                + ",\"FunctionCode\":\"" + code + "\",\"FunctionConfig\":{\"Comment\":\"\","
+                + "\"Runtime\":\"cloudfront-js-2.0\"}");
+    }
+
+    private static String code(CloudFrontClient cloudFront, String name, FunctionStage stage) {
+        return cloudFront.getFunction(request -> request.name(name).stage(stage)).functionCode().asUtf8String();
+    }
+}
