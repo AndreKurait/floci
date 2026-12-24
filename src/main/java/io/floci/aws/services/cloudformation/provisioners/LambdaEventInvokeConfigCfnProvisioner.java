@@ -81,6 +81,14 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
             r.setPhysicalId(ctx.priorPhysicalId());
         } else {
             ctx.requireCreate(r, props);
+            // The put replaces the configuration the version or alias has, so a create, or a move onto another
+            // one, refuses one the stack did not make. Another account's function is asked for the put's right
+            // first, so a caller its policy does not let in is told so rather than whether it is configured.
+            functions.require("PutFunctionEventInvokeConfig", ctx.region(), functionName,
+                    Map.of("Qualifier", qualifier));
+            if (configured(ctx.region(), functionName, qualifier)) {
+                throw CfnExceptions.alreadyExists(TYPE, functionName + "|" + qualifier);
+            }
             put(ctx.region(), functionName, qualifier, settings);
             r.setPhysicalId(functionName + "|" + qualifier);
         }
@@ -207,6 +215,23 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
     private void put(String region, String functionName, String qualifier, Map<String, Object> settings) {
         functions.call("PutFunctionEventInvokeConfig", region, functionName, Map.of("Qualifier", qualifier),
                 () -> lambdaService.putEventInvokeConfig(region, functionName, qualifier, settings));
+    }
+
+    /**
+     * Whether the function version or alias already has a configuration. It decides whether the put that follows
+     * may go ahead, so it asks for no more than that put does, in the account the function names.
+     */
+    private boolean configured(String region, String functionName, String qualifier) {
+        try {
+            functions.actingIn(region, functionName,
+                    () -> lambdaService.getEventInvokeConfig(region, functionName, qualifier));
+            return true;
+        } catch (AwsException e) {
+            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
+                return false;
+            }
+            throw e;
+        }
     }
 
     /** The settings the configuration has, in the request shape a put takes; null when there is none. */

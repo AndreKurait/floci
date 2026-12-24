@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
@@ -16,7 +17,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
+import static io.floci.aws.services.cloudformation.CfnResourceAccesses.enforcing;
 import static io.floci.aws.services.cloudformation.CfnResourceAccesses.uncheckedFunctions;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,6 +31,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -63,10 +68,10 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(i -> i.getArgument(0));
-        // The service never answers null: a missing configuration throws. Tests that care about
-        // the settings before an update stub their own.
+        // The service never answers null: a missing configuration throws. A test for a configuration
+        // that is there stubs its own.
         when(lambda.getEventInvokeConfig(anyString(), anyString(), anyString()))
-                .thenReturn(config(2, 21600, null, null));
+                .thenThrow(new AwsException("ResourceNotFoundException", "No configuration", 404));
     }
 
     private static StackResource resource() {
@@ -238,7 +243,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
     /** Same function and qualifier: the update path, applied through the merge-style update call. */
     @Test
     void anUpdateWithTheSameIdentityUpdatesInPlace() {
-        when(lambda.getEventInvokeConfig(REGION, "orders", "$LATEST")).thenReturn(config(2, 21600, null, null));
+        doReturn(config(2, 21600, null, null)).when(lambda).getEventInvokeConfig(REGION, "orders", "$LATEST");
         StackResource r = provision("""
                 {"FunctionName": "orders", "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}
                 """, "orders|$LATEST");
@@ -278,6 +283,80 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
         assertEquals("orders|$LATEST", provisioner.updateCleanupPhysicalId(r));
     }
 
+    // Catches: a create that puts over a configuration the version already had and counts it as its own.
+    @Test
+    void aCreateNamingAConfiguredVersionIsRefusedBeforeAnythingIsWritten() {
+        doReturn(config(2, 21600, null, null)).when(lambda).getEventInvokeConfig(REGION, "orders", "$LATEST");
+        StackResource r = resource();
+        r.setAttributes(new HashMap<>());
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"FunctionName": "orders", "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}
+                """), new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK)));
+
+        assertEquals("AlreadyExists", e.getErrorCode());
+        assertTrue(e.getMessage().contains("orders|$LATEST"), e.getMessage());
+        verify(lambda, never()).putEventInvokeConfig(anyString(), anyString(), anyString(), anyMap());
+        assertNull(r.getPhysicalId());
+    }
+
+    // Catches: a move that puts over the configuration of the version it moves onto.
+    @Test
+    void aMoveOntoAConfiguredVersionIsRefusedAndTheOldConfigurationStaysTheStacks() {
+        doReturn(config(1, 300, null, null)).when(lambda).getEventInvokeConfig(REGION, "payments", "$LATEST");
+        StackResource previous = resource();
+        previous.setPhysicalId("orders|$LATEST");
+        previous.setAttributes(new HashMap<>());
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(previous, props("""
+                {"FunctionName": "payments", "Qualifier": "$LATEST"}
+                """), new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, "orders|$LATEST")));
+
+        assertEquals("AlreadyExists", e.getErrorCode());
+        verify(lambda, never()).putEventInvokeConfig(anyString(), anyString(), anyString(), anyMap());
+        assertEquals("orders|$LATEST", previous.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(previous));
+    }
+
+    // Catches: a refusal keyed on the function alone, which would also refuse a version it has no configuration for.
+    @Test
+    void anotherQualifierOfAConfiguredFunctionIsCreated() {
+        doReturn(config(2, 21600, null, null)).when(lambda).getEventInvokeConfig(REGION, "orders", "$LATEST");
+
+        StackResource r = provision("""
+                {"FunctionName": "orders", "Qualifier": "live", "MaximumRetryAttempts": 1}
+                """, null);
+
+        verify(lambda).putEventInvokeConfig(eq(REGION), eq("orders"), eq("live"), anyMap());
+        assertEquals("orders|live", r.getPhysicalId());
+    }
+
+    // Catches: another account's function probed for a configuration before the caller is asked for the put, so a
+    // caller its policy does not let in is told the version is configured instead of being refused.
+    @Test
+    void aCreateOnAnotherAccountsConfiguredFunctionIsRefusedAsNotAuthorizedBeforeItIsProbed() {
+        String function = "arn:aws:lambda:us-east-1:111122223333:function:orders";
+        doAnswer(call -> ((Supplier<?>) call.getArgument(2)).get())
+                .when(lambda).inNamedAccount(eq(REGION), eq(function), any());
+        doReturn(config(2, 21600, null, null)).when(lambda).getEventInvokeConfig(REGION, function, "1");
+        LambdaEventInvokeConfigCfnProvisioner asked = new LambdaEventInvokeConfigCfnProvisioner(lambda,
+                new CfnLambdaFunctions(lambda, enforcing("""
+                        {"Statement": {"Effect": "Allow", "Action": "lambda:GetFunctionEventInvokeConfig",
+                                       "Resource": "*"}}"""), new RegionResolver(REGION, ACCOUNT_ID)));
+        StackResource r = resource();
+        r.setAttributes(new HashMap<>());
+
+        AwsException e = assertThrows(AwsException.class, () -> asked.provision(r, props("""
+                {"FunctionName": "%s", "Qualifier": "1", "MaximumRetryAttempts": 0}
+                """.formatted(function)), new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK)));
+
+        assertEquals("AccessDenied", e.getErrorCode());
+        assertTrue(e.getMessage().contains("lambda:PutFunctionEventInvokeConfig"), e.getMessage());
+        verify(lambda, never()).getEventInvokeConfig(anyString(), anyString(), anyString());
+        verify(lambda, never()).putEventInvokeConfig(anyString(), anyString(), anyString(), anyMap());
+        assertNull(r.getPhysicalId());
+    }
+
     @Test
     void completingAReplacementDeletesTheDisplacedConfiguration() {
         StackResource r = replace("""
@@ -313,6 +392,8 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
      */
     @Test
     void aFunctionNameGivenAsTheArnOfTheSameFunctionUpdatesInPlace() {
+        doReturn(config(2, 21600, null, null))
+                .when(lambda).getEventInvokeConfig(anyString(), anyString(), eq("$LATEST"));
         StackResource r = provision("""
                 {"FunctionName": "arn:aws:lambda:us-east-1:000000000000:function:orders", "Qualifier": "$LATEST",
                  "MaximumRetryAttempts": 0}
@@ -340,8 +421,8 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
     /** The settings before an in-place update are kept, and a failed stack update puts every one back. */
     @Test
     void anInPlaceUpdateIsRolledBackFromTheSettingsItReplaced() {
-        when(lambda.getEventInvokeConfig(REGION, "orders", "$LATEST")).thenReturn(config(2, 21600,
-                "arn:aws:sqs:us-east-1:000000000000:ok", "arn:aws:sqs:us-east-1:000000000000:dlq"));
+        doReturn(config(2, 21600, "arn:aws:sqs:us-east-1:000000000000:ok", "arn:aws:sqs:us-east-1:000000000000:dlq"))
+                .when(lambda).getEventInvokeConfig(REGION, "orders", "$LATEST");
 
         StackResource r = provision("""
                 {"FunctionName": "orders", "Qualifier": "$LATEST", "MaximumRetryAttempts": 0,
@@ -366,6 +447,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
     /** A restore that fails keeps the snapshot, so the next rollback attempt still has it. */
     @Test
     void aFailedRestoreKeepsTheSnapshot() {
+        doReturn(config(2, 21600, null, null)).when(lambda).getEventInvokeConfig(REGION, "orders", "$LATEST");
         StackResource r = provision("""
                 {"FunctionName": "orders", "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}
                 """, "orders|$LATEST");
@@ -380,7 +462,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
     /** Settings the configuration did not carry are restored as absent, not as defaults. */
     @Test
     void rollbackRestoresAbsentSettingsAsAbsent() {
-        when(lambda.getEventInvokeConfig(REGION, "orders", "live")).thenReturn(config(null, null, null, null));
+        doReturn(config(null, null, null, null)).when(lambda).getEventInvokeConfig(REGION, "orders", "live");
 
         StackResource r = provision("""
                 {"FunctionName": "orders", "Qualifier": "live", "MaximumEventAgeInSeconds": 120}
@@ -395,7 +477,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
     /** A successful update clears the snapshot, so a later rollback cannot restore stale settings. */
     @Test
     void aCommittedUpdateDropsTheSnapshot() {
-        when(lambda.getEventInvokeConfig(REGION, "orders", "$LATEST")).thenReturn(config(2, 21600, null, null));
+        doReturn(config(2, 21600, null, null)).when(lambda).getEventInvokeConfig(REGION, "orders", "$LATEST");
         StackResource r = provision("""
                 {"FunctionName": "orders", "Qualifier": "$LATEST", "MaximumRetryAttempts": 0}
                 """, "orders|$LATEST");
