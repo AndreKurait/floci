@@ -303,7 +303,7 @@ public class ElastiCacheServerlessService implements Resettable {
     public Map<String, String> addTagsToResource(String resourceArn, Map<String, String> tags, String region) {
         if (namesSnapshot(resourceArn)) {
             TagResourceRef ref = parseSnapshotArn(resourceArn, region);
-            synchronized (lockFor("snapshot:" + ref.id())) {
+            synchronized (snapshotLock(ref.id())) {
                 ServerlessCacheSnapshot snapshot = snapshotOf(ref);
                 Map<String, String> previous = snapshot.getTags();
                 snapshot.setTags(TagCommits.with(previous, tags));
@@ -325,7 +325,7 @@ public class ElastiCacheServerlessService implements Resettable {
     public Map<String, String> removeTagsFromResource(String resourceArn, List<String> tagKeys, String region) {
         if (namesSnapshot(resourceArn)) {
             TagResourceRef ref = parseSnapshotArn(resourceArn, region);
-            synchronized (lockFor("snapshot:" + ref.id())) {
+            synchronized (snapshotLock(ref.id())) {
                 ServerlessCacheSnapshot snapshot = snapshotOf(ref);
                 Map<String, String> previous = snapshot.getTags();
                 snapshot.setTags(TagCommits.without(previous, tagKeys));
@@ -357,67 +357,89 @@ public class ElastiCacheServerlessService implements Resettable {
     /**
      * Deletes the cache. A {@code finalSnapshotName} takes a snapshot of it first, and the cache is deleted only once
      * that snapshot exists: one that cannot be taken (a name already in use, a Memcached cache, a cache whose data
-     * cannot be read) fails the delete and leaves the cache as it was. A delete that fails after the snapshot keeps it,
-     * because it may have destroyed the data before it failed; the retry of that delete takes the same name again.
+     * cannot be read) fails the delete and leaves the cache as it was. The snapshot's name stays locked from the check
+     * that it is free until the delete is done, so nothing else takes or removes it meanwhile. A delete that fails
+     * after the snapshot keeps it, because it may have destroyed the data before it failed; the retry of that delete
+     * takes the snapshot again only while the cache still runs in the container the snapshot was read from.
      */
     public ServerlessCache deleteServerlessCache(String name, String finalSnapshotName) {
         String normalized = normalizedName(name);
         String finalName = finalSnapshotName == null ? null : normalizedSnapshotName(finalSnapshotName);
         synchronized (lockFor(normalized)) {
             ServerlessCache cache = requireCache(normalized);
-            if (finalName != null) {
+            if (finalName == null) {
+                return deleteCache(cache);
+            }
+            synchronized (snapshotLock(finalName)) {
                 takeFinalSnapshot(cache, finalName);
+                ServerlessCache deleted = deleteCache(cache);
+                settleFinalSnapshot(finalName);
+                return deleted;
             }
-            try {
-                deleteBacking(cache.getEngine(), cache.getBackingCacheClusterId());
-            } catch (AwsException e) {
-                if (!"CacheClusterNotFound".equals(e.getErrorCode())) {
-                    throw e;
-                }
-                LOG.warnv("Backing cluster {0} of serverless cache {1} is already gone, finishing the delete",
-                        cache.getBackingCacheClusterId(), normalized);
-            }
-            if (cache.getUserGroupId() != null) {
-                runtime.detachServerlessCache(cache.getUserGroupId(), key(normalized));
-            }
-            caches.delete(key(normalized));
-            settleFinalSnapshot(finalName);
-            ServerlessCache deleted = copy(cache);
-            deleted.setStatus("deleting");
-            return deleted;
         }
     }
 
+    private ServerlessCache deleteCache(ServerlessCache cache) {
+        String name = cache.getServerlessCacheName();
+        try {
+            deleteBacking(cache.getEngine(), cache.getBackingCacheClusterId());
+        } catch (AwsException e) {
+            if (!"CacheClusterNotFound".equals(e.getErrorCode())) {
+                throw e;
+            }
+            LOG.warnv("Backing cluster {0} of serverless cache {1} is already gone, finishing the delete",
+                    cache.getBackingCacheClusterId(), name);
+        }
+        if (cache.getUserGroupId() != null) {
+            runtime.detachServerlessCache(cache.getUserGroupId(), key(name));
+        }
+        caches.delete(key(name));
+        ServerlessCache deleted = copy(cache);
+        deleted.setStatus("deleting");
+        return deleted;
+    }
+
     /**
-     * Takes the final snapshot of a delete, or resumes the one an earlier attempt of the same delete took and left
-     * marked as pending. The earlier attempt may have destroyed the data before it failed, so this one replaces its
-     * snapshot when the data can still be read and lets it stand when it cannot.
+     * Takes the final snapshot of a delete, whose cache and snapshot-name locks the caller holds, or resumes the one an
+     * earlier attempt of the same delete left marked as pending for this cache's backing cluster. That attempt may have
+     * destroyed the data before it failed, so this one replaces its snapshot only while the cache still runs in the
+     * container the snapshot was read from, and lets it stand when it cannot read that container. A snapshot of any
+     * other kind, or pending for another cache, is never replaced.
      */
     private void takeFinalSnapshot(ServerlessCache cache, String snapshotName) {
         ServerlessCacheSnapshot earlier = snapshots.get(key(snapshotName)).orElse(null);
-        if (earlier == null || !earlier.isPendingFinal()
-                || !cache.getServerlessCacheName().equals(earlier.getServerlessCacheName())) {
-            requireNameFree(snapshotName);
+        if (earlier == null) {
             takeSnapshot(cache, snapshotName, null, Map.of(), true);
             return;
         }
+        if (!cache.getBackingCacheClusterId().equals(earlier.getPendingBackingClusterId())) {
+            throw nameInUse(snapshotName);
+        }
         try {
-            takeSnapshot(cache, snapshotName, null, earlier.getTags(), true);
+            CacheCluster backing = backingOf(cache);
+            if (earlier.getPendingContainerId() == null
+                    || !earlier.getPendingContainerId().equals(backing.getContainerId())) {
+                LOG.warnv("Serverless cache {0} no longer runs in the container its final snapshot {1} was read from, "
+                        + "the snapshot of the earlier attempt stands", cache.getServerlessCacheName(), snapshotName);
+                return;
+            }
+            takeSnapshot(cache, backing, snapshotName, null, earlier.getTags(), true);
         } catch (AwsException unreadable) {
             LOG.warnv("Serverless cache {0} cannot be read again, its final snapshot {1} of an earlier attempt stands",
                     cache.getServerlessCacheName(), snapshotName);
         }
     }
 
-    /** Marks the final snapshot of a delete that went through as an ordinary one. */
+    /**
+     * Marks the final snapshot of a delete that went through as an ordinary one. When this fails the snapshot stays
+     * pending for the backing cluster of the cache that is gone, which no other cache can ever match.
+     */
     private void settleFinalSnapshot(String snapshotName) {
-        if (snapshotName == null) {
-            return;
-        }
         try {
             ServerlessCacheSnapshot snapshot = snapshots.get(key(snapshotName)).orElse(null);
             if (snapshot != null) {
-                snapshot.setPendingFinal(false);
+                snapshot.setPendingBackingClusterId(null);
+                snapshot.setPendingContainerId(null);
                 snapshots.put(key(snapshotName), snapshot);
             }
         } catch (RuntimeException failure) {
@@ -427,9 +449,13 @@ public class ElastiCacheServerlessService implements Resettable {
 
     private void requireNameFree(String snapshotName) {
         if (snapshots.get(key(snapshotName)).isPresent()) {
-            throw new AwsException("ServerlessCacheSnapshotAlreadyExistsFault",
-                    "Serverless cache snapshot " + snapshotName + " already exists.", 400);
+            throw nameInUse(snapshotName);
         }
+    }
+
+    private static AwsException nameInUse(String snapshotName) {
+        return new AwsException("ServerlessCacheSnapshotAlreadyExistsFault",
+                "Serverless cache snapshot " + snapshotName + " already exists.", 400);
     }
 
     public ServerlessCacheSnapshot createServerlessCacheSnapshot(String cacheName, String snapshotName,
@@ -438,30 +464,42 @@ public class ElastiCacheServerlessService implements Resettable {
         String snapshot = normalizedSnapshotName(snapshotName);
         validateTagCount(tags);
         synchronized (lockFor(name)) {
-            requireNameFree(snapshot);
-            return copy(takeSnapshot(requireCache(name), snapshot, kmsKeyId, tags, false));
+            synchronized (snapshotLock(snapshot)) {
+                requireNameFree(snapshot);
+                return copy(takeSnapshot(requireCache(name), snapshot, kmsKeyId, tags, false));
+            }
         }
     }
 
-    /**
-     * Takes the snapshot of {@code cache}, whose lock the caller holds, and stores it before it answers, so a caller
-     * that goes on to delete the cache does so only with the snapshot in place. Nothing is stored when it cannot be
-     * taken. The caller has checked that the name is free, or that it is the pending snapshot this one replaces.
-     */
-    private ServerlessCacheSnapshot takeSnapshot(ServerlessCache cache, String snapshotName, String kmsKeyId,
-                                                 Map<String, String> tags, boolean pendingFinal) {
-        String snapshotKey = key(snapshotName);
+    private CacheCluster backingOf(ServerlessCache cache) {
         if ("memcached".equals(cache.getEngine())) {
             throw new AwsException("InvalidServerlessCacheStateFault", "Serverless cache "
                     + cache.getServerlessCacheName() + " runs Memcached, whose data Floci cannot snapshot.", 400);
         }
-        CacheCluster backing;
         try {
-            backing = runtime.getServerlessBacking(cache.getBackingCacheClusterId(), cache.getAccountId());
+            return runtime.getServerlessBacking(cache.getBackingCacheClusterId(), cache.getAccountId());
         } catch (AwsException e) {
             throw new AwsException("InvalidServerlessCacheStateFault", "Serverless cache "
                     + cache.getServerlessCacheName() + " has no backing cache to snapshot.", 400);
         }
+    }
+
+    private ServerlessCacheSnapshot takeSnapshot(ServerlessCache cache, String snapshotName, String kmsKeyId,
+                                                 Map<String, String> tags, boolean pendingFinal) {
+        return takeSnapshot(cache, backingOf(cache), snapshotName, kmsKeyId, tags, pendingFinal);
+    }
+
+    /**
+     * Takes the snapshot of {@code cache}, whose lock and snapshot-name lock the caller holds, and stores it before it
+     * answers, so a caller that goes on to delete the cache does so only with the snapshot in place. Nothing is stored
+     * when it cannot be taken. The caller has checked that the name is free, or that it is the pending snapshot of this
+     * same cache that this one replaces. A pending snapshot records the backing cluster and the container it was read
+     * from.
+     */
+    private ServerlessCacheSnapshot takeSnapshot(ServerlessCache cache, CacheCluster backing, String snapshotName,
+                                                 String kmsKeyId, Map<String, String> tags, boolean pendingFinal) {
+        String snapshotKey = key(snapshotName);
+        String containerId = backing.getContainerId();
         String archive = runtime.readServerlessArchive(cache.getServerlessCacheName(), backing);
         ServerlessCacheSnapshot snapshot = new ServerlessCacheSnapshot();
         snapshot.setServerlessCacheSnapshotName(snapshotName);
@@ -476,7 +514,10 @@ public class ElastiCacheServerlessService implements Resettable {
         snapshot.setMajorEngineVersion(cache.getMajorEngineVersion());
         snapshot.setBytesUsedForCache(archive.length() * 3L / 4L);
         snapshot.setArchive(archive);
-        snapshot.setPendingFinal(pendingFinal);
+        if (pendingFinal) {
+            snapshot.setPendingBackingClusterId(cache.getBackingCacheClusterId());
+            snapshot.setPendingContainerId(containerId);
+        }
         snapshot.setTags(tags);
         snapshots.put(snapshotKey, snapshot);
         LOG.infov("Serverless cache snapshot {0} of {1} created", snapshotName, cache.getServerlessCacheName());
@@ -500,11 +541,13 @@ public class ElastiCacheServerlessService implements Resettable {
 
     public ServerlessCacheSnapshot deleteServerlessCacheSnapshot(String snapshotName) {
         String name = normalizedSnapshotName(snapshotName);
-        ServerlessCacheSnapshot snapshot = requireSnapshot(name);
-        snapshots.delete(key(name));
-        ServerlessCacheSnapshot deleted = copy(snapshot);
-        deleted.setStatus("deleting");
-        return deleted;
+        synchronized (snapshotLock(name)) {
+            ServerlessCacheSnapshot snapshot = requireSnapshot(name);
+            snapshots.delete(key(name));
+            ServerlessCacheSnapshot deleted = copy(snapshot);
+            deleted.setStatus("deleting");
+            return deleted;
+        }
     }
 
     private ServerlessCacheSnapshot requireSnapshot(String name) {
@@ -599,6 +642,14 @@ public class ElastiCacheServerlessService implements Resettable {
 
     private Object lockFor(String name) {
         return locks.computeIfAbsent(resolver.getAccountId() + "/" + key(name), key -> new Object());
+    }
+
+    /**
+     * The lock of a snapshot's name. A thread that holds a cache's lock takes this after it, never the other way round;
+     * cache names cannot contain the colon, so it never clashes with a cache's lock.
+     */
+    private Object snapshotLock(String snapshotName) {
+        return lockFor("snapshot:" + snapshotName);
     }
 
     private void validateGroup(String group, String engine, String region) {
@@ -704,7 +755,8 @@ public class ElastiCacheServerlessService implements Resettable {
         copy.setMajorEngineVersion(snapshot.getMajorEngineVersion());
         copy.setBytesUsedForCache(snapshot.getBytesUsedForCache());
         copy.setArchive(snapshot.getArchive());
-        copy.setPendingFinal(snapshot.isPendingFinal());
+        copy.setPendingBackingClusterId(snapshot.getPendingBackingClusterId());
+        copy.setPendingContainerId(snapshot.getPendingContainerId());
         copy.setTags(snapshot.getTags());
         return copy;
     }

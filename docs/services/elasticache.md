@@ -194,10 +194,13 @@ restored into a serverless cache.
 `DeleteServerlessCache` with `FinalSnapshotName` takes that snapshot before it deletes anything, and deletes the
 cache only once the snapshot exists. A name in use, a Memcached cache or a cache whose data cannot be read
 fails the delete, and the cache stays as it was. A delete that fails after its snapshot was taken keeps that
-snapshot, because the delete may have destroyed the data before it failed. The retry of the same delete takes
-the name again, replacing the snapshot when the data can still be read and letting it stand when it cannot. A
-name held that way for another cache is refused. With IAM enforcement on, a `FinalSnapshotName` also asks
-`elasticache:CreateServerlessCacheSnapshot`, as AWS does.
+snapshot, because the delete may have destroyed the data before it failed, and the snapshot stays tied to that
+cache. The retry of the same delete takes the name again, replacing the snapshot only while the cache still runs
+in the container the snapshot was read from, and letting it stand when that container has changed (a restart of
+Floci gives the cache a new, empty one) or cannot be read. The name is never taken over for another cache, not
+even a new cache of the same name: the delete is refused with `ServerlessCacheSnapshotAlreadyExistsFault`. Two
+requests that use one snapshot name at the same time cannot both succeed: the second is refused. With IAM
+enforcement on, a `FinalSnapshotName` also asks `elasticache:CreateServerlessCacheSnapshot`, as AWS does.
 
 A CloudFormation stack applies the `FinalSnapshotName` of an
 [`AWS::ElastiCache::ServerlessCache`](cloudformation.md) when it deletes the cache, and when an update replaces

@@ -26,8 +26,13 @@ public class ServerlessCacheSnapshot {
     private String majorEngineVersion;
     private long bytesUsedForCache;
     private String archive;
-    /** True from the final snapshot of a delete until that delete has gone through. */
-    private boolean pendingFinal;
+    /**
+     * The backing cluster of the cache whose delete took this as its final snapshot, from then until that delete has
+     * gone through; null for any other snapshot. Only that cluster may take the snapshot again.
+     */
+    private String pendingBackingClusterId;
+    /** The container the pending snapshot was read from, which the retake needs to find unchanged. */
+    private String pendingContainerId;
     private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public ServerlessCacheSnapshot() {
@@ -66,8 +71,11 @@ public class ServerlessCacheSnapshot {
     public String getArchive() { return archive; }
     public void setArchive(String archive) { this.archive = archive; }
 
-    public boolean isPendingFinal() { return pendingFinal; }
-    public void setPendingFinal(boolean pendingFinal) { this.pendingFinal = pendingFinal; }
+    public String getPendingBackingClusterId() { return pendingBackingClusterId; }
+    public void setPendingBackingClusterId(String id) { this.pendingBackingClusterId = id; }
+
+    public String getPendingContainerId() { return pendingContainerId; }
+    public void setPendingContainerId(String id) { this.pendingContainerId = id; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) {

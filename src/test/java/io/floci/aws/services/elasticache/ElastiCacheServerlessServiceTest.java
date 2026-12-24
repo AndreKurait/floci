@@ -18,6 +18,7 @@ import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainer
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
+import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.ServerlessCache;
 import io.floci.aws.services.elasticache.model.ServerlessCacheSnapshot;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
@@ -41,6 +42,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -75,7 +78,8 @@ class ElastiCacheServerlessServiceTest {
                 invocation.getArgument(1), file -> {
                     AccountAwareStorageBackend<?> store = new AccountAwareStorageBackend<>(new InMemoryStorage<>(),
                             requestInstance, "000000000000");
-                    return "elasticache-serverless-caches.json".equals(file) ? spy(store) : store;
+                    return "elasticache-serverless-caches.json".equals(file)
+                            || "elasticache-serverless-snapshots.json".equals(file) ? spy(store) : store;
                 }));
         config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
@@ -716,6 +720,207 @@ class ElastiCacheServerlessServiceTest {
         error("ServerlessCacheSnapshotAlreadyExistsFault", () -> service.deleteServerlessCache("other-cache", "final"));
 
         assertEquals("available", service.getServerlessCache("other-cache").getStatus());
+    }
+
+    private static final String NEW_ARCHIVE = "UkVESVMwMDEyZGF0YQ==";
+
+    private String archiveOf(String snapshotName) {
+        return service.describeServerlessCacheSnapshots(null, snapshotName, null).getFirst().getArchive();
+    }
+
+    private static Thread start(Runnable action, AtomicReference<Throwable> failure) {
+        Thread thread = new Thread(() -> {
+            try {
+                action.run();
+            } catch (RuntimeException | Error e) {
+                failure.set(e);
+            }
+        });
+        thread.start();
+        return thread;
+    }
+
+    /** Waits until the thread waits for a lock, or has finished because nothing made it wait. */
+    private static void awaitBlockedOrDone(Thread thread) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (thread.isAlive() && thread.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+            Thread.sleep(1);
+        }
+    }
+
+    @Test
+    void twoCachesThatTakeOneSnapshotNameAtOnceKeepTheFirstSnapshot() throws InterruptedException {
+        // Catches: both caches finding the name free, the second snapshot replacing the first, and both caches gone.
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger reads = new AtomicInteger();
+        when(containers.snapshot(anyString(), any())).thenAnswer(invocation -> {
+            if (reads.incrementAndGet() == 1) {
+                reading.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+                return ARCHIVE;
+            }
+            return NEW_ARCHIVE;
+        });
+        service.createServerlessCache(create("first-cache", "valkey", null));
+        service.createServerlessCache(create("second-cache", "valkey", null));
+        AtomicReference<Throwable> firstFailure = new AtomicReference<>();
+        AtomicReference<Throwable> secondFailure = new AtomicReference<>();
+        Thread first = start(() -> service.deleteServerlessCache("first-cache", "shared"), firstFailure);
+        assertTrue(reading.await(10, TimeUnit.SECONDS));
+        Thread second = start(() -> service.createServerlessCacheSnapshot("second-cache", "shared", null, Map.of()),
+                secondFailure);
+        awaitBlockedOrDone(second);
+        release.countDown();
+        first.join(10_000);
+        second.join(10_000);
+
+        assertNull(firstFailure.get());
+        assertEquals("ServerlessCacheSnapshotAlreadyExistsFault",
+                assertInstanceOf(AwsException.class, secondFailure.get()).getErrorCode());
+        assertEquals(ARCHIVE, archiveOf("shared"));
+        assertEquals("available", service.getServerlessCache("second-cache").getStatus());
+        error("ServerlessCacheNotFoundFault", () -> service.getServerlessCache("first-cache"));
+    }
+
+    @Test
+    void twoCachesDeletedWithOneFinalSnapshotNameAtOnceLeaveTheSecondInPlace() throws InterruptedException {
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger reads = new AtomicInteger();
+        when(containers.snapshot(anyString(), any())).thenAnswer(invocation -> {
+            if (reads.incrementAndGet() == 1) {
+                reading.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+                return ARCHIVE;
+            }
+            return NEW_ARCHIVE;
+        });
+        service.createServerlessCache(create("first-cache", "valkey", null));
+        service.createServerlessCache(create("second-cache", "valkey", null));
+        AtomicReference<Throwable> firstFailure = new AtomicReference<>();
+        AtomicReference<Throwable> secondFailure = new AtomicReference<>();
+        Thread first = start(() -> service.deleteServerlessCache("first-cache", "shared"), firstFailure);
+        assertTrue(reading.await(10, TimeUnit.SECONDS));
+        Thread second = start(() -> service.deleteServerlessCache("second-cache", "shared"), secondFailure);
+        awaitBlockedOrDone(second);
+        release.countDown();
+        first.join(10_000);
+        second.join(10_000);
+
+        assertNull(firstFailure.get());
+        assertEquals("ServerlessCacheSnapshotAlreadyExistsFault",
+                assertInstanceOf(AwsException.class, secondFailure.get()).getErrorCode());
+        assertEquals(ARCHIVE, archiveOf("shared"));
+        assertEquals("available", service.getServerlessCache("second-cache").getStatus());
+    }
+
+    @Test
+    void aFinalSnapshotCannotBeDeletedWhileItsCacheIsBeingDeleted() throws InterruptedException {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        ServerlessCache cache = service.createServerlessCache(create("busy-cache", "valkey", null));
+        CountDownLatch stopping = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            stopping.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(proxies).stopProxy(cache.getBackingCacheClusterId());
+        AtomicReference<Throwable> deleteFailure = new AtomicReference<>();
+        AtomicReference<Throwable> removeFailure = new AtomicReference<>();
+        Thread delete = start(() -> service.deleteServerlessCache("busy-cache", "final"), deleteFailure);
+        assertTrue(stopping.await(10, TimeUnit.SECONDS));
+        Thread remove = start(() -> service.deleteServerlessCacheSnapshot("final"), removeFailure);
+        awaitBlockedOrDone(remove);
+
+        assertTrue(remove.isAlive());
+        assertEquals(ARCHIVE, archiveOf("final"));
+        release.countDown();
+        delete.join(10_000);
+        remove.join(10_000);
+        assertNull(deleteFailure.get());
+        assertNull(removeFailure.get());
+        error("ServerlessCacheSnapshotNotFoundFault", () -> service.describeServerlessCacheSnapshots(null, "final", null));
+    }
+
+    @Test
+    void aPendingFinalSnapshotIsNotTakenOverByANewCacheOfTheSameName() {
+        // Catches: a delete that failed after its snapshot, the cache deleted on its own, and a new cache of that name
+        // replacing the snapshot of the old one.
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        ServerlessCache stuck = service.createServerlessCache(create("again-cache", "valkey", null));
+        doThrow(new IllegalStateException("stop failed")).when(proxies).stopProxy(stuck.getBackingCacheClusterId());
+        assertThrows(IllegalStateException.class, () -> service.deleteServerlessCache("again-cache", "final"));
+        doNothing().when(proxies).stopProxy(stuck.getBackingCacheClusterId());
+        service.deleteServerlessCache("again-cache", null);
+        service.createServerlessCache(create("again-cache", "valkey", null));
+        when(containers.snapshot(anyString(), any())).thenReturn(NEW_ARCHIVE);
+
+        error("ServerlessCacheSnapshotAlreadyExistsFault", () -> service.deleteServerlessCache("again-cache", "final"));
+
+        assertEquals("available", service.getServerlessCache("again-cache").getStatus());
+        assertEquals(ARCHIVE, archiveOf("final"));
+    }
+
+    @Test
+    void aFinalSnapshotWhoseSettlingFailedIsNotTakenOverByANewCacheOfTheSameName() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        service.createServerlessCache(create("settle-cache", "valkey", null));
+        @SuppressWarnings("unchecked")
+        AccountAwareStorageBackend<ServerlessCacheSnapshot> store = (AccountAwareStorageBackend<ServerlessCacheSnapshot>)
+                stores.get("elasticache-serverless-snapshots.json");
+        doCallRealMethod().doThrow(new IllegalStateException("the snapshot store refused the write"))
+                .when(store).put(any(), any());
+        service.deleteServerlessCache("settle-cache", "final");
+        service.createServerlessCache(create("settle-cache", "valkey", null));
+        when(containers.snapshot(anyString(), any())).thenReturn(NEW_ARCHIVE);
+
+        error("ServerlessCacheSnapshotAlreadyExistsFault", () -> service.deleteServerlessCache("settle-cache", "final"));
+
+        assertEquals("available", service.getServerlessCache("settle-cache").getStatus());
+        assertEquals(ARCHIVE, archiveOf("final"));
+    }
+
+    @Test
+    void aRetryInTheSameContainerTakesTheSnapshotAgainWithTheCurrentData() {
+        when(containers.snapshot(anyString(), any())).thenReturn(ARCHIVE);
+        ServerlessCache cache = service.createServerlessCache(create("retry-cache", "valkey", null));
+        doThrow(new IllegalStateException("stop failed")).when(proxies).stopProxy(cache.getBackingCacheClusterId());
+        assertThrows(IllegalStateException.class, () -> service.deleteServerlessCache("retry-cache", "final"));
+        service.addTagsToResource(service.describeServerlessCacheSnapshots(null, "final", null).getFirst().getArn(),
+                Map.of("kept", "yes"), "us-east-1");
+        // The delete failed before it marked the backing cluster, so its data can be read again.
+        runtime.getServerlessBacking(cache.getBackingCacheClusterId(), "000000000000")
+                .setCacheClusterStatus(CacheClusterStatus.AVAILABLE);
+        when(containers.snapshot(anyString(), any())).thenReturn(NEW_ARCHIVE);
+        doNothing().when(proxies).stopProxy(cache.getBackingCacheClusterId());
+
+        service.deleteServerlessCache("retry-cache", "final");
+
+        assertEquals(NEW_ARCHIVE, archiveOf("final"));
+        assertEquals(Map.of("kept", "yes"), service.describeServerlessCacheSnapshots(null, "final", null).getFirst()
+                .getTags());
+    }
+
+    @Test
+    void aRetryInAnotherContainerKeepsTheSnapshotOfTheFirstAttempt() {
+        // Catches: a restart giving the cache a new, empty container, and the retry replacing the good snapshot.
+        when(containers.snapshot(eq("container"), any())).thenReturn(ARCHIVE);
+        when(containers.snapshot(eq("restarted"), any())).thenReturn(NEW_ARCHIVE);
+        ServerlessCache cache = service.createServerlessCache(create("restart-cache", "valkey", null));
+        doThrow(new IllegalStateException("stop failed")).when(proxies).stopProxy(cache.getBackingCacheClusterId());
+        assertThrows(IllegalStateException.class, () -> service.deleteServerlessCache("restart-cache", "final"));
+        // A restart ended the delete before it marked the backing cluster, and started it again in a new container.
+        CacheCluster backing = runtime.getServerlessBacking(cache.getBackingCacheClusterId(), "000000000000");
+        backing.setContainerId("restarted");
+        backing.setCacheClusterStatus(CacheClusterStatus.AVAILABLE);
+        doNothing().when(proxies).stopProxy(cache.getBackingCacheClusterId());
+
+        service.deleteServerlessCache("restart-cache", "final");
+
+        assertEquals(ARCHIVE, archiveOf("final"));
+        verify(containers, never()).snapshot(eq("restarted"), any());
+        error("ServerlessCacheNotFoundFault", () -> service.getServerlessCache("restart-cache"));
     }
 
     @Test
