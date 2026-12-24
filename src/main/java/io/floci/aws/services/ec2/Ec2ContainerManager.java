@@ -5317,6 +5317,7 @@ public class Ec2ContainerManager {
             if (anchors.isEmpty()) {
                 return Optional.empty();
             }
+            Optional<TrustStore> withoutBundle = Optional.empty();
             for (TrustStore store : TrustStore.values()) {
                 if (!copyCertificates(containerId, store.directory(), store.archive(anchors))) {
                     continue;
@@ -5326,14 +5327,19 @@ public class Ec2ContainerManager {
                             keys.get().trustAnchorFileStem() + ".pem",
                             keys.get().trustAnchorPem().getBytes(StandardCharsets.UTF_8), 0644));
                 }
-                lifecycleManager.appendToCaFile(containerId, store.bundleDirectory(), store.bundleName(),
-                        String.join("\n", anchors.values()).getBytes(StandardCharsets.UTF_8));
-                return Optional.of(store);
+                if (lifecycleManager.appendToCaFile(containerId, store.bundleDirectory(), store.bundleName(),
+                        String.join("\n", anchors.values()).getBytes(StandardCharsets.UTF_8))) {
+                    return Optional.of(store);
+                }
+                // Its command has yet to make one, or the image has this directory beside the other kind of store.
+                withoutBundle = withoutBundle.or(() -> Optional.of(store));
             }
-            LOG.debugv("EC2 instance {0} has no update-ca-certificates or update-ca-trust trust store; what its init "
-                    + "or an agent starts trusts none of Floci''s CAs, and EC2 Instance Connect keys cannot be verified",
-                    instanceId);
-            return Optional.empty();
+            if (withoutBundle.isEmpty()) {
+                LOG.debugv("EC2 instance {0} has no update-ca-certificates or update-ca-trust trust store; what its init "
+                        + "or an agent starts trusts none of Floci''s CAs, and EC2 Instance Connect keys cannot be verified",
+                        instanceId);
+            }
+            return withoutBundle;
         } catch (IOException | GeneralSecurityException | RuntimeException e) {
             throw new IllegalStateException("EC2 instance " + instanceId
                     + " cannot start without Floci's CA certificates: " + e.getMessage(), e);

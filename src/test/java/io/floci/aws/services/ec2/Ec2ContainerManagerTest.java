@@ -3493,10 +3493,10 @@ class Ec2ContainerManagerTest {
     /**
      * What an instance's init starts reads the trust store in its first second, so the store has Floci's CAs before the
      * container starts, and no command in a busy guest, however long it takes, decides whether they get there. An image
-     * with neither trust store starts without them.
+     * with neither trust store starts without them, and one with the directories of both has the store of its bundle.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"debian", "red hat", "none"})
+    @ValueSource(strings = {"debian", "red hat", "both", "none"})
     void anInstancesTrustStoreHasFlocisCasBeforeItsContainerStarts(String image) throws Exception {
         List<String> events = new CopyOnWriteArrayList<>();
         launchConfiguredGuest(ResolvedAmiImage.minimal("ubuntu:24.04"), Map.of(), false, false, false, "127.0.0.1",
@@ -3505,10 +3505,11 @@ class Ec2ContainerManagerTest {
                     when(keys.trustAnchorPem()).thenReturn("PEM");
                     when(keys.trustAnchorFileStem()).thenReturn("Floci_Local_CA");
                     when(mocks.metadataServer().instanceConnect()).thenReturn(Optional.of(keys));
-                    recordCopies(mocks.dockerClient(), events, path -> image.equals("debian")
-                            || image.equals("red hat") && !path.startsWith("/usr/local/"));
+                    recordCopies(mocks.dockerClient(), events, path -> !image.equals("none")
+                            && (!image.equals("red hat") || !path.startsWith("/usr/local/")));
                     when(mocks.lifecycleManager().appendToCaFile(anyString(), anyString(), anyString(), any()))
-                            .thenAnswer(invocation -> events.add(invocation.getArgument(1) + "/" + invocation.getArgument(2)));
+                            .thenAnswer(invocation -> invocation.getArgument(1).equals("/etc/ssl/certs") == image.equals("debian")
+                                    && events.add(invocation.getArgument(1) + "/" + invocation.getArgument(2)));
                     when(mocks.lifecycleManager().startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
                         events.add("start");
                         return new ContainerLifecycleManager.ContainerInfo(TEST_CONTAINER_ID, Map.of());
@@ -3524,6 +3525,9 @@ class Ec2ContainerManagerTest {
                     "/etc/ssl/certs/ca-certificates.crt", "start");
             case "red hat" -> List.of("/etc/pki/ca-trust/source/anchors/Floci_Local_CA.pem",
                     "/etc/pki/tls/certs/Floci_Local_CA.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "start");
+            case "both" -> List.of("/usr/local/share/ca-certificates/Floci_Local_CA.crt",
+                    "/etc/pki/ca-trust/source/anchors/Floci_Local_CA.pem", "/etc/pki/tls/certs/Floci_Local_CA.pem",
+                    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "start");
             default -> List.of("start");
         }, events);
     }
@@ -3594,6 +3598,7 @@ class Ec2ContainerManagerTest {
             });
             when(harness.dockerClient().copyArchiveToContainerCmd(TEST_CONTAINER_ID)).thenReturn(copy);
 
+            when(harness.lifecycleManager().appendToCaFile(anyString(), anyString(), anyString(), any())).thenReturn(true);
             assertEquals(Optional.of(Ec2ContainerManager.TrustStore.DEBIAN),
                     harness.manager().installTrustAnchors(TEST_CONTAINER_ID, "i-debian"));
 
