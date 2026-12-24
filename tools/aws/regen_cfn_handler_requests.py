@@ -774,7 +774,8 @@ PAGES = {
                     "rds:RestoreDBInstanceFromDBSnapshot": (*INSTANCE_IN_TIME, "SourceDBInstanceIdentifier")}},
     ("AWS::RDS::DBCluster", CREATE): {"page": TEMPLATE.format("rds-dbcluster"), "with": {
         **RESTORED_CLUSTER["with"],
-        "rds:RestoreDBClusterToPointInTime": ("SourceDBClusterIdentifier", "SourceDbClusterResourceId")}},
+        "rds:RestoreDBClusterToPointInTime": ("SourceDBClusterIdentifier", "SourceDbClusterResourceId")},
+        "without": {"rds:RestoreDBClusterFromSnapshot": ("SourceDBClusterIdentifier", "SourceDbClusterResourceId")}},
     ("AWS::DocDB::DBCluster", CREATE): {
         "page": TEMPLATE.format("docdb-dbcluster"), **RESTORED_CLUSTER, **SNAPSHOT_FIRST},
     # "SourceDBClusterIdentifier": "Creates a new DB cluster from a DB snapshot or DB cluster snapshot."

@@ -30,6 +30,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Routes each CloudFormation resource to the per-service provisioner that owns its type, through
@@ -300,8 +301,9 @@ public class CfnResourceDispatcher {
             CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
             if (owner != null) {
                 List<String> ignored = inStack
-                        ? withoutNoEffectValues(CfnIgnoredProperties.setIn(resourceType, properties), logicalId,
-                                resourceType, properties, engine)
+                        ? Stream.concat(withoutNoEffectValues(CfnIgnoredProperties.setIn(resourceType, properties),
+                                logicalId, resourceType, properties, engine).stream(),
+                                owner.ignoredProperties(resourceType, properties, engine).stream()).toList()
                         : List.of();
                 if (!ignored.isEmpty() && !ignoredPropertiesAllowed()) {
                     // Before the provisioner runs, so nothing is created for a resource the stack

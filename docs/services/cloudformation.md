@@ -1946,6 +1946,26 @@ one is refused, the new instance is deleted and the resource fails. A source tha
 - `ManageMasterUserPassword: true` is refused together with a source.
 - `ReplicaMode` is refused, as it is for the engines Floci runs.
 
+### Restored DB clusters
+
+A new `AWS::RDS::DBCluster` gets its data from what its template names, looked at in this order:
+
+1. A cluster at a point in time: `SourceDBClusterIdentifier` or `SourceDbClusterResourceId`, with `RestoreToTime` or
+   `UseLatestRestorableTime: true`.
+2. A DB cluster snapshot of the same account and Region: `SnapshotIdentifier`.
+
+The checks and limits are those of [the direct requests](rds.md). Credentials, database and encryption come from the
+source, so `MasterUsername` and `GlobalClusterIdentifier` have no effect. The other settings the template declares are
+then changed on the new cluster, as AWS's handler does, so the create needs `rds:ModifyDBCluster` beside the right to
+restore. When the password, the IAM authentication or the scaling is refused, the new cluster is deleted and the
+resource fails. A source or snapshot that does not exist fails the resource.
+
+- An update that names another source or snapshot replaces the cluster. One that drops it makes an empty cluster, as
+  AWS does.
+- `RestoreDBClusterToPointInTime` copies PostgreSQL clusters only. A cluster of another engine with a source is created
+  empty, and the status reason names the source as one of the
+  [properties Floci does not apply](#properties-floci-does-not-apply).
+
 ## RDS Associated Roles
 
 `AWS::RDS::DBCluster` and `AWS::RDS::DBInstance` apply `AssociatedRoles` through the same checks as

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.core.JacksonException;
@@ -14,6 +15,7 @@ import tools.jackson.databind.node.LongNode;
 import tools.jackson.databind.node.StringNode;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -128,6 +130,15 @@ public interface CfnResourceProvisioner {
      */
     default boolean writesOverExisting(String resourceType) {
         return false;
+    }
+
+    /**
+     * The properties {@code properties} sets that are applied for other values of the resource only, so they have no
+     * effect on this one: beside those that never have one, which {@link CfnIgnoredProperties} lists.
+     */
+    default List<String> ignoredProperties(String resourceType, JsonNode properties,
+                                           CloudFormationTemplateEngine engine) {
+        return List.of();
     }
 
     /** Read-only identifier properties accepted when importing an existing resource. */

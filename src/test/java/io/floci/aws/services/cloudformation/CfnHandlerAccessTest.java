@@ -244,6 +244,9 @@ class CfnHandlerAccessTest {
             RDS::DBInstance; DBSnapshotIdentifier,SourceDBInstanceAutomatedBackupsArn; one; \
             RestoreDBInstanceToPointInTime
             RDS::DBInstance; DBSnapshotIdentifier; false; RestoreDBInstanceFromDBSnapshot
+            RDS::DBCluster; SnapshotIdentifier; one; RestoreDBClusterFromSnapshot
+            RDS::DBCluster; SnapshotIdentifier,SourceDBClusterIdentifier; one; RestoreDBClusterToPointInTime
+            RDS::DBCluster; SnapshotIdentifier,SourceDbClusterResourceId; one; RestoreDBClusterToPointInTime
             DocDB::DBCluster; SnapshotIdentifier,SourceDBClusterIdentifier; one; RestoreDBClusterFromSnapshot
             Neptune::DBCluster; SnapshotIdentifier,SourceDBClusterIdentifier; one; RestoreDBClusterFromSnapshot
             """)

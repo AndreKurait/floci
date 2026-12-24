@@ -178,6 +178,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static final List<String> SWITCHED_ON_AFTER_COPY = List.of("BackupRetentionPeriod", "MonitoringInterval",
             "DeletionProtection", "EnablePerformanceInsights");
 
+    /** The properties that say which data a DB cluster starts with. */
+    private static final List<String> DB_CLUSTER_DATA = List.of("SourceDBClusterIdentifier",
+            "SourceDbClusterResourceId", "RestoreToTime", "RestoreType", "UseLatestRestorableTime",
+            "SnapshotIdentifier");
+    /**
+     * What a restored cluster has from its source and not from its template. The record of the createOnly values has
+     * what the template said of them for such a cluster only, so an update does not replace it for having them.
+     */
+    private static final List<String> DB_CLUSTER_RESTORED = List.of("DatabaseName", "EngineMode", "StorageEncrypted");
+
     private static final List<String> BACKUP_REPLICATION = List.of("AutomaticBackupReplicationRegion",
             "AutomaticBackupReplicationRetentionPeriod", "AutomaticBackupReplicationKmsKeyId");
     private static final String DB_TAGS_PRIOR_ATTR = "__FlociDbTagsPrior";
@@ -1263,7 +1273,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String source = blankToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine));
         String sourceResourceId = blankToNull(resolveOptional(props, "SourceDbiResourceId", engine));
         String sourceBackups = blankToNull(resolveOptional(props, "SourceDBInstanceAutomatedBackupsArn", engine));
-        Instant restoreTime = restoreTime(blankToNull(resolveOptional(props, "RestoreTime", engine)));
+        Instant restoreTime = restoreTime("RestoreTime", blankToNull(resolveOptional(props, "RestoreTime", engine)));
         Boolean latestTime = parseOptionalStrictBoolProp(props, "UseLatestRestorableTime", engine);
         String instanceClass = blankToNull(resolveOptional(props, "DBInstanceClass", engine));
         String availabilityZone = blankToNull(resolveOptional(props, "AvailabilityZone", engine));
@@ -1436,11 +1446,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private static Instant restoreTime(String declared) {
+    private static Instant restoreTime(String property, String declared) {
         try {
             return declared == null ? null : Instant.parse(declared);
         } catch (DateTimeParseException e) {
-            throw new AwsException("ValidationError", "RestoreTime must be a time such as 2009-09-07T23:45:00Z, not "
+            throw new AwsException("ValidationError", property + " must be a time such as 2009-09-07T23:45:00Z, not "
                     + declared + ".", 400);
         }
     }
@@ -1772,6 +1782,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             LOG.infov("Replacing DB cluster {0} with {1}: {2}", priorPhysicalId, id, replacementReason);
             cluster = null;
         }
+        boolean restores = cluster == null && restoresCluster(props, engine);
+        if (restores || cluster != null && recorded != null && recorded.keySet().containsAll(DB_CLUSTER_RESTORED)) {
+            createOnly.put("DatabaseName", firstNonBlank(databaseName, ""));
+            createOnly.put("EngineMode", firstNonBlank(engineMode, "provisioned"));
+            createOnly.put("StorageEncrypted", String.valueOf(storageEncrypted));
+        }
         List<DbRoleAssociation> roles = parseAssociatedRoles(props, engine);
         if (!roles.isEmpty()) {
             rdsService.validateClusterRoleAssociations(id, resolveOptional(props, "Engine", engine), roles);
@@ -1802,6 +1818,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             ctx.requireCreate(r, props);
             if (requireDisplacedDelete(r, ctx, id, attributesBefore)) {
                 requireDisplacedClusterSnapshot(r, ctx, region);
+            }
+            if (restores) {
+                // The right to restore a cluster is none to change it then, as its master password.
+                ctx.requireUpdateCall(r, "rds:ModifyDBCluster",
+                        MAPPER.createObjectNode().put("DBClusterIdentifier", id));
             }
         }
         String backupWindow = resolveOptional(props, "PreferredBackupWindow", engine);
@@ -1841,6 +1862,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         parseServerlessV2Capacity(props, "MaxCapacity", engine),
                         parseServerlessV2SecondsUntilAutoPause(props, engine), manageOnUpdate, secretKmsKeyId,
                         null, false, false, region, operationCaller.caller(region));
+            } else if (restores) {
+                cluster = restoredDbCluster(id, props, ctx, availabilityZones, requestedPort, declaredTags,
+                        Boolean.TRUE.equals(requestedManage), secretKmsKeyId);
             } else {
                 Double serverlessV2MinCapacity = parseServerlessV2Capacity(props, "MinCapacity", engine);
                 Double serverlessV2MaxCapacity = parseServerlessV2Capacity(props, "MaxCapacity", engine);
@@ -1942,6 +1966,82 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.record(r, ctx, attributesBefore);
         if ("false".equals(DB_CLUSTER_DELETE_BACKUPS.read(attributesBefore))) {
             ReplacementCleanup.note(r, priorPhysicalId, KEEP_BACKUPS_NOTE, "false");
+        }
+    }
+
+    /** Whether a new cluster gets the data of what the template names, a source cluster or a snapshot. */
+    private boolean restoresCluster(JsonNode props, CloudFormationTemplateEngine engine) {
+        return namesSourceCluster(props, engine) ? copiesToPointInTime(props, engine)
+                : blankToNull(resolveOptional(props, "SnapshotIdentifier", engine)) != null;
+    }
+
+    private boolean namesSourceCluster(JsonNode props, CloudFormationTemplateEngine engine) {
+        return blankToNull(resolveOptional(props, "SourceDBClusterIdentifier", engine)) != null
+                || blankToNull(resolveOptional(props, "SourceDbClusterResourceId", engine)) != null;
+    }
+
+    /** RestoreDBClusterToPointInTime copies PostgreSQL clusters only here. */
+    private boolean copiesToPointInTime(JsonNode props, CloudFormationTemplateEngine engine) {
+        String name = resolveOptional(props, "Engine", engine);
+        return name == null || name.isBlank() || name.toLowerCase(Locale.ROOT).contains("postgres");
+    }
+
+    @Override
+    public List<String> ignoredProperties(String resourceType, JsonNode properties,
+                                          CloudFormationTemplateEngine engine) {
+        if (!"AWS::RDS::DBCluster".equals(resourceType) || !namesSourceCluster(properties, engine)
+                || copiesToPointInTime(properties, engine)) {
+            return List.of();
+        }
+        return DB_CLUSTER_DATA.stream()
+                .filter(name -> blankToNull(resolveOptional(properties, name, engine)) != null).toList();
+    }
+
+    /**
+     * A new DB cluster with the data of what the template names, looked at in the order of AWS's handler: another
+     * cluster at a point in time, then a snapshot. Its credentials and encryption are the source's. What the template
+     * sets besides is then changed on the new cluster, as that handler does, and a change RDS refuses takes the
+     * cluster with it.
+     */
+    private DbCluster restoredDbCluster(String id, JsonNode props, ProvisionContext ctx, List<String> zones,
+                                        Integer port, Map<String, String> tags, boolean manageMasterUserPassword,
+                                        String secretKmsKeyId) {
+        CloudFormationTemplateEngine engine = ctx.engine();
+        String region = ctx.region();
+        Boolean iamAuthentication = parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
+        String parameterGroup = blankToNull(resolveOptional(props, "DBClusterParameterGroupName", engine));
+        String subnetGroup = blankToNull(resolveOptional(props, "DBSubnetGroupName", engine));
+        if (namesSourceCluster(props, engine)) {
+            boolean latest = Boolean.TRUE.equals(parseOptionalStrictBoolProp(props, "UseLatestRestorableTime", engine));
+            rdsService.restoreDbClusterToPointInTime(id,
+                    blankToNull(resolveOptional(props, "SourceDBClusterIdentifier", engine)),
+                    blankToNull(resolveOptional(props, "SourceDbClusterResourceId", engine)),
+                    blankToNull(resolveOptional(props, "RestoreType", engine)),
+                    latest ? null : restoreTime("RestoreToTime", blankToNull(resolveOptional(props, "RestoreToTime",
+                            engine))),
+                    latest ? Boolean.TRUE : null, port, subnetGroup, parameterGroup, iamAuthentication, null, false,
+                    tags, region);
+        } else {
+            rdsService.restoreDbClusterFromSnapshot(id, resolveOptional(props, "SnapshotIdentifier", engine),
+                    resolveOptional(props, "Engine", engine), resolveOptional(props, "EngineVersion", engine), port,
+                    resolveOptional(props, "DatabaseName", engine), subnetGroup, parameterGroup, zones,
+                    iamAuthentication, resolveOptional(props, "EngineMode", engine), false, tags, region);
+        }
+        try {
+            return rdsService.modifyDbCluster(id, resolveDynamicReferences(
+                            resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
+                    iamAuthentication, parseServerlessV2Capacity(props, "MinCapacity", engine),
+                    parseServerlessV2Capacity(props, "MaxCapacity", engine),
+                    parseServerlessV2SecondsUntilAutoPause(props, engine),
+                    manageMasterUserPassword ? Boolean.TRUE : null, secretKmsKeyId, null, false, false, region,
+                    operationCaller.caller(region));
+        } catch (RuntimeException refusal) {
+            try {
+                rdsService.deleteDbCluster(id, region);
+            } catch (RuntimeException failure) {
+                refusal.addSuppressed(failure);
+            }
+            throw refusal;
         }
     }
 
@@ -2401,9 +2501,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * null when they describe it. {@code EngineMode}, {@code StorageEncrypted} and
      * {@code DatabaseName} are read from the cluster itself: a template without {@code EngineMode}
      * means the RDS default {@code provisioned}, and a cluster persisted before the mode was tracked
-     * reports no mode at all, which is the same default. The rest are read from the record the last
-     * provision left ({@link #DB_CLUSTER_RECORDED_CREATE_ONLY}); a resource without one predates
-     * the record, and nothing on file can say what it was created with, so it is kept.
+     * reports no mode at all, which is the same default. A restored cluster has them from its source, so
+     * there the record says what the template said ({@link #DB_CLUSTER_RESTORED}). The rest are read
+     * from the record the last provision left ({@link #DB_CLUSTER_RECORDED_CREATE_ONLY}); a resource
+     * without one predates the record, and nothing on file can say what it was created with, so it is kept.
      * {@code recordedZones} is the {@link #DB_CLUSTER_AVAILABILITY_ZONES} record, or the prior
      * template's when the record has none, and null when neither says.
      */
@@ -2413,14 +2514,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                                      Map<String, String> desired) {
         List<String> changed = new ArrayList<>();
         String desiredMode = firstNonBlank(engineMode, "provisioned");
-        String currentMode = firstNonBlank(existing.getEngineMode(), "provisioned");
+        String currentMode = templated(recorded, "EngineMode", firstNonBlank(existing.getEngineMode(), "provisioned"));
         if (!desiredMode.equalsIgnoreCase(currentMode)) {
             changed.add("EngineMode " + currentMode + " -> " + desiredMode);
         }
-        if (existing.isStorageEncrypted() != storageEncrypted) {
-            changed.add("StorageEncrypted " + existing.isStorageEncrypted() + " -> " + storageEncrypted);
+        String currentEncryption = templated(recorded, "StorageEncrypted",
+                String.valueOf(existing.isStorageEncrypted()));
+        if (!currentEncryption.equals(String.valueOf(storageEncrypted))) {
+            changed.add("StorageEncrypted " + currentEncryption + " -> " + storageEncrypted);
         }
-        String currentDatabase = firstNonBlank(existing.getDatabaseName(), null);
+        String currentDatabase = firstNonBlank(templated(recorded, "DatabaseName", existing.getDatabaseName()), null);
         String desiredDatabase = firstNonBlank(databaseName, null);
         if (!Objects.equals(currentDatabase, desiredDatabase)) {
             changed.add("DatabaseName " + currentDatabase + " -> " + desiredDatabase);
@@ -2437,6 +2540,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             changed.add("AvailabilityZones " + recordedZones + " -> " + desiredZones);
         }
         return changed.isEmpty() ? null : String.join(", ", changed);
+    }
+
+    private static String templated(Map<String, String> recorded, String property, String live) {
+        return recorded == null ? live : recorded.getOrDefault(property, live);
     }
 
     /**

@@ -35,6 +35,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import org.mockito.invocation.Invocation;
 import org.mockito.stubbing.Answer;
 import org.mockito.verification.VerificationMode;
 import tools.jackson.databind.JsonNode;
@@ -75,6 +76,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -2826,9 +2828,6 @@ class RdsCfnProvisionerTest {
             "DBSystemId, rdsCustomOracle, rdsCustomOracle2",
             "PubliclyAccessible, false, true",
             "ClusterScalabilityType, standard, limitless",
-            "SnapshotIdentifier, nightly-1, nightly-2",
-            "SourceDBClusterIdentifier, source-a, source-b",
-            "SourceDbClusterResourceId, cluster-AAAA, cluster-BBBB",
             "SourceRegion, us-west-2, eu-west-1",
             "RestoreType, full-copy, copy-on-write",
             "RestoreToTime, 2026-01-01T00:00:00Z, 2026-02-01T00:00:00Z",
@@ -2858,6 +2857,94 @@ class RdsCfnProvisionerTest {
         verify(rdsService).deleteDbCluster(prior, "us-east-1");
         assertFalse(r.getAttributes().containsKey(CREATE_ONLY_PRIOR_ATTR),
                 "the committed update drops the record it replaced");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "SnapshotIdentifier, nightly-1, nightly-2, restoreDbClusterFromSnapshot",
+            "SourceDBClusterIdentifier, source-a, source-b, restoreDbClusterToPointInTime",
+            "SourceDbClusterResourceId, cluster-AAAA, cluster-BBBB, restoreDbClusterToPointInTime"
+    })
+    void aClusterIsMadeFromTheDataTheTemplateNamesAndReplacedForOtherData(String property, String before,
+                                                                          String after, String restore) {
+        restoredClustersAreChanged();
+        StackResource created = createUnnamedCluster(clusterTemplate(property, before));
+        DbCluster restored = rdsService.getDbCluster(created.getPhysicalId(), "us-east-1");
+        when(restored.getDatabaseName()).thenReturn("orders");
+        when(restored.getEngineMode()).thenReturn("serverless");
+        when(restored.isStorageEncrypted()).thenReturn(true);
+
+        StackResource kept = updateCluster(created, clusterTemplate(property, before));
+        assertEquals(created.getPhysicalId(), kept.getPhysicalId(), "what the source gave it is no change");
+        StackResource replaced = updateCluster(kept, clusterTemplate(property, after));
+
+        assertEquals("CREATE_COMPLETE", replaced.getStatus(), replaced.getStatusReason());
+        assertNotEquals(created.getPhysicalId(), replaced.getPhysicalId());
+        assertEquals(created.getPhysicalId(), provisioner.updateCleanupPhysicalId(replaced));
+        assertEquals(List.of(created.getPhysicalId(), replaced.getPhysicalId()),
+                calls(restore).map(call -> call.getArgument(0)).toList());
+        assertEquals(0, calls("createDbCluster").count());
+        assertEquals(0, calls("deleteDbCluster").count());
+    }
+
+    /** The order of AWS's handler: a source cluster is looked at before a snapshot. */
+    @Test
+    void aSourceClusterGoesBeforeASnapshot() {
+        restoredClustersAreChanged();
+
+        createUnnamedCluster("""
+                {"Engine":"aurora-postgresql","SnapshotIdentifier":"nightly","SourceDBClusterIdentifier":"source",
+                 "UseLatestRestorableTime":true,"RestoreToTime":"2026-01-01T00:00:00Z"}
+                """);
+
+        Invocation copy = calls("restoreDbClusterToPointInTime").findFirst().orElseThrow();
+        assertEquals("source", copy.getArgument(1));
+        assertNull(copy.getArgument(4), "the time is sent only where it is not the latest one");
+        assertEquals(true, copy.getArgument(5));
+        assertEquals(0, calls("restoreDbClusterFromSnapshot").count());
+    }
+
+    @Test
+    void theRightToRestoreAClusterIsNoneToChangeIt() {
+        restoredClustersAreChanged();
+        String template = clusterTemplate("SnapshotIdentifier", "nightly");
+
+        provisioner = dispatcherAllowing("rds:RestoreDBClusterFromSnapshot");
+        assertRefusedFor(provision("Cluster", "AWS::RDS::DBCluster", template), "rds:ModifyDBCluster");
+        provisioner = dispatcherAllowing("rds:CreateDBCluster", "rds:ModifyDBCluster");
+        assertRefusedFor(provision("Cluster", "AWS::RDS::DBCluster", template), "rds:RestoreDBClusterFromSnapshot");
+        assertEquals(0, calls("restoreDbClusterFromSnapshot").count());
+
+        provisioner = dispatcherAllowing("rds:RestoreDBClusterFromSnapshot", "rds:ModifyDBCluster");
+        createUnnamedCluster(template);
+    }
+
+    @Test
+    void aRestoredClusterThatCannotBeChangedIsDeleted() {
+        restoredClustersAreChanged();
+        when(rdsService.modifyDbCluster(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(),
+                anyBoolean(), any(), any())).thenThrow(new AwsException("InvalidParameterValue", "no", 400));
+
+        StackResource refused = provision("Cluster", "AWS::RDS::DBCluster",
+                clusterTemplate("SnapshotIdentifier", "nightly"));
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        String restored = calls("restoreDbClusterFromSnapshot").findFirst().orElseThrow().getArgument(0);
+        verify(rdsService).deleteDbCluster(restored, "us-east-1");
+    }
+
+    private void restoredClustersAreChanged() {
+        when(rdsService.modifyDbCluster(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(),
+                anyBoolean(), any(), any())).thenAnswer(invocation -> {
+                    DbCluster changed = mock(DbCluster.class);
+                    doReturn(invocation.getArgument(0)).when(changed).getDbClusterIdentifier();
+                    return changed;
+                });
+    }
+
+    private Stream<Invocation> calls(String method) {
+        return mockingDetails(rdsService).getInvocations().stream()
+                .filter(call -> call.getMethod().getName().equals(method));
     }
 
     @Test

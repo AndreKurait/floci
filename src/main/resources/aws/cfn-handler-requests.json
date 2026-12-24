@@ -23865,6 +23865,10 @@
             "with": [
               "SnapshotIdentifier"
             ],
+            "without": [
+              "SourceDBClusterIdentifier",
+              "SourceDbClusterResourceId"
+            ],
             "requestTags": true
           },
           {
