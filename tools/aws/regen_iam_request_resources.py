@@ -449,7 +449,9 @@ on whose format is that variable alone, given by the one top-level ARN member na
 set an IAM Identity Center create makes has the id of the instance its `InstanceArn` names.
 A request none of these rules reads a resource from names one by each structure of it, at any depth, whose fields are
 the variables of the format of one type the action acts on and no others (`with_identifying_structure`: the action type
-of CodePipeline's PollForJobs, by its `actionTypeId`). Else it names one by each of its identifiers whose botocore
+of CodePipeline's PollForJobs, by its `actionTypeId`). Else it names one by each member whose documentation says it is
+that type's ARN (`with_documented_arn_value`: the application of IAM Identity Center OIDC's CreateTokenWithIAM, whose
+`clientId` "is an application ARN"), or else by each of its identifiers whose botocore
 pattern takes the ARN of one type the action acts on and no other's (`with_patterned_identifiers`: the keys of Payment
 Cryptography's TranslateKeyMaterial). One that names none of the one type its action acts on, and whose answer holds
 the ARN of that type beside a member the request requires, names it `through` that member (`with_answered_through`:
@@ -9220,6 +9222,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_launch_specifications(resources, operation, types, formats, models)
     resources = with_resource_names(resources, types, formats, models, name)
     resources = with_identifying_structure(resources, types, formats, models, name)
+    resources = with_documented_arn_value(resources, types, formats, models, name)
     resources = with_patterned_identifiers(resources, types, formats, models, name)
     resources = with_answered_through(resources, types, formats, models, name)
     # Two rules naming the same resource the same way name it once.
@@ -9267,6 +9270,33 @@ def _structures(models: dict[str, dict], operation: str) -> list[tuple[str, list
         if spec is not None and "input" in spec and _reading(model) == "all":
             walk(model["shapes"], spec["input"]["shape"], "", frozenset({spec["input"]["shape"]}))
     return found
+
+
+# A member documented as holding the ARN of a thing its name does not say: IAM Identity Center OIDC's `clientId`, "The
+# unique identifier string for the client or application. This value is an application ARN that has OAuth grants
+# configured."
+VALUE_IS_ARN_RE = re.compile(r"\bThis value is an? (?P<thing>[a-z][a-z -]*) ARN\b")
+
+
+def with_documented_arn_value(resources: list[dict], types: list[str], formats: dict[str, str],
+                              models: dict[str, dict], operation: str) -> list[dict]:
+    """The resources, or, for a request no other rule reads one from, the one whose ARN each member of it botocore
+    documents to hold (`VALUE_IS_ARN_RE`), of the type of that name the action acts on: CreateTokenWithIAM's
+    `clientId`, the `Application`."""
+    if resources:
+        return resources
+    kinds = {stem(kind): kind for kind in types if kind in formats}
+    added: list[dict] = []
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            said = VALUE_IS_ARN_RE.search(re.sub(r"<[^>]+>", "", member.get("documentation") or ""))
+            kind = kinds.get(stem(said.group("thing"))) if said is not None else None
+            row = {"types": [kind], "arn": name}
+            added += [row] if kind is not None and row not in added else []
+    return added
 
 
 def with_patterned_identifiers(resources: list[dict], types: list[str], formats: dict[str, str],

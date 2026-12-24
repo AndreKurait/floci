@@ -2652,6 +2652,14 @@ class RequestResourcesTest {
         assertEquals(List.of(), of("codepipeline:DeleteCustomActionType", json("{}")));
     }
 
+    /** An OIDC token signed for with IAM is of the application its client id is the ARN of; a registered client is none. */
+    @Test
+    void aTokenIsOfTheApplicationItsClientIdIsTheArnOf() {
+        String application = "arn:aws:sso::000000000000:application/ssoins-1234567890abcdef/apl-1234567890abcdef";
+        assertEquals(List.of(application), of("sso-oauth:CreateTokenWithIAM", json("{\"clientId\":\"" + application + "\"}")));
+        assertEquals(List.of(), of("sso-oauth:CreateToken", json("{\"clientId\":\"registered\"}")));
+    }
+
     /** A structure of an action type's four fields names it, wherever the request holds it. */
     @Test
     void anActionTypeIsNamedByTheStructureOfItsFields() {

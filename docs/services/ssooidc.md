@@ -39,8 +39,9 @@ checks for its operation, from the generated tables: `CreateTokenWithIAM`, and a
 `RegisterClient`, `StartDeviceAuthorization` and `CreateToken` are operations AWS serves without credentials, so the
 `aws sso login` flow stays unsigned and unchecked.
 
-Not checked yet: `CreateTokenWithIAM` is checked on `*` rather than the application its `clientId` gives, whose ARN is
-of the `sso` service.
+`CreateTokenWithIAM` is checked on the application whose ARN its `clientId` is
+(`arn:aws:sso::<account>:application/<instance>/<application>`). A `CreateToken` a caller signs names a registered client
+and no application, so it is checked on `*`.
 
 ## Configuration
 

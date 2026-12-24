@@ -10422,3 +10422,23 @@ def test_a_structure_of_a_types_variables_names_the_resource_wherever_the_reques
     assert identified("short", whole[:3]) == [[], []]
     assert identified("more", (*whole, "name")) == [[], []]
     assert identified("one", ("PipelineName",), kinds=("pipeline",)) == [[], []]
+
+
+def test_a_member_documented_as_a_types_arn_names_the_resource_by_it(tmp_path):
+    formats = {"Application": "arn:${Partition}:sso::${Account}:application/${InstanceId}/${ApplicationId}",
+               "Instance": "arn:${Partition}:sso:::instance/${InstanceId}"}
+
+    def documented(name: str, text: str, resources=(), types=("Application",)):
+        service = model({"CreateToken": {"clientId": "String", "code": "String"}}, "rest-json")
+        service["shapes"]["CreateTokenIn"]["members"]["clientId"]["documentation"] = text
+        write_models(tmp_path / name, {"svc": service})
+        return r.with_documented_arn_value(list(resources), list(types), formats,
+                                           r.load_models(tmp_path / name, {"svc"}), "CreateToken")
+
+    text = "<p>The identifier string for the client. This value is an application ARN that has grants configured.</p>"
+    assert documented("one", text) == [{"types": ["Application"], "arn": "clientId"}]
+    named = [{"types": ["Application"], "arn": "ApplicationArn"}]
+    assert documented("named", text, resources=named) == named
+    # The ARN of another thing than the action acts on, and an identifier that is no ARN.
+    assert documented("other", text, types=("Instance",)) == []
+    assert documented("id", "<p>This value comes from the result of the RegisterClient API.</p>") == []
