@@ -9327,6 +9327,187 @@
         ]
       }
     },
+    "AWS::EC2::ClientVpnAuthorizationRule": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AuthorizeClientVpnIngress",
+            "call": "ec2:AuthorizeClientVpnIngress",
+            "members": {
+              "ClientVpnEndpointId": "ClientVpnEndpointId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:RevokeClientVpnIngress",
+            "call": "ec2:RevokeClientVpnIngress",
+            "members": {
+              "ClientVpnEndpointId": "ClientVpnEndpointId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::ClientVpnEndpoint": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateClientVpnEndpoint",
+            "call": "ec2:CreateClientVpnEndpoint",
+            "members": {
+              "ServerCertificateArn": "ServerCertificateArn",
+              "SecurityGroupIds[]": "SecurityGroupIds",
+              "VpcId": "VpcId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyClientVpnEndpoint",
+            "call": "ec2:ModifyClientVpnEndpoint",
+            "members": {
+              "ServerCertificateArn": "ServerCertificateArn",
+              "SecurityGroupIds[]": "SecurityGroupIds",
+              "VpcId": "VpcId",
+              "ClientVpnEndpointId": "Id"
+            }
+          },
+          {
+            "action": "ec2:ModifyClientVpnEndpointAuthorizationPolicy",
+            "call": "ec2:ModifyClientVpnEndpointAuthorizationPolicy",
+            "members": {
+              "ClientVpnEndpointId": "Id"
+            }
+          },
+          {
+            "action": "ec2:DeleteClientVpnEndpointAuthorizationPolicy",
+            "call": "ec2:DeleteClientVpnEndpointAuthorizationPolicy",
+            "members": {
+              "ClientVpnEndpointId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteClientVpnEndpoint",
+            "call": "ec2:DeleteClientVpnEndpoint",
+            "members": {
+              "ClientVpnEndpointId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "Id"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "ec2:ModifyClientVpnEndpoint": [
+          "ClientConnectOptions",
+          "ClientLoginBannerOptions",
+          "ClientRouteEnforcementOptions",
+          "ConnectionLogOptions",
+          "Description",
+          "DevicePostureOptions",
+          "DisconnectOnSessionTimeout",
+          "DnsServers",
+          "SecurityGroupIds",
+          "SelfServicePortal",
+          "ServerCertificateArn",
+          "SessionTimeoutHours",
+          "SplitTunnel",
+          "TransitGatewayConfiguration",
+          "VpcId",
+          "VpnPort"
+        ],
+        "ec2:ModifyClientVpnEndpointAuthorizationPolicy": [
+          "AuthorizationPolicy"
+        ]
+      },
+      "drops": {
+        "ec2:DeleteClientVpnEndpointAuthorizationPolicy": [
+          "AuthorizationPolicy"
+        ]
+      },
+      "creating": {
+        "AuthorizationPolicy": [
+          {
+            "action": "ec2:ModifyClientVpnEndpointAuthorizationPolicy",
+            "call": "ec2:ModifyClientVpnEndpointAuthorizationPolicy",
+            "conditions": {
+              "Description": "Description"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::ClientVpnRoute": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateClientVpnRoute",
+            "call": "ec2:CreateClientVpnRoute",
+            "members": {
+              "ClientVpnEndpointId": "ClientVpnEndpointId",
+              "TargetVpcSubnetId": "TargetVpcSubnetId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteClientVpnRoute",
+            "call": "ec2:DeleteClientVpnRoute",
+            "members": {
+              "ClientVpnEndpointId": "ClientVpnEndpointId",
+              "TargetVpcSubnetId": "TargetVpcSubnetId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::ClientVpnTargetNetworkAssociation": {
+      "identifier": [
+        "ClientVpnEndpointId",
+        "AssociationId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AssociateClientVpnTargetNetwork",
+            "call": "ec2:AssociateClientVpnTargetNetwork",
+            "members": {
+              "ClientVpnEndpointId": "ClientVpnEndpointId",
+              "SubnetId": "SubnetId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DisassociateClientVpnTargetNetwork",
+            "call": "ec2:DisassociateClientVpnTargetNetwork",
+            "members": {
+              "ClientVpnEndpointId": "ClientVpnEndpointId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::EC2::CustomerGateway": {
       "identifier": [
         "CustomerGatewayId"

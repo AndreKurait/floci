@@ -172,6 +172,10 @@ AWS::DocDB::DBSubnetGroup	RdsFamilyGroupCfnProvisioner
 AWS::DynamoDB::GlobalTable	DynamoDbCfnProvisioner
 AWS::DynamoDB::Table	DynamoDbCfnProvisioner
 AWS::EC2::CapacityReservation	Ec2CapacityReservationCfnProvisioner
+AWS::EC2::ClientVpnAuthorizationRule	Ec2ClientVpnCfnProvisioner
+AWS::EC2::ClientVpnEndpoint	Ec2ClientVpnCfnProvisioner
+AWS::EC2::ClientVpnRoute	Ec2ClientVpnCfnProvisioner
+AWS::EC2::ClientVpnTargetNetworkAssociation	Ec2ClientVpnCfnProvisioner
 AWS::EC2::CustomerGateway	Ec2TaggedResourceCfnProvisioner
 AWS::EC2::DHCPOptions	Ec2DhcpCfnProvisioner
 AWS::EC2::EIP	Ec2NetworkCfnProvisioner

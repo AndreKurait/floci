@@ -621,7 +621,8 @@ public class CloudControlService {
             // <ActionId>|<BudgetName>, a group's <GroupId>|<IdentityStoreId> and so on; the model names the
             // resource alone.
             model.put(primaryIdentifierField(typeName), switch (typeName) {
-                case "AWS::IoT::SoftwarePackageVersion", "AWS::ServiceDiscovery::Instance",
+                case "AWS::EC2::ClientVpnTargetNetworkAssociation", "AWS::IoT::SoftwarePackageVersion",
+                        "AWS::ServiceDiscovery::Instance",
                         "AWS::VerifiedPermissions::PolicyTemplate" ->
                         physicalId.substring(physicalId.indexOf('|') + 1);
                 case "AWS::ElasticBeanstalk::ApplicationVersion", "AWS::ElasticBeanstalk::ConfigurationTemplate" ->
@@ -832,6 +833,7 @@ public class CloudControlService {
             case "AWS::IoT::SoftwarePackageVersion" -> "VersionName";
             case "AWS::EC2::SnapshotBlockPublicAccess" -> "AccountId";
             case "AWS::EC2::Snapshot" -> "Arn";
+            case "AWS::EC2::ClientVpnTargetNetworkAssociation" -> "AssociationId";
             default -> "Id";
         };
     }

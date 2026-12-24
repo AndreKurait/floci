@@ -59,6 +59,13 @@ AWS::DocDB::DBInstance	EnablePerformanceInsights	accepted and ignored
 AWS::DynamoDB::GlobalTable	GlobalTableSourceArn	accepted and ignored
 AWS::DynamoDB::GlobalTable	TableType	accepted and ignored
 AWS::EC2::CapacityReservation	UnusedReservationBillingOwnerId	Floci serves no AssociateCapacityReservationBillingOwner
+AWS::EC2::ClientVpnEndpoint	AuthorizationPolicy	Floci serves no ModifyClientVpnEndpointAuthorizationPolicy
+AWS::EC2::ClientVpnEndpoint	DevicePostureOptions	Floci stores no device trust providers of an endpoint
+AWS::EC2::ClientVpnEndpoint	EndpointIpAddressType	an endpoint in Floci has IPv4 alone
+AWS::EC2::ClientVpnEndpoint	TrafficIpAddressType	an endpoint in Floci has IPv4 alone
+AWS::EC2::ClientVpnEndpoint	TransitGatewayConfiguration	an endpoint in Floci belongs to a VPC
+AWS::EC2::ClientVpnTargetNetworkAssociation	AvailabilityZone	an endpoint in Floci belongs to a VPC, whose association names a subnet
+AWS::EC2::ClientVpnTargetNetworkAssociation	AvailabilityZoneId	an endpoint in Floci belongs to a VPC, whose association names a subnet
 AWS::EC2::EIP	Address	accepted and ignored
 AWS::EC2::EIP	Domain	accepted and ignored
 AWS::EC2::EIP	IpamPoolId	accepted and ignored

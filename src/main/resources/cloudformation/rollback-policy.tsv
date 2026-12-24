@@ -172,6 +172,10 @@ AWS::DocDB::DBSubnetGroup	own
 AWS::DynamoDB::GlobalTable	own
 AWS::DynamoDB::Table	own
 AWS::EC2::CapacityReservation	own
+AWS::EC2::ClientVpnAuthorizationRule	own
+AWS::EC2::ClientVpnEndpoint	own
+AWS::EC2::ClientVpnRoute	own
+AWS::EC2::ClientVpnTargetNetworkAssociation	own
 AWS::EC2::CustomerGateway	own
 AWS::EC2::DHCPOptions	own
 AWS::EC2::EIP	own

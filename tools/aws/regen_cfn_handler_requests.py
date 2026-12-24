@@ -603,6 +603,10 @@ PAGES = {
     ("AWS::Oam::Sink", DELETE): {
         "page": "https://docs.aws.amazon.com/OAM/latest/APIReference/API_DeleteSink.html",
         "members": {"Identifier": "Arn"}},
+    # "A brief description of the Client VPN endpoint", where that of a policy is a member of the policy's property.
+    ("AWS::EC2::ClientVpnEndpoint", UPDATE): {
+        "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyClientVpnEndpoint.html",
+        "writes": by("ec2:ModifyClientVpnEndpoint", "Description")},
     ("AWS::EC2::VPCEndpointServicePermissions", CREATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", UPDATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", DELETE): ENDPOINT_PERMISSIONS,

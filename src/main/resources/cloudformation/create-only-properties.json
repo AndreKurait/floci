@@ -670,6 +670,34 @@
     "PlacementGroupArn",
     "Tenancy"
   ],
+  "AWS::EC2::ClientVpnAuthorizationRule": [
+    "AccessGroupId",
+    "AuthorizeAllGroups",
+    "ClientVpnEndpointId",
+    "Description",
+    "TargetNetworkCidr"
+  ],
+  "AWS::EC2::ClientVpnEndpoint": [
+    "AuthenticationOptions",
+    "ClientCidrBlock",
+    "EndpointIpAddressType",
+    "TagSpecifications",
+    "TrafficIpAddressType",
+    "TransitGatewayConfiguration",
+    "TransportProtocol"
+  ],
+  "AWS::EC2::ClientVpnRoute": [
+    "ClientVpnEndpointId",
+    "Description",
+    "DestinationCidrBlock",
+    "TargetVpcSubnetId"
+  ],
+  "AWS::EC2::ClientVpnTargetNetworkAssociation": [
+    "AvailabilityZone",
+    "AvailabilityZoneId",
+    "ClientVpnEndpointId",
+    "SubnetId"
+  ],
   "AWS::EC2::CustomerGateway": [
     "BgpAsn",
     "BgpAsnExtended",

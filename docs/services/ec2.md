@@ -2928,6 +2928,12 @@ groups, the VPC's default security group.
   exist"), and a malformed one `InvalidParameterValue` ("ClientVpnEndpointId you provided is not
   valid").
 
+CloudFormation creates [`AWS::EC2::ClientVpnEndpoint`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-clientvpnendpoint.html), [`AWS::EC2::ClientVpnTargetNetworkAssociation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-clientvpntargetnetworkassociation.html), [`AWS::EC2::ClientVpnRoute`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-clientvpnroute.html) and [`AWS::EC2::ClientVpnAuthorizationRule`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-clientvpnauthorizationrule.html). `Ref` returns the ID of an endpoint or an association, `<endpoint ID>|<subnet ID>|<CIDR>` for a route, and `<endpoint ID>|<CIDR>` for a rule, with `|<group ID>` for a rule of one group.
+
+- An endpoint changes in place, except for `AuthenticationOptions`, `ClientCidrBlock`, `TransportProtocol` and `TagSpecifications`, which replace it. A dropped `VpnPort`, `SessionTimeoutHours` or `SplitTunnel` goes back to its default, dropped `DnsServers` are removed, and a `VpcId` without `SecurityGroupIds` gets the VPC's default security group. Other dropped settings stay as they are.
+- Every change replaces an association, a route or a rule. As the new one is made first, an association can't move to another subnet of the same Availability Zone, and a route or rule can't change its `Description` alone.
+- `AuthorizationPolicy`, `DevicePostureOptions`, `TransitGatewayConfiguration`, `EndpointIpAddressType`, `TrafficIpAddressType` and an association's `AvailabilityZone` and `AvailabilityZoneId` are ignored.
+
 ### EBS Encryption Defaults
 
 | Action | Description |

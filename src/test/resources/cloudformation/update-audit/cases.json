@@ -1633,6 +1633,33 @@
     "a": {"Description": "a", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Description": "b", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "Ec2ClientVpnRule": {
+    "type": "AWS::EC2::ClientVpnAuthorizationRule",
+    "extra": {"Endpoint": {"Type": "AWS::EC2::ClientVpnEndpoint", "Properties": {"ClientCidrBlock": "10.100.0.0/22", "ServerCertificateArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555550", "ConnectionLogOptions": {"Enabled": false}, "AuthenticationOptions": [{"Type": "certificate-authentication", "MutualAuthentication": {"ClientRootCertificateChainArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555550"}}]}}},
+    "fixed": {"ClientVpnEndpointId": {"Ref": "Endpoint"}},
+    "a": {"TargetNetworkCidr": "10.1.0.0/16", "AuthorizeAllGroups": true, "Description": "a"},
+    "b": {"TargetNetworkCidr": "10.1.0.0/16", "AccessGroupId": "group", "Description": "b"}
+  },
+  "Ec2ClientVpnEndpoint": {
+    "type": "AWS::EC2::ClientVpnEndpoint",
+    "fixed": {"ClientCidrBlock": "10.100.0.0/22", "AuthenticationOptions": [{"Type": "certificate-authentication", "MutualAuthentication": {"ClientRootCertificateChainArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555550"}}]},
+    "a": {"ServerCertificateArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555550", "ConnectionLogOptions": {"Enabled": false}, "Description": "a", "VpcId": "@{Vpc}", "SecurityGroupIds": ["@{SgA}"], "DnsServers": ["10.0.0.2"], "SplitTunnel": true, "VpnPort": 1194, "SessionTimeoutHours": 8, "SelfServicePortal": "enabled", "DisconnectOnSessionTimeout": true, "ClientLoginBannerOptions": {"Enabled": true, "BannerText": "a"}, "ClientConnectOptions": {"Enabled": false}, "ClientRouteEnforcementOptions": {"Enforced": true}},
+    "b": {"ServerCertificateArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555551", "ConnectionLogOptions": {"Enabled": true, "CloudwatchLogGroup": "@{LogA}"}, "Description": "b", "VpcId": "@{Vpc}", "SelfServicePortal": "disabled", "DisconnectOnSessionTimeout": false, "ClientLoginBannerOptions": {"Enabled": false}, "ClientConnectOptions": {"Enabled": true, "LambdaFunctionArn": "arn:aws:lambda:us-east-1:000000000000:function:AWSClientVPN-one"}, "ClientRouteEnforcementOptions": {"Enforced": false}}
+  },
+  "Ec2ClientVpnRoute": {
+    "type": "AWS::EC2::ClientVpnRoute",
+    "extra": {"Endpoint": {"Type": "AWS::EC2::ClientVpnEndpoint", "Properties": {"ClientCidrBlock": "10.100.0.0/22", "ServerCertificateArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555550", "ConnectionLogOptions": {"Enabled": false}, "AuthenticationOptions": [{"Type": "certificate-authentication", "MutualAuthentication": {"ClientRootCertificateChainArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555550"}}]}}},
+    "fixed": {"ClientVpnEndpointId": {"Ref": "Endpoint"}, "TargetVpcSubnetId": "local"},
+    "a": {"DestinationCidrBlock": "10.1.0.0/16", "Description": "a"},
+    "b": {"DestinationCidrBlock": "10.2.0.0/16", "Description": "b"}
+  },
+  "Ec2ClientVpnAssociation": {
+    "type": "AWS::EC2::ClientVpnTargetNetworkAssociation",
+    "extra": {"Endpoint": {"Type": "AWS::EC2::ClientVpnEndpoint", "Properties": {"ClientCidrBlock": "10.100.0.0/22", "ServerCertificateArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555550", "ConnectionLogOptions": {"Enabled": false}, "AuthenticationOptions": [{"Type": "certificate-authentication", "MutualAuthentication": {"ClientRootCertificateChainArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555550"}}]}}},
+    "fixed": {"ClientVpnEndpointId": {"Ref": "Endpoint"}},
+    "a": {"SubnetId": "@{SubnetA}"},
+    "b": {"SubnetId": "@{SubnetB}"}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

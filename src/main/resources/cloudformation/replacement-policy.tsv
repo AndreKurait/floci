@@ -172,6 +172,10 @@ AWS::DocDB::DBSubnetGroup	engine
 AWS::DynamoDB::GlobalTable	own:Only the ordinary table arm sets the replacement flag. Both table arms track adoption.
 AWS::DynamoDB::Table	own:The create-only change decides replacement and rollback preserves an adopted table.
 AWS::EC2::CapacityReservation	engine
+AWS::EC2::ClientVpnAuthorizationRule	engine
+AWS::EC2::ClientVpnEndpoint	engine
+AWS::EC2::ClientVpnRoute	engine
+AWS::EC2::ClientVpnTargetNetworkAssociation	engine
 AWS::EC2::CustomerGateway	engine
 AWS::EC2::DHCPOptions	provisioner
 AWS::EC2::EIP	engine

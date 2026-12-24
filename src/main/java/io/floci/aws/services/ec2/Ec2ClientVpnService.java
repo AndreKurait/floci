@@ -237,6 +237,33 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
         endpoints.put(key(region, id), endpoint);
     }
 
+    /**
+     * Gives the endpoint the settings of {@code before} again, those that {@link #modifyEndpoint} changes, also where
+     * it had none. Its target networks, authorization rules and routes stay as they are.
+     */
+    public synchronized void restoreSettings(String region, ClientVpnEndpoint before) {
+        ClientVpnEndpoint endpoint = require(region, before.getClientVpnEndpointId());
+        endpoint.setServerCertificateArn(before.getServerCertificateArn());
+        endpoint.setConnectionLogEnabled(before.isConnectionLogEnabled());
+        endpoint.setConnectionLogGroup(before.getConnectionLogGroup());
+        endpoint.setConnectionLogStream(before.getConnectionLogStream());
+        endpoint.setDnsServers(before.getDnsServers());
+        endpoint.setVpnPort(before.getVpnPort());
+        endpoint.setDescription(before.getDescription());
+        endpoint.setSplitTunnel(before.isSplitTunnel());
+        endpoint.setVpcId(before.getVpcId());
+        endpoint.setSecurityGroupIds(before.getSecurityGroupIds());
+        endpoint.setSelfServicePortal(before.getSelfServicePortal());
+        endpoint.setClientConnectEnabled(before.isClientConnectEnabled());
+        endpoint.setClientConnectLambdaFunctionArn(before.getClientConnectLambdaFunctionArn());
+        endpoint.setSessionTimeoutHours(before.getSessionTimeoutHours());
+        endpoint.setClientLoginBannerEnabled(before.isClientLoginBannerEnabled());
+        endpoint.setClientLoginBannerText(before.getClientLoginBannerText());
+        endpoint.setClientRouteEnforced(before.isClientRouteEnforced());
+        endpoint.setDisconnectOnSessionTimeout(before.isDisconnectOnSessionTimeout());
+        endpoints.put(key(region, endpoint.getClientVpnEndpointId()), endpoint);
+    }
+
     /** Refused while target networks are associated, as AWS requires them disassociated first. */
     public synchronized void deleteEndpoint(String region, String id, boolean dryRun) {
         ClientVpnEndpoint endpoint = require(region, id);

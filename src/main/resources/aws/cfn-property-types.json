@@ -80,6 +80,10 @@
     "AWS::DocDB::DBSubnetGroup": "AWS::DocDB::DBSubnetGroup",
     "AWS::DynamoDB::Table": "AWS::DynamoDB::Table",
     "AWS::EC2::CapacityReservation": "AWS::EC2::CapacityReservation",
+    "AWS::EC2::ClientVpnAuthorizationRule": "AWS::EC2::ClientVpnAuthorizationRule",
+    "AWS::EC2::ClientVpnEndpoint": "AWS::EC2::ClientVpnEndpoint",
+    "AWS::EC2::ClientVpnRoute": "AWS::EC2::ClientVpnRoute",
+    "AWS::EC2::ClientVpnTargetNetworkAssociation": "AWS::EC2::ClientVpnTargetNetworkAssociation",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
     "AWS::EC2::Snapshot": "AWS::EC2::Snapshot",
@@ -7875,6 +7879,275 @@
       "type": "list",
       "member": "AWS::EC2::CapacityReservation/Tag",
       "uniqueItems": false
+    },
+    "AWS::EC2::ClientVpnAuthorizationRule": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "ClientVpnEndpointId": "String",
+        "Description": "String",
+        "AccessGroupId": "String",
+        "TargetNetworkCidr": "String",
+        "AuthorizeAllGroups": "Boolean"
+      },
+      "required": [
+        "ClientVpnEndpointId",
+        "TargetNetworkCidr"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint": {
+      "type": "structure",
+      "members": {
+        "ClientCidrBlock": "String",
+        "ClientConnectOptions": "AWS::EC2::ClientVpnEndpoint/ClientConnectOptions",
+        "Description": "String",
+        "ClientRouteEnforcementOptions": "AWS::EC2::ClientVpnEndpoint/ClientRouteEnforcementOptions",
+        "TagSpecifications": "AWS::EC2::ClientVpnEndpoint.TagSpecifications",
+        "AuthenticationOptions": "AWS::EC2::ClientVpnEndpoint.AuthenticationOptions",
+        "ServerCertificateArn": "String",
+        "SessionTimeoutHours": "Integer",
+        "DnsServers": "AWS::EC2::ClientVpnEndpoint.DnsServers",
+        "SecurityGroupIds": "AWS::EC2::ClientVpnEndpoint.SecurityGroupIds",
+        "DisconnectOnSessionTimeout": "Boolean",
+        "ConnectionLogOptions": "AWS::EC2::ClientVpnEndpoint/ConnectionLogOptions",
+        "SplitTunnel": "Boolean",
+        "TrafficIpAddressType": "String",
+        "ClientLoginBannerOptions": "AWS::EC2::ClientVpnEndpoint/ClientLoginBannerOptions",
+        "VpcId": "String",
+        "SelfServicePortal": "String",
+        "TransitGatewayConfiguration": "AWS::EC2::ClientVpnEndpoint/TransitGatewayConfiguration",
+        "TransportProtocol": "String",
+        "Id": "String",
+        "EndpointIpAddressType": "String",
+        "VpnPort": "Integer",
+        "DevicePostureOptions": "AWS::EC2::ClientVpnEndpoint/DevicePostureOptions",
+        "AuthorizationPolicy": "AWS::EC2::ClientVpnEndpoint/AuthorizationPolicy"
+      },
+      "required": [
+        "ConnectionLogOptions",
+        "AuthenticationOptions",
+        "ServerCertificateArn"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint.AuthenticationOptions": {
+      "type": "list",
+      "member": "AWS::EC2::ClientVpnEndpoint/ClientAuthenticationRequest",
+      "uniqueItems": false
+    },
+    "AWS::EC2::ClientVpnEndpoint.DnsServers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::ClientVpnEndpoint.SecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::ClientVpnEndpoint.TagSpecifications": {
+      "type": "list",
+      "member": "AWS::EC2::ClientVpnEndpoint/TagSpecification",
+      "uniqueItems": false
+    },
+    "AWS::EC2::ClientVpnEndpoint/AuthorizationPolicy": {
+      "type": "structure",
+      "members": {
+        "PolicyDocument": "String",
+        "ShadowMode": "AWS::EC2::ClientVpnEndpoint/AuthorizationPolicy.ShadowMode",
+        "Description": "String"
+      },
+      "required": [
+        "PolicyDocument"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/AuthorizationPolicy.ShadowMode": {
+      "type": "string",
+      "pattern": "^(enabled|disabled)$"
+    },
+    "AWS::EC2::ClientVpnEndpoint/CertificateAuthenticationRequest": {
+      "type": "structure",
+      "members": {
+        "ClientRootCertificateChainArn": "String"
+      },
+      "required": [
+        "ClientRootCertificateChainArn"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/ClientAuthenticationRequest": {
+      "type": "structure",
+      "members": {
+        "MutualAuthentication": "AWS::EC2::ClientVpnEndpoint/CertificateAuthenticationRequest",
+        "Type": "String",
+        "ActiveDirectory": "AWS::EC2::ClientVpnEndpoint/DirectoryServiceAuthenticationRequest",
+        "FederatedAuthentication": "AWS::EC2::ClientVpnEndpoint/FederatedAuthenticationRequest"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/ClientConnectOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "LambdaFunctionArn": "String"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/ClientLoginBannerOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "BannerText": "String"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/ClientRouteEnforcementOptions": {
+      "type": "structure",
+      "members": {
+        "Enforced": "Boolean"
+      }
+    },
+    "AWS::EC2::ClientVpnEndpoint/ConnectionLogOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "CloudwatchLogGroup": "String",
+        "CloudwatchLogStream": "String",
+        "IncludeAuthorizationPolicyContext": "Boolean"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/DevicePostureOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "TrustProviders": "AWS::EC2::ClientVpnEndpoint/DevicePostureOptions.TrustProviders"
+      },
+      "required": [
+        "Enabled",
+        "TrustProviders"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/DevicePostureOptions.TrustProviders": {
+      "type": "list",
+      "member": "AWS::EC2::ClientVpnEndpoint/DevicePostureTrustProvider",
+      "uniqueItems": false
+    },
+    "AWS::EC2::ClientVpnEndpoint/DevicePostureTrustProvider": {
+      "type": "structure",
+      "members": {
+        "TrustProviderType": "AWS::EC2::ClientVpnEndpoint/DevicePostureTrustProvider.TrustProviderType",
+        "TenantId": "String",
+        "PublicSigningKeyUrl": "String"
+      },
+      "required": [
+        "TrustProviderType",
+        "TenantId"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/DevicePostureTrustProvider.TrustProviderType": {
+      "type": "string",
+      "pattern": "^(crowdstrike|jamf|jumpcloud)$"
+    },
+    "AWS::EC2::ClientVpnEndpoint/DirectoryServiceAuthenticationRequest": {
+      "type": "structure",
+      "members": {
+        "DirectoryId": "String"
+      },
+      "required": [
+        "DirectoryId"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/FederatedAuthenticationRequest": {
+      "type": "structure",
+      "members": {
+        "SAMLProviderArn": "String",
+        "SelfServiceSAMLProviderArn": "String"
+      },
+      "required": [
+        "SAMLProviderArn"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/TagSpecification": {
+      "type": "structure",
+      "members": {
+        "ResourceType": "String",
+        "Tags": "AWS::EC2::ClientVpnEndpoint/TagSpecification.Tags"
+      },
+      "required": [
+        "ResourceType",
+        "Tags"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/TagSpecification.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::ClientVpnEndpoint/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::ClientVpnEndpoint/TransitGatewayConfiguration": {
+      "type": "structure",
+      "members": {
+        "TransitGatewayId": "String",
+        "AvailabilityZoneIds": "AWS::EC2::ClientVpnEndpoint/TransitGatewayConfiguration.AvailabilityZoneIds",
+        "AvailabilityZones": "AWS::EC2::ClientVpnEndpoint/TransitGatewayConfiguration.AvailabilityZones"
+      },
+      "required": [
+        "TransitGatewayId"
+      ]
+    },
+    "AWS::EC2::ClientVpnEndpoint/TransitGatewayConfiguration.AvailabilityZoneIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::ClientVpnEndpoint/TransitGatewayConfiguration.AvailabilityZones": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::ClientVpnRoute": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "ClientVpnEndpointId": "String",
+        "DestinationCidrBlock": "String",
+        "TargetVpcSubnetId": "String",
+        "Description": "String"
+      },
+      "required": [
+        "ClientVpnEndpointId",
+        "DestinationCidrBlock"
+      ]
+    },
+    "AWS::EC2::ClientVpnTargetNetworkAssociation": {
+      "type": "structure",
+      "members": {
+        "AssociationId": "String",
+        "ClientVpnEndpointId": "String",
+        "SubnetId": "String",
+        "AvailabilityZone": "String",
+        "AvailabilityZoneId": "String"
+      },
+      "required": [
+        "ClientVpnEndpointId"
+      ]
     },
     "AWS::EC2::Instance": {
       "type": "structure",
