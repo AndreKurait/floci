@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectWriter;
 import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.node.ArrayNode;
@@ -55,9 +56,11 @@ final class CfnPropertyTypes {
     private static final String LIST = "JSONArray";
     private static final Pattern WHOLE_NUMBER = Pattern.compile("-?\\d+");
     private static final Pattern SIGNED_WHOLE_NUMBER = Pattern.compile("[+-]?\\d+");
+    private static final Pattern NUMBER = Pattern.compile("-?(0|[1-9]\\d*)(\\.\\d+)?([eE][+-]?\\d+)?");
     private static final Set<String> TRUE_TEXT = Set.of("true", "True", "TRUE");
     private static final Set<String> FALSE_TEXT = Set.of("false", "False", "FALSE");
-    private static final ObjectWriter SORTED_MEMBERS = JacksonConfig.jsonMapper().writer()
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectWriter SORTED_MEMBERS = MAPPER.writer()
             .with(JsonNodeFeature.WRITE_PROPERTIES_SORTED);
     static final String INTEGER_RANGE_HINT = ". This may occur when a numeric value exceeds 32-bit"
             + " integer max (2147483647). Consider using 'number' type or ensure value fits in integer range.";
@@ -259,8 +262,19 @@ final class CfnPropertyTypes {
                 case "string" -> readString(path, property, value, shape);
                 case "integer" -> readInteger(path, property, value);
                 case "boolean" -> readBoolean(path, property, value);
+                case "double" -> readDouble(value);
                 default -> value == raw ? engine.resolveNode(raw) : value;
             };
+        }
+
+        /** A number as it is, and one given as text, as a parameter gives it, as a number; other values stay. */
+        private JsonNode readDouble(JsonNode value) {
+            if (value.isContainer()) {
+                return engine.resolveNode(value);
+            }
+            String text = JsonNodes.asText(value).trim();
+            return value.isString() && NUMBER.matcher(text).matches()
+                    ? MAPPER.readTree(text) : value;
         }
 
         private boolean expect(String path, String property, JsonNode value, JsonNodeType expected) {
@@ -370,9 +384,10 @@ final class CfnPropertyTypes {
     /**
      * Reads template values against the shapes the resource schemas declare and resolves them,
      * converting them as CloudFormation does before the handler sees them: an integer or a boolean
-     * given as text becomes one, and a number or a boolean where text is expected becomes text.
-     * Template validation failures are thrown at once; the first model validation failure waits for
-     * {@link #finish}, so every value read has passed template validation first, as on AWS.
+     * given as text becomes one, as does another number, and a number or a boolean where text is
+     * expected becomes text. Template validation failures are thrown at once; the first model
+     * validation failure waits for {@link #finish}, so every value read has passed template
+     * validation first, as on AWS.
      */
     static final class Reader extends ShapeWalk {
 

@@ -15,6 +15,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -94,6 +95,18 @@ class CfnPropertyTypesTest {
                 "AWS::Test::Thing");
 
         assertEquals(json("{\"Pattern\": {\"source\": [\"app\"]}, \"Ratio\": \"half\"}"), read);
+    }
+
+    @Test
+    void aNumberGivenAsTextIsRead() {
+        for (String text : List.of("0.25", "-3", "40")) {
+            JsonNode props = json("{\"Ratio\": {\"Fn::Sub\": \"" + text + "\"}}");
+
+            assertEquals(json("{\"Ratio\": " + text + "}").get("Ratio").asDouble(),
+                    read(props.toString(), "AWS::Test::Thing").get("Ratio").doubleValue());
+            assertTrue(new CfnPropertyTypes.HandlerReader(engine(), MODEL).read("AWS::Test::Thing", props)
+                    .get("Ratio").isNumber());
+        }
     }
 
     @Test
