@@ -1713,6 +1713,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("false")
         boolean updateAwaitsInstances();
+
+        /** The same for a CreateAutoScalingGroup. */
+        @WithDefault("false")
+        boolean createAwaitsInstances();
     }
 
     interface ApplicationAutoScalingServiceConfig {
