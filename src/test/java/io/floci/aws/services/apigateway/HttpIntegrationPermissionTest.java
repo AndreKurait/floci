@@ -162,9 +162,10 @@ class HttpIntegrationPermissionTest {
         verifyNoInteractions(lambda);
     }
 
-    @Test
-    void awsIntegrationAlsoRequiresPermission() {
-        integration.setIntegrationType("AWS");
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS", "HTTP", "MOCK", "OTHER"})
+    void anIntegrationOfAnotherTypeAlsoRequiresPermission(String type) {
+        integration.setIntegrationType(type);
         assertEquals(500, invoke("2.0"));
         verifyNoInteractions(lambda);
         policy = grant();

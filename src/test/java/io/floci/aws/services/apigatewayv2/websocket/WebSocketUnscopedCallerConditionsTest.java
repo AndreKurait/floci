@@ -29,7 +29,6 @@ import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.sqs.SqsStoredResourceArns;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ServiceRoleAuthorizers;
 import io.floci.aws.testing.StorageFactories;
@@ -162,7 +161,7 @@ class WebSocketUnscopedCallerConditionsTest {
                 String reply = protocol.answer(router);
                 invoker = new WebSocketIntegrationInvoker(mock(LambdaService.class), router, mapper,
                         mock(VtlTemplateEngine.class), config, serviceCalls, regions, roles, callers,
-                        shared, mock(SqsStoredResourceArns.class));
+                        shared);
                 Integration integration = new Integration();
                 integration.setIntegrationType("AWS");
                 integration.setIntegrationUri("arn:aws:apigateway:us-east-1:" + protocol.service + ":action/"

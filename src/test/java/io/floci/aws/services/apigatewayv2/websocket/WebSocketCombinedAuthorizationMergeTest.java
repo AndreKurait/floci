@@ -4,10 +4,13 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
@@ -15,10 +18,16 @@ import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Integration;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ResourceArnBuilder;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sqs.SqsStoredResourceArns;
+import io.floci.aws.testing.StoredResourceKeys;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -67,7 +76,7 @@ class WebSocketCombinedAuthorizationMergeTest {
         WebSocketIntegrationInvoker invoker = new WebSocketIntegrationInvoker(lambda, mock(AwsServiceRouter.class),
                 JacksonConfig.jsonMapper(), mock(VtlTemplateEngine.class), config, legacy,
                 new RegionResolver(REGION, OWNER), mock(ServiceRoleCallAuthorizer.class),
-                mock(CallerCallAuthorizer.class), shared, mock(SqsStoredResourceArns.class));
+                mock(CallerCallAuthorizer.class), shared);
         Integration integration = new Integration();
         integration.setIntegrationType(type);
         integration.setIntegrationUri("backend:live");
@@ -101,22 +110,23 @@ class WebSocketCombinedAuthorizationMergeTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         ServiceCallAuthorizer legacy = mock(ServiceCallAuthorizer.class);
         ServiceCallAuthorizer sharedCalls = mock(ServiceCallAuthorizer.class);
-        when(legacy.authorize(any(), any(), any(), any(), any()))
+        when(legacy.authorize(any(), any(), any(), any(), any(), any()))
                 .thenReturn(legacyAllowed ? Decision.ALLOW : Decision.DENY);
-        when(sharedCalls.authorize(any(), any(), any(), any(), any()))
+        when(sharedCalls.authorize(any(), any(), any(), any(), any(), any()))
                 .thenReturn(sharedAllowed ? Decision.ALLOW : Decision.DENY);
-        ApiGatewayIntegrationAuthorizer shared = new ApiGatewayIntegrationAuthorizer(config, sharedCalls, null, null);
+        SqsStoredResourceArns queues = mock(SqsStoredResourceArns.class, CALLS_REAL_METHODS);
+        doReturn(Optional.of(QUEUE)).when(queues).find("queue", List.of("sqs://queue/" + OWNER + "/queue"), REGION);
+        doReturn(Map.of()).when(queues).storedTags(anyString());
+        ApiGatewayIntegrationAuthorizer shared = overTheTables(config, sharedCalls, queues);
         AwsServiceRouter router = mock(AwsServiceRouter.class);
         when(router.parseIntegrationUri(anyString())).thenReturn(
                 new AwsServiceRouter.IntegrationTarget(REGION, "sqs", null, OWNER + "/queue"));
         when(router.invokeQuery(eq("sqs"), any(), eq(REGION), any())).thenReturn(Response.ok("sent").build());
         VtlTemplateEngine templates = mock(VtlTemplateEngine.class);
         when(templates.evaluate(anyString(), any())).thenReturn(new VtlTemplateEngine.EvaluateResult("Action=SendMessage&MessageBody=hello", null, Map.of()));
-        SqsStoredResourceArns resources = mock(SqsStoredResourceArns.class, CALLS_REAL_METHODS);
-        doReturn(Optional.of(QUEUE)).when(resources).find("queue", List.of("sqs://queue/" + OWNER + "/queue"), REGION);
         WebSocketIntegrationInvoker invoker = new WebSocketIntegrationInvoker(mock(LambdaService.class), router,
                 JacksonConfig.jsonMapper(), templates, config, legacy, new RegionResolver(REGION, OWNER),
-                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), shared, resources);
+                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), shared);
         Integration integration = new Integration();
         integration.setIntegrationType("AWS");
         integration.setIntegrationUri("arn:aws:apigateway:us-east-1:sqs:path/111122223333/queue");
@@ -125,8 +135,10 @@ class WebSocketCombinedAuthorizationMergeTest {
                 assertEquals("sent", invoker.invoke(REGION, "api", "live", "send", integration, "{}",
                         Map.of(), Map.of("$default", "form"), Map.of()).body());
                 verify(router).invokeQuery(eq("sqs"), any(), eq(REGION), any());
-                verify(legacy).authorize("apigateway", "sqs:SendMessage", QUEUE, SOURCE, OWNER);
-                verify(sharedCalls).authorize("apigateway", "sqs:SendMessage", QUEUE, SOURCE, OWNER);
+                verify(legacy).authorize(eq("apigateway"), eq("sqs:SendMessage"), eq(QUEUE), eq(SOURCE), eq(OWNER),
+                        any());
+                verify(sharedCalls).authorize(eq("apigateway"), eq("sqs:SendMessage"), eq(QUEUE), eq(SOURCE),
+                        eq(OWNER), any());
             } else {
                 AwsException denied = assertThrows(AwsException.class, () -> invoker.invoke(REGION, "api", "live",
                         "send", integration, "{}", Map.of(), Map.of("$default", "form"), Map.of()));
@@ -167,5 +179,22 @@ class WebSocketCombinedAuthorizationMergeTest {
         if (!legacyAllowed || !sharedAllowed) {
             verify(lambda, never()).invokeTarget(any(), any(), any(), any());
         }
+    }
+
+    /** The integration authorizer over the generated IAM tables, which ask {@code queues} for the queue of a URL. */
+    @SuppressWarnings("unchecked")
+    private static ApiGatewayIntegrationAuthorizer overTheTables(EmulatorConfig config, ServiceCallAuthorizer calls,
+                                                                 SqsStoredResourceArns queues) {
+        Instance<StoredResourceArns> stores = mock(Instance.class);
+        when(stores.iterator()).thenAnswer(call -> List.<StoredResourceArns>of(queues).iterator());
+        IamService iam = mock(IamService.class);
+        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam,
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), mock(Instance.class),
+                new ResourceArnBuilder(JacksonConfig.jsonMapper(), stores),
+                StoredResourceKeys.resolver(OWNER, REGION, queues), new PassedRoleLookups(iam, List.of()));
+        ResolvedServiceCatalog catalog = mock(ResolvedServiceCatalog.class);
+        when(catalog.canonicalCredentialScope("sqs")).thenReturn("sqs");
+        return new ApiGatewayIntegrationAuthorizer(config, calls, null, access, catalog,
+                new RegionResolver(REGION, OWNER));
     }
 }

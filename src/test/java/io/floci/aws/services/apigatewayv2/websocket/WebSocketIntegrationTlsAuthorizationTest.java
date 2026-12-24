@@ -59,7 +59,7 @@ class WebSocketIntegrationTlsAuthorizationTest {
                 new ServiceCallAuthorizer(config, new IamPolicyEvaluator(mapper), providers),
                 new RegionResolver("us-east-1", "111122223333"),
                 mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class),
-                allowing(ApiGatewayIntegrationAuthorizer.class), null);
+                allowing(ApiGatewayIntegrationAuthorizer.class));
         AtomicInteger trustedRequests = new AtomicInteger();
         AtomicInteger untrustedRequests = new AtomicInteger();
         HttpsServer trustedServer = LocalHttpsServer.hook(trusted, exchange -> trustedRequests.incrementAndGet());

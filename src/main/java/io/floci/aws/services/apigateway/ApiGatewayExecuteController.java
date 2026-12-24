@@ -3888,37 +3888,35 @@ public class ApiGatewayExecuteController {
 
         try {
             String credentials = integration.getCredentialsArn();
-            if ("AWS_PROXY".equalsIgnoreCase(integrationType) || "AWS".equalsIgnoreCase(integrationType)) {
-                String accountId = regionResolver.getAccountId();
-                functionName = LambdaArnUtils.functionArn(functionName, regionResolver.getPartition(),
-                        region, accountId);
-                Decision decision;
-                if (credentials == null || credentials.isBlank()) {
-                    String functionRegion = AwsArnUtils.parse(functionName).region();
-                    String sourceArn = AwsArnUtils.Arn.of("execute-api", functionRegion, accountId,
-                            apiId + "/" + stageName + "/" + httpMethod + path).toString();
-                    decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionName,
-                            sourceArn, accountId);
-                } else if (callerCredentialsPassthrough(credentials)) {
-                    ExecuteApiSigV4Authorizer.CallerIdentity caller = iamIdentity;
-                    if (caller == null) {
-                        ExecuteApiSigV4Authorizer.Result verified = sigV4Authorizer.authorize(
-                                httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
-                        if (verified.authorized()) {
-                            caller = verified.identity();
-                        }
+            String accountId = regionResolver.getAccountId();
+            functionName = LambdaArnUtils.functionArn(functionName, regionResolver.getPartition(),
+                    region, accountId);
+            Decision decision;
+            if (credentials == null || credentials.isBlank()) {
+                String functionRegion = AwsArnUtils.parse(functionName).region();
+                String sourceArn = AwsArnUtils.Arn.of("execute-api", functionRegion, accountId,
+                        apiId + "/" + stageName + "/" + httpMethod + path).toString();
+                decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionName,
+                        sourceArn, accountId);
+            } else if (callerCredentialsPassthrough(credentials)) {
+                ExecuteApiSigV4Authorizer.CallerIdentity caller = iamIdentity;
+                if (caller == null) {
+                    ExecuteApiSigV4Authorizer.Result verified = sigV4Authorizer.authorize(
+                            httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
+                    if (verified.authorized()) {
+                        caller = verified.identity();
                     }
-                    decision = callerCallAuthorizer.authorizeWithResourceKeys(caller == null ? null : caller.accessKey(),
-                            caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
-                            "lambda:InvokeFunction", functionName, regionResolver.getPartition(),
-                            IamEnforcementFilter.withUnnamedForwardedCall(Map.of()));
-                } else {
-                    decision = serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
-                            "lambda:InvokeFunction", functionName, accountId, regionResolver.getPartition());
                 }
-                if (decision == Decision.DENY) {
-                    return httpApiError(500, "Internal Server Error");
-                }
+                decision = callerCallAuthorizer.authorizeWithResourceKeys(caller == null ? null : caller.accessKey(),
+                        caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
+                        "lambda:InvokeFunction", functionName, regionResolver.getPartition(),
+                        IamEnforcementFilter.withUnnamedForwardedCall(Map.of()));
+            } else {
+                decision = serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
+                        "lambda:InvokeFunction", functionName, accountId, regionResolver.getPartition());
+            }
+            if (decision == Decision.DENY) {
+                return httpApiError(500, "Internal Server Error");
             }
             InvokeResult result;
             integrationStarted();

@@ -288,6 +288,41 @@ class WebSocketSqsPermissionIntegrationTest {
         assertInternalServerError();
     }
 
+    /** A queue created with tags also needs sqs:TagQueue, as the same request made directly does. */
+    @Test
+    void roleMayTagTheQueueItCreatesOnlyWithTheTagQueuePermission() throws Exception {
+        String created = "created-" + queue;
+        String createdArn = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + created;
+        String create = "Action=CreateQueue&QueueName=" + created + "&Tag.1.Key=team&Tag.1.Value=blue";
+        route("$default", create, createRole("apigateway.amazonaws.com", rolePolicy("sqs:CreateQueue", createdArn)));
+        route("tagged", create, createRole("apigateway.amazonaws.com", "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":[\"sqs:CreateQueue\",\"sqs:TagQueue\"],\"Resource\":\""
+                + createdArn + "\"}]}"), "$input.body");
+
+        assertInternalServerError();
+        sqs(Map.of("Action", "GetQueueUrl", "QueueName", created), 400);
+
+        cleanup.register(() -> sqs(Map.of("Action", "DeleteQueue", "QueueUrl", queueUrl(created))));
+        socket.sendText("{\"action\":\"tagged\"}", true).get(5, TimeUnit.SECONDS);
+        String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
+        assertNotNull(reply, "no reply on the connection");
+        assertTrue(reply.contains("<CreateQueueResponse"), reply);
+    }
+
+    /** The condition keys the request carries decide what the role may do, as for the same request made directly. */
+    @Test
+    void roleKeptToATagMayNotCreateAQueueWithAnother() throws Exception {
+        String created = "tagged-" + queue;
+        String role = createRole("apigateway.amazonaws.com", "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"sqs:*\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"sqs:CreateQueue\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"red\"}}}]}");
+        route("$default", "Action=CreateQueue&QueueName=" + created + "&Tag.1.Key=team&Tag.1.Value=red", role);
+
+        assertInternalServerError();
+        sqs(Map.of("Action", "GetQueueUrl", "QueueName", created), 400);
+    }
+
     private void assertInternalServerError() throws Exception {
         send();
         String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
@@ -386,9 +421,13 @@ class WebSocketSqsPermissionIntegrationTest {
     }
 
     private static XmlPath sqs(Map<String, String> params) {
+        return sqs(params, 200);
+    }
+
+    private static XmlPath sqs(Map<String, String> params, int status) {
         return signed("sqs").contentType("application/x-www-form-urlencoded").formParams(params)
                 .when().post("/")
-                .then().statusCode(200)
+                .then().statusCode(status)
                 .extract().xmlPath();
     }
 

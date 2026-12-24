@@ -4,20 +4,17 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.SsrfProtection;
-import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer.CallerIdentity;
@@ -27,14 +24,12 @@ import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.proxy.ContextValueResolver;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
-import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
-import io.floci.aws.services.sqs.SqsStoredResourceArns;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -47,7 +42,6 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
@@ -114,7 +108,6 @@ public class WebSocketIntegrationInvoker {
     private final CallerCallAuthorizer callerCallAuthorizer;
     private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
     private final RegionResolver regionResolver;
-    private final StoredResourceArns sqsResources;
     private final ContextValueResolver valueResolver;
 
     private record InvocationContext(String apiRegion, String apiId, String stageName, CallerIdentity caller,
@@ -128,11 +121,10 @@ public class WebSocketIntegrationInvoker {
                                        ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
                                        ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
                                        CallerCallAuthorizer callerCallAuthorizer,
-                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer,
-                                       SqsStoredResourceArns sqsResources) {
+                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
         this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
                 serviceRoleCallAuthorizer, callerCallAuthorizer, InetAddress::getAllByName,
-                ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer, sqsResources);
+                ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer);
     }
 
     /** Package-private so a test can resolve an integration's host itself. */
@@ -143,7 +135,7 @@ public class WebSocketIntegrationInvoker {
                                 CallerCallAuthorizer callerCallAuthorizer, AddressResolver addressResolver,
                                 ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
         this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
-                serviceRoleCallAuthorizer, callerCallAuthorizer, addressResolver, null, integrationAuthorizer, null);
+                serviceRoleCallAuthorizer, callerCallAuthorizer, addressResolver, null, integrationAuthorizer);
     }
 
     private WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
@@ -151,8 +143,7 @@ public class WebSocketIntegrationInvoker {
                                         ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
                                         ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
                                         CallerCallAuthorizer callerCallAuthorizer, AddressResolver addressResolver,
-                                        SSLContext sslContext, ApiGatewayIntegrationAuthorizer integrationAuthorizer,
-                                        StoredResourceArns sqsResources) {
+                                        SSLContext sslContext, ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
         this.lambdaService = lambdaService;
         this.serviceRouter = serviceRouter;
         this.objectMapper = objectMapper;
@@ -164,7 +155,6 @@ public class WebSocketIntegrationInvoker {
         this.serviceRoleCallAuthorizer = serviceRoleCallAuthorizer;
         this.callerCallAuthorizer = callerCallAuthorizer;
         this.integrationAuthorizer = Objects.requireNonNull(integrationAuthorizer);
-        this.sqsResources = sqsResources;
         this.valueResolver = new ContextValueResolver(objectMapper);
     }
 
@@ -407,7 +397,7 @@ public class WebSocketIntegrationInvoker {
     }
 
     /**
-     * Whether API Gateway may invoke the function of a Lambda integration. As for the SQS integration, the source
+     * Whether API Gateway may invoke the function of a Lambda integration. As for an AWS service's, the source
      * ARN names the API, the stage and the route, and an integration with {@code credentialsArn} calls as that
      * role, which has to exist in the API's account, trust API Gateway and be allowed the invocation: a role
      * without the grant is refused whatever the function policy says, and a role in another account is refused.
@@ -560,13 +550,13 @@ public class WebSocketIntegrationInvoker {
                         target.path().contains("/") ? "sqs://queue/" + target.path() : target.path());
             }
             requireFormServiceAccess(integration, service, params, region, apiRegion,
-                    routeKey, eventJson, stageVariables, invocation);
+                    routeKey, eventJson, invocation);
             response = RequestScopes.callAsService(null, region,
                     () -> serviceRouter.invokeQuery(service, params, region, caller));
         } else {
             JsonNode request = readServiceRequest(body, service, target.action());
             requireServiceAccess(integration, service, target.action(), request, region, apiRegion, routeKey,
-                    eventJson, stageVariables, invocation);
+                    eventJson, invocation);
             response = RequestScopes.callAsService(null, region,
                     () -> serviceRouter.invoke(service, target.action(), request, region, caller));
         }
@@ -599,36 +589,6 @@ public class WebSocketIntegrationInvoker {
     }
 
     /**
-     * Whether API Gateway may make this call. The source ARN names the API, the stage and the route. What the
-     * call acts on comes from the request-resource table, as for the same request made directly: each action an
-     * operation's parts take on what they name, or the operation's action on each resource it names, or on
-     * {@code *} when it names none. Role credentials require the role's permission; caller passthrough uses the
-     * verified connection identity and its current policies. Calls without credentials use the queue policy.
-     * Both configured authorization layers must allow each check. A request without an {@code Action} is left
-     * for the dispatch to refuse.
-     */
-    private boolean apiGatewayMayCallSqs(Integration integration, MultivaluedMap<String, String> params,
-                                         String queueRegion, String apiRegion, String routeKey,
-                                         String eventJson, Map<String, String> stageVariables,
-                                         InvocationContext invocation) {
-        String action = params.getFirst("Action");
-        if (action == null || action.isBlank()) {
-            return true;
-        }
-        String account = regionResolver.getAccountId();
-        String sourceArn = routeSourceArn(eventJson, apiRegion, routeKey, invocation);
-        String credentials = invocation.credentials();
-        for (Map.Entry<String, String> check : sqsChecks(action, params, queueRegion, account)) {
-            if (!mayCallIntegration(credentials, check.getKey(), check.getValue(), queueRegion, sourceArn, account,
-                    invocation) || legacyDecision(credentials, check.getKey(), check.getValue(), sourceArn, invocation)
-                    == Decision.DENY) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
      * A service response's body as text: a query reply's XML as it is, and any other entity as the JSON the service
      * answers with; empty when it has none.
      */
@@ -640,32 +600,6 @@ public class WebSocketIntegrationInvoker {
         return entity instanceof String text ? text : objectMapper.writeValueAsString(entity);
     }
 
-    private List<Map.Entry<String, String>> sqsChecks(String action, MultivaluedMap<String, String> params,
-                                                      String region, String account) {
-        String operation = "sqs:" + action;
-        String partition = AwsRegions.partitionFor(region);
-        ObjectNode body = JsonNodeFactory.instance.objectNode();
-        params.forEach((member, values) -> {
-            if (!values.isEmpty()) {
-                body.put(member, values.getFirst());
-            }
-        });
-        String iamAction = IamAuthorizedActions.actionFor("sqs", action);
-        List<Map.Entry<String, String>> checks = new ArrayList<>();
-        if (RequestResources.checkedByParts(operation)) {
-            for (RequestResources.Target target : RequestResources.targetsOfBody(operation, body, partition, region,
-                    account, sqsResources)) {
-                target.resources().forEach(resource -> checks.add(Map.entry(target.action(), resource)));
-            }
-        } else if (RequestResources.reads(operation) && !RequestResources.actsOnNoResource(operation)) {
-            RequestResources.ofBody(operation, body, partition, region, account, sqsResources)
-                    .forEach(resource -> checks.add(Map.entry(iamAction, resource)));
-        }
-        // A request naming none of what it acts on is checked on *, as the enforcement filter checks it.
-        return checks.isEmpty() ? List.of(Map.entry(iamAction, "*")) : checks;
-    }
-
-
     /**
      * Fails the route unless API Gateway may make this call, as
      * {@link ApiGatewayIntegrationAuthorizer#serviceRequestRefusal} decides it. The source ARN names the API, the
@@ -673,15 +607,8 @@ public class WebSocketIntegrationInvoker {
      */
     private void requireServiceAccess(Integration integration, String service, String action, JsonNode request,
                                       String region, String apiRegion, String routeKey, String eventJson,
-                                      Map<String, String> stageVariables, InvocationContext invocation) {
+                                      InvocationContext invocation) {
         if (action == null || action.isBlank()) {
-            return;
-        }
-        if ("sqs".equals(service)) {
-            MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-            request.properties().forEach(member -> params.putSingle(member.getKey(), JsonNodes.asText(member.getValue())));
-            params.putSingle("Action", action);
-            requireSqsServiceAccess(integration, params, region, apiRegion, routeKey, eventJson, stageVariables, invocation);
             return;
         }
         requireServiceAccess(integration, service, action, region, apiRegion, routeKey, eventJson, invocation,
@@ -693,14 +620,9 @@ public class WebSocketIntegrationInvoker {
 
     private void requireFormServiceAccess(Integration integration, String service,
                                           MultivaluedMap<String, String> request, String region, String apiRegion,
-                                          String routeKey, String eventJson, Map<String, String> stageVariables,
-                                          InvocationContext invocation) {
+                                          String routeKey, String eventJson, InvocationContext invocation) {
         String action = request.getFirst("Action");
         if (action == null || action.isBlank()) {
-            return;
-        }
-        if ("sqs".equals(service)) {
-            requireSqsServiceAccess(integration, request, region, apiRegion, routeKey, eventJson, stageVariables, invocation);
             return;
         }
         requireServiceAccess(integration, service, action, region, apiRegion, routeKey, eventJson, invocation,
@@ -708,15 +630,6 @@ public class WebSocketIntegrationInvoker {
                         credentials, service, action, request, region, sourceArn, account),
                 (account, decision) -> integrationAuthorizer.serviceFormRequestRefusalAs(
                         service, action, request, region, account, decision));
-    }
-
-    private void requireSqsServiceAccess(Integration integration, MultivaluedMap<String, String> request,
-                                         String region, String apiRegion, String routeKey, String eventJson,
-                                         Map<String, String> stageVariables, InvocationContext invocation) {
-        if (!apiGatewayMayCallSqs(integration, request, region, apiRegion, routeKey, eventJson, stageVariables, invocation)) {
-            throw new AwsException("AccessDeniedException", "API Gateway is not allowed to call "
-                    + request.getFirst("Action") + " for integration " + integration.getIntegrationId(), 403);
-        }
     }
 
     @FunctionalInterface

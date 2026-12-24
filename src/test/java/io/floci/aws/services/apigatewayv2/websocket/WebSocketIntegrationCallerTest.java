@@ -21,7 +21,6 @@ import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
-import io.floci.aws.services.sqs.SqsStoredResourceArns;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -95,7 +94,7 @@ class WebSocketIntegrationCallerTest {
         sharedAuthorizer = spy(new ApiGatewayIntegrationAuthorizer(config, direct, null, null));
         invoker = new WebSocketIntegrationInvoker(lambda, mock(AwsServiceRouter.class), mapper,
                 mock(VtlTemplateEngine.class), config, direct, new RegionResolver("us-east-1", OWNER), roles, callers,
-                sharedAuthorizer, mock(SqsStoredResourceArns.class));
+                sharedAuthorizer);
 
     }
 
