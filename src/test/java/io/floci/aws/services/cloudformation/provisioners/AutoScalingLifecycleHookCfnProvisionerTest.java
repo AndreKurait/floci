@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.autoscaling.AutoScalingService;
+import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
@@ -14,12 +15,14 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -134,6 +137,56 @@ class AutoScalingLifecycleHookCfnProvisionerTest {
         assertEquals(firstName, r.getPhysicalId());
         verify(autoScaling, times(2)).putLifecycleHook("us-east-1", "the-asg", firstName,
                 null, null, null, null, null, null);
+    }
+
+    // Catches: a create that puts over a hook already on the group and counts it as the stack's own.
+    @Test
+    void aCreateNamingAHookAlreadyOnTheGroupIsRefusedBeforeAnythingIsWritten() {
+        StackResource r = resource();
+        when(autoScaling.describeLifecycleHooks("us-east-1", "the-asg", List.of("the-hook")))
+                .thenReturn(List.of(new LifecycleHook()));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, mapper.createObjectNode()
+                .put("AutoScalingGroupName", "the-asg")
+                .put("LifecycleHookName", "the-hook")
+                .put("LifecycleTransition", "autoscaling:EC2_INSTANCE_TERMINATING"), ctx()));
+
+        assertEquals("AlreadyExists", e.getErrorCode());
+        assertTrue(e.getMessage().contains("the-asg|the-hook"), e.getMessage());
+        verify(autoScaling, never()).putLifecycleHook(anyString(), anyString(), anyString(), any(), any(), any(),
+                any(), any(), any());
+        assertEquals(null, r.getPhysicalId());
+        assertEquals(null, r.getAttributes().get("AutoScalingGroupName"));
+    }
+
+    // Catches: the stack's own hook refused on its next update because it is on the group.
+    @Test
+    void anUpdateOfTheHookTheStackMadeIsNotRefused() {
+        StackResource r = resource();
+        r.setPhysicalId("the-hook");
+        when(autoScaling.describeLifecycleHooks(anyString(), anyString(), any()))
+                .thenReturn(List.of(new LifecycleHook()));
+
+        provisioner.provision(r, mapper.createObjectNode()
+                .put("AutoScalingGroupName", "the-asg")
+                .put("LifecycleHookName", "the-hook")
+                .put("HeartbeatTimeout", 300), ctx());
+
+        verify(autoScaling).putLifecycleHook(eq("us-east-1"), eq("the-asg"), eq("the-hook"), any(), any(), any(),
+                any(), eq(300), any());
+        assertEquals("the-hook", r.getPhysicalId());
+    }
+
+    @Test
+    void aCreateNamingAHookThatIsNotOnTheGroupGoesThrough() {
+        StackResource r = resource();
+
+        provisioner.provision(r, mapper.createObjectNode()
+                .put("AutoScalingGroupName", "the-asg")
+                .put("LifecycleHookName", "the-hook"), ctx());
+
+        verify(autoScaling).describeLifecycleHooks("us-east-1", "the-asg", List.of("the-hook"));
+        assertEquals("the-hook", r.getPhysicalId());
     }
 
     @Test

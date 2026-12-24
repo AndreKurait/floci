@@ -7,6 +7,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -16,6 +17,7 @@ import java.util.Set;
 @ApplicationScoped
 public class AutoScalingLifecycleHookCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final String TYPE = "AWS::AutoScaling::LifecycleHook";
     private static final int DEFAULT_HEARTBEAT_TIMEOUT = 3600;
     private static final String DEFAULT_RESULT = "ABANDON";
 
@@ -28,7 +30,7 @@ public class AutoScalingLifecycleHookCfnProvisioner implements CfnResourceProvis
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::AutoScaling::LifecycleHook");
+        return Set.of(TYPE);
     }
 
     @Override
@@ -59,6 +61,14 @@ public class AutoScalingLifecycleHookCfnProvisioner implements CfnResourceProvis
         // same way EcsCapacityCfnProvisioner reports a changed Name.
         requireUnchanged("LifecycleHookName", existingName, hookName);
         requireUnchanged("AutoScalingGroupName", existingAsg, asgName);
+        // PutLifecycleHook overwrites the hook of that name on the group, so a create refuses one the stack
+        // did not make. A resource that already holds the name is the stack's own, and an unnamed hook gets a
+        // fresh generated name.
+        boolean held = existingName != null && !existingName.isBlank();
+        if (!held && asgName != null && !asgName.isBlank()
+                && !autoScalingService.describeLifecycleHooks(ctx.region(), asgName, List.of(hookName)).isEmpty()) {
+            throw CfnExceptions.alreadyExists(TYPE, asgName + "|" + hookName);
+        }
         // Recorded so delete can scope to the owning group: hook names are unique only within one.
         if (asgName != null && !asgName.isBlank()) {
             r.getAttributes().put("AutoScalingGroupName", asgName);
