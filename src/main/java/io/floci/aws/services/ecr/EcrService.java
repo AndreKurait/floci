@@ -2513,7 +2513,9 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             }
             String internal = resolveRegistryRepoName(account, region, name, catalog);
             long writes = repositoryWriteCount(internal);
-            Map<String, String> expired = imagesToExpire(account, region, name, internal, policy, now);
+            // What the registry never stored holds no image, and it answers each question about it with an error.
+            Map<String, String> expired = catalog.contains(internal)
+                    ? imagesToExpire(account, region, name, internal, policy, now) : Map.of();
             if (!expired.isEmpty() && !expire(account, region, name, internal, expired, writes)) {
                 return;
             }
