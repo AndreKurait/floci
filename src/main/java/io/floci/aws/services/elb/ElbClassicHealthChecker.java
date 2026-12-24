@@ -36,6 +36,8 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 /**
@@ -129,10 +131,13 @@ public class ElbClassicHealthChecker implements Resettable, AccountPurgeable {
             return;
         }
         stopTimer(k);
-        int interval = lb.getHealthCheck() != null && lb.getHealthCheck().getInterval() != null
-                ? lb.getHealthCheck().getInterval() : 30;
-        Runnable tick = () -> probeAll(lb);
-        timers.put(k, new ArmedCheck(vertx.setPeriodic(interval * 1000L, id -> tick.run()), tick, lb));
+        long interval = (lb.getHealthCheck() != null && lb.getHealthCheck().getInterval() != null
+                ? lb.getHealthCheck().getInterval() : 30) * 1000L;
+        long ceiling = config == null ? 0 : config.services().elbv2().maxHealthCheckIntervalMillis();
+        long period = ceiling > 0 ? Math.min(interval, ceiling) : interval;
+        AtomicLong ticks = new AtomicLong();
+        Runnable tick = () -> probeAll(lb, ticks.getAndIncrement() % (interval / period) == 0);
+        timers.put(k, new ArmedCheck(vertx.setPeriodic(period, id -> tick.run()), tick, lb));
     }
 
     /**
@@ -162,7 +167,7 @@ public class ElbClassicHealthChecker implements Resettable, AccountPurgeable {
             lbStates.putIfAbsent(id, new InstanceState());
         }
         if (!mock() && vertx != null) {
-            vertx.setTimer(1, ignored -> probeAll(lb));
+            vertx.setTimer(1, ignored -> probeAll(lb, true));
         }
     }
 
@@ -247,7 +252,12 @@ public class ElbClassicHealthChecker implements Resettable, AccountPurgeable {
         }
     }
 
-    private void probeAll(ClassicLoadBalancer lb) {
+    /**
+     * @param every false for a tick that comes only from {@code max-health-check-interval-millis}. It is for instances
+     *              that are not in service yet: a node's check is a command in its container, too much for every second
+     *              of a load balancer's life.
+     */
+    private void probeAll(ClassicLoadBalancer lb, boolean every) {
         Map<String, InstanceState> lbStates = states.get(key(lb));
         if (lbStates == null || lbStates.isEmpty()) {
             return;
@@ -279,9 +289,11 @@ public class ElbClassicHealthChecker implements Resettable, AccountPurgeable {
                                     && previous.probe.generation() == probe.generation()
                                     && Objects.equals(previous.probe.address(), probe.address())
                                     ? previous : new ProbeState(probe));
-                    probeOne(lb, instanceId, node, target, timeout, healthyThreshold, unhealthyThreshold);
+                    if (every || node.waitsForACheck()) {
+                        probeOne(lb, instanceId, node, target, timeout, healthyThreshold, unhealthyThreshold);
+                    }
                 }
-            } else {
+            } else if (every || state.direct.waitsForACheck()) {
                 probeOne(lb, instanceId, state.direct, target, timeout, healthyThreshold, unhealthyThreshold);
             }
         }
@@ -292,6 +304,7 @@ public class ElbClassicHealthChecker implements Resettable, AccountPurgeable {
         String host = backendHost(securityGroupFirewall, lb, resolveHost(lb.getAccountId(), instanceId),
                 target.port());
         ElbClassicFrontendManager.Probe namespace = state.probe;
+        state.running.incrementAndGet();
         vertx.executeBlocking(() -> namespace != null
                 ? frontends.probe(namespace, target, timeout) : probe(host, target, timeout), false)
                 .onSuccess(ok -> {
@@ -317,7 +330,9 @@ public class ElbClassicHealthChecker implements Resettable, AccountPurgeable {
                     }
                     LOG.debugv("Classic ELB health check failed for {0} ({1}): {2}",
                             instanceId, host, err.getMessage());
-                });
+                })
+                // Last, so that no other check begins before this one counts.
+                .onComplete(ignored -> state.running.decrementAndGet());
     }
 
     private void publishProtectedHealth(ClassicLoadBalancer loadBalancer,
@@ -516,6 +531,7 @@ public class ElbClassicHealthChecker implements Resettable, AccountPurgeable {
     private static final class ProbeState {
         final ElbClassicFrontendManager.Probe probe;
         final AtomicBoolean publishing = new AtomicBoolean();
+        final AtomicInteger running = new AtomicInteger();
         volatile InstanceHealth health;
         volatile InstanceHealth publishedHealth;
         volatile int consecutiveSuccesses;
@@ -523,6 +539,10 @@ public class ElbClassicHealthChecker implements Resettable, AccountPurgeable {
 
         private ProbeState(ElbClassicFrontendManager.Probe probe) {
             this.probe = probe;
+        }
+
+        private boolean waitsForACheck() {
+            return running.get() == 0 && !InstanceHealth.inService().equals(health);
         }
     }
 }
