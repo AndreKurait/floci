@@ -104,6 +104,9 @@ class ElbV2ZoneBatchTest {
         when(config.storage().persistentPath()).thenReturn(null);
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(true);
         when(config.services().ec2().awsFaithfulPrivateIp()).thenReturn(true);
+        // Named before a thread asks for it: a deep stub that is made while another thread calls the same mock can become
+        // the answer of that other call.
+        when(config.services().elbv2().mock()).thenReturn(false);
         when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
         when(config.tls().enabled()).thenReturn(true);
         when(config.tls().httpsPort()).thenReturn(443);
