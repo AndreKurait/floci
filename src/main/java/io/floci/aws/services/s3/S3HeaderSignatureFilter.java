@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import io.floci.aws.services.iam.IamService;
@@ -252,9 +253,20 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
         URI requestUri = ctx.getProperty(S3VirtualHostFilter.ORIGINAL_REQUEST_URI_PROPERTY) instanceof URI uri
                 ? uri
                 : ctx.getUriInfo().getRequestUri();
-        String host = S3VirtualHostFilter.resolveHost(ctx.getHeaderString("Host"),
+        String sent = S3VirtualHostFilter.resolveHost(ctx.getHeaderString("Host"),
                 ctx.getHeaderString("X-Forwarded-Host"), requestUri);
+        for (String host : SigV4Canonicalization.hostCandidates(sent)) {
+            if (signatureMatches(ctx, requestUri, host, accessKeyId, secretKey, scopeDate, region, amzDate,
+                    signedHeaders, payloadHash, signature)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
+    private boolean signatureMatches(ContainerRequestContext ctx, URI requestUri, String host, String accessKeyId,
+                                     String secretKey, String scopeDate, String region, String amzDate,
+                                     String signedHeaders, String payloadHash, String signature) throws Exception {
         StringBuilder canonicalHeaders = new StringBuilder();
         for (String name : signedHeaders.split(";")) {
             String value = "host".equals(name) ? host : ctx.getHeaderString(name);
