@@ -34,6 +34,7 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.StepFunctionsTestClient.LAMBDA_TRUST;
 import static io.floci.aws.testing.StepFunctionsTestClient.STATES_TRUST;
 import static io.floci.aws.testing.StepFunctionsTestClient.allow;
+import static io.floci.aws.testing.StepFunctionsTestClient.policy;
 import static io.floci.aws.testing.StepFunctionsTestClient.trusting;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -390,6 +391,38 @@ class StepFunctionsSqsTaskIamIntegrationTest {
 
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         assertEquals("hello", queue.receive().getFirst().getBody());
+    }
+
+    /**
+     * A queue encrypted under a customer managed key: SQS encrypts what a send puts in it with the key, which the role
+     * must use as the send's own request does (kms:GenerateDataKey and kms:Decrypt, with the queue's ARN as the
+     * encryption context), as well as sqs:SendMessage.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"sqs:sendMessage", "aws-sdk:sqs:sendMessage"})
+    void anExecutionRoleSendingToAQueueUnderAKeyNeedsTheKeyToo(String integration) throws Exception {
+        String key = sfn().customerManagedKey(ACCOUNT);
+        SqsTestQueue queue = encryptedQueue(key);
+        String keyUse = policy(List.of(Map.of("Effect", "Allow", "Action", "sqs:SendMessage", "Resource", "*"),
+                Map.of("Effect", "Allow", "Action", List.of("kms:GenerateDataKey", "kms:Decrypt"), "Resource", key)));
+
+        Response refused = terminal(start(machine(jsonPathTask(integration, queue, null), role(STATES_TRUST, SEND)),
+                "{}"));
+
+        assertEquals("FAILED", refused.jsonPath().getString("status"), refused.asString());
+        assertTrue(refused.jsonPath().getString("cause").contains("kms:GenerateDataKey"), refused.asString());
+        assertEquals(0, queue.receive().size());
+        Response completed = terminal(start(machine(jsonPathTask(integration, queue, null),
+                role(STATES_TRUST, keyUse)), "{}"));
+        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+        assertEquals("hello", queue.receive().getFirst().getBody());
+    }
+
+    private SqsTestQueue encryptedQueue(String key) {
+        SqsTestQueue queue = SqsTestQueue.named(sqsService, ACCOUNT, REGION,
+                "sfn-sqs-kms-" + UUID.randomUUID().toString().substring(0, 8), Map.of("KmsMasterKeyId", key));
+        cleanup.register(queue::delete);
+        return queue;
     }
 
     private static String queuePolicy(String effect, String principal, String queueArn) {

@@ -33,6 +33,7 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.StepFunctionsTestClient.LAMBDA_TRUST;
 import static io.floci.aws.testing.StepFunctionsTestClient.STATES_TRUST;
 import static io.floci.aws.testing.StepFunctionsTestClient.allow;
+import static io.floci.aws.testing.StepFunctionsTestClient.policy;
 import static io.floci.aws.testing.StepFunctionsTestClient.trusting;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -718,6 +719,40 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
      *
      * @param source the event source its rule matches, for a bus
      */
+    /**
+     * A topic encrypted under a customer managed key: SNS encrypts what a publish puts in it with the key, which the role
+     * must use as the publish does (kms:GenerateDataKey and kms:Decrypt, with the topic's ARN as the encryption context),
+     * as well as sns:Publish.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"sns:publish", "aws-sdk:sns:publish"})
+    void aTopicUnderAKeyNeedsTheKeyToo(String integration) throws Exception {
+        String key = sfn().customerManagedKey(ACCOUNT);
+        String topicArn = encryptedTopic(key);
+        Target target = new Target(integration.startsWith("aws-sdk") ? "Sns.AuthorizationErrorException"
+                : "SNS.AuthorizationErrorException", "sns:Publish", topicArn,
+                Map.of("TopicArn", topicArn, "Message", "hello"), null, null, null);
+        String keyUse = policy(List.of(Map.of("Effect", "Allow", "Action", "sns:Publish", "Resource", "*"),
+                Map.of("Effect", "Allow", "Action", List.of("kms:GenerateDataKey", "kms:Decrypt"), "Resource", key)));
+
+        Response refused = terminal(start(machine(jsonPathTask(target, null), role(STATES_TRUST, PUBLISH_ANY)), "{}"));
+
+        assertEquals("FAILED", refused.jsonPath().getString("status"), refused.asString());
+        assertTrue(refused.jsonPath().getString("cause").contains("kms:GenerateDataKey"), refused.asString());
+        Response completed = terminal(start(machine(jsonPathTask(target, null), role(STATES_TRUST, keyUse)), "{}"));
+        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+    }
+
+    private String encryptedTopic(String key) {
+        String name = "sfn-iam-kms-" + UUID.randomUUID();
+        String topicArn = EnforcementFixtures.query(baseUri.getPort(), auth(ACCOUNT, "sns"), "CreateTopic",
+                        "Name", name, "Attributes.entry.1.key", "KmsMasterKeyId", "Attributes.entry.1.value", key)
+                .statusCode(200).extract().path("CreateTopicResponse.CreateTopicResult.TopicArn");
+        cleanup.register(() -> EnforcementFixtures.removeByArn(baseUri.getPort(), auth(ACCOUNT, "sns"),
+                "DeleteTopic", "TopicArn", topicArn));
+        return topicArn;
+    }
+
     private record Target(String error, String action, String resourceArn, Map<String, Object> arguments,
                           Map<String, Object> tokenArguments, SqsTestQueue sink, String source) {
     }

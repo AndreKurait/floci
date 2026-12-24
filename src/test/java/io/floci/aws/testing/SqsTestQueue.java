@@ -45,7 +45,14 @@ public final class SqsTestQueue {
 
     /** Creates a queue named {@code name}, so two accounts can each hold one of the same name. */
     public static SqsTestQueue named(SqsService sqsService, String account, String region, String name) {
-        String url = RequestScopes.callAs(account, () -> sqsService.createQueue(name, Map.of(), region).getQueueUrl());
+        return named(sqsService, account, region, name, Map.of());
+    }
+
+    /** Creates a queue named {@code name} with {@code attributes}, such as a {@code KmsMasterKeyId} to encrypt it. */
+    public static SqsTestQueue named(SqsService sqsService, String account, String region, String name,
+                                     Map<String, String> attributes) {
+        String url = RequestScopes.callAs(account,
+                () -> sqsService.createQueue(name, attributes, region).getQueueUrl());
         return new SqsTestQueue(sqsService, account, region, url);
     }
 
