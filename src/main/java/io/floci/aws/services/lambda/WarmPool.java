@@ -1131,6 +1131,11 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         return provisioned == null ? null : provisioned.acquire(fn, qualifier);
     }
 
+    /** How much provisioned concurrency the version or alias has configured, 0 for none. */
+    int configuredProvisionedConcurrency(LambdaFunction fn, String qualifier) {
+        return provisioned == null ? 0 : provisioned.configured(fn, qualifier);
+    }
+
     void deleteProvisionedFunction(LambdaFunction fn) {
         if (provisioned != null) {
             provisioned.deleteFunction(fn);

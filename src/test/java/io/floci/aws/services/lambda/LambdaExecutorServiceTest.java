@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
+import io.floci.aws.services.cloudwatch.metrics.MetricSamples;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
 import io.floci.aws.services.lambda.model.ContainerState;
@@ -41,6 +42,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -1852,6 +1854,31 @@ class LambdaExecutorServiceTest {
         assertEquals(0, own.concurrent());
     }
 
+    // Catches: a run on provisioned concurrency and one that spilled over counted alike.
+    @Test
+    void syncInvocations_ofAnAliasWithProvisionedConcurrency_areCountedByWhatTheyRanOn() {
+        fn.setVersion("1");
+        LambdaInvocationActivity activity = new LambdaInvocationActivity();
+        RuntimeApiServer rtas = mock(RuntimeApiServer.class);
+        ContainerHandle handle = new ContainerHandle("cid-metric", "test-fn", rtas, ContainerState.WARM);
+        when(warmPool.configuredProvisionedConcurrency(fn, "live")).thenReturn(1);
+        when(warmPool.acquireProvisioned(fn, "live")).thenReturn(handle).thenReturn(null);
+        when(concurrencyLimiter.acquireProvisioned(fn)).thenReturn(() -> {});
+        when(warmPool.acquire(fn, "live")).thenReturn(handle);
+        dispatchAndCompleteAfter(rtas, Duration.ofMillis(400), "req-metric");
+        LambdaExecutorService executor = activityExecutor(activity);
+
+        for (int run = 0; run < 2; run++) {
+            executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse, 0, "live");
+        }
+
+        Map<String, MetricSamples> provisioned = functionSeries(activity)
+                .get(new LambdaInvocationActivity.Dimensions("test-fn:live", null)).provisioned();
+        assertEquals(1, provisioned.get("ProvisionedConcurrencyInvocations").sum());
+        assertEquals(1, provisioned.get("ProvisionedConcurrencySpilloverInvocations").sum());
+        assertEquals(1, provisioned.get("ProvisionedConcurrentExecutions").sum(), "nothing used it at the second run");
+    }
+
     // Catches: a launch refused by Lambda's Docker budget missing from Throttles, or leaving its place in the concurrency.
     @Test
     void syncInvocation_overTheDockerBudget_isCountedAsThrottledAndReleasesItsConcurrency() {
@@ -1875,9 +1902,14 @@ class LambdaExecutorServiceTest {
 
     /** What the function's own series saw; draining it leaves what is still running for the next call. */
     private static LambdaInvocationActivity.Snapshot ownSeries(LambdaInvocationActivity activity) {
+        return functionSeries(activity).get(LambdaInvocationActivity.Dimensions.NONE);
+    }
+
+    private static Map<LambdaInvocationActivity.Dimensions, LambdaInvocationActivity.Snapshot> functionSeries(
+            LambdaInvocationActivity activity) {
         return activity.drain().stream()
                 .filter(drained -> "test-fn".equals(drained.subject().functionName())).findFirst().orElseThrow()
-                .series().get(LambdaInvocationActivity.Dimensions.NONE);
+                .series();
     }
 
     private LambdaExecutorService retryingExecutor(AsyncInvokeDestinationRouter router, LambdaService lambdaService,

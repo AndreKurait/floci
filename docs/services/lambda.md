@@ -182,21 +182,29 @@ them with no `PutMetricData`.
 | `Throttles` | `Count` | Requests turned away by the function's concurrency or by Floci's Docker budget for Lambda; each throttled attempt of an asynchronous event counts |
 | `Duration` | `Milliseconds` | How long the runtime had the invocation, from its dispatch to its answer; a timed out run reports its `Timeout` |
 | `ConcurrentExecutions` | `Count` | The most invocations that ran at once in the minute, read with the `Maximum` statistic |
+| `ProvisionedConcurrencyInvocations` | `Count` | Invocations of a version or alias with provisioned concurrency that ran on it |
+| `ProvisionedConcurrencySpilloverInvocations` | `Count` | Those that ran on demand because all of it was in use |
+| `ProvisionedConcurrentExecutions` | `Count` | How many invocations were using it, at each invocation |
+| `ProvisionedConcurrencyUtilization` | `Count` | That number divided by the configured one, from 0 to 1 |
 
 Each is published on `FunctionName`; on `FunctionName` and `Resource`, which is the function's name for an
 unqualified call and `name:qualifier` for a version or alias; on `FunctionName`, `Resource` and
 `ExecutedVersion` for a call by alias, with the version the alias ran; and with no dimension, across all the
-functions of the account's Region. Synchronous and asynchronous invocations, and the attempts that retry
-one, all count. A function nothing happened to in the minute
+functions of the account's Region. The four of provisioned concurrency are published on `FunctionName` and
+`Resource` alone. Synchronous and asynchronous invocations, and the attempts that retry one, all count.
+
+[Target tracking](applicationautoscaling.md) of Application Auto Scaling reads `ProvisionedConcurrencyUtilization`, so
+such a policy changes the provisioned concurrency of a version or alias by itself when it is invoked, as on AWS.
+
+A function nothing happened to in the minute
 publishes nothing, so an alarm sees missing data for it. `FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED=false`
 switches the publisher off, and the published function also appears under `AWS::Lambda::Function` for
 CloudWatch OTel enrichment.
 
 !!! note "Limits"
-    `ProvisionedConcurrencyInvocations`, `ProvisionedConcurrencySpilloverInvocations`,
-    `ProvisionedConcurrentExecutions`, `ProvisionedConcurrencyUtilization`, `UnreservedConcurrentExecutions`,
-    `ClaimedAccountConcurrency`, `DeadLetterErrors`, `DestinationDeliveryFailures`, `AsyncEventsReceived`,
-    `AsyncEventAge`, `AsyncEventsDropped` and `RecursiveInvocationsDropped` are not published.
+    `UnreservedConcurrentExecutions`, `ClaimedAccountConcurrency`, `DeadLetterErrors`,
+    `DestinationDeliveryFailures`, `AsyncEventsReceived`, `AsyncEventAge`, `AsyncEventsDropped` and
+    `RecursiveInvocationsDropped` are not published.
 
 ### Runtime management configuration
 

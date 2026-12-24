@@ -402,6 +402,14 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
         }
     }
 
+    /** How much the version or alias has configured, 0 for none. */
+    int configured(LambdaFunction fn, String qualifier) {
+        synchronized (lock) {
+            Allocation allocation = qualifier == null ? null : allocations.get(baseArn(fn) + ":" + qualifier);
+            return allocation == null ? 0 : allocation.configuration.requested();
+        }
+    }
+
     /** Returns null when the matching allocation has no idle capacity: on-demand execution may spill over. */
     ContainerHandle acquire(LambdaFunction fn, String qualifier) {
         if (qualifier == null) {
