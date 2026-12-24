@@ -13,6 +13,8 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -396,6 +398,30 @@ class SecurityGroupFirewallRetirementTest {
         manager.unregister("eni-0");
 
         assertEquals(List.of(true), deleted);
+    }
+
+    /** A routing pass that cannot find an interface of a running namespace fails, and closes the others. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void onlyAWithdrawnNamespaceLosesItsInterfacesBeforeDockerRemovesIt(boolean withdrawn) {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        when(routing.prepareNamespaceRemoval(fixture.helper(0))).thenReturn(withdrawn);
+        @SuppressWarnings("unchecked")
+        Instance<VpcRoutingManager> routingInstance = mock(Instance.class);
+        when(routingInstance.get()).thenReturn(routing);
+        manager.vpcRouting = routingInstance;
+        manager.register(fixture.endpoint(0), fixture.helper(0), Map.of());
+        List<Boolean> deleted = new ArrayList<>();
+        doAnswer(call -> {
+            deleted.add(fixture.deletedInterfaces(fixture.helper(0)));
+            return null;
+        }).when(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
+
+        manager.unregister("eni-0");
+
+        assertEquals(List.of(withdrawn), deleted);
     }
 
     @Test

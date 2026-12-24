@@ -349,6 +349,32 @@ class VpcRoutingArrivalBurstTest {
         assertEquals(List.of("helper-1"), written(4));
     }
 
+    /** An instance can be terminated while its launch waits for its routes. */
+    @Test
+    void aNamespaceThatIsWithdrawnWhileItArrivesIsWrittenToByNoPass() throws Exception {
+        registerOneByOne(1);
+        CompletableFuture<Void> arrival;
+        synchronized (manager) {
+            arrival = register(1);
+            waitUntil(() -> waiting() == 1);
+            assertTrue(manager.prepareNamespaceRemoval("helper-1"));
+        }
+        arrival.get(15, TimeUnit.SECONDS);
+        manager.reconcile();
+
+        assertEquals(List.of("helper-0"), routed);
+        manager.unregister(ACCOUNT, REGION, "eni-1");
+    }
+
+    @Test
+    void onlyANamespaceThatIsRoutedHereCanBeWithdrawn() throws Exception {
+        registerOneByOne(1);
+        assertTrue(manager.prepareNamespaceRemoval("helper-0"));
+        assertFalse(manager.prepareNamespaceRemoval("helper-1"), "it may still arrive");
+        when(config.network().vpcRouting().enabled()).thenReturn(false);
+        assertTrue(manager.prepareNamespaceRemoval("helper-1"), "without routing nothing arrives");
+    }
+
     // Catches: a policy change taken as made by the pass it waited for, which the shutdown ended.
     @Test
     void aPolicyChangeThatWaitedForAPassTheShutdownEndsStillReachesEveryNamespace() throws Exception {
