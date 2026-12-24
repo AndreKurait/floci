@@ -110,14 +110,14 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
     void authorizationScopesTheTemplateDropsReadBackEmpty() {
         String stackName = "route-scopes-drop-stack";
         stackAction("CreateStack", stackName,
-                template(",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":{\"Ref\":\"Authorizer\"},"
+                template(",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":{\"Ref\":\"JwtAuthorizer\"},"
                         + "\"AuthorizationScopes\":[\"read\"]", ""));
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         assertEquals(List.of("read"), route(apiGatewayV2Service, stack(cloudFormationService, stackName))
                 .getAuthorizationScopes());
 
         stackAction("UpdateStack", stackName,
-                template(",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":{\"Ref\":\"Authorizer\"}", ""));
+                template(",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":{\"Ref\":\"JwtAuthorizer\"}", ""));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         List<String> scopes = route(apiGatewayV2Service, stack(cloudFormationService, stackName))
@@ -350,9 +350,9 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
     }
 
     /**
-     * An HTTP API, a REQUEST authorizer and a route, with no container involved. {@code routeSettings}
-     * and {@code authorizerSettings} add properties to the route and the authorizer, as JSON fragments
-     * that start with a comma.
+     * An HTTP API, a REQUEST authorizer, a JWT authorizer and a route, with no container involved.
+     * {@code routeSettings} and {@code authorizerSettings} add properties to the route and the REQUEST
+     * authorizer, as JSON fragments that start with a comma.
      */
     private static String template(String routeSettings, String authorizerSettings) {
         return """
@@ -363,6 +363,10 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
                   "Authorizer":{"Type":"AWS::ApiGatewayV2::Authorizer","Properties":{
                     "ApiId":{"Ref":"HttpApi"},"Name":"auth","AuthorizerType":"REQUEST",
                     "AuthorizerUri":"%s","AuthorizerPayloadFormatVersion":"2.0"%s}},
+                  "JwtAuthorizer":{"Type":"AWS::ApiGatewayV2::Authorizer","Properties":{
+                    "ApiId":{"Ref":"HttpApi"},"Name":"jwt","AuthorizerType":"JWT",
+                    "IdentitySource":["$request.header.Authorization"],
+                    "JwtConfiguration":{"Audience":["aud"],"Issuer":"https://issuer.example"}}},
                   "Route":{"Type":"AWS::ApiGatewayV2::Route","Properties":{
                     "ApiId":{"Ref":"HttpApi"},"RouteKey":"GET /items"%s}}}}
                 """.formatted(LAMBDA_URI, authorizerSettings, routeSettings);

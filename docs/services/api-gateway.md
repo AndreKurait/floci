@@ -1619,6 +1619,11 @@ Routes carrying `authorizationType: AWS_IAM`: including those an OpenAPI import 
 `awsSigv4` security scheme: require a signed caller; see
 [IAM Authorization](#iam-authorization).
 
+CreateRoute and UpdateRoute refuse a `JWT` route that names no `JWT` authorizer of its API and a
+`CUSTOM` route that names no authorizer of its API, with `400` `BadRequestException`, and store
+nothing. A route stored by an earlier version that names none answers every request with `500`, and so
+does a `CUSTOM` route whose authorizer is not a Lambda `REQUEST` one.
+
 A route with a JWT authorizer and `authorizationScopes` takes only a token whose `scp` or `scope` claim
 has at least one of them, and answers any other valid token with `403`
 ([AWS documentation](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-jwt-authorizer.html)).

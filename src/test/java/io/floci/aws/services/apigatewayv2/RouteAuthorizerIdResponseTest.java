@@ -4,13 +4,19 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
+import static io.floci.aws.services.apigatewayv2.ApiGatewayV2DeleteApiCascadeTest.createApi;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 /**
  * Regression coverage for the HTTP API v2 management API returning {@code authorizerId}
@@ -21,6 +27,58 @@ import static org.hamcrest.Matchers.hasItem;
  */
 @QuarkusTest
 class RouteAuthorizerIdResponseTest {
+
+    private static final String JWT_REFUSAL =
+            "Invalid authorizer ID specified. Setting the authorization type to JWT requires a valid JWT authorizer.";
+    private static final String CUSTOM_REFUSAL = "Invalid authorizer ID specified. Setting the authorization type to "
+            + "CUSTOM or COGNITO_USER_POOLS requires a valid authorizer.";
+
+    private static String createJwtAuthorizer(String apiId) {
+        return given()
+                .contentType(ContentType.JSON)
+                .body(Map.of("authorizerType", "JWT", "name", "jwt-authz",
+                        "identitySource", List.of("$request.header.Authorization"),
+                        "jwtConfiguration", Map.of("issuer", "https://example.com", "audience", List.of("api"))))
+                .when().post("/v2/apis/" + apiId + "/authorizers")
+                .then().statusCode(201)
+                .extract().path("authorizerId");
+    }
+
+    private static String createRequestAuthorizer(String apiId) {
+        return given()
+                .contentType(ContentType.JSON)
+                .body(Map.of("authorizerType", "REQUEST", "name", "request-authz",
+                        "identitySource", List.of("$request.header.Authorization"),
+                        "authorizerUri", "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
+                                + "arn:aws:lambda:us-east-1:000000000000:function:decide/invocations",
+                        "authorizerPayloadFormatVersion", "2.0"))
+                .when().post("/v2/apis/" + apiId + "/authorizers")
+                .then().statusCode(201)
+                .extract().path("authorizerId");
+    }
+
+    /**
+     * The ID a request names for its authorizer: none, one that was never created, a REQUEST one, or a JWT one
+     * of another API.
+     */
+    private static String authorizerNamed(String apiId, String kind) {
+        return switch (kind) {
+            case "none" -> null;
+            case "unknown" -> "nonexistent123";
+            case "other" -> createJwtAuthorizer(createApi("authz-other-api"));
+            default -> createRequestAuthorizer(apiId);
+        };
+    }
+
+    private static Map<String, String> routeRequest(String authorizationType, String authorizerId) {
+        Map<String, String> route = new HashMap<>();
+        route.put("routeKey", "GET /undecided");
+        route.put("authorizationType", authorizationType);
+        if (authorizerId != null) {
+            route.put("authorizerId", authorizerId);
+        }
+        return route;
+    }
 
     @Test
     void authorizerIdReturnedFromCreateGetAndList() {
@@ -134,14 +192,8 @@ class RouteAuthorizerIdResponseTest {
         // Route scopes arrive as a JSON array; a non-string element (legal JSON, invalid input)
         // used to survive the unchecked List<String> cast and blow up with ClassCastException
         // when the response was serialized. They are now normalized to strings at ingestion.
-        String apiId = given()
-                .contentType(ContentType.JSON)
-                .body("""
-                        {"name":"authz-route-scope-norm","protocolType":"HTTP"}
-                        """)
-                .when().post("/v2/apis")
-                .then().statusCode(201)
-                .extract().path("apiId");
+        String apiId = createApi("authz-route-scope-norm");
+        String authorizerId = createJwtAuthorizer(apiId);
 
         given()
                 .contentType(ContentType.JSON)
@@ -149,10 +201,10 @@ class RouteAuthorizerIdResponseTest {
                         {
                           "routeKey":"GET /norm",
                           "authorizationType":"JWT",
-                          "authorizerId":"auth-1",
+                          "authorizerId":"%s",
                           "authorizationScopes":["orders/read", 42]
                         }
-                        """)
+                        """.formatted(authorizerId))
                 .when().post("/v2/apis/" + apiId + "/routes")
                 .then().statusCode(201)
                 .body("authorizationScopes", equalTo(List.of("orders/read", "42")));
@@ -163,14 +215,8 @@ class RouteAuthorizerIdResponseTest {
         // A present-but-non-array value must 400, not be treated as absent: silently
         // mapping it to null would create the route without scope enforcement, or
         // clear the scopes of an existing route on update.
-        String apiId = given()
-                .contentType(ContentType.JSON)
-                .body("""
-                        {"name":"authz-route-scope-badreq","protocolType":"HTTP"}
-                        """)
-                .when().post("/v2/apis")
-                .then().statusCode(201)
-                .extract().path("apiId");
+        String apiId = createApi("authz-route-scope-badreq");
+        String authorizerId = createJwtAuthorizer(apiId);
 
         given()
                 .contentType(ContentType.JSON)
@@ -178,10 +224,10 @@ class RouteAuthorizerIdResponseTest {
                         {
                           "routeKey":"GET /bad",
                           "authorizationType":"JWT",
-                          "authorizerId":"auth-1",
+                          "authorizerId":"%s",
                           "authorizationScopes":"orders/read"
                         }
-                        """)
+                        """.formatted(authorizerId))
                 .when().post("/v2/apis/" + apiId + "/routes")
                 .then().statusCode(400);
 
@@ -191,10 +237,10 @@ class RouteAuthorizerIdResponseTest {
                         {
                           "routeKey":"GET /guarded",
                           "authorizationType":"JWT",
-                          "authorizerId":"auth-1",
+                          "authorizerId":"%s",
                           "authorizationScopes":["orders/read"]
                         }
-                        """)
+                        """.formatted(authorizerId))
                 .when().post("/v2/apis/" + apiId + "/routes")
                 .then().statusCode(201)
                 .extract().path("routeId");
@@ -294,19 +340,13 @@ class RouteAuthorizerIdResponseTest {
     @ParameterizedTest
     @ValueSource(strings = {"NONE", "AWS_IAM", "CUSTOM"})
     void updateRouteRefusesScopesThatItsAuthorizationDoesNotCheck(String authorizationType) {
-        String apiId = given()
-                .contentType(ContentType.JSON)
-                .body("""
-                        {"name":"authz-route-update-scope-type","protocolType":"HTTP"}
-                        """)
-                .when().post("/v2/apis")
-                .then().statusCode(201)
-                .extract().path("apiId");
+        String apiId = createApi("authz-route-update-scope-type");
+        String authorizerId = createJwtAuthorizer(apiId);
         String routeId = given()
                 .contentType(ContentType.JSON)
                 .body("""
-                        {"routeKey":"GET /update-scoped","authorizationType":"JWT","authorizerId":"auth-1"}
-                        """)
+                        {"routeKey":"GET /update-scoped","authorizationType":"JWT","authorizerId":"%s"}
+                        """.formatted(authorizerId))
                 .when().post("/v2/apis/" + apiId + "/routes")
                 .then().statusCode(201)
                 .extract().path("routeId");
@@ -314,8 +354,8 @@ class RouteAuthorizerIdResponseTest {
         given()
                 .contentType(ContentType.JSON)
                 .body("""
-                        {"authorizationType":"%s","authorizerId":"auth-1","authorizationScopes":["orders/read"]}
-                        """.formatted(authorizationType))
+                        {"authorizationType":"%s","authorizerId":"%s","authorizationScopes":["orders/read"]}
+                        """.formatted(authorizationType, authorizerId))
                 .when().patch("/v2/apis/" + apiId + "/routes/" + routeId)
                 .then().statusCode(400)
                 .body("message", equalTo("Invalid Route authorization type specified. Authorization Scopes are only "
@@ -363,19 +403,14 @@ class RouteAuthorizerIdResponseTest {
     @Test
     void updateRouteLeavingJwtClearsItsScopesTogether() {
         // The scopes go with the type they are checked for: a route moved off JWT in the same update may drop them.
-        String apiId = given()
-                .contentType(ContentType.JSON)
-                .body("""
-                        {"name":"authz-route-update-leave-jwt","protocolType":"HTTP"}
-                        """)
-                .when().post("/v2/apis")
-                .then().statusCode(201)
-                .extract().path("apiId");
+        String apiId = createApi("authz-route-update-leave-jwt");
+        String authorizerId = createJwtAuthorizer(apiId);
         String routeId = given()
                 .contentType(ContentType.JSON)
                 .body("""
-                        {"routeKey":"GET /leaving","authorizationType":"JWT","authorizerId":"auth-1","authorizationScopes":["orders/read"]}
-                        """)
+                        {"routeKey":"GET /leaving","authorizationType":"JWT","authorizerId":"%s",
+                         "authorizationScopes":["orders/read"]}
+                        """.formatted(authorizerId))
                 .when().post("/v2/apis/" + apiId + "/routes")
                 .then().statusCode(201)
                 .extract().path("routeId");
@@ -391,25 +426,16 @@ class RouteAuthorizerIdResponseTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"JWT", "CUSTOM"})
-    void createRouteRefusesAJwtOrCustomRouteThatNamesNoAuthorizer(String authorizationType) {
-        // Such a route has no authorizer to check a request with, so it would be served with no check.
-        String apiId = given()
-                .contentType(ContentType.JSON)
-                .body("""
-                        {"name":"authz-route-no-authorizer","protocolType":"HTTP"}
-                        """)
-                .when().post("/v2/apis")
-                .then().statusCode(201)
-                .extract().path("apiId");
+    @CsvSource({"JWT,none", "JWT,request", "JWT,other", "CUSTOM,unknown", "CUSTOM,none"})
+    void createRouteRefusesAnAuthorizerThatCannotDecide(String authorizationType, String kind) {
+        String apiId = createApi("authz-route-create-refused");
 
         given()
                 .contentType(ContentType.JSON)
-                .body("""
-                        {"routeKey":"GET /unguarded","authorizationType":"%s"}
-                        """.formatted(authorizationType))
+                .body(routeRequest(authorizationType, authorizerNamed(apiId, kind)))
                 .when().post("/v2/apis/" + apiId + "/routes")
-                .then().statusCode(400);
+                .then().statusCode(400)
+                .body("message", equalTo("JWT".equals(authorizationType) ? JWT_REFUSAL : CUSTOM_REFUSAL));
 
         given()
                 .when().get("/v2/apis/" + apiId + "/routes")
@@ -418,58 +444,46 @@ class RouteAuthorizerIdResponseTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"JWT", "CUSTOM"})
-    void updateRouteRefusesMakingARouteJwtOrCustomWithNoAuthorizer(String authorizationType) {
-        String apiId = given()
-                .contentType(ContentType.JSON)
-                .body("""
-                        {"name":"authz-route-update-no-authorizer","protocolType":"HTTP"}
-                        """)
-                .when().post("/v2/apis")
-                .then().statusCode(201)
-                .extract().path("apiId");
+    @CsvSource({"JWT,none", "JWT,request", "JWT,other", "CUSTOM,unknown", "CUSTOM,none"})
+    void updateRouteRefusesAnAuthorizerThatCannotDecide(String authorizationType, String kind) {
+        String apiId = createApi("authz-route-update-refused");
         String routeId = given()
                 .contentType(ContentType.JSON)
-                .body("""
-                        {"routeKey":"GET /open-then-guarded","authorizationType":"NONE"}
-                        """)
+                .body(routeRequest("NONE", null))
                 .when().post("/v2/apis/" + apiId + "/routes")
                 .then().statusCode(201)
                 .extract().path("routeId");
+        Map<String, String> update = routeRequest(authorizationType, authorizerNamed(apiId, kind));
+        update.remove("routeKey");
 
         given()
                 .contentType(ContentType.JSON)
-                .body("""
-                        {"authorizationType":"%s"}
-                        """.formatted(authorizationType))
+                .body(update)
                 .when().patch("/v2/apis/" + apiId + "/routes/" + routeId)
-                .then().statusCode(400);
+                .then().statusCode(400)
+                .body("message", equalTo("JWT".equals(authorizationType) ? JWT_REFUSAL : CUSTOM_REFUSAL));
 
         given()
                 .when().get("/v2/apis/" + apiId + "/routes/" + routeId)
                 .then().statusCode(200)
-                .body("authorizationType", equalTo("NONE"));
+                .body("authorizationType", equalTo("NONE"))
+                .body("authorizerId", nullValue());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"COGNITO_USER_POOLS", "custom", "NONSENSE"})
     void createRouteOnHttpApiRefusesAnAuthorizationTypeItDoesNotHave(String authorizationType) {
-        String apiId = given()
-                .contentType(ContentType.JSON)
-                .body("""
-                        {"name":"authz-route-http-type","protocolType":"HTTP"}
-                        """)
-                .when().post("/v2/apis")
-                .then().statusCode(201)
-                .extract().path("apiId");
+        String apiId = createApi("authz-route-http-type");
+        String authorizerId = createJwtAuthorizer(apiId);
 
         given()
                 .contentType(ContentType.JSON)
                 .body("""
-                        {"routeKey":"GET /typed","authorizationType":"%s","authorizerId":"auth-1"}
-                        """.formatted(authorizationType))
+                        {"routeKey":"GET /typed","authorizationType":"%s","authorizerId":"%s"}
+                        """.formatted(authorizationType, authorizerId))
                 .when().post("/v2/apis/" + apiId + "/routes")
-                .then().statusCode(400);
+                .then().statusCode(400)
+                .body("message", startsWith("Invalid Route authorization type specified"));
 
         given()
                 .when().get("/v2/apis/" + apiId + "/routes")
@@ -488,14 +502,16 @@ class RouteAuthorizerIdResponseTest {
                 .when().post("/v2/apis")
                 .then().statusCode(201)
                 .extract().path("apiId");
+        String authorizerId = createJwtAuthorizer(apiId);
 
         given()
                 .contentType(ContentType.JSON)
                 .body("""
-                        {"routeKey":"$connect","authorizationType":"JWT","authorizerId":"auth-1"}
-                        """)
+                        {"routeKey":"$connect","authorizationType":"JWT","authorizerId":"%s"}
+                        """.formatted(authorizerId))
                 .when().post("/v2/apis/" + apiId + "/routes")
-                .then().statusCode(400);
+                .then().statusCode(400)
+                .body("message", startsWith("Invalid Route authorization type specified"));
     }
 
     @Test

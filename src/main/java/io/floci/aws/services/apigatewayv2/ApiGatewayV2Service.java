@@ -37,7 +37,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -663,7 +662,7 @@ public class ApiGatewayV2Service {
         route.setAuthorizerId((String) request.get("authorizerId"));
         route.setAuthorizationScopes(toStringList(request.get("authorizationScopes")));
         requireScopesAllowed(route.getAuthorizationType(), route.getAuthorizationScopes());
-        requireAuthorizerFor(route.getAuthorizationType(), route.getAuthorizerId());
+        requireAuthorizerThatDecides(region, apiId, route.getAuthorizationType(), route.getAuthorizerId());
         requireRouteAuthorizationType(api.getProtocolType(), route.getAuthorizationType());
         route.setTarget((String) request.get("target"));
         route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
@@ -686,15 +685,26 @@ public class ApiGatewayV2Service {
     }
 
     /**
-     * Refuses a JWT or CUSTOM route that names no authorizer. Such a route has nothing to ask about a request, so a
-     * request to it would be served without any check.
+     * A route that is {@code JWT} or {@code CUSTOM} names an authorizer of its own API, a JWT one for {@code JWT}:
+     * AWS refuses a route that doesn't, with what it answers here, and stores none. Otherwise a request to the route
+     * would be served without any check.
      */
-    static void requireAuthorizerFor(String authorizationType, String authorizerId) {
-        if (("JWT".equalsIgnoreCase(authorizationType) || "CUSTOM".equalsIgnoreCase(authorizationType))
-                && (authorizerId == null || authorizerId.isBlank())) {
-            throw new AwsException("BadRequestException",
-                    "Invalid Route: a " + authorizationType.toUpperCase(Locale.ROOT)
-                            + " route needs an authorizerId, the authorizer that checks its requests", 400);
+    private void requireAuthorizerThatDecides(String region, String apiId, String authorizationType,
+                                              String authorizerId) {
+        boolean jwt = "JWT".equalsIgnoreCase(authorizationType);
+        if (!jwt && !"CUSTOM".equalsIgnoreCase(authorizationType)) {
+            return;
+        }
+        Authorizer authorizer = authorizerId == null ? null
+                : authorizerStore.get(authorizerKey(region, apiId, authorizerId)).orElse(null);
+        if (jwt && (authorizer == null || !"JWT".equalsIgnoreCase(authorizer.getAuthorizerType()))) {
+            throw new AwsException("BadRequestException", "Invalid authorizer ID specified. "
+                    + "Setting the authorization type to JWT requires a valid JWT authorizer.", 400);
+        }
+        if (!jwt && authorizer == null) {
+            throw new AwsException("BadRequestException", "Invalid authorizer ID specified. "
+                    + "Setting the authorization type to CUSTOM or COGNITO_USER_POOLS requires a valid authorizer.",
+                    400);
         }
     }
 
@@ -822,7 +832,7 @@ public class ApiGatewayV2Service {
                 && request.get("authorizationScopes") != null
                 ? toStringList(request.get("authorizationScopes")) : route.getAuthorizationScopes();
         requireScopesAllowed(authorizationType, authorizationScopes);
-        requireAuthorizerFor(authorizationType, authorizerId);
+        requireAuthorizerThatDecides(region, apiId, authorizationType, authorizerId);
 
         if (request.containsKey("routeKey") && request.get("routeKey") != null) {
             String requestedRouteKey = (String) request.get("routeKey");

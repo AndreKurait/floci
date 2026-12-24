@@ -111,7 +111,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
     @ValueSource(strings = {"JWT", "CUSTOM"})
     void routeAuthorizerIdDroppedWhileTheRouteStaysProtectedIsKeptAndTargetIsStillCleared(String type)
             throws Exception {
-        String authorizerId = createAuthorizerId();
+        String authorizerId = "JWT".equals(type) ? createJwtAuthorizerId() : createAuthorizerId();
         String declared = ",\"AuthorizationType\":\"" + type + "\",\"AuthorizerId\":\"" + authorizerId
                 + "\",\"Target\":\"integrations/int-1\"";
         StackResource created = createRoute(declared);
@@ -126,7 +126,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
 
     @Test
     void routeAuthorizerIdDroppedWhileTheTypeBecomesJwtIsKept() throws Exception {
-        String authorizerId = createAuthorizerId();
+        String authorizerId = createJwtAuthorizerId();
         String before = ",\"AuthorizationType\":\"AWS_IAM\",\"AuthorizerId\":\"" + authorizerId + "\"";
         StackResource created = createRoute(before);
 
@@ -140,7 +140,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
     @ParameterizedTest
     @ValueSource(strings = {",\"AuthorizationType\":\"NONE\"", ",\"AuthorizationType\":\"AWS_IAM\"", ""})
     void routeAuthorizerIdDroppedWhileTheRouteBecomesOpenOrIamIsCleared(String after) throws Exception {
-        String authorizerId = createAuthorizerId();
+        String authorizerId = createJwtAuthorizerId();
         String before = ",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":\"" + authorizerId + "\"";
         StackResource created = createRoute(before);
 
@@ -151,7 +151,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
 
     @Test
     void routeAuthorizationScopesDroppedFromTheTemplateReadBackAsAnEmptyList() throws Exception {
-        String authorizerId = createAuthorizerId();
+        String authorizerId = createJwtAuthorizerId();
         String declared = ",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":\"" + authorizerId
                 + "\",\"AuthorizationScopes\":[\"read\",\"write\"]";
         StackResource created = createRoute(declared);
@@ -218,7 +218,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
 
     @Test
     void changingTheAuthorizationTypeToNoneTogetherWithDroppingTheAuthorizerIdLeavesNoAuthorizer() throws Exception {
-        String authorizerId = createAuthorizerId();
+        String authorizerId = createJwtAuthorizerId();
         String declared = ",\"AuthorizationType\":\"JWT\",\"AuthorizerId\":\"" + authorizerId
                 + "\",\"AuthorizationScopes\":[\"read\"]";
         StackResource created = createRoute(declared);
@@ -522,6 +522,10 @@ class ApiGatewayV2RouteAuthorizerDropTest {
 
     private String createAuthorizerId() throws Exception {
         return createAuthorizer("").getPhysicalId();
+    }
+
+    private String createJwtAuthorizerId() throws Exception {
+        return createJwtAuthorizer(JWT_CONFIGURATION).getPhysicalId();
     }
 
     private Route route(StackResource resource) {
