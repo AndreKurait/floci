@@ -288,6 +288,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private static final int DEFAULT_SERVICE_PAGE_SIZE = 10;
     public static final String STATUS_ACTIVE = "ACTIVE";
     public static final String STATUS_INACTIVE = "INACTIVE";
+    /** The task set of a service that its production traffic goes to. */
+    public static final String STATUS_PRIMARY = "PRIMARY";
     public static final String STATUS_DELETE_IN_PROGRESS = "DELETE_IN_PROGRESS";
     private static final String ATTACHMENT_STATUS_PRECREATED = "PRECREATED";
     private static final String ATTACHMENT_STATUS_ATTACHED = "ATTACHED";
@@ -309,9 +311,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private final Map<String, AwaitingInstance> awaitingInstances = new HashMap<>();
     private EcsCapacityProviderStore capacityProviders;
     // taskSetArn → TaskSet
-    private final Map<String, TaskSet> taskSets = new ConcurrentHashMap<>();
-    /** Ids of the CodeDeploy task sets that run tasks of their own; task state is in memory only, so is this. */
-    private final Set<String> scheduledTaskSetIds = ConcurrentHashMap.newKeySet();
+    private Map<String, TaskSet> taskSets = new ConcurrentHashMap<>();
+    private AccountAwareStorageBackend<TaskSet> taskSetsStore;
     // Serializes create/update/delete of one service key (region, cluster, name). A fixed set of
     // stripes, never cleared, so unknown or failed names retain nothing and a state reset cannot
     // hand a same-key call a different lock than one still held by an in-flight call.
@@ -493,6 +494,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         this.servicesStore = storageFactory.create("ecs", "ecs-services.json",
                 new TypeReference<Map<String, EcsServiceModel>>() {});
         this.services = writeLocked(new StorageBackedMap<>(this.servicesStore));
+        this.taskSetsStore = storageFactory.create("ecs", "ecs-task-sets.json",
+                new TypeReference<Map<String, TaskSet>>() {});
+        this.taskSets = writeLocked(new StorageBackedMap<>(this.taskSetsStore));
         this.capacityProviders = new EcsCapacityProviderStore(regionResolver, storageFactory.create(
                 "ecs", "ecs-capacity-providers.json", new TypeReference<Map<String, CapacityProvider>>() {}));
         this.attributes = storageBacked("ecs-attributes.json",
@@ -678,8 +682,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (awaitingInstances) {
             awaitingInstances.clear();
         }
-        taskSets.clear();
-        scheduledTaskSetIds.clear();
         serviceDeployments.clear();
         serviceRevisions.clear();
         inProgressEmitted.clear();
@@ -717,8 +719,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         tasks.keySet().removeIf(arn -> isIn(accountId, arn));
         containerInstances.values().removeIf(instance -> isIn(accountId, instance.getContainerInstanceArn()));
-        taskSets.values().removeIf(taskSet -> isIn(accountId, taskSet.getTaskSetArn())
-                && forgetScheduled(taskSet.getId()));
         serviceDeployments.keySet().removeIf(arn -> isIn(accountId, arn));
         serviceRevisions.keySet().removeIf(arn -> isIn(accountId, arn));
         launchFailures.keySet().removeIf(arn -> isIn(accountId, arn));
@@ -727,11 +727,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (capacityProviders != null) {
             capacityProviders.forgetAccount(accountId);
         }
-    }
-
-    private boolean forgetScheduled(String taskSetId) {
-        scheduledTaskSetIds.remove(taskSetId);
-        return true;
     }
 
     private static boolean isIn(String accountId, String arn) {
@@ -778,6 +773,28 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (persistedServices > 0) {
             LOG.infov("Reconciling {0} persisted ECS service(s)", persistedServices);
         }
+        if (servicesStore != null) {
+            servicesStore.scanAllAccountEntries(key -> true).forEach(this::restoreInitialTaskSet);
+        }
+    }
+
+    /** Gives a CodeDeploy service that a version without stored task sets left the one its scheduler runs. */
+    private void restoreInitialTaskSet(AccountAwareStorageBackend.AccountEntry<EcsServiceModel> entry) {
+        EcsServiceModel svc = entry.value();
+        if (!"CODE_DEPLOY".equals(svc.getDeploymentController()) || !STATUS_ACTIVE.equals(svc.getStatus())
+                || svc.getServiceArn() == null) {
+            return;
+        }
+        RequestScopes.runAs(entry.accountId(), () -> {
+            try {
+                if (taskSetsFor(svc).isEmpty()) {
+                    String region = extractRegionFromServiceKey(entry.key());
+                    createInitialTaskSet(svc, resolveClusterOrDefault(svc.getClusterArn(), region), region);
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not restore the primary task set of ECS service {0}", svc.getServiceArn());
+            }
+        });
     }
 
     boolean isReconcilerShutdown() {
@@ -3133,10 +3150,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     private List<EcsLoadBalancer> loadBalancersOf(EcsTask task, EcsServiceModel svc) {
         if (runsForPendingTaskSet(task, svc)) {
-            return taskSets.values().stream()
-                    .filter(ts -> task.getDeploymentId().equals(ts.getId())
-                            && svc.getServiceArn().equals(ts.getServiceArn()))
-                    .findFirst()
+            return Optional.ofNullable(taskSets.get(taskSetArn(svc.getServiceArn(), task.getDeploymentId())))
                     .map(TaskSet::getLoadBalancers)
                     .orElse(List.of());
         }
@@ -4385,7 +4399,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (serviceArn != null) {
                 serviceDeployments.values().removeIf(d -> serviceArn.equals(d.getServiceArn()));
                 serviceRevisions.values().removeIf(r -> serviceArn.equals(r.getServiceArn()));
-                taskSets.values().removeIf(ts -> serviceArn.equals(ts.getServiceArn()));
+                taskSets.values().stream().filter(ts -> serviceArn.equals(ts.getServiceArn()))
+                        .map(TaskSet::getTaskSetArn).toList().forEach(taskSets::remove);
                 launchFailures.remove(serviceArn);
                 unplaced.remove(serviceArn);
             }
@@ -4677,7 +4692,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             case CAPACITY_PROVIDER -> Optional.ofNullable(capacityProviders.find(arn, region))
                     .map(provider -> tagsOrNone(provider.getTags()));
             case TASK -> Optional.ofNullable(tasks.get(arn)).map(task -> tagsOrNone(task.getTags()));
-            case TASK_SET -> Optional.ofNullable(taskSets.get(arn))
+            case TASK_SET -> readInAccount(taskSetsStore, taskSets, account, arn)
                     .filter(ts -> arn.equals(ts.getTaskSetArn())).map(ts -> tagsOrNone(ts.getTags()));
             // Kept under its cluster's ARN, which the instance's names: the cluster's name, in the same coordinates.
             case CONTAINER_INSTANCE -> idSlash < 0 ? Optional.empty()
@@ -4789,7 +4804,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Writes back a tag mutation to the owning durable map. Tasks, task sets and container instances are
+    /** Writes back a tag mutation to the owning durable map. Tasks and container instances are
      *  transient (not persisted), so they need no write-back. */
     private void persistTaggedResource(Object resource) {
         switch (resource) {
@@ -4797,7 +4812,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             case TaskDefinition td -> persistByArn(taskDefinitions, td, TaskDefinition::getTaskDefinitionArn);
             case EcsServiceModel s -> persistByArn(services, s, EcsServiceModel::getServiceArn);
             case CapacityProvider cp -> capacityProviders.save(cp);
-            default -> { /* EcsTask / ContainerInstance / TaskSet are transient */ }
+            case TaskSet ts -> taskSets.put(ts.getTaskSetArn(), ts);
+            default -> { /* EcsTask / ContainerInstance are transient */ }
         }
     }
 
@@ -5968,7 +5984,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (!"CODE_DEPLOY".equals(svc.getDeploymentController())) {
             return ts;
         }
-        scheduledTaskSetIds.add(ts.getId());
+        ts.setScheduled(true);
+        taskSets.put(ts.getTaskSetArn(), ts);
         int desired = ts.getComputedDesiredCount();
         List<CapacityProviderStrategyItem> strategy = ts.getCapacityProviderStrategy();
         List<Placement> placements = strategy != null && !strategy.isEmpty()
@@ -6006,7 +6023,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
         EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region);
         TaskSet ts = resolveTaskSetOrThrow(svc, taskSetRef);
-        return !scheduledTaskSetIds.contains(ts.getId()) || ts.getRunningCount() >= ts.getComputedDesiredCount();
+        return !ts.isScheduled() || ts.getRunningCount() >= ts.getComputedDesiredCount();
     }
 
     /** Stops a deleted task set's tasks at once, not waiting for the service's own tasks to be healthy. */
@@ -6048,8 +6065,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     private void createInitialTaskSet(EcsServiceModel svc, EcsCluster cluster, String region) {
         // The service scheduler already starts these tasks under this deployment ID.
-        TaskSet ts = newTaskSet(svc.getDeploymentId(), svc, cluster, svc.getTaskDefinition(), region);
-        ts.setStatus("PRIMARY");
+        TaskSet ts = newTaskSet(deploymentId(svc), svc, cluster, svc.getTaskDefinition(), region);
+        ts.setStatus(STATUS_PRIMARY);
         ts.setScaleUnit(SCALE_UNIT_PERCENT);
         ts.setScaleValue(100.0);
         ts.setCapacityProviderStrategy(svc.getCapacityProviderStrategy());
@@ -6068,7 +6085,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private void refreshScheduledTaskSet(TaskSet ts, EcsServiceModel svc) {
-        boolean schedulerOwned = ts.getId().equals(deploymentId(svc)) || scheduledTaskSetIds.contains(ts.getId());
+        boolean schedulerOwned = ts.getId().equals(deploymentId(svc)) || ts.isScheduled();
         if (!"CODE_DEPLOY".equals(svc.getDeploymentController()) || !schedulerOwned) {
             return;
         }
@@ -6144,6 +6161,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         ts.setUpdatedAt(clock.instant());
         applyTaskSetScale(ts, svc);
         refreshScheduledTaskSet(ts, svc);
+        taskSets.put(ts.getTaskSetArn(), ts);
         return ts;
     }
 
@@ -6164,8 +6182,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         ts.setStatus("DRAINING");
         ts.setUpdatedAt(clock.instant());
-        taskSets.remove(ts.getTaskSetArn());
-        if (scheduledTaskSetIds.remove(ts.getId()) && !ts.getId().equals(deploymentId(svc))) {
+        boolean removed = taskSets.remove(ts.getTaskSetArn()) != null;
+        if (removed && ts.isScheduled() && !ts.getId().equals(deploymentId(svc))) {
             stopTaskSetTasks(cluster, svc, ts.getId(), region);
         }
         return ts;
@@ -6227,16 +6245,44 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region);
         TaskSet primary = resolveTaskSetOrThrow(svc, primaryTaskSetRef);
 
-        taskSets.values().stream()
-                .filter(ts -> ts.getServiceArn().equals(svc.getServiceArn()))
-                .forEach(ts -> ts.setStatus(ts.getTaskSetArn().equals(primary.getTaskSetArn())
-                        ? "PRIMARY" : STATUS_ACTIVE));
-
         primary.setUpdatedAt(clock.instant());
-        if (scheduledTaskSetIds.contains(primary.getId()) && "CODE_DEPLOY".equals(svc.getDeploymentController())) {
+        Map<String, TaskSet> changed = new LinkedHashMap<>();
+        for (TaskSet ts : taskSetsFor(svc)) {
+            ts.setStatus(ts.getTaskSetArn().equals(primary.getTaskSetArn()) ? STATUS_PRIMARY : STATUS_ACTIVE);
+            changed.put(ts.getTaskSetArn(), ts);
+        }
+        storeTogether(changed);
+        if (primary.isScheduled() && "CODE_DEPLOY".equals(svc.getDeploymentController())) {
             adoptTaskSet(svc, primary);
         }
         return primary;
+    }
+
+    /** Stores the task sets in one write, so that a restart finds the service with one primary task set. */
+    private synchronized void storeTogether(Map<String, TaskSet> changed) {
+        if (taskSetsStore == null) {
+            taskSets.putAll(changed);
+        } else {
+            taskSetsStore.putAllAtomically(changed);
+        }
+    }
+
+    /**
+     * Whether a task set is its service's primary one, for a deployment that a restart interrupted. The restart can fall
+     * between the two writes of {@link #updateServicePrimaryTaskSet}, the task sets' status and the service's
+     * deployment. Then the task set of the service's deployment is made primary again, or, when that one is deleted
+     * already, the change is completed.
+     */
+    public boolean settlePrimaryTaskSet(String clusterRef, String serviceRef, String taskSetRef, String region) {
+        EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
+        EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), serviceRef, region);
+        TaskSet ts = resolveTaskSetOrThrow(svc, taskSetRef);
+        boolean deployed = ts.getId().equals(deploymentId(svc));
+        if (deployed != STATUS_PRIMARY.equals(ts.getStatus())) {
+            TaskSet current = deployed ? null : taskSets.get(taskSetArn(svc.getServiceArn(), deploymentId(svc)));
+            updateServicePrimaryTaskSet(clusterRef, serviceRef, (current == null ? ts : current).getId(), region);
+        }
+        return STATUS_PRIMARY.equals(ts.getStatus());
     }
 
     /**
@@ -7856,8 +7902,12 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     private boolean runsForPendingTaskSet(EcsTask task, EcsServiceModel svc) {
         String id = task.getDeploymentId();
-        return id != null && "CODE_DEPLOY".equals(svc.getDeploymentController())
-                && !id.equals(deploymentId(svc)) && scheduledTaskSetIds.contains(id);
+        if (id == null || svc.getServiceArn() == null || !"CODE_DEPLOY".equals(svc.getDeploymentController())
+                || id.equals(deploymentId(svc))) {
+            return false;
+        }
+        TaskSet ts = taskSets.get(taskSetArn(svc.getServiceArn(), id));
+        return ts != null && ts.isScheduled();
     }
 
     private static boolean ownedBy(EcsTask task, EcsServiceModel svc, EcsCluster cluster) {

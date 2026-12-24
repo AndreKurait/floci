@@ -413,7 +413,7 @@ public class CodeDeployService {
         }
         try {
             if (stored.ecsTraffic() != null) {
-                restoreInterruptedTraffic(stored);
+                putBackInterruptedEcsDeployment(stored);
             }
         } finally {
             end(deployment, outcome);
@@ -464,31 +464,49 @@ public class CodeDeployService {
     }
 
     /**
-     * Moves the listeners the deployment had begun to move back to the target group its service is in production with.
-     * ECS keeps no task set over a restart, so none is left to delete.
+     * Moves the traffic of an interrupted deployment back and then deletes the task set it had made. Neither when that
+     * is the service's primary one already, and the task set stays while a listener may still send traffic to it.
      */
-    private void restoreInterruptedTraffic(StoredDeployment stored) {
+    private void putBackInterruptedEcsDeployment(StoredDeployment stored) {
         EcsTraffic traffic = stored.ecsTraffic();
-        if (traffic.blueTargetGroupArn() == null || traffic.greenTargetGroupArn() == null) {
-            return;
-        }
         EcsService.ServiceTarget target = ecsService.findServiceTarget(traffic.clusterName(), traffic.serviceName(),
                 stored.region()).orElse(null);
         if (target == null) {
             return;
         }
+        GroupRole serviceRole = new GroupRole(traffic.serviceRoleArn(), traffic.deploymentGroupArn());
+        String deploymentId = stored.deployment().getDeploymentId();
+        TaskSet replacementTaskSet = ecsService.describeTaskSets(target.clusterName(), target.serviceName(), null,
+                stored.region()).stream().filter(ts -> deploymentId.equals(ts.getExternalId())).findFirst().orElse(null);
+        if (replacementTaskSet != null && ecsService.settlePrimaryTaskSet(target.clusterName(), target.serviceName(),
+                replacementTaskSet.getTaskSetArn(), stored.region())) {
+            return;
+        }
+        boolean restored = traffic.blueTargetGroupArn() == null || traffic.greenTargetGroupArn() == null
+                || restoreInterruptedTraffic(stored, target, serviceRole);
+        if (replacementTaskSet != null && restored) {
+            discardTaskSet(stored.region(), serviceRole, target, replacementTaskSet);
+        }
+    }
+
+    /** Moves the listeners the deployment had begun to move back to its service's production target group. */
+    private boolean restoreInterruptedTraffic(StoredDeployment stored, EcsService.ServiceTarget target,
+                                              GroupRole serviceRole) {
+        EcsTraffic traffic = stored.ecsTraffic();
         EcsLoadBalancer serving = servingLoadBalancer(target, traffic.blueTargetGroupArn(),
                 traffic.greenTargetGroupArn(), stored.region());
         boolean servesGreen = serving != null && serving.getTargetGroupArn().equals(traffic.greenTargetGroupArn());
         String production = servesGreen ? traffic.greenTargetGroupArn() : traffic.blueTargetGroupArn();
         String replacement = servesGreen ? traffic.blueTargetGroupArn() : traffic.greenTargetGroupArn();
-        GroupRole serviceRole = new GroupRole(traffic.serviceRoleArn(), traffic.deploymentGroupArn());
+        boolean restored = true;
         if (startedLifecycleEvent(stored, "AllowTraffic")) {
-            restoreTraffic(stored.region(), serviceRole, traffic.listenerArns(), replacement, production);
+            restored = restoreTraffic(stored.region(), serviceRole, traffic.listenerArns(), replacement, production);
         }
         if (startedLifecycleEvent(stored, "TestTraffic")) {
-            restoreTraffic(stored.region(), serviceRole, traffic.testListenerArns(), replacement, production);
+            restored &= restoreTraffic(stored.region(), serviceRole, traffic.testListenerArns(), replacement,
+                    production);
         }
+        return restored;
     }
 
     @SuppressWarnings("unchecked")
@@ -2640,16 +2658,23 @@ public class CodeDeployService {
         }
     }
 
-    /** Moves each listener back to the production target group, before the replacement tasks are stopped. */
-    private void restoreTraffic(String region, GroupRole serviceRole, List<String> listenerArns,
-                                String replacementTgArn, String productionTgArn) {
+    /**
+     * Moves each listener back to the production target group, before the replacement tasks are stopped.
+     *
+     * @return whether all of them are back
+     */
+    private boolean restoreTraffic(String region, GroupRole serviceRole, List<String> listenerArns,
+                                   String replacementTgArn, String productionTgArn) {
+        boolean restored = true;
         for (String listenerArn : listenerArns) {
             try {
                 shiftEcsListener(region, serviceRole, listenerArn, replacementTgArn, productionTgArn, 100);
             } catch (Exception e) {
                 LOG.warnv(e, "Could not move listener {0} back to target group {1}", listenerArn, productionTgArn);
+                restored = false;
             }
         }
+        return restored;
     }
 
     /**

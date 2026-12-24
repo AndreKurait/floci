@@ -22,6 +22,7 @@ import io.floci.aws.services.ssm.SsmCommandService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.InOrder;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -44,11 +45,14 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -136,6 +140,53 @@ class CodeDeployRestartTest {
         verify(second.elb, never()).shiftListenerForward(any(), any(), any(), any(), anyInt());
     }
 
+    /** As a deployment that fails does: the listeners first, so that no request goes to tasks that stop. */
+    @Test
+    void anEcsDeploymentInterruptedBeforeItsTaskSetWasPrimaryDeletesIt() {
+        String id = interruptEcsDeployment(new Floci(directory.resolve("first")), "AfterAllowTraffic");
+
+        Floci second = started("first", "second", floci -> when(floci.ecs.describeTaskSets("cluster", "service", null,
+                REGION)).thenReturn(List.of(taskSet("blue-task-set", "PRIMARY", null),
+                taskSet("green-task-set", "ACTIVE", id), taskSet("other-task-set", "ACTIVE", "d-other"))));
+
+        assertInterrupted(second.service.getDeployment(REGION, id));
+        InOrder order = inOrder(second.elb, second.ecs);
+        order.verify(second.elb).shiftListenerForward(REGION, "test", "green", "blue", 100);
+        order.verify(second.ecs).deleteTaskSet("cluster", "service", "green-task-set", true, REGION);
+        verify(second.ecs, times(1)).deleteTaskSet(any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void anEcsDeploymentInterruptedAfterItsTaskSetBecamePrimaryKeepsIt() {
+        String id = interruptEcsDeployment(new Floci(directory.resolve("first")), "AfterAllowTraffic");
+
+        Floci second = started("first", "second", floci -> {
+            when(floci.ecs.describeTaskSets("cluster", "service", null, REGION))
+                    .thenReturn(List.of(taskSet("green-task-set", "PRIMARY", id)));
+            when(floci.ecs.settlePrimaryTaskSet("cluster", "service", "green-task-set", REGION)).thenReturn(true);
+        });
+
+        assertInterrupted(second.service.getDeployment(REGION, id));
+        verify(second.ecs, never()).deleteTaskSet(any(), any(), any(), anyBoolean(), any());
+        verify(second.elb, never()).shiftListenerForward(any(), any(), any(), any(), anyInt());
+    }
+
+    @Test
+    void anEcsDeploymentInterruptedKeepsItsTaskSetWhenAListenerCannotGoBack() {
+        String id = interruptEcsDeployment(new Floci(directory.resolve("first")), "AfterAllowTraffic");
+
+        Floci second = started("first", "second", floci -> {
+            when(floci.ecs.describeTaskSets("cluster", "service", null, REGION))
+                    .thenReturn(List.of(taskSet("green-task-set", "ACTIVE", id)));
+            doThrow(new IllegalStateException("not now")).when(floci.elb)
+                    .shiftListenerForward(REGION, "prod", "green", "blue", 100);
+        });
+
+        assertInterrupted(second.service.getDeployment(REGION, id));
+        verify(second.elb).shiftListenerForward(REGION, "test", "green", "blue", 100);
+        verify(second.ecs, never()).deleteTaskSet(any(), any(), any(), anyBoolean(), any());
+    }
+
     @Test
     void anAgentDeploymentInterruptedResumesTheSuspendedProcessesAndRollsBack() {
         Floci first = new Floci(directory.resolve("first"));
@@ -202,6 +253,15 @@ class CodeDeployRestartTest {
         return id;
     }
 
+    private static TaskSet taskSet(String arn, String status, String externalId) {
+        TaskSet taskSet = new TaskSet();
+        taskSet.setId(arn);
+        taskSet.setTaskSetArn(arn);
+        taskSet.setStatus(status);
+        taskSet.setExternalId(externalId);
+        return taskSet;
+    }
+
     private static void assertInterrupted(Deployment deployment) {
         assertEquals("Failed", deployment.getStatus());
         assertEquals("INTERNAL_ERROR", deployment.getErrorInformation().get("code"));
@@ -245,6 +305,10 @@ class CodeDeployRestartTest {
     }
 
     private Floci started(String from, String to) {
+        return started(from, to, floci -> { });
+    }
+
+    private Floci started(String from, String to, Consumer<Floci> beforeItStarts) {
         Path copy = directory.resolve(to);
         try (Stream<Path> files = Files.list(directory.resolve(from))) {
             Files.createDirectories(copy);
@@ -255,6 +319,7 @@ class CodeDeployRestartTest {
             throw new UncheckedIOException(e);
         }
         Floci floci = new Floci(copy);
+        beforeItStarts.accept(floci);
         floci.service.endInterruptedDeployments();
         return floci;
     }
@@ -283,10 +348,7 @@ class CodeDeployRestartTest {
             when(ecs.describeServices("cluster", List.of("service"), REGION)).thenReturn(List.of(served));
             when(ecs.findServiceTarget("cluster", "service", REGION)).thenReturn(Optional.of(
                     new EcsService.ServiceTarget("cluster", "cluster-arn", "service", "service-arn")));
-            TaskSet green = new TaskSet();
-            green.setId("ts-green");
-            green.setTaskSetArn("green-task-set");
-            green.setStatus("ACTIVE");
+            TaskSet green = taskSet("green-task-set", "ACTIVE", null);
             when(ecs.createTaskSet(any(), eq(REGION))).thenReturn(green);
             when(ecs.taskSetRunsItsTasks("cluster", "service", "green-task-set", REGION)).thenReturn(true);
             StorageFactory storage = storage(files);

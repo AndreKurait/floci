@@ -35,6 +35,7 @@ public class TaskSet {
     private Instant createdAt;
     private Instant updatedAt;
     private Map<String, String> tags = new HashMap<>();
+    private boolean scheduled;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -116,4 +117,8 @@ public class TaskSet {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }
+
+    /** Whether CodeDeploy had tasks started for this task set, rather than its scheduling being simulated. */
+    public boolean isScheduled() { return scheduled; }
+    public void setScheduled(boolean scheduled) { this.scheduled = scheduled; }
 }

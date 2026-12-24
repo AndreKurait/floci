@@ -793,8 +793,8 @@ exits first. A `host` mode task gets no proxy and resolves no alias. Limits:
 - The proxy only forwards TCP: no health-based balancing, outlier detection, retries, timeouts,
   TLS (`tls`), `ingressPortOverride` or Service Connect metrics and logs.
 
-With persistent storage, services survive a restart but their tasks do not: task state is
-held in memory. The service scheduler starts at boot, so within a few seconds of startup every
+With persistent storage, services and their task sets survive a restart but their tasks do not: task
+state is held in memory. The service scheduler starts at boot, so within a few seconds of startup every
 persisted service is brought back to its `desiredCount`, re-registering load balancer targets
 and Cloud Map instances as its tasks start, without waiting for an ECS request.
 
@@ -1099,6 +1099,11 @@ empty `deployments` list for this controller.
 
 Sets added through `CreateTaskSet` have simulated scheduling. Their running and pending counts
 stay at zero, and they report `STEADY_STATE` so deployment tools can continue.
+
+With persistent storage, task sets are kept over a restart of Floci. The primary one of a `CODE_DEPLOY` service runs
+its tasks again once the service scheduler has started them. One that CodeDeploy had made for a deployment the
+restart interrupted is deleted when that deployment [ends as failed](codedeploy.md), unless it was primary already.
+A `CODE_DEPLOY` service stored by a version that did not keep task sets gets its primary one back.
 
 `DeleteTaskSet` refuses a task set that has not been scaled down to zero unless `force` is set.
 `DescribeTaskSets` returns tags only for `include: ["TAGS"]` and reports a reference naming no

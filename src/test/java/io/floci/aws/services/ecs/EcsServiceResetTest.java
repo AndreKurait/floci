@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -35,7 +36,7 @@ class EcsServiceResetTest {
     private static final String CLUSTER = "reset-cluster";
     private static final String FAMILY = "reset-fam";
     private static final List<String> STORE_FILES = List.of("ecs-clusters.json", "ecs-task-definitions.json",
-            "ecs-latest-revisions.json", "ecs-services.json", "ecs-capacity-providers.json",
+            "ecs-latest-revisions.json", "ecs-services.json", "ecs-task-sets.json", "ecs-capacity-providers.json",
             "ecs-attributes.json", "ecs-account-settings.json");
 
     private final List<AccountAwareStorageBackend<Object>> stores = new ArrayList<>();
@@ -96,6 +97,24 @@ class EcsServiceResetTest {
         service.createService(CLUSTER, "reset-svc", FAMILY, 1, LaunchType.FARGATE, List.of(), null, REGION);
 
         assertEquals(1, service.listServiceDeployments("reset-svc", CLUSTER, null, REGION).size());
+    }
+
+    @Test
+    void reset_forgetsTheTaskSetsOfAServiceItWiped() {
+        createCodeDeployService();
+        String wiped = service.describeTaskSets(CLUSTER, "reset-svc", null, REGION).getFirst().getId();
+
+        reset();
+        createClusterAndTaskDefinition();
+        createCodeDeployService();
+
+        assertFalse(service.describeTaskSets(CLUSTER, "reset-svc", null, REGION).stream()
+                .anyMatch(taskSet -> wiped.equals(taskSet.getId())));
+    }
+
+    private void createCodeDeployService() {
+        service.createService(CLUSTER, "reset-svc", FAMILY, 1, LaunchType.FARGATE, List.of(), null, null, null,
+                "CODE_DEPLOY", null, REGION);
     }
 
     /** What the reset endpoint does to ECS, in its order: teardown, storage wipe, clear, restart. */
