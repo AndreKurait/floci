@@ -2207,8 +2207,9 @@ public class StsQueryHandler {
         }
     }
 
+    /** A time in whole seconds, as STS writes one: {@code <Expiration>2019-11-09T13:34:41Z</Expiration>}. */
     private String isoDate(Instant instant) {
-        return DateTimeFormatter.ISO_INSTANT.format(instant.truncatedTo(ChronoUnit.MILLIS));
+        return DateTimeFormatter.ISO_INSTANT.format(instant.truncatedTo(ChronoUnit.SECONDS));
     }
 
     private static String randomId(int length) {
