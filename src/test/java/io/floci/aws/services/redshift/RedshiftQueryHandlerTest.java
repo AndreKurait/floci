@@ -578,6 +578,95 @@ class RedshiftQueryHandlerTest {
     }
 
     @Test
+    void createClusterStoresAndReportsTheNodeCountOfAMultiNodeCluster() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("ClusterType", "multi-node");
+        params.putSingle("NumberOfNodes", "3");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+        Cluster stored = availableCluster("c1");
+        stored.setNumberOfNodes(3);
+        when(service.applyClusterSettings(eq("c1"), any())).thenReturn(stored);
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("c1"), settings.capture());
+        // Catches: a node count the request names that never reaches the service, so the cluster reports one node.
+        assertEquals(3, settings.getValue().numberOfNodes());
+        assertTrue(xml.contains("<NumberOfNodes>3</NumberOfNodes>"), xml);
+    }
+
+    @Test
+    void aClusterNoRequestGaveANodeCountIsReportedWithOneNode() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("ClusterType", "single-node");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        // Catches: a cluster described without NumberOfNodes, which AWS reports as 1 for a single-node cluster.
+        assertTrue(xml.contains("<NumberOfNodes>1</NumberOfNodes>"), xml);
+        verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    @Test
+    void createClusterRefusesAShapeAwsRefusesBeforeCreatingAnything() {
+        String[][] shapes = {
+                {"single-node", "2", "Number of nodes must be 1 or not be supplied for cluster type single-node."},
+                {"multi-node", "1",
+                        "Number of nodes for cluster type multi-node must be greater than or equal to 2."},
+                {"multi-node", null, "Number of nodes must be supplied for cluster type multi-node and must be "
+                        + "greater than or equal to 2."},
+                {"dense", "2", "Invalid cluster type. Cluster type can be one of multi-node or single-node"}};
+        for (String[] shape : shapes) {
+            MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+            params.putSingle("ClusterIdentifier", "c1");
+            params.putSingle("NodeType", "dc2.large");
+            params.putSingle("MasterUsername", "admin");
+            params.putSingle("MasterUserPassword", "pw");
+            params.putSingle("ClusterType", shape[0]);
+            if (shape[1] != null) {
+                params.putSingle("NumberOfNodes", shape[1]);
+            }
+
+            AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
+
+            // Catches: a cluster created for a type and count that AWS answers InvalidParameterValue.
+            assertEquals("InvalidParameterValue", refused.getErrorCode(), shape[2]);
+            assertEquals(shape[2], refused.getMessage());
+        }
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void modifyClusterStoresTheNodeCountAndLeavesTheTypeUnchecked() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("ClusterType", "multi-node");
+        params.putSingle("NumberOfNodes", "4");
+        Cluster resized = availableCluster("c1");
+        resized.setNumberOfNodes(4);
+        when(service.modifyCluster("c1", null, 4, null, null, List.of(), null, null, null, null))
+                .thenReturn(resized);
+
+        String xml = (String) handler.handle("ModifyCluster", params).getEntity();
+
+        // Catches: a resize that answers with the old count, or the create-time shape check applied to a modify.
+        assertTrue(xml.contains("<NumberOfNodes>4</NumberOfNodes>"), xml);
+        verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    @Test
     void createClusterRefusesAKmsKeyOnAnUnencryptedClusterBeforeCreatingAnything() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ClusterIdentifier", "c1");

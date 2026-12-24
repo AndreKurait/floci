@@ -521,7 +521,7 @@ notes:
   AWS::Redshift::Snapshot: 'dumps the cluster; `Ref` returns the ARN; a dropped `ManualSnapshotRetentionPeriod` stays'
   AWS::Redshift::SnapshotCopyGrant: '`Ref` returns the ARN; only the tags change in place'
   AWS::Redshift::SnapshotSchedule: '`Ref` returns the ARN; the definitions and tags change in place'
-  AWS::Redshift::Cluster: 'single-node container; Port and non-dev DBName ignored; encryption, maintenance window and track, version upgrade, enhanced VPC routing and Availability Zone settings are stored and reported only'
+  AWS::Redshift::Cluster: 'single-node container, with the node count stored and reported; Port and non-dev DBName ignored; encryption, maintenance window and track, version upgrade, enhanced VPC routing and Availability Zone settings are stored and reported only'
   AWS::RedshiftServerless::Namespace: 'Managed admin credentials use Secrets Manager; FinalSnapshotName takes a snapshot without database contents when the namespace is deleted; RedshiftIdcApplicationArn is ignored; GetAtt uses the dotted Namespace.* form'
   AWS::RedshiftServerless::Workgroup: 'starts a real container; one workgroup per namespace; capacity, VPC and price-performance settings are stored only; SnapshotName or SnapshotArn restores the namespace when the workgroup is created or the value changes, and a rolled-back update does not undo it; RecoveryPointId is ignored; GetAtt uses the dotted Workgroup.* form'
   AWS::CDK::Metadata: accepted; no-op

@@ -1552,6 +1552,69 @@ class RedshiftClusterCfnProvisionerTest {
     }
 
     @Test
+    void aClusterTypeAndNodeCountAreAppliedToTheCreatedCluster() {
+        RedshiftService service = serviceWithCluster();
+        when(service.applyClusterSettings(eq("warehouse"), any())).thenReturn(availableCluster("warehouse"));
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "ClusterType":"multi-node","NumberOfNodes":3""")), ctx(null));
+
+        ArgumentCaptor<RedshiftClusterSettings> captor = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("warehouse"), captor.capture());
+        // Catches: a node count the template gives that is dropped on the way to the service.
+        assertEquals(3, captor.getValue().numberOfNodes());
+    }
+
+    @Test
+    void aShapeAwsRefusesIsRefusedBeforeACluster() {
+        // Catches: a cluster created and then deleted again for a type and count that AWS does not accept.
+        RedshiftService service = service();
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner(service)
+                .provision(cluster("Warehouse"), json(template("""
+                        "ClusterType":"single-node","NumberOfNodes":2""")), ctx(null)));
+
+        assertEquals("InvalidParameterValue", error.getErrorCode());
+        assertEquals("Number of nodes must be 1 or not be supplied for cluster type single-node.", error.getMessage());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), anyList());
+    }
+
+    @Test
+    void aNodeCountThatIsNotANumberIsRefusedBeforeACluster() {
+        // Catches: a NumberFormatException escaping as an internal error, with a cluster already created.
+        RedshiftService service = service();
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner(service)
+                .provision(cluster("Warehouse"), json(template("""
+                        "NumberOfNodes":"many\"""")), ctx(null)));
+
+        assertEquals("ValidationException", error.getErrorCode());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), anyList());
+    }
+
+    @Test
+    void anUpdateThatChangesTheNodeCountStoresTheNewCount() {
+        RedshiftService service = service();
+        Cluster stored = availableCluster("warehouse");
+        stored.setMasterUsername("admin");
+        stored.setNumberOfNodes(3);
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), eq(4), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(stored);
+        when(service.applyClusterSettings(eq("warehouse"), any())).thenReturn(stored);
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("""
+                "ClusterType":"multi-node","NumberOfNodes":4""")), ctx("warehouse"));
+
+        // Catches: an update that changes the count while the cluster keeps reporting the old one.
+        verify(service).modifyCluster(eq("warehouse"), eq("ra3.large"), eq(4), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull());
+        ArgumentCaptor<RedshiftClusterSettings> captor = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("warehouse"), captor.capture());
+        assertEquals(4, captor.getValue().numberOfNodes());
+    }
+
+    @Test
     void anUpdateThatDropsTheMaintenanceTrackMovesAClusterOffCurrentBackToIt() {
         RedshiftService service = service();
         Cluster stored = availableCluster("warehouse");

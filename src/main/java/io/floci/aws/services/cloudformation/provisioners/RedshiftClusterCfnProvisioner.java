@@ -362,7 +362,8 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "KmsKeyId"), ctx.resolveOptional(props, "PreferredMaintenanceWindow"),
                 ctx.resolveOptionalBoolean(props, "AllowVersionUpgrade"),
                 ctx.resolveOptionalBoolean(props, "EnhancedVpcRouting"), ctx.resolveOptional(props, "AvailabilityZone"),
-                relocation, ctx.resolveOptional(props, "MaintenanceTrackName"));
+                relocation, ctx.resolveOptional(props, "MaintenanceTrackName"),
+                ctx.resolveOptional(props, "ClusterType"), numberOfNodes(props, ctx));
     }
 
     /** The status a cluster reports is the relocation setting, so a template may give either. */
@@ -430,7 +431,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 ? Cluster.DEFAULT_MAINTENANCE_TRACK : given.maintenanceTrackName();
         return new RedshiftClusterSettings(given.encrypted(), given.kmsKeyId(), given.preferredMaintenanceWindow(),
                 allowVersionUpgrade, enhancedVpcRouting, given.availabilityZone(),
-                given.availabilityZoneRelocation(), maintenanceTrackName);
+                given.availabilityZoneRelocation(), maintenanceTrackName, given.clusterType(), given.numberOfNodes());
     }
 
     /** Adds and removes the roles that differ, when the template lists the cluster's roles. */
@@ -523,7 +524,14 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
 
     private Integer numberOfNodes(JsonNode props, ProvisionContext ctx) {
         String raw = ctx.resolveOptional(props, "NumberOfNodes");
-        return raw == null || raw.isBlank() ? null : Integer.valueOf(raw);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(raw.trim());
+        } catch (NumberFormatException notANumber) {
+            throw new AwsException("ValidationException", "NumberOfNodes must be a whole number: " + raw, 400);
+        }
     }
 
     /** Deterministic from the cluster identity: enough for a template that feeds it to a policy. */

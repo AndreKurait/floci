@@ -156,6 +156,7 @@ public class Cluster {
     private String availabilityZone;
     private Boolean availabilityZoneRelocation;
     private String maintenanceTrackName;
+    private Integer numberOfNodes;
 
     public static final String DEFAULT_MAINTENANCE_TRACK = "current";
 
@@ -182,6 +183,11 @@ public class Cluster {
         return maintenanceTrackName == null ? DEFAULT_MAINTENANCE_TRACK : maintenanceTrackName;
     }
     public void setMaintenanceTrackName(String maintenanceTrackName) { this.maintenanceTrackName = maintenanceTrackName; }
+    /** A cluster no request gave a node count has one node, as a single-node cluster on AWS does. */
+    public int getNumberOfNodes() {
+        return numberOfNodes == null ? 1 : numberOfNodes;
+    }
+    public void setNumberOfNodes(Integer numberOfNodes) { this.numberOfNodes = numberOfNodes; }
 
     /** Private unless a request made it public, as on AWS. A cluster stored without the setting is private too. */
     private boolean publiclyAccessible = false;

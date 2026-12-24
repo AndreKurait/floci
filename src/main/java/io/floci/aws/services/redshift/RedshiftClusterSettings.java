@@ -8,13 +8,14 @@ import java.util.regex.Pattern;
 
 /**
  * Settings of a provisioned cluster that Floci stores and reports without acting on them: encryption, the
- * maintenance window and track, version upgrades, enhanced VPC routing, and the Availability Zone and its
- * relocation. A null member was not given and leaves the cluster's value as it is.
+ * maintenance window and track, version upgrades, enhanced VPC routing, the Availability Zone and its
+ * relocation, and the number of nodes. A null member was not given and leaves the cluster's value as it is. The
+ * cluster type is weighed against the number of nodes and kept nowhere, as Redshift does not report it.
  */
 public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String preferredMaintenanceWindow,
                                       Boolean allowVersionUpgrade, Boolean enhancedVpcRouting,
                                       String availabilityZone, Boolean availabilityZoneRelocation,
-                                      String maintenanceTrackName) {
+                                      String maintenanceTrackName, String clusterType, Integer numberOfNodes) {
 
     private static final String DAY = "(mon|tue|wed|thu|fri|sat|sun)";
     private static final String TIME = "([01][0-9]|2[0-3]):([0-5][0-9])";
@@ -30,6 +31,7 @@ public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String
         preferredMaintenanceWindow = blankToNull(preferredMaintenanceWindow);
         availabilityZone = blankToNull(availabilityZone);
         maintenanceTrackName = blankToNull(maintenanceTrackName);
+        clusterType = blankToNull(clusterType);
         if (preferredMaintenanceWindow != null) {
             preferredMaintenanceWindow = normalizedWindow(preferredMaintenanceWindow);
         }
@@ -37,6 +39,11 @@ public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String
                 && !RedshiftClusterCatalog.MAINTENANCE_TRACKS.contains(maintenanceTrackName)) {
             throw new AwsException("InvalidClusterTrack",
                     "Invalid cluster track: " + maintenanceTrackName + ".", 400);
+        }
+        if (clusterType != null) {
+            requireNodesFor(clusterType, numberOfNodes);
+        } else {
+            requireANode(numberOfNodes);
         }
         if (kmsKeyId != null) {
             if (Boolean.FALSE.equals(encrypted)) {
@@ -51,7 +58,37 @@ public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String
     public boolean isEmpty() {
         return encrypted == null && kmsKeyId == null && preferredMaintenanceWindow == null
                 && allowVersionUpgrade == null && enhancedVpcRouting == null && availabilityZone == null
-                && availabilityZoneRelocation == null && maintenanceTrackName == null;
+                && availabilityZoneRelocation == null && maintenanceTrackName == null && numberOfNodes == null;
+    }
+
+    /** A node count that is given is at least one. */
+    static void requireANode(Integer numberOfNodes) {
+        if (numberOfNodes != null && numberOfNodes < 1) {
+            throw new AwsException("InvalidParameterValue", "Number of nodes must be at least 1.", 400);
+        }
+    }
+
+    private static void requireNodesFor(String clusterType, Integer numberOfNodes) {
+        switch (clusterType) {
+            case RedshiftClusterCatalog.SINGLE_NODE -> {
+                if (numberOfNodes != null && numberOfNodes != 1) {
+                    throw new AwsException("InvalidParameterValue",
+                            "Number of nodes must be 1 or not be supplied for cluster type single-node.", 400);
+                }
+            }
+            case RedshiftClusterCatalog.MULTI_NODE -> {
+                if (numberOfNodes == null) {
+                    throw new AwsException("InvalidParameterValue", "Number of nodes must be supplied for cluster "
+                            + "type multi-node and must be greater than or equal to 2.", 400);
+                }
+                if (numberOfNodes < 2) {
+                    throw new AwsException("InvalidParameterValue", "Number of nodes for cluster type multi-node "
+                            + "must be greater than or equal to 2.", 400);
+                }
+            }
+            default -> throw new AwsException("InvalidParameterValue",
+                    "Invalid cluster type. Cluster type can be one of multi-node or single-node", 400);
+        }
     }
 
     private static String blankToNull(String value) {

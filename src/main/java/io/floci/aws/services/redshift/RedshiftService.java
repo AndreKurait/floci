@@ -1567,6 +1567,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                                                Caller caller) {
         Cluster cluster = requireCluster(clusterIdentifier);
         rejectPausedCluster(cluster);
+        RedshiftClusterSettings.requireANode(numberOfNodes);
         validateAutomatedRetention(nodeType == null ? cluster.getNodeType() : nodeType,
                 automatedRetention == null ? cluster.getAutomatedSnapshotRetentionPeriod() : automatedRetention);
         boolean parameterGroupChanged = clusterParameterGroupName != null && !clusterParameterGroupName.isBlank();
@@ -1593,11 +1594,12 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             updateManagedMasterSecret(cluster, masterUserPassword);
         }
 
-        // NodeType only updates metadata: it does not resize the underlying Postgres container
-        // (Redshift node-count has no equivalent here). NumberOfNodes is accepted for API-shape
-        // compatibility but is not modelled or stored anywhere: known gap, see plan Task 9.
+        // NodeType and NumberOfNodes only update metadata: they do not resize the underlying Postgres container.
         if (nodeType != null && !nodeType.isBlank()) {
             cluster.setNodeType(nodeType);
+        }
+        if (numberOfNodes != null) {
+            cluster.setNumberOfNodes(numberOfNodes);
         }
         if (parameterGroupChanged) {
             cluster.setClusterParameterGroupName(clusterParameterGroupName);
@@ -1667,6 +1669,9 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             }
             if (settings.maintenanceTrackName() != null) {
                 cluster.setMaintenanceTrackName(settings.maintenanceTrackName());
+            }
+            if (settings.numberOfNodes() != null) {
+                cluster.setNumberOfNodes(settings.numberOfNodes());
             }
             clusters.put(clusterIdentifier, cluster);
             clusters.flush();
