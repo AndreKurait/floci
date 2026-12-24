@@ -390,10 +390,24 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         String role = createRole(false);
         String assertion = assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true);
 
-        List<String> logged = trustRefusalsLogged(role, () -> assume(role, assertion, PROVIDER).statusCode(403));
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, role,
+                () -> assume(role, assertion, PROVIDER).statusCode(403));
 
         assertEquals(List.of("IAM trust policy DENY: caller=" + PROVIDER
                 + " subject=saml-subject action=sts:AssumeRoleWithSAML role=" + role), logged);
+    }
+
+    @Test
+    void anUnknownRolesRefusalIsLoggedWithTheProviderAndSubject() {
+        ensureProviderRegistered();
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/never-created-" + UUID.randomUUID().toString().substring(0, 8);
+        String assertion = assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true);
+
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, role,
+                () -> assume(role, assertion, PROVIDER).statusCode(403));
+
+        assertEquals(List.of("STS DENY: caller=" + PROVIDER + " subject=saml-subject action=sts:AssumeRoleWithSAML"
+                + " role=" + role + ", which does not exist"), logged);
     }
 
     @Test
@@ -401,7 +415,8 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         String role = createRole(true);
         String assertion = assertionCarryingTags(role, tag("Project", "Automation"));
 
-        List<String> logged = trustRefusalsLogged(role, () -> assume(role, assertion, PROVIDER).statusCode(403));
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, role,
+                () -> assume(role, assertion, PROVIDER).statusCode(403));
 
         assertEquals(List.of("IAM trust policy DENY: caller=" + PROVIDER
                 + " subject=saml-subject action=sts:TagSession role=" + role), logged);
@@ -1106,12 +1121,6 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 .formParam("PrincipalArn", provider)
                 .formParam("SAMLAssertion", assertion)
                 .header("Authorization", auth("sts"));
-    }
-
-    /** The lines STS logs naming {@code role} while {@code request} runs. */
-    private static List<String> trustRefusalsLogged(String role, Runnable request) {
-        return LogCapture.formatted(StsQueryHandler.class, request).stream().filter(line -> line.contains(role))
-                .toList();
     }
 
     private static String createRole(boolean allow) {

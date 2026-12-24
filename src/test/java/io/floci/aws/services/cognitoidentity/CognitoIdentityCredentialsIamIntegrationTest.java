@@ -2,7 +2,9 @@ package io.floci.aws.services.cognitoidentity;
 
 import io.floci.aws.services.eks.EksOidcService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.StsQueryHandler;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
+import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -272,10 +274,16 @@ class CognitoIdentityCredentialsIamIntegrationTest {
                     admin.unlinkDeveloperIdentity(r -> r.identityPoolId(pool).identityId(developer.identityId())
                             .developerProviderName(PROVIDER).developerUserIdentifier("alice"));
                 }
-                StsException denied = assertThrows(StsException.class,
-                        () -> exchange(anonymousSts, roleArn, developer.token(), sessions));
-                assertEquals("AccessDenied", denied.awsErrorDetails().errorCode());
-                assertEquals(403, denied.statusCode());
+                List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, roleArn, () -> {
+                    StsException denied = assertThrows(StsException.class,
+                            () -> exchange(anonymousSts, roleArn, developer.token(), sessions));
+                    assertEquals("AccessDenied", denied.awsErrorDetails().errorCode());
+                    assertEquals(403, denied.statusCode());
+                    return denied;
+                });
+                assertEquals(List.of("STS DENY: caller=https://" + PRINCIPAL + " subject=" + developer.identityId()
+                        + " action=sts:AssumeRoleWithWebIdentity role=" + roleArn
+                        + ", The identity is not eligible for classic authentication."), logged);
                 if (disableClassic) {
                     admin.updateIdentityPool(r -> r.identityPoolId(pool).identityPoolName("iam-" + suffix)
                             .allowUnauthenticatedIdentities(true).allowClassicFlow(true).developerProviderName(PROVIDER));

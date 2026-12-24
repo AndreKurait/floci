@@ -1,8 +1,10 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.aws.testutil.StsRequests;
 import io.floci.aws.testutil.StsRequests.Credentials;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -26,6 +28,7 @@ import software.amazon.awssdk.services.ssm.model.SsmException;
 import java.net.URI;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -184,6 +187,37 @@ class StsFederationCallerEnforcementIntegrationTest {
                 .credentialsProvider(StaticCredentialsProvider.create(caller)).build()) {
             return client.describeParameters();
         }
+    }
+
+    /** Under enforcement the filter refuses a session's GetFederationToken, and logs it naming the session. */
+    @Test
+    void aSessionCallersRefusalIsLoggedNamingTheSession() throws Exception {
+        Credentials issued = issue("AssumeRole");
+        String session = identityOf(issued);
+
+        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, issued.key(),
+                () -> request(issued, "GetFederationToken", Map.of("Name", "refused")).then().statusCode(403));
+
+        assertEquals(List.of("IAM enforcement DENY: akid=" + issued.key() + " caller=" + session
+                + " action=sts:GetFederationToken, which a session credential cannot call"), logged);
+    }
+
+    /** What a GetSessionToken session cannot reach is refused by the filter, and logged naming the user. */
+    @Test
+    void aGetSessionTokenSessionsRefusalIsLoggedNamingTheUser() throws Exception {
+        Credentials issued = issue("GetSessionToken");
+        String user = identityOf(issued);
+
+        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, issued.key(),
+                () -> request(issued, "ListUsers", Map.of()).then().statusCode(403));
+
+        assertEquals(List.of("IAM enforcement DENY: akid=" + issued.key() + " caller=" + user
+                + " action=iam:ListUsers, which its GetSessionToken session cannot call"), logged);
+    }
+
+    private String identityOf(Credentials caller) throws Exception {
+        return request(caller, "GetCallerIdentity", Map.of()).then().statusCode(200)
+                .extract().path("GetCallerIdentityResponse.GetCallerIdentityResult.Arn");
     }
 
     private Credentials issue(String action) throws Exception {
