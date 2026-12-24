@@ -106,6 +106,7 @@ public final class CfnHandlerAccess {
             return;
         }
         Function<String, JsonNode> given = given(properties, resolve);
+        needs = making(needs, given);
         Optional<Map<String, String>> tags = CfnHandlerRequests.tags(resourceType, given);
         Map<String, List<String>> known = new HashMap<>(IamConditionContextResolver.requestTagKeys(
                 tags.orElse(Map.of())));
@@ -145,6 +146,14 @@ public final class CfnHandlerAccess {
     }
 
     /** Whether a property has a value: {@code AWS::NoValue} resolves to nothing, and an empty list is none. */
+    /** Of the requests that make a resource, those for what {@code given} makes it from, as a snapshot is. */
+    private static List<Need> making(List<Need> needs, Function<String, JsonNode> given) {
+        Map<Boolean, List<Need>> from = needs.stream().filter(need -> need.with().isEmpty()
+                        || need.with().stream().anyMatch(property -> gives(given.apply(property))))
+                .collect(Collectors.partitioningBy(need -> !need.with().isEmpty()));
+        return from.get(true).isEmpty() ? from.get(false) : from.get(true);
+    }
+
     private static boolean gives(JsonNode value) {
         return value != null && !value.isNull() && !value.isMissingNode()
                 && !(value.isString() && value.stringValue().isEmpty()) && !(value.isArray() && value.isEmpty());

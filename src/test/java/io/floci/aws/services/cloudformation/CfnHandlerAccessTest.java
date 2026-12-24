@@ -170,6 +170,32 @@ class CfnHandlerAccessTest {
         return resource.getAttributes();
     }
 
+    /** The right to make a cluster is none to read a snapshot of another one into it, and the other way round. */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', textBlock = """
+            AWS::DocDB::DBCluster; SnapshotIdentifier; rds:RestoreDBClusterFromSnapshot; rds:CreateDBCluster
+            AWS::DocDB::DBCluster; StorageType; rds:CreateDBCluster; rds:RestoreDBClusterFromSnapshot
+            AWS::Neptune::DBCluster; SnapshotIdentifier; rds:RestoreDBClusterFromSnapshot; rds:CreateDBCluster
+            AWS::RDS::DBCluster; SnapshotIdentifier; rds:RestoreDBClusterFromSnapshot; rds:CreateDBCluster
+            AWS::RDS::DBCluster; SourceDBClusterIdentifier; rds:RestoreDBClusterToPointInTime; rds:CreateDBCluster
+            AWS::RDS::DBInstance; DBSnapshotIdentifier; rds:RestoreDBInstanceFromDBSnapshot; rds:CreateDBInstance
+            AWS::RDS::DBInstance; SourceDBInstanceIdentifier; rds:CreateDBInstanceReadReplica; rds:CreateDBInstance
+            AWS::RDS::DBInstance; SourceDBInstanceIdentifier; rds:RestoreDBInstanceToPointInTime; rds:CreateDBInstance
+            AWS::RDS::DBInstance; Engine; rds:CreateDBInstance; rds:RestoreDBInstanceFromDBSnapshot
+            AWS::Redshift::Cluster; SnapshotIdentifier; redshift:RestoreFromClusterSnapshot; redshift:CreateCluster
+            AWS::EC2::KeyPair; PublicKeyMaterial; ec2:ImportKeyPair; ec2:CreateKeyPair
+            AWS::EC2::KeyPair; KeyType; ec2:CreateKeyPair; ec2:ImportKeyPair
+            AWS::EC2::EIP; Domain; ec2:AllocateAddress; ec2:AssociateAddress
+            """)
+    void whatATemplateMakesAResourceFromSaysWhichActionItNeeds(String type, String property, String needed,
+                                                               String other) {
+        String template = "{\"" + property + "\": \"one\"}";
+
+        assertDoesNotThrow(() -> create(statement("Allow", needed), type, template));
+        AwsException refused = assertRefused(() -> create(statement("Allow", other), type, template));
+        assertTrue(refused.getMessage().contains(needed), refused.getMessage());
+    }
+
     /** Of what detaches a gateway, the action for the other kind does nothing to the one the template named. */
     @Test
     void aGatewayIsDetachedOnlyByWhoMayDetachThatOne() {

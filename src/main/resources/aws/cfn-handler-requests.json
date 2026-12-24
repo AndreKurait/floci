@@ -7195,10 +7195,6 @@
             "action": "config:PutConfigurationRecorder",
             "call": "config:PutConfigurationRecorder",
             "requestTags": true
-          },
-          {
-            "action": "config:StartConfigurationRecorder",
-            "call": "config:StartConfigurationRecorder"
           }
         ],
         "update": [
@@ -7632,9 +7628,6 @@
             "action": "dsql:CreateCluster",
             "call": "dsql:CreateCluster",
             "requestTags": true
-          },
-          {
-            "action": "dsql:CreateClusterFromSource"
           }
         ],
         "update": [
@@ -7716,7 +7709,32 @@
         ]
       },
       "granting": {
+        "Source": {
+          "create": [
+            {
+              "action": "dsql:CreateClusterFromSource",
+              "call": "dsql:CreateClusterFromSource",
+              "apart": true
+            }
+          ]
+        },
+        "MultiRegionProperties": {
+          "create": [
+            {
+              "action": "dsql:PutMultiRegionProperties"
+            }
+          ]
+        },
         "PolicyDocument": {
+          "create": [
+            {
+              "action": "dsql:PutClusterPolicy",
+              "call": "dsql:PutClusterPolicy",
+              "members": {
+                "identifier": "Identifier"
+              }
+            }
+          ],
           "give": [
             {
               "action": "dsql:PutClusterPolicy",
@@ -8439,6 +8457,9 @@
               "DBSubnetGroupName": "DBSubnetGroupName",
               "SnapshotIdentifier": "SnapshotIdentifier"
             },
+            "with": [
+              "SnapshotIdentifier"
+            ],
             "requestTags": true
           },
           {
@@ -8449,6 +8470,9 @@
               "DBSubnetGroupName": "DBSubnetGroupName",
               "DBClusterParameterGroupName": "DBClusterParameterGroupName"
             },
+            "with": [
+              "SourceDBClusterIdentifier"
+            ],
             "requestTags": true
           }
         ],
@@ -8962,7 +8986,10 @@
             "call": "dynamodb:ImportTable",
             "members": {
               "TableCreationParameters.TableName": "TableName"
-            }
+            },
+            "with": [
+              "ImportSourceSpecification"
+            ]
           }
         ],
         "update": [
@@ -9881,6 +9908,9 @@
             "members": {
               "KeyName": "KeyName"
             },
+            "with": [
+              "PublicKeyMaterial"
+            ],
             "requestTags": true
           }
         ],
@@ -11843,6 +11873,9 @@
             "members": {
               "SourceVolumeId": "SourceVolumeId"
             },
+            "with": [
+              "SourceVolumeId"
+            ],
             "requestTags": true
           }
         ],
@@ -21161,6 +21194,10 @@
               "DBSubnetGroupName": "DBSubnetGroupName",
               "SnapshotIdentifier": "SnapshotIdentifier"
             },
+            "with": [
+              "SnapshotIdentifier",
+              "SourceDBClusterIdentifier"
+            ],
             "requestTags": true
           },
           {
@@ -21171,6 +21208,9 @@
               "DBSubnetGroupName": "DBSubnetGroupName",
               "DBClusterParameterGroupName": "DBClusterParameterGroupName"
             },
+            "with": [
+              "SourceDBClusterIdentifier"
+            ],
             "requestTags": true
           }
         ],
@@ -22511,6 +22551,9 @@
               "DBSubnetGroupName": "DBSubnetGroupName",
               "SnapshotIdentifier": "SnapshotIdentifier"
             },
+            "with": [
+              "SnapshotIdentifier"
+            ],
             "requestTags": true
           },
           {
@@ -22521,6 +22564,10 @@
               "DBSubnetGroupName": "DBSubnetGroupName",
               "DBClusterParameterGroupName": "DBClusterParameterGroupName"
             },
+            "with": [
+              "SourceDBClusterIdentifier",
+              "SourceDbClusterResourceId"
+            ],
             "requestTags": true
           }
         ],
@@ -22873,6 +22920,10 @@
             "conditions": {
               "PubliclyAccessible": "PubliclyAccessible"
             },
+            "with": [
+              "SourceDBInstanceIdentifier",
+              "SourceDBClusterIdentifier"
+            ],
             "requestTags": true
           },
           {
@@ -22892,6 +22943,10 @@
               "ManageMasterUserPassword": "ManageMasterUserPassword",
               "PubliclyAccessible": "PubliclyAccessible"
             },
+            "with": [
+              "DBSnapshotIdentifier",
+              "DBClusterSnapshotIdentifier"
+            ],
             "requestTags": true
           },
           {
@@ -22910,6 +22965,11 @@
               "ManageMasterUserPassword": "ManageMasterUserPassword",
               "PubliclyAccessible": "PubliclyAccessible"
             },
+            "with": [
+              "SourceDBInstanceIdentifier",
+              "SourceDbiResourceId",
+              "SourceDBInstanceAutomatedBackupsArn"
+            ],
             "requestTags": true
           }
         ],
@@ -23376,6 +23436,34 @@
           "DBClusterIdentifiers",
           "DBInstanceIdentifiers"
         ]
+      },
+      "granting": {
+        "DBClusterIdentifiers": {
+          "create": [
+            {
+              "action": "rds:RegisterDBProxyTargets",
+              "call": "rds:RegisterDBProxyTargets",
+              "members": {
+                "DBInstanceIdentifiers[]": "DBInstanceIdentifiers",
+                "DBProxyName": "DBProxyName",
+                "TargetGroupName": "TargetGroupName"
+              }
+            }
+          ]
+        },
+        "DBInstanceIdentifiers": {
+          "create": [
+            {
+              "action": "rds:RegisterDBProxyTargets",
+              "call": "rds:RegisterDBProxyTargets",
+              "members": {
+                "DBInstanceIdentifiers[]": "DBInstanceIdentifiers",
+                "DBProxyName": "DBProxyName",
+                "TargetGroupName": "TargetGroupName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::RDS::DBSubnetGroup": {
@@ -23695,7 +23783,10 @@
               "ClusterIdentifier": "ClusterIdentifier",
               "SnapshotClusterIdentifier": "SnapshotClusterIdentifier",
               "SnapshotIdentifier": "SnapshotIdentifier"
-            }
+            },
+            "with": [
+              "SnapshotIdentifier"
+            ]
           }
         ],
         "update": [

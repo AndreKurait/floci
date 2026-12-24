@@ -647,6 +647,7 @@ are all it may need, more than one request takes, so Floci asks for less:
 | Work | What it needs |
 |---|---|
 | Create, or an update that replaces the resource | the action that makes the resource, such as `wafv2:CreateWebACL`, and where the template gives it tags one that tags it, such as `wafv2:TagResource` |
+| Create of a resource from another one, such as a DB cluster with a `SnapshotIdentifier` or a key pair with a `PublicKeyMaterial` | the action that does, such as `rds:RestoreDBClusterFromSnapshot` or `ec2:ImportKeyPair`, and not the one that makes a new one |
 | Create with a property that the create request of the service does not take, such as `Targets` of an EventBridge rule | an action that writes the property besides, such as `events:PutTargets` |
 | Update of a property | an action that writes that property, such as `lambda:UpdateFunctionCode` for the `Code` of a function; where AWS does not say which does, at least one of those that the update handler may change the resource with |
 | Update that takes a property away | that action or the one that takes it away, such as `logs:DeleteRetentionPolicy` for the `RetentionInDays` of a log group |

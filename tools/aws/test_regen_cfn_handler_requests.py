@@ -670,6 +670,19 @@ def test_every_other_type_needs_something_to_be_made_or_deleted():
     assert all({name, name.split()[0]} & set(table["unasked"]) for name in silent)
 
 
+def test_every_create_from_something_else_is_beside_one_from_nothing():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
+    surface = r.provisioned_properties()
+    made = {name: entry["needs"]["create"] for name, entry in table.items()
+            if any("with" in need for need in entry.get("needs", {}).get("create", ()))}
+
+    assert {name for name in made if name.endswith("::DBCluster")} == {
+        "AWS::DocDB::DBCluster", "AWS::Neptune::DBCluster", "AWS::RDS::DBCluster"}
+    for name, needs in made.items():
+        assert any("with" not in need for need in needs), name
+        assert {each for need in needs for each in need.get("with", ())} <= set(surface[name]), name
+
+
 def test_what_only_moves_an_address_neither_makes_nor_releases_one():
     address = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]["AWS::EC2::EIP"]
 

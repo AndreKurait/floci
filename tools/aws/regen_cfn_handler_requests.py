@@ -30,6 +30,7 @@ The table answers two questions, each from what its sources can say:
                                                             "members": {"<request member>": "<property>"},
                                                             "conditions": {"<request member>": "<property>"},
                                                             "requestTags": true, "tagsIncluded": true,
+                                                            "with": ["<property>", ...],
                                                             "on": "<property>"}, ...]},
       "writes": {"<service>:<Action>": ["<property>", ...]},
       "missing": {"<property>": <what a template without it says>},
@@ -55,7 +56,9 @@ narrowed
    WebACLAssociation), a create with any other that makes the same out of another one
    (`RestoreDBClusterFromSnapshot`, `CreateDBInstanceReadReplica`), but not with one doing something to a part of it
    (`DeleteGroupPolicy`);
-4. or not at all: at least one of several is then needed, as an update's properties each take their own.
+4. where a page says which properties make a create use another request, to that one for a create `with` one of them,
+   and to those without for any other: a cluster with a `SnapshotIdentifier` needs RestoreDBClusterFromSnapshot;
+5. or not at all: at least one of several is then needed, as an update's properties each take their own.
 
 API Gateway's actions are the methods of its calls (`apigateway:POST`), so what one does is what the calls of the type's
 own API with that method do: an update needs one of those of the calls that update the type.
@@ -212,9 +215,10 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",)}
 # `members`: the property giving a request member where the two are named apart. `needs`: the one action the page says
 # is needed, which takes a property away too. `names`: the action a listed name that is none stands for. `covers`: the
 # properties it gives with no action of their own. `own`: the actions of a property that says who may use the resource,
-# where the two are named apart, and `unless` the value of one that a create gives without it. `elsewhere`: those of
-# them that are of another resource than the type's, with the members that name it. `writes`: the actions of an update
-# of which any one writes a property where no request says so, none where a part of it decides.
+# where the two are named apart, and `unless` the value of one that a create gives without it. `with`: the properties of
+# which a create has one when it makes this request. `elsewhere`: those of them that are of another resource than the
+# type's, with the members that name it. `writes`: the actions of an update of which any one writes a property where no
+# request says so, none where a part of it decides.
 CACHE_CLUSTER = {
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
             "aws-resource-elasticache-cachecluster.html",
@@ -236,6 +240,11 @@ NAMESPACE_POLICY = {
 GROUP_RULES = "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSecurityGroup.html"
 INBOUND = {"SecurityGroupIngress": ("ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress")}
 OUTBOUND = {"SecurityGroupEgress": ("ec2:AuthorizeSecurityGroupEgress", "ec2:RevokeSecurityGroupEgress")}
+TEMPLATE = "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-{}.html"
+# "Restore from snapshot": "specify the SnapshotIdentifier property without [...] SourceDBClusterIdentifier".
+# "Point-in-time recovery": "include the SourceDBClusterIdentifier property or SourceDbClusterResourceId property".
+RESTORED_CLUSTER = {"with": {"rds:RestoreDBClusterFromSnapshot": ("SnapshotIdentifier",),
+                             "rds:RestoreDBClusterToPointInTime": ("SourceDBClusterIdentifier",)}}
 ADDRESS = {"page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-eip.html"}
 GATEWAY = {
     # "Attaches an internet gateway, or a virtual private gateway to a VPC, enabling connectivity between the internet
@@ -525,7 +534,9 @@ PAGES = {
         "own": {"AccessControl": ("s3:PutBucketAcl",)},
         "writes": by("s3:PutBucketObjectLockConfiguration", "ObjectLockEnabled")},
     ("AWS::Redshift::Cluster", CREATE): NAMESPACE_POLICY | {"own": NAMESPACE_POLICY["own"] | {
-        "LoggingProperties": ("redshift:EnableLogging",)}},
+        "LoggingProperties": ("redshift:EnableLogging",)},
+        # "SnapshotIdentifier": "The name of the snapshot from which to create the new cluster."
+        "with": {"redshift:RestoreFromClusterSnapshot": ("SnapshotIdentifier",)}},
     ("AWS::Redshift::Cluster", UPDATE): NAMESPACE_POLICY | {"writes": WAREHOUSE},
     ("AWS::RedshiftServerless::Namespace", CREATE): NAMESPACE_POLICY,
     ("AWS::RedshiftServerless::Namespace", UPDATE): NAMESPACE_POLICY,
@@ -562,8 +573,18 @@ PAGES = {
     ("AWS::EC2::EIP", CREATE): ADDRESS | {"needs": "ec2:AllocateAddress", "covers": ("Address",),
                                           "own": {"InstanceId": ("ec2:AssociateAddress",)}},
     ("AWS::EC2::EIP", DELETE): ADDRESS | {"needs": "ec2:ReleaseAddress"},
-    # "NetworkAclId": "The ID of the new network ACL to associate with the subnet", which for a delete is the default one
-    # and not that of the template.
+    # "create or update the customer managed configuration recorder", which "CloudFormation starts" besides.
+    ("AWS::Config::ConfigurationRecorder", CREATE): {
+        "page": REFERENCE.format("config"), "needs": "config:PutConfigurationRecorder"},
+    # "The PublicKeyMaterial property is used to import a key pair. If this property is not specified, then a new key
+    # pair will be created."
+    ("AWS::EC2::KeyPair", CREATE): {
+        "page": TEMPLATE.format("ec2-keypair"), "with": {"ec2:ImportKeyPair": ("PublicKeyMaterial",)}},
+    # "SourceVolumeId": "To create a new empty volume or to create a volume from a snapshot, omit this parameter".
+    ("AWS::EC2::Volume", CREATE): {
+        "page": TEMPLATE.format("ec2-volume"), "with": {"ec2:CopyVolumes": ("SourceVolumeId",)}},
+    # "NetworkAclId": "The ID of the new network ACL to associate with the subnet", which for a delete is the default
+    # one and not that of the template.
     ("AWS::EC2::SubnetNetworkAclAssociation", DELETE): {
         "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReplaceNetworkAclAssociation.html",
         "alone": "AssociationId"},
@@ -579,6 +600,11 @@ PAGES = {
     ("AWS::Events::EventBus", UPDATE): BUS_POLICY,
     # "Attaches a resource-based policy to a cluster. This policy defines access permissions and conditions for the
     # cluster". CreateCluster takes a "policy" and names no permission for it.
+    # "Required permissions": "dsql:CreateCluster Required to create a cluster", each other "when specifying" one
+    # property, of which that for the "source cluster's data" is on the "ARN of the source cluster".
+    ("AWS::DSQL::Cluster", CREATE): {"page": TEMPLATE.format("dsql-cluster"), "needs": "dsql:CreateCluster", "own": {
+        "PolicyDocument": ("dsql:PutClusterPolicy",), "Source": ("dsql:CreateClusterFromSource",),
+        "MultiRegionProperties": ("dsql:PutMultiRegionProperties",)}, "elsewhere": {"Source": {}}},
     ("AWS::DSQL::Cluster", UPDATE): {
         "page": "https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/API_PutClusterPolicy.html",
         "own": {"PolicyDocument": ("dsql:PutClusterPolicy", "dsql:DeleteClusterPolicy")}},
@@ -656,7 +682,22 @@ PAGES = {
     ("AWS::ServiceDiscovery::Service", CREATE): ATTRIBUTES,
     ("AWS::ServiceDiscovery::Service", UPDATE): ATTRIBUTES,
     ("AWS::SES::EmailIdentity", CREATE): IDENTITY,
-    ("AWS::RDS::DBInstance", CREATE): reference("rds", **INSTANCE_ROLES),
+    # "To restore a DB instance from a snapshot, specify the DBSnapshotIdentifier property",
+    # "DBClusterSnapshotIdentifier": "The identifier for the Multi-AZ DB cluster snapshot to restore from", "To restore
+    # a DB instance to a specified time, include any of" the three. The source instance is that of a read replica too.
+    ("AWS::RDS::DBInstance", CREATE): reference("rds", **INSTANCE_ROLES) | {"with": {
+        "rds:RestoreDBInstanceFromDBSnapshot": ("DBSnapshotIdentifier", "DBClusterSnapshotIdentifier"),
+        "rds:CreateDBInstanceReadReplica": ("SourceDBInstanceIdentifier", "SourceDBClusterIdentifier"),
+        "rds:RestoreDBInstanceToPointInTime": (
+            "SourceDBInstanceIdentifier", "SourceDbiResourceId", "SourceDBInstanceAutomatedBackupsArn")}},
+    ("AWS::RDS::DBCluster", CREATE): {"page": TEMPLATE.format("rds-dbcluster"), "with": {
+        **RESTORED_CLUSTER["with"],
+        "rds:RestoreDBClusterToPointInTime": ("SourceDBClusterIdentifier", "SourceDbClusterResourceId")}},
+    ("AWS::DocDB::DBCluster", CREATE): {"page": TEMPLATE.format("docdb-dbcluster"), **RESTORED_CLUSTER},
+    # "SourceDBClusterIdentifier": "Creates a new DB cluster from a DB snapshot or DB cluster snapshot."
+    ("AWS::Neptune::DBCluster", CREATE): {"page": TEMPLATE.format("neptune-dbcluster"), "with": {
+        **RESTORED_CLUSTER["with"],
+        "rds:RestoreDBClusterFromSnapshot": ("SnapshotIdentifier", "SourceDBClusterIdentifier")}},
     ("AWS::RDS::DBInstance", UPDATE): reference("rds", by(
         "rds:ModifyDBInstance", "EnableCloudwatchLogsExports", "MasterUserSecret", "Port") | BACKUP_COPIES,
         **INSTANCE_ROLES),
@@ -668,6 +709,8 @@ PAGES = {
         "ServerlessScalingConfiguration"), **CLUSTER_ROLES),
     ("AWS::DocDB::DBCluster", UPDATE): reference(
         "rds", by("rds:ModifyDBCluster", "EnableCloudwatchLogsExports") | GLOBAL_CLUSTER),
+    ("AWS::RDS::DBProxyTargetGroup", CREATE): reference("rds", **{
+        name: ("rds:RegisterDBProxyTargets",) for name in ("DBClusterIdentifiers", "DBInstanceIdentifiers")}),
     ("AWS::RDS::DBProxyTargetGroup", UPDATE): reference("rds", {
         "DBClusterIdentifiers": PROXY_TARGETS, "DBInstanceIdentifiers": PROXY_TARGETS}),
     ("AWS::RDS::EventSubscription", UPDATE): reference("rds", {"SourceIds": EVENT_SOURCES}),
@@ -690,7 +733,9 @@ PAGES = {
     ("AWS::CodePipeline::Pipeline", UPDATE): reference("codepipeline", TRANSITIONS),
     # "start table data replication to the specified Kinesis data stream", "stop replication", "update data replication
     # configurations", "update the status for contributor insights for a specific table".
-    ("AWS::DynamoDB::Table", CREATE): reference("dynamodb", **STREAM_POLICY) | IN_STREAM,
+    # "ImportSourceSpecification": "the properties of data being imported from the S3 bucket source to the table".
+    ("AWS::DynamoDB::Table", CREATE): reference("dynamodb", **STREAM_POLICY) | IN_STREAM | {
+        "with": {"dynamodb:ImportTable": ("ImportSourceSpecification",)}},
     ("AWS::DynamoDB::Table", UPDATE): reference("dynamodb", by(
         "dynamodb:UpdateContributorInsights", "ContributorInsightsSpecification") | {
             "KinesisStreamSpecification": KINESIS_COPIES}, **STREAM_POLICY) | IN_STREAM,
@@ -1212,6 +1257,7 @@ class Needs:
         through = [each for each in tagged.get("taggedThrough", ()) if api is None or api.version in each["apis"]]
         return {"action": action, "call": call, **({"members": members} if members else {}),
                 **({"conditions": read} if read else {}),
+                **({"with": [*page["with"][action]]} if action in page.get("with", {}) else {}),
                 **({"requestTags": True} if tagged.get("requestTags") else {}),
                 **({"tagsIncluded": True} if tagged and not tagged["tagging"] and not through else {})}
 
