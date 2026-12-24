@@ -43,6 +43,7 @@ class CloudFormationRamIamIntegrationTest {
     private static final String DELETE = "ram:DeleteResourceShare";
     private static final String ASSOCIATE = "ram:AssociateResourceShare";
     private static final String DISASSOCIATE = "ram:DisassociateResourceShare";
+    private static final String PERMISSION = "arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -111,7 +112,9 @@ class CloudFormationRamIamIntegrationTest {
         EnforcementFixtures.putUserPolicy(RestAssured.port, iam, user, "stacks", policyOf(
                 statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "ram:*", "*") + """
                 ,{"Effect": "Deny", "Action": ["ram:CreateResourceShare", "ram:UpdateResourceShare"],
-                  "Resource": "*", "Condition": {"Bool": {"ram:RequestedAllowsExternalPrincipals": "true"}}}"""));
+                  "Resource": "*", "Condition": {"Bool": {"ram:RequestedAllowsExternalPrincipals": "true"}}},
+                {"Effect": "Deny", "Action": "ram:CreateResourceShare", "Resource": "*", "Condition": {
+                  "ForAnyValue:ArnEquals": {"ram:RequestedPermissionArns": "%s"}}}""".formatted(PERMISSION)));
         try (CloudFormationClient owner =
                         AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
                 CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
@@ -121,6 +124,8 @@ class CloudFormationRamIamIntegrationTest {
                     + "\"Name\": \"" + name + "\", \"AllowExternalPrincipals\": true}}}}";
             assertRefused(owner, caller, open, CREATE);
             assertRefused(owner, caller, open.replace(", \"AllowExternalPrincipals\": true", ""), CREATE);
+            assertRefused(owner, caller, open.replace("true", "false, \"PermissionArns\": [\"" + PERMISSION + "\"]"),
+                    CREATE);
             String stack = uniqueName("kept-");
             CfnStackWaits.createStack(caller, stack, open.replace("true", "false"), "CREATE_COMPLETE");
             CfnStackWaits.updateStack(caller, stack, open, "UPDATE_ROLLBACK_COMPLETE");

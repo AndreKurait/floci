@@ -68,7 +68,8 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
 
     private void share(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
                        ProvisionContext ctx) {
-        requireManaged(listed(values, "PermissionArns"));
+        List<String> permissions = listed(values, "PermissionArns");
+        requireManaged(permissions);
         String region = ctx.region();
         String name = text(values, "Name");
         Boolean external = flag(values, "AllowExternalPrincipals");
@@ -78,6 +79,7 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             boolean allowed = external == null || external;
             ObjectNode request = shared(principals, resources).put("allowExternalPrincipals", allowed);
+            permissions.forEach(request.withArray("permissionArns")::add);
             tags.forEach((key, value) -> request.withArray("tags").addObject().put("key", key).put("value", value));
             ctx.requireCall(r, "ram:CreateResourceShare", request);
             r.setPhysicalId(ram.createResourceShare(name, principals, resources, allowed, region, account())
