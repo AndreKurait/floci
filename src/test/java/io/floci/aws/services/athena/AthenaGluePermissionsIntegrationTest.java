@@ -109,6 +109,41 @@ class AthenaGluePermissionsIntegrationTest {
     }
 
     /**
+     * Athena writes an Iceberg table's first metadata file with its caller's S3 permissions: "their permissions pass
+     * through Athena to determine what Athena can access" (Athena user guide, Control access to Amazon S3 from Athena).
+     */
+    @Test
+    void createIcebergTableNeedsTheCallersPutObjectOnTheTablesMetadata() {
+        String database = database();
+        String bucket = bucket("athena-perm-iceberg");
+        String create = "CREATE TABLE " + database + ".events (id bigint) LOCATION 's3://" + bucket
+                + "/events/' TBLPROPERTIES ('table_type'='ICEBERG')";
+        String lookup = "{\"DatabaseName\":\"" + database + "\",\"Name\":\"events\"}";
+        String metadata = "arn:aws:s3:::" + bucket + "/events/metadata/*";
+        String allowed = ATHENA + "," + allow(new String[]{"glue:*"}, "*");
+        User user = user("athena-perm-iceberg");
+        user.policy(allowed);
+
+        JsonPath failed = user.run(create);
+
+        assertEquals("FAILED", failed.getString("QueryExecution.Status.State"));
+        String reason = failed.getString("QueryExecution.Status.StateChangeReason");
+        assertTrue(reason.contains(user.name() + " is not authorized to perform: s3:PutObject on resource: "
+                + "\"arn:aws:s3:::" + bucket + "/events/metadata/00000-"), reason);
+        glue("GetTable", lookup).statusCode(400).body("__type", equalTo("EntityNotFoundException"));
+
+        user.policy(allowed + ",{\"Effect\":\"Allow\",\"Action\":\"s3:PutObject\",\"Resource\":\"" + metadata + "\","
+                + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:CalledVia\":\"athena.amazonaws.com\"}}}");
+        JsonPath created = user.run(create);
+        assertEquals("SUCCEEDED", created.getString("QueryExecution.Status.State"),
+                created.getString("QueryExecution.Status.StateChangeReason"));
+        String written = glue("GetTable", lookup).statusCode(200).extract()
+                .path("Table.Parameters.metadata_location");
+        cleanup.register(() -> glue("DeleteTable", "{\"DatabaseName\":\"" + database + "\",\"Name\":\"events\"}"));
+        cleanup.register(() -> s3().when().delete(written.substring("s3:/".length())).then().statusCode(204));
+    }
+
+    /**
      * The guide's DROP TABLE policy is for a partitioned table, "If your table does not have partitions, do not
      * include partition actions", so a table without them drops without those; a deny on the table holds.
      */

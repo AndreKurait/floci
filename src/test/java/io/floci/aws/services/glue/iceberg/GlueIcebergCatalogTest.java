@@ -27,6 +27,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
@@ -51,14 +52,16 @@ class GlueIcebergCatalogTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private GlueService glue;
     private S3Service s3;
+    private IcebergMetadataAccess access;
     private GlueIcebergCatalog catalog;
 
     @BeforeEach
     void setUp() {
         glue = Mockito.mock(GlueService.class);
         s3 = Mockito.mock(S3Service.class);
+        access = Mockito.mock(IcebergMetadataAccess.class);
         catalog = new GlueIcebergCatalog(glue, s3, new RegionResolver("us-east-1", "000000000000"), mapper,
-                null, null, Clock.fixed(Instant.ofEpochMilli(10_000L), ZoneOffset.UTC));
+                null, null, access, Clock.fixed(Instant.ofEpochMilli(10_000L), ZoneOffset.UTC));
         Database database = new Database("lake");
         database.setLocationUri("s3://lake-bucket/lake");
         when(glue.getDatabase("lake")).thenReturn(database);
@@ -122,6 +125,28 @@ class GlueIcebergCatalogTest {
         assertEquals("CommitFailedException", raced.type());
         String written = writtenMetadataKey();
         verify(s3).deleteObject("lake-bucket", written);
+    }
+
+    /** S3 refuses a caller who may not use the key of the bucket's encryption as it stores or reads the file. */
+    @Test
+    void aRefusalOfS3sIsAForbiddenErrorAndNotABadRequest() throws Exception {
+        tableExists();
+        when(s3.putObject(any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("AccessDenied", "not authorized to perform: kms:GenerateDataKey", 403));
+
+        IcebergRestException write = assertThrows(IcebergRestException.class, () -> catalog.commitTable(":", "lake",
+                "events", mapper.readTree(IcebergCommits.snapshotCommit(7, null, 1))));
+
+        assertEquals(403, write.code());
+        assertEquals("AccessDeniedException", write.type());
+        assertEquals("not authorized to perform: kms:GenerateDataKey", write.getMessage());
+        verify(glue, never()).updateTable(any(), any(), any(), anyBoolean());
+
+        doThrow(new AwsException("AccessDenied", "not authorized to perform: kms:Decrypt", 403)).when(s3)
+                .openObjectStream(any(), any(), any());
+        IcebergRestException read = assertThrows(IcebergRestException.class,
+                () -> catalog.loadTable(":", "lake", "events", null));
+        assertEquals(403, read.code());
     }
 
     @Test

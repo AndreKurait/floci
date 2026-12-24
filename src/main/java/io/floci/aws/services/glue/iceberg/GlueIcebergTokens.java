@@ -33,14 +33,18 @@ public class GlueIcebergTokens {
         this.clock = clock;
     }
 
-    /** A token that acts as {@code accountId} in {@code region} until {@code lifetime} has passed. */
-    public String mint(String accountId, String region, Duration lifetime) {
+    /**
+     * A token that acts as {@code accountId} in {@code region} until {@code lifetime} has passed. What a request
+     * bearing it asks of Amazon S3 is asked as the caller Athena runs the statement for, whose access key is
+     * {@code callerAccessKeyId}; null with IAM enforcement off, when no caller is checked.
+     */
+    public String mint(String accountId, String region, Duration lifetime, String callerAccessKeyId) {
         Instant now = clock.instant();
         grants.values().removeIf(grant -> !now.isBefore(grant.expiresAt()));
         byte[] bytes = new byte[TOKEN_BYTES];
         random.nextBytes(bytes);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        grants.put(token, new Grant(accountId, region, now.plus(lifetime)));
+        grants.put(token, new Grant(accountId, region, now.plus(lifetime), callerAccessKeyId));
         return token;
     }
 
@@ -49,12 +53,12 @@ public class GlueIcebergTokens {
         grants.remove(token);
     }
 
-    /** The account and Region a live token acts as. */
+    /** The account, the Region and the caller a live token acts as. */
     Optional<Grant> resolve(String token) {
         Grant grant = token == null ? null : grants.get(token);
         return grant != null && clock.instant().isBefore(grant.expiresAt()) ? Optional.of(grant) : Optional.empty();
     }
 
-    record Grant(String accountId, String region, Instant expiresAt) {
+    record Grant(String accountId, String region, Instant expiresAt, String callerAccessKeyId) {
     }
 }

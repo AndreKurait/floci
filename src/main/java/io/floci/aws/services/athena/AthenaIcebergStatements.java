@@ -112,9 +112,20 @@ public class AthenaIcebergStatements {
 
     // ─── CREATE TABLE ─────────────────────────────────────────────────────────────
 
-    /** Creates the Iceberg table {@code create} describes in {@code database} of the default catalog, with no data. */
-    void createTable(String database, AthenaHiveDdl.CreateIcebergTable create) {
-        createTable(DEFAULT_CATALOG, database, create);
+    /**
+     * Creates the Iceberg table {@code create} describes in {@code database} of the default catalog, with no data,
+     * writing its metadata file with {@code access}.
+     */
+    void createTable(String database, AthenaHiveDdl.CreateIcebergTable create, CallerAccess access) {
+        asCaller(access, () -> {
+            createTable(DEFAULT_CATALOG, database, create);
+            return null;
+        });
+    }
+
+    /** What {@code call} answers, asked of the catalog as {@code access}'s caller, or as the account without one. */
+    private static <T> T asCaller(CallerAccess access, Supplier<T> call) {
+        return access == null ? call.get() : access.asCaller(call);
     }
 
     /**
@@ -245,8 +256,12 @@ public class AthenaIcebergStatements {
     record S3TablesAttachment(String attachSql, String searchPathSql, String token) {
     }
 
-    /** The attachments {@code query} needs, or null when it names no S3 Tables catalog. */
-    S3TablesAttachment s3TablesAttachment(String query, String contextCatalog, String contextDatabase) {
+    /**
+     * The attachments {@code query} needs, or null when it names no S3 Tables catalog, for the caller whose access key
+     * is {@code callerKey}, null with IAM enforcement off.
+     */
+    S3TablesAttachment s3TablesAttachment(String query, String contextCatalog, String contextDatabase,
+                                          String callerKey) {
         Set<String> buckets = new LinkedHashSet<>();
         String contextBucket = s3TablesBucket(contextCatalog);
         if (contextBucket != null) {
@@ -265,7 +280,7 @@ public class AthenaIcebergStatements {
         }
         boolean listsColumns = listsColumns(references);
         String accountId = regionResolver.getAccountId();
-        String token = tokens.mint(accountId, regionResolver.getRegion(), TOKEN_LIFETIME);
+        String token = tokens.mint(accountId, regionResolver.getRegion(), TOKEN_LIFETIME, callerKey);
         StringBuilder attachSql = new StringBuilder("INSTALL iceberg; LOAD iceberg;\n");
         for (String bucket : buckets) {
             attachSql.append(attach(accountId + ":" + S3_TABLES_CATALOG_NAME + "/" + bucket,
@@ -381,14 +396,16 @@ public class AthenaIcebergStatements {
      * default catalog; a target named without a database is in {@code contextDatabase}.
      */
     IcebergWrite write(String query, String contextDatabase) {
-        return write(query, AthenaService.DEFAULT_CATALOG, contextDatabase);
+        return write(query, AthenaService.DEFAULT_CATALOG, contextDatabase, null);
     }
 
     /**
      * As {@link #write(String, String)}, in the context catalog {@code contextCatalog}: in an S3 Tables catalog, only a
      * target naming the default catalog ({@code awsdatacatalog.db.t}) is one, a name giving none being the context's.
+     * The catalog reads and writes the table's metadata files as the caller whose access key is {@code callerKey},
+     * null with IAM enforcement off.
      */
-    IcebergWrite write(String query, String contextCatalog, String contextDatabase) {
+    IcebergWrite write(String query, String contextCatalog, String contextDatabase, String callerKey) {
         Target target = target(query);
         if (target == null || s3TablesBucket(contextCatalog) != null && !target.catalogNamed()) {
             return null;
@@ -402,7 +419,7 @@ public class AthenaIcebergStatements {
         // Held, shared with other writes, until the statement ends, so VACUUM leaves the files it stages alone.
         Lock lock = tableLock(database, target.table()).readLock();
         lock.lock();
-        String token = tokens.mint(accountId, regionResolver.getRegion(), TOKEN_LIFETIME);
+        String token = tokens.mint(accountId, regionResolver.getRegion(), TOKEN_LIFETIME, callerKey);
         String setup = "INSTALL iceberg; LOAD iceberg;\n" + attach(accountId, CATALOG_ALIAS, token);
         String rewritten = query.substring(0, target.start()) + CATALOG_ALIAS + "."
                 + GlueViewDdlBuilder.quote(database) + "." + GlueViewDdlBuilder.quote(target.table())
@@ -495,12 +512,16 @@ public class AthenaIcebergStatements {
      * While one of Floci's own writes to the table runs, the files stay for the next {@code VACUUM}.
      */
     /**
-     * How a statement Floci runs itself reaches a table's files in S3: the query engine's read of an Iceberg table's
-     * metadata, the listing of the table's location, and the deletes of its files, for {@code VACUUM}, {@code DROP
+     * How a statement Floci runs itself reaches a table's files in S3: the catalog's read and write of an Iceberg
+     * table's metadata file, for its {@code CREATE TABLE} and {@code VACUUM}, the query engine's read of that metadata,
+     * the listing of the table's location, and the deletes of its files, for {@code VACUUM}, {@code DROP
      * TABLE} of an Iceberg table and {@code MSCK REPAIR TABLE}. Null for the account, whose reads nothing checks and
      * whose listings and deletes all go ahead; under IAM enforcement, its caller's, as {@code AthenaService} builds it.
      */
     interface CallerAccess {
+        /** What {@code call} answers, asked of Glue's Iceberg catalog as the caller. */
+        <T> T asCaller(Supplier<T> call);
+
         /** The query engine's rows for {@code sql} after {@code setup}, reading the table at {@code location}. */
         List<Map<String, Object>> query(String sql, String setup, String location);
 
@@ -529,7 +550,7 @@ public class AthenaIcebergStatements {
         if (!GlueTableResolver.isIcebergTable(table)) {
             throw invalid("VACUUM is supported only for Apache Iceberg tables");
         }
-        ObjectNode loaded = loadTable(database, ref.table());
+        ObjectNode loaded = asCaller(access, () -> loadTable(database, ref.table()));
         JsonNode metadata = loaded.path("metadata");
         JsonNode properties = metadata.path("properties");
         long now = clock.millis();
@@ -548,7 +569,8 @@ public class AthenaIcebergStatements {
             }
         }
         if (!expired.isEmpty()) {
-            loaded = commitExpiry(database, ref.table(), metadata, expired);
+            JsonNode current = metadata;
+            loaded = asCaller(access, () -> commitExpiry(database, ref.table(), current, expired));
             metadata = loaded.path("metadata");
         }
         Lock sweep = tableLock(database, ref.table()).writeLock();

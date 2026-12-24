@@ -110,7 +110,7 @@ final class AthenaHiveDdlExecutor {
             }
             case AthenaHiveDdl.ShowPartitions show -> partitionNames(database, existingTable(database, table));
             case AthenaHiveDdl.CreateIcebergTable create -> {
-                icebergStatements.createTable(database, create);
+                icebergStatements.createTable(database, create, access);
                 yield List.of();
             }
             case AthenaHiveDdl.Vacuum vacuum ->

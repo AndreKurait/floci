@@ -1,5 +1,7 @@
 package io.floci.aws.services.glue.iceberg;
 
+import io.floci.aws.core.common.AwsException;
+
 /**
  * An error the Iceberg REST catalog answers with its {@code ErrorModel} ({@code {"error": {"message", "type",
  * "code"}}}), whose {@code type} an Iceberg client maps to its own exception: {@code NoSuchTableException},
@@ -28,6 +30,11 @@ public final class IcebergRestException extends RuntimeException {
 
     static IcebergRestException badRequest(String message) {
         return new IcebergRestException(400, "BadRequestException", message);
+    }
+
+    /** An access refusal: 403 with the refusal's message and Glue's own exception as its type. */
+    static IcebergRestException refused(AwsException refusal) {
+        return new IcebergRestException(403, "AccessDeniedException", refusal.getMessage());
     }
 
     static IcebergRestException noSuchNamespace(String namespace) {

@@ -72,6 +72,7 @@ import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -403,10 +404,11 @@ public class AthenaService {
                     // S3 Tables catalogs the query names are attached under their own names; a write to an Iceberg
                     // table of the default catalog goes through the engine's attachment of Glue's Iceberg catalog.
                     AthenaIcebergStatements.S3TablesAttachment s3Tables = icebergStatements.s3TablesAttachment(
-                            statement, resolvedContext.getCatalog(), database);
+                            statement, resolvedContext.getCatalog(), database, caller.orElse(null));
                     AthenaIcebergStatements.IcebergWrite icebergWrite = null;
                     try {
-                        icebergWrite = icebergStatements.write(statement, resolvedContext.getCatalog(), database);
+                        icebergWrite = icebergStatements.write(statement, resolvedContext.getCatalog(), database,
+                                caller.orElse(null));
                         String setupDdl = (s3Tables != null ? s3Tables.attachSql() : "")
                                 + (icebergWrite != null ? icebergWrite.setupSql() : "")
                                 + TrinoSqlCompatibility.FUNCTION_MACROS + ddlBuilder.build(database, statement)
@@ -1900,8 +1902,9 @@ public class AthenaService {
     }
 
     /**
-     * How a statement Floci runs itself (VACUUM, DROP TABLE of an Iceberg table, MSCK REPAIR TABLE) reaches a table's
-     * files under IAM enforcement: the query engine reads metadata with a forward access session of {@code caller}
+     * How a statement Floci runs itself (CREATE TABLE, VACUUM and DROP TABLE of an Iceberg table, MSCK REPAIR TABLE)
+     * reaches a table's files under IAM enforcement: Glue's Iceberg catalog reads and writes metadata files as
+     * {@code caller}, the query engine reads metadata with a forward access session of {@code caller}
      * reaching the paths the read names and the table's location, a listing needs the caller's {@code s3:ListBucket}
      * with {@code s3:prefix} the folder listed, and a delete the caller's {@code s3:DeleteObject}, as Athena reaches S3
      * as its caller. Null with enforcement off, when nothing is checked.
@@ -1912,8 +1915,14 @@ public class AthenaService {
         }
         String callerKey = caller.orElseThrow(() -> new AwsException("AccessDenied",
                 "The query has no caller to read and write Amazon S3 as.", 403));
-        String partition = AwsRegions.partitionFor(regionResolver.getRegion());
+        String region = regionResolver.getRegion();
+        String partition = AwsRegions.partitionFor(region);
         return new AthenaIcebergStatements.CallerAccess() {
+            @Override
+            public <T> T asCaller(Supplier<T> call) {
+                return RequestScopes.callForwarded(accountId, region, callerKey, ATHENA_PRINCIPAL, call);
+            }
+
             @Override
             public List<Map<String, Object>> query(String sql, String setup, String location) {
                 IamService.ForwardAccessCredentials session = iamEnforcementFilter.forwardAccessSession(accountId,

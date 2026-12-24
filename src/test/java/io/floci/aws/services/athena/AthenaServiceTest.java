@@ -584,7 +584,7 @@ class AthenaServiceTest {
 
         String bound = "SELECT ((SELECT count(*) FROM events)) AS n";
         verify(ddlBuilder).build("analytics", bound);
-        verify(icebergStatements).s3TablesAttachment(eq(bound), any(), eq("analytics"));
+        verify(icebergStatements).s3TablesAttachment(eq(bound), any(), eq("analytics"), any());
         verify(duckClient).execute(eq(bound + "\n"), any(), any(), any(), any());
     }
 

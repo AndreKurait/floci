@@ -48,6 +48,8 @@ public class GlueIcebergCatalog {
     private static final Logger LOG = Logger.getLogger(GlueIcebergCatalog.class);
 
     static final String DEFAULT_CATALOG = ":";
+    private static final String GET_OBJECT = "s3:GetObject";
+    private static final String PUT_OBJECT = "s3:PutObject";
     private static final String SINGLE_LEVEL_NAMESPACES = "AWS Glue supports single-level namespaces only";
     private static final Pattern METADATA_VERSION = Pattern.compile("^(\\d+)-.*\\.metadata\\.json$");
     private static final Pattern ACCOUNT_QUALIFIER = Pattern.compile("^(\\d{12}):(.+)$");
@@ -74,22 +76,26 @@ public class GlueIcebergCatalog {
     private final S3Service s3;
     private final RegionResolver regionResolver;
     private final ObjectMapper mapper;
+    private final IcebergMetadataAccess metadataAccess;
     private final Clock clock;
 
     @Inject
     public GlueIcebergCatalog(GlueService glue, S3Service s3, RegionResolver regionResolver, ObjectMapper mapper,
-                              GlueCatalogService catalogs, S3TablesService s3Tables) {
-        this(glue, s3, regionResolver, mapper, catalogs, s3Tables, Clock.systemUTC());
+                              GlueCatalogService catalogs, S3TablesService s3Tables,
+                              IcebergMetadataAccess metadataAccess) {
+        this(glue, s3, regionResolver, mapper, catalogs, s3Tables, metadataAccess, Clock.systemUTC());
     }
 
     GlueIcebergCatalog(GlueService glue, S3Service s3, RegionResolver regionResolver, ObjectMapper mapper,
-                       GlueCatalogService catalogs, S3TablesService s3Tables, Clock clock) {
+                       GlueCatalogService catalogs, S3TablesService s3Tables, IcebergMetadataAccess metadataAccess,
+                       Clock clock) {
         this.glueStore = new GlueIcebergStore(glue);
         this.catalogs = catalogs;
         this.s3Tables = s3Tables;
         this.s3 = s3;
         this.regionResolver = regionResolver;
         this.mapper = mapper;
+        this.metadataAccess = metadataAccess;
         this.clock = clock;
     }
 
@@ -267,7 +273,7 @@ public class GlueIcebergCatalog {
         }
         String metadataLocation = null;
         try {
-            metadataLocation = writeMetadata(metadata, 0);
+            metadataLocation = writeMetadata(store, metadata, 0);
             store.create(ns, name, metadata, metadataLocation, reserved ? existing.get() : null);
         } catch (RuntimeException e) {
             if (metadataLocation != null) {
@@ -292,7 +298,7 @@ public class GlueIcebergCatalog {
                          String snapshots) {
         String ns = namespace(namespace, singleLevelOnly);
         String metadataLocation = requireIcebergTable(store, ns, name).metadataLocation();
-        ObjectNode metadata = readMetadata(metadataLocation);
+        ObjectNode metadata = readMetadata(store, metadataLocation);
         if ("refs".equals(snapshots)) {
             metadata.set("snapshots", referencedSnapshots(metadata));
         }
@@ -346,7 +352,7 @@ public class GlueIcebergCatalog {
         if (current == null && !creating) {
             throw IcebergRestException.noSuchTable(ns, name);
         }
-        ObjectNode base = current == null ? null : readMetadata(current.metadataLocation());
+        ObjectNode base = current == null ? null : readMetadata(store, current.metadataLocation());
         IcebergTableMetadata.check(base, request.path("requirements"));
         long now = clock.millis();
         ObjectNode metadata = base == null ? IcebergTableMetadata.empty(now) : base.deepCopy();
@@ -366,7 +372,7 @@ public class GlueIcebergCatalog {
         }
         String metadataLocation = null;
         try {
-            metadataLocation = writeMetadata(metadata,
+            metadataLocation = writeMetadata(store, metadata,
                     base == null ? 0 : metadataVersion(current.metadataLocation()) + 1);
             if (base == null) {
                 store.create(ns, name, metadata, metadataLocation, reserved);
@@ -541,13 +547,19 @@ public class GlueIcebergCatalog {
         return values;
     }
 
-    private ObjectNode readMetadata(String metadataLocation) {
+    /** The table's metadata file, read as the request's caller; S3 Tables reads the files of its own tables. */
+    private ObjectNode readMetadata(IcebergCatalogStore store, String metadataLocation) {
+        if (!store.managesLocations()) {
+            IcebergGlueTables.S3Location location = s3Location(metadataLocation);
+            metadataAccess.require(GET_OBJECT, location.bucket(), location.key());
+        }
         try {
             return (ObjectNode) IcebergGlueTables.readMetadata(s3, mapper, metadataLocation);
         } catch (IllegalArgumentException e) {
             throw IcebergRestException.badRequest(e.getMessage());
         } catch (AwsException e) {
-            throw IcebergRestException.badRequest("Cannot read table metadata " + metadataLocation + ": "
+            throw refused(e) ? IcebergRestException.refused(e)
+                    : IcebergRestException.badRequest("Cannot read table metadata " + metadataLocation + ": "
                     + e.getMessage());
         } catch (IOException | ClassCastException | JacksonException e) {
             throw IcebergRestException.badRequest("Cannot read table metadata " + metadataLocation + ": "
@@ -555,22 +567,34 @@ public class GlueIcebergCatalog {
         }
     }
 
-    /** Writes the metadata as the table's {@code version}-th metadata file and answers its location. */
-    private String writeMetadata(ObjectNode metadata, int version) {
+    /**
+     * Writes the metadata as the table's {@code version}-th metadata file, as the request's caller, and answers its
+     * location; S3 Tables writes the files of its own tables.
+     */
+    private String writeMetadata(IcebergCatalogStore store, ObjectNode metadata, int version) {
         String fileName = String.format("%05d-%s.metadata.json", version, UUID.randomUUID());
         String metadataLocation = JsonNodes.asText(metadata.path("location")) + "/metadata/" + fileName;
         IcebergGlueTables.S3Location location = s3Location(metadataLocation);
+        if (!store.managesLocations()) {
+            metadataAccess.require(PUT_OBJECT, location.bucket(), location.key());
+        }
         try {
             s3.putObject(location.bucket(), location.key(),
                     mapper.writeValueAsString(metadata).getBytes(StandardCharsets.UTF_8), "application/json", null);
         } catch (AwsException e) {
-            throw IcebergRestException.badRequest("Cannot write table metadata " + metadataLocation + ": "
+            throw refused(e) ? IcebergRestException.refused(e)
+                    : IcebergRestException.badRequest("Cannot write table metadata " + metadataLocation + ": "
                     + e.getMessage());
         } catch (JacksonException e) {
             throw new IcebergRestException(500, "ServiceFailureException", "Cannot serialize table metadata: "
                     + e.getMessage());
         }
         return metadataLocation;
+    }
+
+    /** Whether S3 refused the caller, as it does one who may not use an object's AWS KMS key. */
+    private static boolean refused(AwsException e) {
+        return e.getHttpStatus() == 403;
     }
 
     /** Removes a metadata file a failed commit wrote; a failure to is logged, since the commit's error matters more. */

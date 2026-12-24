@@ -2,6 +2,7 @@ package io.floci.aws.services.glue.iceberg;
 
 import io.floci.aws.core.common.AccountContextFilter;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SignedServiceRoute;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.inject.Instance;
@@ -18,7 +19,8 @@ import java.util.function.Predicate;
  * Routes AWS Glue's Iceberg REST endpoint, {@code /iceberg}, which S3's path-style routes would otherwise take for a
  * bucket named {@code iceberg}: a request signed for {@code glue} is moved onto {@link #INTERNAL_PREFIX}, where
  * {@link GlueIcebergController} serves it. So is one bearing a token {@link GlueIcebergTokens} issued, as the account
- * and in the Region the token acts as; a bearer token it did not issue is no Glue request.
+ * and in the Region the token acts as and for the caller it was issued for; a bearer token it did not issue is no
+ * Glue request.
  */
 @Provider
 @PreMatching
@@ -29,6 +31,8 @@ public class GlueIcebergRouteFilter implements ContainerRequestFilter {
     static final String ICEBERG_PATH = "/iceberg";
 
     private static final String BEARER = "Bearer ";
+    /** The service whose query engine bears the tokens. */
+    private static final String ATHENA = ServicePrincipals.of("athena");
 
     private final SignedServiceRoute route;
     private final Predicate<String> icebergPaths = SignedServiceRoute.under(ICEBERG_PATH);
@@ -57,6 +61,10 @@ public class GlueIcebergRouteFilter implements ContainerRequestFilter {
                 ctx.setProperty(SignedServiceRoute.INTERNAL_PREFIX_PROPERTY, INTERNAL_PREFIX);
                 ctx.setProperty(AccountContextFilter.PINNED_ACCOUNT_PROPERTY, grant.get().accountId());
                 ctx.setProperty(AccountContextFilter.PINNED_REGION_PROPERTY, grant.get().region());
+                if (grant.get().callerAccessKeyId() != null) {
+                    ctx.setProperty(AccountContextFilter.PINNED_CALLER_PROPERTY,
+                            new AccountContextFilter.PinnedCaller(grant.get().callerAccessKeyId(), ATHENA));
+                }
                 return;
             }
         }

@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -118,10 +119,10 @@ class AthenaIcebergStatementsTest {
     @Test
     void aWriteToAnIcebergTableGoesThroughTheAttachedCatalogWithATokenForTheCallingAccount() {
         glueTable("lake", "events", true);
-        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any())).thenReturn("tok'en");
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any(), eq("AKIACALLER"))).thenReturn("tok'en");
 
         AthenaIcebergStatements.IcebergWrite write = statements.write(
-                "INSERT INTO events SELECT * FROM staging", "lake");
+                "INSERT INTO events SELECT * FROM staging", "AwsDataCatalog", "lake", "AKIACALLER");
 
         assertEquals("INSERT INTO glue_iceberg.\"lake\".\"events\" SELECT * FROM staging", write.query());
         assertEquals("""
@@ -140,13 +141,13 @@ class AthenaIcebergStatementsTest {
     @Test
     void inAnS3TablesContextOnlyAWriteNamingTheDefaultCatalogGoesThroughGlue() {
         glueTable("lake", "events", true);
-        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any())).thenReturn("tok");
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any(), any())).thenReturn("tok");
 
-        assertNull(statements.write("INSERT INTO events VALUES (1)", "s3tablescatalog/bucket", "lake"));
-        assertNull(statements.write("INSERT INTO lake.events VALUES (1)", "s3tablescatalog/bucket", "sales"));
-        verify(tokens, never()).mint(anyString(), anyString(), any());
+        assertNull(statements.write("INSERT INTO events VALUES (1)", "s3tablescatalog/bucket", "lake", null));
+        assertNull(statements.write("INSERT INTO lake.events VALUES (1)", "s3tablescatalog/bucket", "sales", null));
+        verify(tokens, never()).mint(anyString(), anyString(), any(), any());
         AthenaIcebergStatements.IcebergWrite write = statements.write(
-                "INSERT INTO awsdatacatalog.lake.events SELECT * FROM orders", "s3tablescatalog/bucket", "sales");
+                "INSERT INTO awsdatacatalog.lake.events SELECT * FROM orders", "s3tablescatalog/bucket", "sales", null);
         assertEquals("INSERT INTO glue_iceberg.\"lake\".\"events\" SELECT * FROM orders", write.query());
         statements.finished(write);
     }
@@ -159,18 +160,19 @@ class AthenaIcebergStatementsTest {
         assertNull(statements.write("INSERT INTO lake.hive_events VALUES (1)", "default"));
         assertNull(statements.write("INSERT INTO missing VALUES (1)", "lake"));
         assertNull(statements.write("SELECT 1", "lake"));
-        verify(tokens, never()).mint(anyString(), anyString(), any());
+        verify(tokens, never()).mint(anyString(), anyString(), any(), any());
     }
 
     @Test
     void anS3TablesCatalogIsAttachedUnderItsOwnNameAndIsTheSearchPathAsTheContext() {
-        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any())).thenReturn("tok");
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any(), any())).thenReturn("tok");
         assertEquals("lake", AthenaIcebergStatements.s3TablesBucket("S3TablesCatalog/lake"));
         assertNull(AthenaIcebergStatements.s3TablesBucket("AwsDataCatalog"));
-        assertNull(statements.s3TablesAttachment("SELECT 1", "AwsDataCatalog", "default"));
+        assertNull(statements.s3TablesAttachment("SELECT 1", "AwsDataCatalog", "default", null));
 
         AthenaIcebergStatements.S3TablesAttachment attachment = statements.s3TablesAttachment(
-                "INSERT INTO \"s3tablescatalog/other\".ns.t SELECT * FROM orders", "s3tablescatalog/lake", "sales");
+                "INSERT INTO \"s3tablescatalog/other\".ns.t SELECT * FROM orders", "s3tablescatalog/lake", "sales",
+                "AKIACALLER");
 
         assertEquals("INSTALL iceberg; LOAD iceberg;\n"
                 + "ATTACH '111122223333:s3tablescatalog/lake' AS \"s3tablescatalog/lake\" (TYPE iceberg, ENDPOINT "
@@ -190,15 +192,15 @@ class AthenaIcebergStatementsTest {
      */
     @Test
     void anS3TablesCatalogNamedOnlyInACommentOrLiteralIsNotAttachedNorAMissingNamespaceSearched() {
-        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any())).thenReturn("tok");
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any(), any())).thenReturn("tok");
         assertNull(statements.s3TablesAttachment("SELECT '\"s3tablescatalog/a\".ns.t' -- \"s3tablescatalog/b\".ns.t\n"
-                + "/* \"s3tablescatalog/c\".ns.t */ FROM dual", "AwsDataCatalog", "default"));
+                + "/* \"s3tablescatalog/c\".ns.t */ FROM dual", "AwsDataCatalog", "default", null));
 
         IcebergRestException missing = InlineMocks.inlineMock(IcebergRestException.class);
         when(missing.type()).thenReturn("NoSuchNamespaceException");
         when(catalog.loadNamespace("s3tablescatalog:lake", "default")).thenThrow(missing);
         AthenaIcebergStatements.S3TablesAttachment attachment = statements.s3TablesAttachment(
-                "SELECT * FROM \"s3tablescatalog/lake\".sales.orders", "s3tablescatalog/lake", "default");
+                "SELECT * FROM \"s3tablescatalog/lake\".sales.orders", "s3tablescatalog/lake", "default", null);
         assertTrue(attachment.attachSql().contains("AS \"s3tablescatalog/lake\""), attachment.attachSql());
         assertEquals("", attachment.searchPathSql());
     }
@@ -210,7 +212,7 @@ class AthenaIcebergStatementsTest {
      */
     @Test
     void aQueryReadingInformationSchemaColumnsDescribesEveryTableOfItsS3TablesCatalogs() {
-        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any())).thenReturn("tok");
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any(), any())).thenReturn("tok");
         when(catalog.listTables("s3tablescatalog:lake", "ops")).thenReturn(tables("ops"));
         IcebergRestException missing = InlineMocks.inlineMock(IcebergRestException.class);
         when(catalog.listNamespaces("s3tablescatalog:gone", null)).thenThrow(missing);
@@ -222,7 +224,7 @@ class AthenaIcebergStatementsTest {
 
         AthenaIcebergStatements.S3TablesAttachment attachment = statements.s3TablesAttachment(
                 "SELECT column_name FROM Information_Schema.Columns c JOIN \"s3tablescatalog/gone\".ns.t ON true",
-                "s3tablescatalog/lake", "sales");
+                "s3tablescatalog/lake", "sales", null);
 
         assertTrue(attachment.attachSql().endsWith("ACCESS_DELEGATION_MODE 'none');\n"
                 + "DESCRIBE \"s3tablescatalog/lake\".\"sales\".\"orders\";\n"
@@ -230,19 +232,19 @@ class AthenaIcebergStatementsTest {
         assertEquals(2, attachment.attachSql().split("DESCRIBE ", -1).length - 1, attachment.attachSql());
         for (String split : List.of("information_schema./* c */columns", "information_schema /* c */ .columns",
                 "information_schema -- c\n.columns")) {
-            assertTrue(statements.s3TablesAttachment("SELECT * FROM " + split, "s3tablescatalog/lake", "sales")
+            assertTrue(statements.s3TablesAttachment("SELECT * FROM " + split, "s3tablescatalog/lake", "sales", null)
                     .attachSql().contains("DESCRIBE "), split);
         }
     }
 
     @Test
     void aQueryThatDoesNotReadInformationSchemaColumnsDescribesNoTable() {
-        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any())).thenReturn("tok");
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any(), any())).thenReturn("tok");
         for (String query : List.of("SELECT * FROM orders", "SELECT table_name FROM information_schema.tables",
                 "SELECT 'information_schema.columns' FROM orders -- information_schema.columns",
                 "SELECT columns FROM orders", "SELECT information_schema, columns FROM orders",
                 "SELECT information_schema /* c */ columns FROM orders")) {
-            assertFalse(statements.s3TablesAttachment(query, "s3tablescatalog/lake", "sales").attachSql()
+            assertFalse(statements.s3TablesAttachment(query, "s3tablescatalog/lake", "sales", null).attachSql()
                     .contains("DESCRIBE"), query);
         }
         verify(catalog, never()).listNamespaces(anyString(), any());
@@ -279,7 +281,7 @@ class AthenaIcebergStatementsTest {
         when(glue.getTable("lake", "events")).thenThrow(new AwsException("EntityNotFoundException", "missing", 400));
 
         statements.createTable("lake", create(false, Map.of("Format", "parquet",
-                "vacuum_max_snapshot_age_seconds", "60")));
+                "vacuum_max_snapshot_age_seconds", "60")), null);
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(catalog).createTable(eq(":"), eq("lake"), request.capture());
@@ -292,11 +294,11 @@ class AthenaIcebergStatementsTest {
     @Test
     void createTableRefusesPropertiesAthenaDoesNotAllowAndFormatsFlociCannotWrite() {
         AwsException unknown = assertThrows(AwsException.class,
-                () -> statements.createTable("lake", create(false, Map.of("write.format.default", "parquet"))));
+                () -> statements.createTable("lake", create(false, Map.of("write.format.default", "parquet")), null));
         assertTrue(unknown.getMessage().contains("write.format.default"), unknown.getMessage());
 
         AwsException orc = assertThrows(AwsException.class,
-                () -> statements.createTable("lake", create(false, Map.of("format", "orc"))));
+                () -> statements.createTable("lake", create(false, Map.of("format", "orc")), null));
         assertEquals("InvalidRequestException", orc.getErrorCode());
         verify(catalog, never()).createTable(anyString(), anyString(), any());
     }
@@ -305,7 +307,7 @@ class AthenaIcebergStatementsTest {
     void createTableIfNotExistsLeavesAnExistingTableAlone() {
         glueTable("lake", "events", true);
 
-        statements.createTable("lake", create(true, Map.of()));
+        statements.createTable("lake", create(true, Map.of()), null);
 
         verify(catalog, never()).createTable(anyString(), anyString(), any());
     }
@@ -408,6 +410,11 @@ class AthenaIcebergStatementsTest {
         boolean[] mayList = {true};
         AthenaIcebergStatements.CallerAccess access = new AthenaIcebergStatements.CallerAccess() {
             @Override
+            public <T> T asCaller(Supplier<T> call) {
+                return call.get();
+            }
+
+            @Override
             public List<Map<String, Object>> query(String sql, String setup, String location) {
                 reads.add(location);
                 return List.of();
@@ -490,6 +497,11 @@ class AthenaIcebergStatementsTest {
         boolean[] mayList = {true};
         AthenaIcebergStatements.CallerAccess access = new AthenaIcebergStatements.CallerAccess() {
             @Override
+            public <T> T asCaller(Supplier<T> call) {
+                return call.get();
+            }
+
+            @Override
             public List<Map<String, Object>> query(String sql, String setup, String location) {
                 return List.of();
             }
@@ -520,6 +532,67 @@ class AthenaIcebergStatementsTest {
         verify(s3, never()).deleteObject(anyString(), anyString());
     }
 
+    /**
+     * A CREATE TABLE writes the table's metadata file, and a VACUUM reads it and writes the next one, through Glue's
+     * Iceberg catalog, which asks S3 for them as whoever calls it: under IAM enforcement the statement's caller.
+     */
+    @Test
+    void aCreateTableAndAVacuumCallTheCatalogAsTheirCaller() throws Exception {
+        boolean[] calling = {false};
+        List<String> calls = new ArrayList<>();
+        AthenaIcebergStatements.CallerAccess access = new AthenaIcebergStatements.CallerAccess() {
+            @Override
+            public <T> T asCaller(Supplier<T> call) {
+                calling[0] = true;
+                try {
+                    return call.get();
+                } finally {
+                    calling[0] = false;
+                }
+            }
+
+            @Override
+            public List<Map<String, Object>> query(String sql, String setup, String location) {
+                return List.of();
+            }
+
+            @Override
+            public boolean mayList(String bucket, String prefix) {
+                return false;
+            }
+
+            @Override
+            public boolean mayDelete(String bucket, String key) {
+                return false;
+            }
+        };
+        long old = NOW - 10 * DAY;
+        ObjectNode metadata = (ObjectNode) mapper.readTree("{\"table-uuid\":\"u\",\"location\":\"s3://lake/events\","
+                + "\"properties\":{},\"snapshots\":[" + snapshot(1, null, old) + "," + snapshot(2, 1L, NOW) + "],"
+                + "\"refs\":{\"main\":{\"snapshot-id\":2,\"type\":\"branch\"}},\"metadata-log\":[]}");
+        ObjectNode loaded = loaded("s3://lake/events/metadata/00001-b.metadata.json", metadata);
+        when(catalog.createTable(eq(":"), eq("lake"), any())).thenAnswer(call -> called(calls, "create", calling));
+        when(catalog.loadTable(":", "lake", "events", null)).thenAnswer(call -> {
+            called(calls, "load", calling);
+            return loaded;
+        });
+        when(catalog.commitTable(eq(":"), eq("lake"), eq("events"), any())).thenAnswer(call -> {
+            called(calls, "commit", calling);
+            return loaded;
+        });
+
+        statements.createTable("lake", create(false, Map.of()), access);
+        glueTable("lake", "events", true);
+        statements.vacuum(new AthenaHiveDdl.TableRef("lake", "events"), "default", access);
+
+        assertEquals(List.of("create as the caller", "load as the caller", "commit as the caller"), calls);
+    }
+
+    private static ObjectNode called(List<String> calls, String operation, boolean[] calling) {
+        calls.add(operation + (calling[0] ? " as the caller" : " as the account"));
+        return null;
+    }
+
     private static Table tableAt(String location) {
         Table table = new Table();
         StorageDescriptor descriptor = new StorageDescriptor();
@@ -531,7 +604,7 @@ class AthenaIcebergStatementsTest {
     @Test
     void whileFlocisOwnWriteToTheTableRunsVacuumLeavesItsFilesForTheNextRun() throws Exception {
         glueTable("lake", "events", true);
-        when(tokens.mint(anyString(), anyString(), any())).thenReturn("t");
+        when(tokens.mint(anyString(), anyString(), any(), any())).thenReturn("t");
         ObjectNode metadata = (ObjectNode) mapper.readTree("{\"table-uuid\":\"u\",\"location\":\"s3://lake/events\","
                 + "\"properties\":{},\"snapshots\":[],\"refs\":{},\"metadata-log\":[]}");
         when(catalog.loadTable(":", "lake", "events", null)).thenReturn(loaded(

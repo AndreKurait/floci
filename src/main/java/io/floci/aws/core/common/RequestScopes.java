@@ -148,6 +148,29 @@ public final class RequestScopes {
     }
 
     /**
+     * {@link #callAsCaller} for what {@code service}, a service principal, asks another service for its caller: a check
+     * {@code body} makes of what the caller may do sees the request come through {@code service}
+     * ({@link RequestContext#getForwardedVia}).
+     */
+    public static <T> T callForwarded(String accountId, String region, String accessKeyId, String service,
+                                      Supplier<T> body) {
+        return callAsCaller(accountId, region, accessKeyId, null, () -> {
+            ArcContainer container = Arc.container();
+            if (container == null || !container.isRunning() || !container.requestContext().isActive()) {
+                return body.get();
+            }
+            RequestContext ctx = container.instance(RequestContext.class).get();
+            String previousForwardedVia = ctx.getForwardedVia();
+            ctx.setForwardedVia(service);
+            try {
+                return body.get();
+            } finally {
+                ctx.setForwardedVia(previousForwardedVia);
+            }
+        });
+    }
+
+    /**
      * {@code body}, to be run later on another thread as the caller of the request now being served: a check of what
      * that caller may do, asked after the request was answered, reads the credentials, account and Region of the
      * request scope, which a background worker does not have. The values are read now ({@link #callAsCaller}), so the

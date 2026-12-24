@@ -59,7 +59,9 @@ public class AccessKeyUseFilter implements ContainerRequestFilter {
     @Override
     public void filter(ContainerRequestContext ctx) {
         String accessKeyId = requestContext.getAccessKeyId();
-        if (accessKeyId == null || PreSignedUrlFilter.isCorsPreflight(ctx)) {
+        // A request a filter resolved to its account is not signed, though a service sends it for the key's holder.
+        if (accessKeyId == null || ctx.getProperty(AccountContextFilter.PINNED_ACCOUNT_PROPERTY) != null
+                || PreSignedUrlFilter.isCorsPreflight(ctx)) {
             return;
         }
         Class<?> resource = resourceInfo != null ? resourceInfo.getResourceClass() : null;

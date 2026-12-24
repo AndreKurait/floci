@@ -603,6 +603,21 @@ class AccountContextFilterTest {
         assertEquals(DEFAULT_REGION, requestContext.getRegion());
     }
 
+    /** A service sends such a request for a caller, whose access key what the request asks other services goes by. */
+    @Test
+    void aRequestAServiceSendsForACallerActsAsThatCallerThroughTheService() {
+        ContainerRequestContext ctx = mockContext("Bearer minted-token", null);
+        when(ctx.getProperty(AccountContextFilter.PINNED_ACCOUNT_PROPERTY)).thenReturn("111122223333");
+        when(ctx.getProperty(AccountContextFilter.PINNED_CALLER_PROPERTY)).thenReturn(
+                new AccountContextFilter.PinnedCaller("AKIACALLER", "athena.amazonaws.com"));
+
+        filter.filter(ctx);
+
+        assertEquals("111122223333", requestContext.getAccountId());
+        assertEquals("AKIACALLER", requestContext.getAccessKeyId());
+        assertEquals("athena.amazonaws.com", requestContext.getForwardedVia());
+    }
+
     @Test
     void aRequestPinnedToAClosedAccountIsRefused() {
         closedAccounts.add("111122223333");

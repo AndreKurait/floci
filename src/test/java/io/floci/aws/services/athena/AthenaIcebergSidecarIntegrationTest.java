@@ -377,7 +377,7 @@ class AthenaIcebergSidecarIntegrationTest {
     private List<Map<String, String>> s3TablesRows(String catalogName, String contextDatabase, String sql) {
         return rowsOf(RequestScopes.callAs(ACCOUNT, REGION, () -> {
             AthenaIcebergStatements.S3TablesAttachment attachment = icebergStatements.s3TablesAttachment(sql,
-                    catalogName, contextDatabase);
+                    catalogName, contextDatabase, null);
             try {
                 return duck.query(TrinoSqlCompatibility.translate(sql), attachment.attachSql()
                         + TrinoSqlCompatibility.FUNCTION_MACROS + attachment.searchPathSql(), ACCOUNT);

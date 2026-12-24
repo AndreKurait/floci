@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -130,6 +131,11 @@ class AthenaHiveDdlExecutorTest {
 
     private static AthenaIcebergStatements.CallerAccess access(List<String> listed, boolean mayList) {
         return new AthenaIcebergStatements.CallerAccess() {
+            @Override
+            public <T> T asCaller(Supplier<T> call) {
+                return call.get();
+            }
+
             @Override
             public List<Map<String, Object>> query(String sql, String setup, String location) {
                 return List.of();

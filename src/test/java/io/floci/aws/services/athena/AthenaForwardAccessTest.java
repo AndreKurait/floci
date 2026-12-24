@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -215,6 +216,24 @@ class AthenaForwardAccessTest {
         verify(glue, never()).createDatabase(any());
         verify(s3, never()).createBucket(anyString(), anyString());
         verify(s3, never()).putObject(anyString(), anyString(), any(), any(), any());
+    }
+
+    /** Glue's Iceberg catalog reads and writes the table's metadata files as the caller, whom the token names. */
+    @Test
+    void aWritesCatalogTokenIsForTheCallerAndForNobodyWithoutEnforcement() {
+        String insert = "INSERT INTO events VALUES (1)";
+        String id = service.startQueryExecution(insert, "primary", null, null);
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        verify(icebergStatements).write(eq(insert), any(), eq("default"), eq(CALLER));
+        verify(icebergStatements).s3TablesAttachment(eq(insert), any(), eq("default"), eq(CALLER));
+
+        when(enforcement.enforces()).thenReturn(false);
+        when(enforcement.forwardableCaller()).thenReturn(Optional.empty());
+        String unchecked = service.startQueryExecution(insert, "primary", null, null);
+        awaitState(unchecked, QueryExecutionState.SUCCEEDED);
+
+        verify(icebergStatements).write(eq(insert), any(), eq("default"), isNull());
     }
 
     @Test

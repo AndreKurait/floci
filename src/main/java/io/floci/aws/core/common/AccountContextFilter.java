@@ -60,6 +60,17 @@ public class AccountContextFilter implements ContainerRequestFilter {
      */
     public static final String PINNED_REGION_PROPERTY = AccountContextFilter.class.getName() + ".region";
 
+    /**
+     * Set beside {@link #PINNED_ACCOUNT_PROPERTY} by a filter whose request a service sends for a caller of its own:
+     * the {@link PinnedCaller} what the request asks other services is asked as. The filter has authenticated the
+     * request, and the caller's permissions do not decide the request itself.
+     */
+    public static final String PINNED_CALLER_PROPERTY = AccountContextFilter.class.getName() + ".caller";
+
+    /** The caller whose access key is {@code accessKeyId}, for whom {@code service}, a service principal, sends it. */
+    public record PinnedCaller(String accessKeyId, String service) {
+    }
+
     private static final Logger LOG = Logger.getLogger(AccountContextFilter.class);
 
     /** The signing names S3 answers to; an S3 client expects S3's XML error document. */
@@ -114,7 +125,12 @@ public class AccountContextFilter implements ContainerRequestFilter {
         Object pinnedAccount = ctx.getProperty(PINNED_ACCOUNT_PROPERTY);
         if (pinnedAccount != null) {
             requestContext.setAccountId(pinnedAccount.toString());
-            requestContext.setAccessKeyId(null);
+            if (ctx.getProperty(PINNED_CALLER_PROPERTY) instanceof PinnedCaller caller) {
+                requestContext.setAccessKeyId(caller.accessKeyId());
+                requestContext.setForwardedVia(caller.service());
+            } else {
+                requestContext.setAccessKeyId(null);
+            }
             requestContext.setSessionToken(null);
             Object pinnedRegion = ctx.getProperty(PINNED_REGION_PROPERTY);
             applyRegion(pinnedRegion != null ? pinnedRegion.toString() : regionResolver.resolveRegionFromAuth(null));
