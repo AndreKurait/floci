@@ -78,6 +78,21 @@ class SsmResourcePolicyIntegrationTest {
     }
 
     @Test
+    void theOpsItemGroupOfTheRegionHasAPolicyToo() {
+        String arn = "arn:aws:ssm:us-east-1:000000000000:opsitemgroup/default";
+        PutResourcePolicyResponse created = ssm.putResourcePolicy(r -> r.resourceArn(arn).policy(POLICY));
+        assertThrows(ResourcePolicyConflictException.class,
+                () -> ssm.putResourcePolicy(r -> r.resourceArn(arn).policy(UPDATED_POLICY)));
+        PutResourcePolicyResponse updated = ssm.putResourcePolicy(r -> r.resourceArn(arn).policy(UPDATED_POLICY)
+                .policyId(created.policyId()).policyHash(created.policyHash()));
+        assertEquals(UPDATED_POLICY, policies(arn).getFirst().policy());
+        assertThrows(ResourceNotFoundException.class, () -> policies(arn.replace("000000000000", "111122223333")));
+
+        ssm.deleteResourcePolicy(r -> r.resourceArn(arn).policyId(updated.policyId()).policyHash(updated.policyHash()));
+        assertEquals(List.of(), policies(arn));
+    }
+
+    @Test
     void aMissingOrStaleHashConflictsWithTheStoredPolicy() {
         String arn = parameter(ParameterTier.ADVANCED);
         PutResourcePolicyResponse created = ssm.putResourcePolicy(r -> r.resourceArn(arn).policy(POLICY));

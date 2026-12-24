@@ -161,6 +161,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private final StorageBackend<String, SsmDocument> documentStore;
     private final StorageBackend<String, ServiceSetting> serviceSettingStore;
     private final StorageBackend<String, SsmAssociation> associationStore;
+    private final StorageBackend<String, ParameterResourcePolicy> opsItemPolicyStore;
     private final int maxParameterHistory;
     private final RegionResolver regionResolver;
     private final Ec2ImageCatalog imageCatalog;
@@ -189,6 +190,9 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                         new TypeReference<>() {
                         }),
                 storageFactory.create("ssm", "ssm-associations.json",
+                        new TypeReference<>() {
+                        }),
+                storageFactory.create("ssm", "ssm-ops-item-policies.json",
                         new TypeReference<>() {
                         }),
                 config.services().ssm().maxParameterHistory(),
@@ -285,12 +289,28 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                int maxParameterHistory, RegionResolver regionResolver,
                Ec2ImageCatalog imageCatalog, SecretsManagerService secretsManager,
                SsmEventPublisher eventPublisher, KmsService kmsService) {
+        this(parameterStore, historyStore, documentPermissionStore, documentStore, serviceSettingStore,
+                associationStore, new InMemoryStorage<>(), maxParameterHistory, regionResolver, imageCatalog,
+                secretsManager, eventPublisher, kmsService);
+    }
+
+    private SsmService(StorageBackend<String, Parameter> parameterStore,
+                       StorageBackend<String, List<ParameterHistory>> historyStore,
+                       StorageBackend<String, List<String>> documentPermissionStore,
+                       StorageBackend<String, SsmDocument> documentStore,
+                       StorageBackend<String, ServiceSetting> serviceSettingStore,
+                       StorageBackend<String, SsmAssociation> associationStore,
+                       StorageBackend<String, ParameterResourcePolicy> opsItemPolicyStore,
+                       int maxParameterHistory, RegionResolver regionResolver,
+                       Ec2ImageCatalog imageCatalog, SecretsManagerService secretsManager,
+                       SsmEventPublisher eventPublisher, KmsService kmsService) {
         this.parameterStore = parameterStore;
         this.historyStore = historyStore;
         this.documentPermissionStore = documentPermissionStore;
         this.documentStore = documentStore;
         this.serviceSettingStore = serviceSettingStore;
         this.associationStore = associationStore;
+        this.opsItemPolicyStore = opsItemPolicyStore;
         this.maxParameterHistory = maxParameterHistory;
         this.regionResolver = regionResolver;
         this.imageCatalog = imageCatalog;
@@ -1538,15 +1558,17 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     }
 
     /**
-     * Attaches or replaces the parameter's resource policy. A parameter holds one policy, so
-     * replacing it takes the current {@code policyId} and {@code policyHash}, which keeps two
+     * Attaches or replaces the resource policy of a parameter or of the Region's OpsItem group. Each holds one policy,
+     * so replacing it takes the current {@code policyId} and {@code policyHash}, which keeps two
      * writers from overwriting each other.
      */
     public synchronized ParameterResourcePolicy putResourcePolicy(String resourceArn, String policy,
                                                                   String policyId, String policyHash,
                                                                   String region) {
-        Parameter parameter = resourcePolicyParameter(resourceArn, region);
-        requireResourcePolicyEligible(parameter);
+        boolean opsItems = isOpsItemGroup(resourceArn, region);
+        if (!opsItems) {
+            requireResourcePolicyEligible(resourcePolicyParameter(resourceArn, region));
+        }
         if (policy.getBytes(StandardCharsets.UTF_8).length > MAX_RESOURCE_POLICY_BYTES) {
             throw new AwsException("ResourcePolicyLimitExceededException",
                     "A policy can't be greater than " + MAX_RESOURCE_POLICY_BYTES + " bytes in size.", 400);
@@ -1556,7 +1578,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                     "The specified policy document is malformed or invalid.", 400);
         }
 
-        ParameterResourcePolicy current = parameter.getResourcePolicy();
+        ParameterResourcePolicy current = resourcePolicy(resourceArn, region);
         String id;
         if (current == null) {
             if (policyId != null) {
@@ -1572,28 +1594,50 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         }
 
         ParameterResourcePolicy updated = new ParameterResourcePolicy(id, policyHash(policy), policy);
-        parameter.setResourcePolicy(updated);
-        parameterStore.put(regionKey(region, parameter.getName()), parameter);
-        LOG.debugv("Put resource policy {0} on parameter: {1}", id, parameter.getName());
+        if (opsItems) {
+            opsItemPolicyStore.put(region, updated);
+        } else {
+            setResourcePolicy(resourceArn, updated, region);
+        }
+        LOG.debugv("Put resource policy {0} on {1}", id, resourceArn);
         return updated;
     }
 
+    /** AWS has one OpsItem group in each Region of an account, which its policy lets other accounts work with. */
+    private boolean isOpsItemGroup(String resourceArn, String region) {
+        return AwsArnUtils.Arn.of("ssm", region, regionResolver.getAccountId(),
+                SsmResourceType.OPS_ITEM_GROUP.resource("default")).toString().equals(resourceArn);
+    }
+
+    private ParameterResourcePolicy resourcePolicy(String resourceArn, String region) {
+        return isOpsItemGroup(resourceArn, region) ? opsItemPolicyStore.get(region).orElse(null)
+                : resourcePolicyParameter(resourceArn, region).getResourcePolicy();
+    }
+
+    private void setResourcePolicy(String parameterArn, ParameterResourcePolicy policy, String region) {
+        Parameter parameter = resourcePolicyParameter(parameterArn, region);
+        parameter.setResourcePolicy(policy);
+        parameterStore.put(regionKey(region, parameter.getName()), parameter);
+    }
+
     public List<ParameterResourcePolicy> getResourcePolicies(String resourceArn, String region) {
-        ParameterResourcePolicy policy = resourcePolicyParameter(resourceArn, region).getResourcePolicy();
+        ParameterResourcePolicy policy = resourcePolicy(resourceArn, region);
         return policy == null ? List.of() : List.of(policy);
     }
 
     public synchronized void deleteResourcePolicy(String resourceArn, String policyId, String policyHash,
                                                   String region) {
-        Parameter parameter = resourcePolicyParameter(resourceArn, region);
-        ParameterResourcePolicy current = parameter.getResourcePolicy();
+        ParameterResourcePolicy current = resourcePolicy(resourceArn, region);
         if (current == null) {
             throw resourcePolicyNotFound();
         }
         requireCurrentPolicy(current, policyId, policyHash);
-        parameter.setResourcePolicy(null);
-        parameterStore.put(regionKey(region, parameter.getName()), parameter);
-        LOG.debugv("Deleted resource policy {0} from parameter: {1}", policyId, parameter.getName());
+        if (isOpsItemGroup(resourceArn, region)) {
+            opsItemPolicyStore.delete(region);
+        } else {
+            setResourcePolicy(resourceArn, null, region);
+        }
+        LOG.debugv("Deleted resource policy {0} from {1}", policyId, resourceArn);
     }
 
     /**

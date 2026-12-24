@@ -26,9 +26,9 @@ Parameter validation and missing-resource errors retain their own status codes.
 | `AddTagsToResource` | Tag a parameter, a document (by name), an association (by ID) or a customer patch baseline, picked by `ResourceType` |
 | `ListTagsForResource` | List tags on a parameter, a document or an association |
 | `RemoveTagsFromResource` | Remove tags from a parameter, a document or an association |
-| `PutResourcePolicy` | Attach or update the resource policy of an Advanced-tier parameter |
-| `GetResourcePolicies` | List the resource policy attached to a parameter |
-| `DeleteResourcePolicy` | Remove a parameter's resource policy |
+| `PutResourcePolicy` | Attach or update the resource policy of an Advanced-tier parameter or of the OpsItem group |
+| `GetResourcePolicies` | List the resource policy attached to one of them |
+| `DeleteResourcePolicy` | Remove its resource policy |
 
 `GetParameters` returns successful parameters alphabetically by `Name`, preserving
 the selected versions and labels.
@@ -901,6 +901,10 @@ is refused with `ResourcePolicyInvalidParameterException` when it would leave th
 parameter that could not take one; deleting the parameter removes it. With IAM enforcement on, the three actions are checked against
 the parameter `ResourceArn` names. Floci stores the policy but does not evaluate it against callers
 or create the AWS RAM resource share AWS makes for a shared parameter.
+
+They also take the Region's OpsItem group, `arn:aws:ssm:<region>:<account>:opsitemgroup/default`, whose policy
+[lets other accounts work with OpsItems](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutResourcePolicy.html).
+Floci has no OpsItems, so that policy is stored only.
 
 ## Parameter Types
 

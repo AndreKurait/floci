@@ -5,6 +5,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 /** ARN resource prefixes owned by this service. */
 public enum SsmResourceType implements ArnResourcePrefix {
     DOCUMENT("document/"),
+    OPS_ITEM_GROUP("opsitemgroup/"),
     PARAMETER("parameter/"),
     PATCH_BASELINE("patchbaseline/"),
     RESOURCE_DATA_SYNC("resource-data-sync/"),
