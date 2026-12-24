@@ -3182,7 +3182,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     public void adminResetUserPassword(String userPoolId, String username, Map<String, String> clientMetadata) {
         UserPool pool = describeUserPool(userPoolId);
-        if (accountRecoveryMechanisms(pool).contains("admin_only")) {
+        if (!allowsPasswordRecovery(pool)) {
             throw new AwsException("NotAuthorizedException",
                     "This userpool does not have password recovery mechanism, the administrator must set a new password.",
                     400);
@@ -5172,7 +5172,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public Map<String, Object> forgotPassword(String clientId, String username, Map<String, String> clientMetadata) {
         UserPoolClient client = describeUserPoolClient(clientId);
         UserPool pool = describeUserPool(client.getUserPoolId());
-        if (accountRecoveryMechanisms(pool).contains("admin_only")) {
+        if (!allowsPasswordRecovery(pool)) {
             throw new AwsException("NotAuthorizedException", "Contact administrator to reset password.", 400);
         }
         CognitoUser user;
@@ -7945,6 +7945,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         String primary = mechanisms.get(0);
         return (!"email".equals(attribute) || !"verified_email".equals(primary))
                 && (!"phone_number".equals(attribute) || !"verified_phone_number".equals(primary));
+    }
+
+    boolean allowsPasswordRecovery(UserPool pool) {
+        return !accountRecoveryMechanisms(pool).contains("admin_only");
     }
 
     private List<String> accountRecoveryMechanisms(UserPool pool) {
