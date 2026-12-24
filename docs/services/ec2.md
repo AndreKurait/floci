@@ -2871,8 +2871,8 @@ With IAM enforcement on, a flow log that goes to Amazon S3 or Amazon Data Fireho
 `*`, as [Create a flow log that publishes to Amazon
 S3](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-create-flow-log.html) lists them.
 Without one the request is refused whole with `UnauthorizedOperation`, dry run or not; no AWS page
-says how AWS answers it. Creating an `AWS::EC2::FlowLog` asks who runs the stack operation for the
-first; deleting a stack does not ask for the second.
+says how AWS answers it. An `AWS::EC2::FlowLog` asks who runs the stack operation for the first when
+it is created and for the second when it is deleted, as CloudFormation's own handlers list them.
 
 CloudFormation `AWS::EC2::FlowLog` accepts `LogGroupName`, including a `Ref`
 to an `AWS::Logs::LogGroup`, and infers `cloud-watch-logs` when the destination

@@ -320,11 +320,18 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 "Updating " + property + " requires resource replacement, which is not supported.", 400);
     }
 
-    /** Without this the flow log outlives its stack and keeps showing up in DescribeFlowLogs. */
+    /**
+     * Without this the flow log outlives its stack and keeps showing up in DescribeFlowLogs. Ending the delivery of
+     * one to Amazon S3 or Amazon Data Firehose needs the right its own DeleteFlowLogs asks its caller for.
+     */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         if (physicalId == null || physicalId.isBlank()) {
             return;
+        }
+        if (access.enforces() && flowLogService.describeFlowLogs(region, List.of(physicalId)).stream()
+                .anyMatch(log -> FlowLogService.isLogDelivery(log.getLogDestinationType()))) {
+            access.requireAllowed(FlowLogService.DELETE_LOG_DELIVERY, "*", Map.of(), region);
         }
         flowLogService.deleteFlowLogs(region, List.of(physicalId));
     }

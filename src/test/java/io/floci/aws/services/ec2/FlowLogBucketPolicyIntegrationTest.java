@@ -236,6 +236,15 @@ class FlowLogBucketPolicyIntegrationTest {
         deploy(deployer, name + "-3", template);
         CfnStackWaits.awaitStatus(name + "-3", "CREATE_COMPLETE", root);
         assertEquals(ADDED, policy().jsonPath().getList("Statement.Sid"));
+
+        query(port, deployer, "DeleteStack", "StackName", name + "-3").statusCode(200);
+        CfnStackWaits.awaitStatus(name + "-3", "DELETE_FAILED", root);
+        query(port, EC2, "DescribeFlowLogs", "Filter.1.Name", "resource-id", "Filter.1.Value.1", vpc)
+                .body("DescribeFlowLogsResponse.flowLogSet.item.size()", equalTo(1));
+        allow("logs:DeleteLogDelivery", "*");
+        query(port, deployer, "DeleteStack", "StackName", name + "-3").statusCode(200);
+        CfnStackWaits.awaitStackDeleted(name + "-3", root);
+        assertNoFlowLog();
     }
 
     private FlowLog flowLog() {

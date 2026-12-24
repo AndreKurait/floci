@@ -69,7 +69,7 @@ public class FlowLogService {
     private static final Logger LOG = Logger.getLogger(FlowLogService.class);
 
     public static final String CREATE_LOG_DELIVERY = "logs:CreateLogDelivery";
-    static final String DELETE_LOG_DELIVERY = "logs:DeleteLogDelivery";
+    public static final String DELETE_LOG_DELIVERY = "logs:DeleteLogDelivery";
 
     /**
      * The format a flow log is created with when CreateFlowLogs omits LogFormat, which
