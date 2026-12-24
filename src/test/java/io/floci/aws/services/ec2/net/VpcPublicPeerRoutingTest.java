@@ -1221,10 +1221,10 @@ class VpcPublicPeerRoutingTest {
     }
 
     @Test
-    void frontendDnsCanCheckAnOwnedTransportWhileAnotherHelperAppliesPolicy() throws Exception {
+    void frontendDnsAnswersWhileAnotherHelperAppliesPolicy() throws Exception {
         prepareNamespace("frontend", 2, true);
         manager.register(identity("frontend", 2), "frontend", List.of());
-        manager.attachPublicFrontend(ACCOUNT, REGION, interfaceFor("frontend", 2), "frontend");
+        String address = manager.attachPublicFrontend(ACCOUNT, REGION, interfaceFor("frontend", 2), "frontend");
         admit("peer", 3, true);
         gateway.setAttachments(List.of());
         CountDownLatch writing = new CountDownLatch(1);
@@ -1239,9 +1239,12 @@ class VpcPublicPeerRoutingTest {
         Thread writer = reconcileInBackground(failure);
         try {
             assertTrue(writing.await(5, TimeUnit.SECONDS));
-            CompletableFuture<Optional<String>> answer = CompletableFuture.supplyAsync(
+            CompletableFuture<Optional<String>> transport = CompletableFuture.supplyAsync(
                     () -> manager.publicFrontendTransport(ACCOUNT, REGION, "frontend"), Thread::startVirtualThread);
-            assertEquals(Optional.of("240.0.0.2"), answer.get(2, TimeUnit.SECONDS));
+            assertEquals(Optional.of("240.0.0.2"), transport.get(2, TimeUnit.SECONDS));
+            CompletableFuture<Optional<String>> answer = CompletableFuture.supplyAsync(
+                    () -> manager.publicAddress(ACCOUNT, REGION, "frontend"), Thread::startVirtualThread);
+            assertEquals(Optional.of(address), answer.get(2, TimeUnit.SECONDS));
         } finally {
             release.countDown();
             writer.join(5000);
