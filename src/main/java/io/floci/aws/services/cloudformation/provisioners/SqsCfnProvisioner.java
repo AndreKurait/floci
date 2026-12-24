@@ -36,6 +36,11 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String QUEUE_POLICY = "AWS::SQS::QueuePolicy";
     private static final String POLICY_QUEUES_ATTR = "__FlociQueuePolicyQueues";
+    /**
+     * What a create overwrote, by queue URL: the policy another resource of the stack had written there and the
+     * digest of the policy this create wrote over it. The rollback of the create puts the first back.
+     */
+    private static final String POLICY_TAKEOVER_ATTR = "__FlociQueuePolicyTakeover";
     private static final List<String> MISSING_QUEUE_CODES =
             List.of("AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist");
     /** The schema's mutable properties that map one to one onto a queue attribute of the same name. */
@@ -121,6 +126,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
@@ -128,7 +134,82 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
         ReplacementCleanup.clear(resource);
+    }
+
+    /**
+     * Puts back the policy each queue held that another resource of the stack had written, when this resource's create
+     * overwrote it and is now rolled back, so the delete that follows does not take the other resource's policy off.
+     * A queue that holds something other than what the create wrote is left to that delete. A restore that fails stays
+     * recorded for the retry, after the others were tried. False: the resource is deleted for the rest.
+     */
+    @Override
+    public boolean undoTakeover(StackResource resource, String region) {
+        JsonNode takenOver = CfnRollback.updateSnapshot(resource, POLICY_TAKEOVER_ATTR);
+        if (takenOver == null) {
+            return false;
+        }
+        ObjectNode owed = MAPPER.createObjectNode();
+        Set<String> restored = new HashSet<>();
+        RuntimeException firstFailure = null;
+        for (Map.Entry<String, JsonNode> entry : takenOver.properties()) {
+            String queueUrl = entry.getKey();
+            try {
+                if (restorePolicyOfAnotherResource(queueUrl, entry.getValue(), region)) {
+                    restored.add(SqsService.extractQueuePath(queueUrl));
+                }
+            } catch (RuntimeException restoreFailure) {
+                LOG.errorv("Could not put back the policy of queue {0} for {1}: {2}",
+                        queueUrl, resource.getLogicalId(), restoreFailure.getMessage());
+                owed.set(queueUrl, entry.getValue());
+                if (firstFailure == null) {
+                    firstFailure = restoreFailure;
+                } else {
+                    firstFailure.addSuppressed(restoreFailure);
+                }
+            }
+        }
+        writeQueueUrlsExcept(resource, restored);
+        if (firstFailure == null) {
+            resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
+            return false;
+        }
+        resource.getAttributes().put(POLICY_TAKEOVER_ATTR, owed.toString());
+        throw firstFailure;
+    }
+
+    /** Puts {@code taken} back on the queue while it still holds the policy the create wrote, true when it did. */
+    private boolean restorePolicyOfAnotherResource(String queueUrl, JsonNode taken, String region) {
+        String held = currentQueuePolicy(queueUrl, region);
+        if (held == null || !CfnWrittenPolicy.digest(held).equals(CfnRollback.snapshotText(taken, "wrote"))) {
+            return false;
+        }
+        sqsService.setQueueAttributes(queueUrl, Map.of("Policy", CfnRollback.snapshotText(taken, "previous")), region);
+        return true;
+    }
+
+    /** The queue's policy, null when it has none or the queue is gone. */
+    private String currentQueuePolicy(String queueUrl, String region) {
+        try {
+            String policy = sqsService.getQueueAttributes(queueUrl, List.of("Policy"), region).get("Policy");
+            return policy == null || policy.isEmpty() ? null : policy;
+        } catch (AwsException e) {
+            if (!MISSING_QUEUE_CODES.contains(e.getErrorCode())) {
+                throw e;
+            }
+            return null;
+        }
+    }
+
+    /** Takes the queues, named by the path of their URL, off the list the resource clears when it is deleted. */
+    private void writeQueueUrlsExcept(StackResource resource, Set<String> queuePaths) {
+        if (queuePaths.isEmpty()) {
+            return;
+        }
+        List<String> remaining = readQueueUrls(resource).stream()
+                .filter(url -> !queuePaths.contains(SqsService.extractQueuePath(url))).toList();
+        resource.getAttributes().put(POLICY_QUEUES_ATTR, writeQueueUrls(remaining));
     }
 
     @Override
@@ -334,6 +415,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionQueuePolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
+        r.getAttributes().remove(POLICY_TAKEOVER_ATTR);
         CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(ctx.engine());
         JsonNode queueList = types.readProperty(QUEUE_POLICY, props, "Queues");
         types.finish();
@@ -394,19 +476,28 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Adds each queue to {@code attemptedQueues} before writing it, so a failure knows how far it
      * got. On create it also records each completed write in {@code __FlociQueuePolicyQueues} so a
-     * stack rollback clears every policy the resource already applied. The queues that left the list
+     * stack rollback clears every policy the resource already applied, and keeps the policy of another
+     * resource of the stack that it wrote over ({@link #undoTakeover}). The queues that left the list
      * get their policy cleared, unless another resource of the stack wrote what they hold.
      */
     private void writeQueuePolicies(StackResource r, boolean recordApplied, List<String> queues,
                                     List<String> priorQueues, Collection<Map<String, String>> peers, String policy,
                                     String region, Set<String> attemptedQueues) {
         List<String> applied = new ArrayList<>();
+        ObjectNode takenOver = MAPPER.createObjectNode();
         for (String queueUrl : queues) {
             attemptedQueues.add(queueUrl);
+            String peerPolicy = recordApplied ? policyAnotherResourceWrote(queueUrl, peers, region) : null;
             sqsService.setQueueAttributes(queueUrl, Map.of("Policy", policy), region);
             if (recordApplied) {
                 applied.add(queueUrl);
                 r.getAttributes().put(POLICY_QUEUES_ATTR, writeQueueUrls(applied));
+            }
+            if (peerPolicy != null) {
+                takenOver.putObject(queueUrl)
+                        .put("previous", peerPolicy)
+                        .put("wrote", CfnWrittenPolicy.digest(policy));
+                r.getAttributes().put(POLICY_TAKEOVER_ATTR, takenOver.toString());
             }
         }
         // SQS keys a queue on the path of its URL, so the same queue under another host is still listed.
@@ -420,6 +511,16 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 clearQueuePolicyUnlessClaimed(priorQueue, peers, region);
             }
         }
+    }
+
+    /** The policy the queue holds when another resource of the stack ({@code peers}) wrote it, otherwise null. */
+    private String policyAnotherResourceWrote(String queueUrl, Collection<Map<String, String>> peers, String region) {
+        Set<String> claimed = CfnWrittenPolicy.claimed(peers, queueKey(queueUrl));
+        if (claimed.isEmpty()) {
+            return null;
+        }
+        String held = currentQueuePolicy(queueUrl, region);
+        return held != null && CfnWrittenPolicy.holdsClaimed(claimed, held) ? held : null;
     }
 
     /**
