@@ -863,6 +863,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /** A change of what the passes write. Used with the monitor held, but for its construction. */
     private abstract static class Change {
+        /** It is written, or {@link #failure} says why not. */
         boolean ended;
         /** Why a part of it could not be made. The rest of it is written all the same. */
         RuntimeException refused;
@@ -901,9 +902,21 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /** Called with the monitor held. Each change has its own failure, and none of them another's. */
     private void makeWaitingChanges() {
+        List<Change> taken = new ArrayList<>();
+        try {
+            makeAll(taken);
+        } finally {
+            // An Error leaves the others unwritten, too, and their callers must not take them for done.
+            taken.stream().filter(one -> !one.ended).forEach(one ->
+                    fail(one, new IllegalStateException("The change of the VPC's routes was not finished")));
+        }
+    }
+
+    /** {@code taken} receives each change before it is made. */
+    private void makeAll(List<Change> taken) {
         List<Change> made = new ArrayList<>();
         for (Change next = changes.poll(); next != null; next = changes.poll()) {
-            next.ended = true;
+            taken.add(next);
             try {
                 if (next.make()) {
                     // No longer settled, so that one that changes nothing itself does not end before their pass.
@@ -913,7 +926,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     end(next);
                 }
             } catch (RuntimeException failure) {
-                next.failure = failure;
+                fail(next, failure);
             }
         }
         boolean onlyLeaving = made.stream().allMatch(Leaving.class::isInstance);
@@ -934,7 +947,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 if (one.refused != null && one.refused != failure) {
                     failure.addSuppressed(one.refused);
                 }
-                one.failure = failure;
+                fail(one, failure);
             }
         }
     }
@@ -944,6 +957,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         if (change.refused != null) {
             throw change.refused;
         }
+        change.ended = true;
+    }
+
+    private static void fail(Change change, RuntimeException failure) {
+        change.failure = failure;
+        change.ended = true;
     }
 
     /** The listeners of frontends that change together. */
@@ -968,8 +987,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             addresses.forEach((listeners, address) ->
                     externalDevices.put(listeners, externalDevice(listeners, address)));
             addresses.forEach((listeners, address) -> {
+                if (!address.publishes(listeners)) {
+                    // One that publishes all of it already goes on serving while the pass writes the others.
+                    address.dnsTransport = null;
+                }
                 address.listeners = listeners.ports();
-                address.dnsTransport = null;
                 address.externalTransport = listeners.externalTransport();
                 address.externalDevice = externalDevices.get(listeners);
                 address.externalIpv6 = listeners.externalIpv6();
@@ -1641,7 +1663,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         return complete;
     }
 
-    /** The routes of {@code active} that were not written yet. Plans only read, so they are made side by side. */
+    /**
+     * The routes of {@code active} that were not written yet. A plan changes nothing but what it learns about its own
+     * endpoint, such as the device behind a gateway endpoint's first route, so they are made side by side.
+     */
     private List<EndpointPolicy> planned(List<Endpoint> active, PassReads reads) {
         EndpointPolicy[] plans = new EndpointPolicy[active.size()];
         PolicyApplyBatch.run(IntStream.range(0, plans.length).<Runnable>mapToObj(index -> () -> {
