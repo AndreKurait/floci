@@ -5232,6 +5232,7 @@ def test_a_resource_of_a_default_pair_takes_no_default_of_its_own():
 
 def test_a_member_documented_as_a_name_or_an_arn_of_another_type_may_give_that_types_arn():
     for doc in (CLUSTER_DOC, "<p>The short name or full ARN of the cluster that hosts the task.</p>",
+                "<p>The short name or full Amazon Resource Name (ARN) of the cluster where to start your task.</p>",
                 # AWS's own typo, the "of" left out.
                 "<p>The short name or full Amazon Resource Name (ARN)the cluster that hosts the service to describe.</p>",
                 # The two the other way round, and the type before them past the first sentence.
@@ -6495,6 +6496,47 @@ def test_a_create_acting_on_other_types_alone_tags_what_it_makes_when_it_names_i
     assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=minting) == [
         {"type": "widget", "fill": {}}]
     assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=widget_model(True)) == []
+
+
+def answering_model(member: str, inputs: dict[str, str], tags: bool = True) -> dict:
+    """A create acting on a kind alone, carrying tags and answering an ARN in `member` of a structure, as ECS's
+    StartTask answers the `taskArn` of each `Task`."""
+    service = model({"CreateWidget": inputs})
+    shapes = service["shapes"]
+    shapes["Tags"] = {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}}
+    if tags:
+        shapes["CreateWidgetIn"]["members"]["Tags"] = {"shape": "Tags"}
+    shapes["Widget"] = {"type": "structure", "members": {member: {"shape": "String"}}}
+    shapes["CreateWidgetOut"] = {"type": "structure", "members": {"Widget": {"shape": "Widget"}}}
+    service["operations"]["CreateWidget"]["output"] = {"shape": "CreateWidgetOut"}
+    return {"svc": service}
+
+
+def test_a_create_using_the_type_it_acts_on_tags_what_it_answers_with_its_id_open():
+    def made(resource: str, answering: dict, *named: str) -> list[dict]:
+        formats = {"widget": "arn:${Partition}:svc:${Region}:${Account}:widget/" + resource,
+                   "kind": "arn:${Partition}:svc:${Region}:${Account}:kind/${KindName}",
+                   "shelf": "arn:${Partition}:svc:${Region}:${Account}:shelf/${ShelfName}"}
+        return r.makes_for("svc:CreateWidget", ["kind"], formats, members(*named), models=answering)
+
+    kind = {"KindName": "String"}
+    for member in ("WidgetArn", "Arn"):
+        assert made("${WidgetId}", answering_model(member, kind), "KindName") == [{"type": "widget", "fill": {}}]
+    # Without tags, or answering another resource's ARN or none, what it makes is not told.
+    for answering in (answering_model("WidgetArn", kind, tags=False), answering_model("RoleArn", kind),
+                      answering_model("WidgetStatus", kind)):
+        assert made("${WidgetId}", answering, "KindName") == []
+    # One made under the kind it acts on, as an EKS node group under its cluster, stays checked on the kind.
+    assert made("${KindName}/${WidgetId}", answering_model("WidgetArn", kind), "KindName") == []
+    # A shelf the request names, its action not acting on it, may be named by ARN or be the default one.
+    shelved = answering_model("WidgetArn", {**kind, "Shelf": "String"})
+    shelved["svc"]["shapes"]["CreateWidgetIn"]["members"]["Shelf"]["documentation"] = (
+        "<p>The short name or full Amazon Resource Name (ARN) of the shelf where to put the widget. If you do not "
+        "specify a shelf, the default shelf is assumed.</p>")
+    assert made("${ShelfName}/${WidgetId}", shelved, "KindName", "Shelf") == [
+        {"type": "widget", "fill": {"ShelfName": "Shelf"}, "arnOf": {"Shelf": "shelf"}, "defaults": {"Shelf": "shelf"}}]
+    # Where more than its id is not known, none is made: the shelf's owner here.
+    assert made("${ShelfOwner}/${ShelfName}/${WidgetId}", shelved, "KindName", "Shelf") == []
 
 
 def change_set_model(tags: bool = True, answered: bool = True) -> dict:

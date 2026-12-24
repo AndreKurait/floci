@@ -1178,7 +1178,7 @@ The roles and tags an ECS or EMR API sends are checked from the same generated t
 execution role and on a `TaskRoleArn` or `ExecutionRoleArn` override. `createCluster` needs it on its
 `ServiceRole`, the role of its `JobFlowRole` instance profile and its `AutoScalingRole`, each passed to the
 service the generated data names. The `Tags` of a `runTask` need `ecs:TagResource`, with `ecs:CreateAction`
-set to `RunTask`, on the task definition the call is checked on, and the `Tags` of a `createCluster` need
+set to `RunTask`, on the tasks it starts in its cluster (`task/<cluster>/*`), and the `Tags` of a `createCluster` need
 `elasticmapreduce:AddTags` on `*`, since `RunJobFlow` has no resource type. Both calls are checked with each tag as
 `aws:RequestTag/<key>` and the keys as `aws:TagKeys` too. The tags checked are the ones the resource gets:
 `runTask` passes its `Tags`, `PropagateTags` and `EnableECSManagedTags` to ECS as a direct `RunTask` does, and

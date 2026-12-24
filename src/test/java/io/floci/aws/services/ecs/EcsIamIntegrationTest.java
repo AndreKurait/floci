@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -106,6 +107,39 @@ class EcsIamIntegrationTest {
                     .statusCode(200).extract().path("tasks[0].taskArn"));
         }
         denied(call(user, "RunTask", Map.of("cluster", cluster, "taskDefinition", family + ":1")), "ecs:RunTask");
+    }
+
+    /**
+     * The tags of a task, or of a service, are checked on it in the cluster the request names, by name or ARN, or in
+     * the default cluster when it names none, never on the task definition a RunTask is authorized on.
+     */
+    @Test
+    void aNewTasksTagsAreCheckedInTheClusterTheRequestNamesOrTheDefaultOne() {
+        String family = family();
+        String cluster = cluster();
+        Map<String, Object> tagged = Map.of("taskDefinition", family, "tags", List.of(Map.of("key", "team", "value", "blue")));
+        String run = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"ecs:RunTask\","
+                + "\"ecs:CreateService\"],\"Resource\":\"*\"},{\"Effect\":\"Allow\",\"Action\":\"ecs:TagResource\",\"Resource\":\"";
+
+        String inCluster = user(run + arn("task/" + cluster + "/*") + "\"}]}");
+        for (String named : List.of(cluster, arn("cluster/" + cluster))) {
+            stopAfter(cluster, call(inCluster, "RunTask", with(tagged, "cluster", named)).statusCode(200)
+                    .extract().path("tasks[0].taskArn"));
+        }
+        denied(call(inCluster, "RunTask", tagged), "ecs:TagResource");
+        denied(call(user(run + arn("task-definition/" + family + ":*") + "\"}]}"), "RunTask",
+                with(tagged, "cluster", cluster)), "ecs:TagResource");
+
+        String notInDefault = user(run + "*\"},{\"Effect\":\"Deny\",\"Action\":\"ecs:TagResource\",\"Resource\":[\""
+                + arn("task/default/*") + "\",\"" + arn("service/default/*") + "\"]}]}");
+        denied(call(notInDefault, "RunTask", tagged), "ecs:TagResource");
+        denied(call(notInDefault, "CreateService", with(tagged, "serviceName", "blue")), "ecs:TagResource");
+    }
+
+    private static Map<String, Object> with(Map<String, Object> request, String member, Object value) {
+        Map<String, Object> with = new HashMap<>(request);
+        with.put(member, value);
+        return with;
     }
 
     /**

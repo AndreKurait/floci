@@ -1397,7 +1397,9 @@ that cluster too, which `UpdateService` acts on. A task definition ECS does not 
 `task-definition/*:*`. An operation whose action has no
 resource type in the Service Authorization Reference (`ListClusters`, `ListServices`, `DescribeTaskDefinition`,
 `DeregisterTaskDefinition`, the account settings) is checked on `*`. The roles a request passes are checked as
-`iam:PassRole` and the tags it sets as `ecs:TagResource`.
+`iam:PassRole` and the tags it sets as `ecs:TagResource` on what it makes: a new task's on `task/<cluster>/*`, a new
+service's on `service/<cluster>/<service>`, in the default cluster for a request naming none. Those of a container
+instance are checked on the cluster it registers in.
 
 ### Container secrets
 

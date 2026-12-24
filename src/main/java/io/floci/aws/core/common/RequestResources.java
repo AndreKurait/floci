@@ -1691,12 +1691,23 @@ public final class RequestResources {
      */
     public static List<String> created(String operation, String tagging, ContainerRequestContext ctx, String partition,
                                        String region, String accountId, Map<String, String> labels) {
+        return created(operation, tagging, ctx, partition, region, accountId, labels, null);
+    }
+
+    /**
+     * As {@link #created(String, String, ContainerRequestContext, String, String, String, Map)}, {@code stored} giving
+     * the default its service uses for a member the request leaves out ({@code defaults}): the tasks of a RunTask with
+     * no cluster are on ECS's default one, {@code task/default/*}.
+     */
+    static List<String> created(String operation, String tagging, ContainerRequestContext ctx, String partition,
+                                String region, String accountId, Map<String, String> labels,
+                                StoredResourceArns stored) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         return created(table, operation, tagging, resources -> served(operation, resources, ctx),
                 () -> queryForm(table, operation, IamConditionContextResolver.formParameters(ctx), ctx, labels),
                 () -> IamConditionContextResolver.formParameters(ctx).isEmpty()
                         ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null,
-                partition, region, accountId);
+                partition, region, accountId, stored);
     }
 
     /**
@@ -1947,23 +1958,52 @@ public final class RequestResources {
      */
     public static List<String> created(String operation, String tagging, SentRequest request, String partition,
                                        String region, String accountId) {
+        return created(operation, tagging, request, partition, region, accountId, null);
+    }
+
+    /** As {@link #created(String, String, SentRequest, String, String, String)}, {@code stored} giving defaults. */
+    static List<String> created(String operation, String tagging, SentRequest request, String partition,
+                                String region, String accountId, StoredResourceArns stored) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         return created(table, operation, tagging, resources -> resources,
-                () -> readForm(table, operation, request.form()), request::body, partition, region, accountId);
+                () -> readForm(table, operation, request.form()), request::body, partition, region, accountId, stored);
+    }
+
+    /**
+     * The default resources a service uses, and none it stores: what a create makes is none of those, whatever one of
+     * that name it holds already.
+     */
+    private record Defaults(StoredResourceArns stored) implements StoredResourceArns {
+
+        @Override
+        public String namespace() {
+            return stored.namespace();
+        }
+
+        @Override
+        public Optional<String> find(String type, List<String> names, String region) {
+            return Optional.empty();
+        }
+
+        @Override
+        public Optional<String> findDefault(String type, String region) {
+            return stored.findDefault(type, region);
+        }
     }
 
     /** The resources a Query request creates, as the direct request's tagging checks read them. */
-    public static List<String> createdOfForm(String operation, String tagging, Map<String, String> form,
-                                             String partition, String region, String accountId) {
+    static List<String> createdOfForm(String operation, String tagging, Map<String, String> form, String partition,
+                                      String region, String accountId, StoredResourceArns stored) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         return created(table, operation, tagging, resources -> resources, () -> readForm(table, operation, form),
-                () -> null, partition, region, accountId);
+                () -> null, partition, region, accountId, stored);
     }
 
     private static List<String> created(RequestResourceMembers.Table table, String operation, String tagging,
                                         UnaryOperator<List<RequestResourceMembers.Resource>> serving,
                                         Supplier<Map<String, String>> sentForm, Supplier<JsonNode> sentBody,
-                                        String partition, String region, String accountId) {
+                                        String partition, String region, String accountId,
+                                        StoredResourceArns stored) {
         List<RequestResourceMembers.Created> creates = operation == null ? null : table.creates().get(operation);
         List<RequestResourceMembers.Resource> made = operation == null || creates != null ? List.of()
                 : serving.apply(table.operations().getOrDefault(operation, List.of())).stream()
@@ -1982,7 +2022,8 @@ public final class RequestResources {
         Map<String, String> form = sentForm.get();
         Map<String, RequestResourceMembers.ArnFormat> formats = formats(table, operation);
         if (creates == null) {
-            return named(operation, made, formats, form, body, partition, region, accountId, null);
+            return named(operation, made, formats, form, body, partition, region, accountId, stored != null
+                    && made.stream().anyMatch(resource -> !resource.defaults().isEmpty()) ? new Defaults(stored) : null);
         }
         Set<String> arns = new LinkedHashSet<>();
         for (RequestResourceMembers.Created created : creates) {

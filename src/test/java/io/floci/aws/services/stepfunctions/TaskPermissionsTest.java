@@ -51,6 +51,7 @@ class TaskPermissionsTest {
     private static final String REDSHIFT_CLUSTER = "arn:aws:redshift:eu-west-1:111122223333:cluster:orders";
     private static final String ENDPOINT = "arn:aws:sns:eu-west-1:111122223333:endpoint/GCM/app/id";
     private static final String TASK_DEFINITION = "arn:aws:ecs:eu-west-1:111122223333:task-definition/orders:7";
+    private static final String TASKS = "arn:aws:ecs:eu-west-1:111122223333:task/default/*";
     private static final String SERVICE = "arn:aws:ecs:eu-west-1:111122223333:service/c/s";
     private static final String ANY_REVISION = "arn:aws:ecs:eu-west-1:111122223333:task-definition/*:*";
     private static final String EMR_CLUSTER = "arn:aws:elasticmapreduce:eu-west-1:111122223333:cluster/j-1";
@@ -965,7 +966,7 @@ class TaskPermissionsTest {
 
     /**
      * The tags a RunTask sends need {@code ecs:TagResource}, with the call that tags as {@code ecs:CreateAction}, on
-     * what the request-resources table gives the call, and RunTask itself is checked with them, as a direct RunTask is.
+     * the tasks it starts, in the default cluster here, and RunTask itself is checked with them, as a direct RunTask is.
      */
     @ParameterizedTest
     @ValueSource(strings = {"ecs:runTask", "ecs:runTask.sync"})
@@ -973,7 +974,7 @@ class TaskPermissionsTest {
         assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION, TAGGED),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
                         new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
-                        new Permission("ecs:TagResource", TASK_DEFINITION, tagged("ecs", "RunTask"))),
+                        new Permission("ecs:TagResource", TASKS, tagged("ecs", "RunTask"))),
                 TaskPermissions.of(integration(tail),
                         json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws"), null, ecs(), false, new TaskPermissions.ControlServices(null, null, null, null, null),
@@ -1000,7 +1001,7 @@ class TaskPermissionsTest {
                         new Permission("ecs:RunTask", TASK_DEFINITION, inCluster(TAGGED, "b")),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
                         new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
-                        new Permission("ecs:TagResource", TASK_DEFINITION, tagged("ecs", "RunTask"))),
+                        new Permission("ecs:TagResource", TASKS, tagged("ecs", "RunTask"))),
                 TaskPermissions.of(integration("ecs:runTask"),
                         json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws"), null, ecs(), false,

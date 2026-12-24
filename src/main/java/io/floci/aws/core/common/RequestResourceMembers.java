@@ -143,6 +143,8 @@ final class RequestResourceMembers {
     private static final Set<String> FILL_KEYS = Set.of("type", "fill", "when", "unless", "arnOf", "account", "accountOnly", "fixed",
             "made", "find", "endpoint", "default", "whenDefault", "unlessDefault", "defaults", "partialArn", "path",
             "renames", "catalog", "used", "inItsAccount", "unqualified", "oneOf", "elseAny");
+    /** The keys of a resource a create acting on none of its type makes. */
+    private static final Set<String> MAKES_KEYS = Set.of("type", "fill", "arnOf", "defaults", "apis");
     /** The keys of a resource each structure of a list names, or else any of its type: it is read no other way. */
     private static final Set<String> ELSE_ANY_KEYS = Set.of("type", "fill", "elseAny");
     /** The keys of a resource checked on the ARN of each value of a variable: it is read no other way. */
@@ -1276,8 +1278,9 @@ final class RequestResourceMembers {
             actsOn.put(operation.getKey(), types);
             List<Resource> made = new ArrayList<>();
             for (JsonNode resource : operation.getValue().path("makes")) {
-                if (!resource.isObject() || resource.size() != (resource.has("apis") ? 3 : 2) || !resource.has("type")
-                        || !resource.has("fill") || types.contains(JsonNodes.asText(resource.get("type")))) {
+                if (!resource.isObject() || !resource.has("type") || !resource.has("fill")
+                        || resource.properties().stream().anyMatch(member -> !MAKES_KEYS.contains(member.getKey()))
+                        || types.contains(JsonNodes.asText(resource.get("type")))) {
                     throw new IllegalStateException(RESOURCE_NAME + " makes " + resource + " for " + operation.getKey()
                             + ", no type's variables of a create acting on none or on other types alone");
                 }

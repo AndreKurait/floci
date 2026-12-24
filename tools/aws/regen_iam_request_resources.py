@@ -2704,7 +2704,7 @@ def with_absent_account(resources: list[dict], formats: dict[str, str], accounts
 # What botocore's documentation and shapes say a member names
 # --------------------------------------------------------------------------- #
 # Words that end a type's name in a member's documentation: "The name of the pipeline to start".
-DOC_STOP = {"to", "that", "you", "for", "which", "created", "from", "in", "of", "about", "whose", "with", "on",
+DOC_STOP = {"to", "that", "you", "for", "where", "which", "created", "from", "in", "of", "about", "whose", "with", "on",
             "belonging", "being", "containing", "the", "a", "an", "is", "are", "and", "or", "by", "used", "will",
             "should", "can", ""}
 # "The name of the pipeline", "Specifies the name or the CloudTrail ARN of the trail", "The ID of the delivery", "The URL of
@@ -5703,7 +5703,8 @@ def makes_for(operation: str, types: list[str], formats: dict[str, str], members
     itself stays checked on `*`. So is the resource a create whose request carries tags makes when its action acts
     on other types alone and the request names it in full, a field of a top-level structure included (`ConnectionInput.Name`
     for the connection Glue's `CreateConnection` makes, whose action acts on its connection type and catalog), the
-    create itself staying checked on those. A variable the create's response answers and its request carries no
+    create itself staying checked on those, or answers its ARN, all but its id known (`made_and_answered`). A variable
+    the create's response answers and its request carries no
     member of that name is one the service mints, so it stays open whatever member a rule would fill it from: Transfer
     Family's `ImportCertificate` answers the `CertificateId` of the certificate its `Certificate` holds. A create whose
     name names no one type makes the one the name of the action the Service Reference authorizes it as names:
@@ -5722,6 +5723,8 @@ def makes_for(operation: str, types: list[str], formats: dict[str, str], members
     if types:
         made = made_by_a_create_of_other_types(operation, types, formats, kinds[0], members, arn_members, labels,
                                                aliased, models)
+        made = made or made_and_answered(operation, types, formats, kinds[0], members, arn_members, labels, aliased,
+                                         models)
     else:
         made = [resource for resource in resources_for(create, kinds, formats, members, arn_members, labels,
                                                        aliased=aliased)
@@ -5902,6 +5905,54 @@ def made_by_a_create_of_other_types(operation: str, types: list[str], formats: d
     return [resource for resource in found if resource.get("type") == kind and variables
             and set(resource.get("fill", {})) | (set(variables) - named) == set(variables)
             and set(resource) == {"type", "fill"}][:1]
+
+
+def made_and_answered(operation: str, types: list[str], formats: dict[str, str], kind: str,
+                      members: dict[str, str], arn_members: set[str] | None, labels: dict[str, str] | None,
+                      aliased: set[str] | None, models: dict[str, dict] | None) -> list[dict]:
+    """The resource of the type a create whose action acts on other types alone makes, when its request carries tags
+    but does not name it in full, and its response answers its ARN, in a member named after the type or a bare `arn`:
+    the id its service ends the ARN in stays open. ECS's `RunTask`, authorized on its task definition, makes
+    `task/<ClusterName>/*`, where its tags are checked, as the resource being tagged. None for a create under a
+    resource its action acts on, one a member of the request names for both (an EKS node group's cluster) or
+    `creates_for` names it from: AWS has answered some of those on the parent (S3 Tables' `CreateTable`), and nothing
+    generated tells which. A member that may name a variable by an ARN, or be left out for its service's default,
+    says so as in every resource (`arnOf`, `defaults`: a task's `cluster`)."""
+    name = operation.split(":", 1)[1]
+    shapes = member_shapes(models or {}, name)
+    if kind in types or creates_for(operation, types, formats, members) \
+            or not any(stem(member) == "tag" or stem(shape) == "tag" for member, shape in shapes.items()) \
+            or not any(not field or related(field, stem(kind)) for field in answered_arn_members(name, models)):
+        return []
+
+    def named(kinds: list[str]) -> list[dict]:
+        return with_documented(operation, kinds, formats, models,
+                               resources_for(operation, kinds, formats, members, arn_members, labels, shapes, aliased))
+
+    acted_on = {member for resource in named(types) for member in resource.get("fill", {}).values()}
+    variables = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
+    found = with_arn_of(named([kind]), formats, name_or_arn_members(models, name),
+                        documented_name_or_arn_members(models, name))
+    return [resource for resource in with_documented_defaults(found, formats, defaulted_members(models, name))
+            if resource.get("type") == kind and {"type", "fill"} <= set(resource) <= {"type", "fill", "arnOf", "defaults"}
+            and not acted_on & set(resource["fill"].values())
+            and set(resource["fill"]) == set(variables[:-1])][:1]
+
+
+def answered_arn_members(name: str, models: dict[str, dict]) -> set[str]:
+    """The stems of the members of an operation's response that hold an ARN, a bare `arn` as an empty one: its
+    top-level ones, and those of a structure there or of each of a list's."""
+    found: set[str] = set()
+    for model in models.values():
+        spec, shapes = model["operations"].get(name), model["shapes"]
+        if spec is None or "output" not in spec:
+            continue
+        for member, ref in shapes[spec["output"]["shape"]].get("members", {}).items():
+            shape = shapes[ref["shape"]]
+            held = shapes[shape["member"]["shape"]] if shape["type"] == "list" else shape
+            found |= {stem(field) for field in ([member] if held["type"] == "string" else held.get("members", {}))
+                      if re.search(r"arn$", field, re.IGNORECASE)}
+    return found
 
 
 def by_members_key_is_empty(kinds: list[str], filled: dict[str, dict[str, str]]) -> bool:
@@ -13355,7 +13406,8 @@ def validate(document: dict) -> list[str]:
         for created in entry.get("creates", []) if isinstance(entry.get("creates", []), list) else [None]:
             problems += _created_problems(operation, created, set(types), formats.get(namespace, {}))
         for made in entry.get("makes", []) if isinstance(entry.get("makes", []), list) else [None]:
-            if not isinstance(made, dict) or not {"type", "fill"} <= set(made) <= {"type", "fill", "apis"} \
+            if not isinstance(made, dict) \
+                    or not {"type", "fill"} <= set(made) <= {"type", "fill", "arnOf", "defaults", "apis"} \
                     or made.get("type") in types:
                 problems.append(f"{operation} makes {made!r}, which is no type's variables of a create acting on "
                                 "none or on other types alone")

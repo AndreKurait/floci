@@ -265,13 +265,13 @@ public final class RequestChecks {
         boolean anyTagging = tagging.filter(TagOnCreate.Tagging::anyTagging).isPresent();
         for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
             tagChecks(operation, body, form, tagging.get(), tagAction, tagging.get().checked(), resources, partition,
-                    region, accountId).forEach(check -> checks.add(new Check(check.action(), check.resource(),
+                    region, accountId, stored).forEach(check -> checks.add(new Check(check.action(), check.resource(),
                     check.context(), check.part(), anyTagging ? TAGGING_ON_CREATE : null, null)));
         }
         // A member AWS checks a tagging action of its own for is checked for that action alone, as the filter does.
         for (TagOnCreate.Scoped scoped : tagging.map(TagOnCreate.Tagging::scoped).orElse(List.of())) {
             checks.addAll(tagChecks(operation, body, form, tagging.get(), scoped.action(), scoped.sets(), resources,
-                    partition, region, accountId));
+                    partition, region, accountId, stored));
         }
         // An action the operation needs beside its own takes the keys the request gives the operation's own
         // action, as the filter gives it them, with the tags. A Query request's form is read as the filter reads
@@ -630,13 +630,14 @@ public final class RequestChecks {
     private static List<Check> tagChecks(String operation, JsonNode body, Map<String, String> form,
                                          TagOnCreate.Tagging tagging,
                                          String tagAction, List<TagOnCreate.TagSet> sets, List<String> resources,
-                                         String partition, String region, String accountId) {
+                                         String partition, String region, String accountId,
+                                         StoredResourceArns stored) {
         // As the filter places it: one the tags need as the tagging operation needs it, where that operation would.
         String through = tagging.through().get(tagAction);
         String placed = through == null ? tagAction : null;
         List<String> created = form == null
-                ? RequestResources.created(operation, placed, body, partition, region, accountId)
-                : RequestResources.createdOfForm(operation, placed, form, partition, region, accountId);
+                ? RequestResources.created(operation, placed, SentRequest.json(body), partition, region, accountId, stored)
+                : RequestResources.createdOfForm(operation, placed, form, partition, region, accountId, stored);
         List<Check> checks = new ArrayList<>();
         List<Set<String>> entries = tagging.madeTagKeys().isEmpty() || form != null ? List.of()
                 : RequestResources.ofEntries(operation, SentRequest.json(body), partition, region, accountId, null);

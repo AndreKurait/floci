@@ -4434,7 +4434,9 @@ one id variable, whatever its format names it: Marketplace's `StartChangeSet`, w
 `ChangeSetTags` and answers `ChangeSetId`, is checked on the entities it changes and its tags on
 `<Catalog>/ChangeSet/*`, and Bedrock's `CreateGuardrail` and Timestream for InfluxDB's `CreateDbCluster`
 have their tags checked on `guardrail/*` and `db-cluster/*`, not on the profile or parameter group they
-name. A create making a type its tagging action does not take has its tags checked on
+name. So is the resource a create makes whose response answers its ARN, all but its id known: ECS's `RunTask` is
+checked on its task definition, and its tags on `task/<cluster>/*`. A create making a type its tagging action does
+not take has its tags checked on
 the narrower type of it the action takes, the variables that type adds open: Batch's
 `RegisterJobDefinition` is checked on `job-definition/<name>`, and its tags, which `batch:TagResource`
 takes on the revision it registers, on `job-definition/<name>:*`. Where the

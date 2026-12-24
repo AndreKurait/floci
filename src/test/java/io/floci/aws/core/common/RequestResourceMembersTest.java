@@ -1346,6 +1346,12 @@ class RequestResourceMembersTest {
         assertEquals(List.of("thing"), parseUnchecked("{\"namespaces\":{\"a\":[]}," + kinds
                 + ",\"operations\":{\"a:Op\":{\"types\":[\"kind\"],\"resources\":[]," + makes + "}}}")
                 .makes().get("a:Op").getFirst().types());
+        // A variable of it may be the name in an ARN of another type, or that type's default (ECS's RunTask).
+        Resource held = parseUnchecked("{\"namespaces\":{\"a\":[]}," + kinds.replace("${ThingName}",
+                "${KindName}/${ThingId}") + ",\"operations\":{\"a:Op\":{\"types\":[],"
+                + "\"resources\":[],\"makes\":[{\"type\":\"thing\",\"fill\":{\"KindName\":\"Kind\"},"
+                + "\"arnOf\":{\"Kind\":\"kind\"},\"defaults\":{\"Kind\":\"kind\"}}]}}}").makes().get("a:Op").getFirst();
+        assertEquals(List.of(Map.of("Kind", "kind"), Map.of("Kind", "kind")), List.of(held.arnOf(), held.defaults()));
         for (String bad : List.of("\"types\":[\"thing\"],\"resources\":[]," + makes, "\"types\":[],\"resources\":[],"
                 + "\"makes\":[{\"type\":\"thing\",\"fill\":{},\"made\":true}]", "\"types\":[],\"resources\":[],"
                 + "\"makes\":[{\"types\":[\"thing\"],\"arn\":\"ThingArn\"}]")) {

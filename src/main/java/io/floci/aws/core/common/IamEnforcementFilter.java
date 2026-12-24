@@ -1720,7 +1720,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // it for what the request creates (RequestResources#taggedThrough), whatever types the action acts on.
         String through = tagging.through().get(tagAction);
         List<String> created = RequestResources.created(operation, through == null ? tagAction : null, ctx,
-                requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
+                requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx),
+                arnBuilder.storedResourceArns(operation.substring(0, operation.indexOf(':'))));
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         List<String> sharedKeys = entry == null ? List.of() : entry.sharedKeys().getOrDefault(tagAction, List.of());
         List<String> accountKeys = RequestConditionKeys.callerAccountKeys(action);
