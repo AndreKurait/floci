@@ -78,9 +78,7 @@ public final class CfnHandlerWork {
         if (!ctx.isUpdate() || unfinished || stub || changes.requiresReplacement()) {
             requireCreate(resource, properties, ctx);
             if (ctx.isUpdate() && !stub && changes.requiresReplacement() && CfnReplacementPolicy.deletesInline(type)) {
-                // Its provisioner deletes the replaced resource while the update runs, not in the cleanup after it.
-                handlers.requireChange(type, List.of(Work.DELETE), null, UnaryOperator.identity(),
-                        ctx.priorPhysicalId(), resource.getAttributes(), ctx.region());
+                requireDelete(resource, ctx);
             }
             if (ctx.isUpdate() && !stub && !changes.requiresReplacement()) {
                 resource.getAttributes().put(WORK_ATTR, Work.CREATE.name());
@@ -183,6 +181,14 @@ public final class CfnHandlerWork {
             asksCreate = true;
             handlers.requireCreate(resource.getResourceType(), properties, ctx.engine()::resolveNode,
                     ctx.engine().stackTagKeys(), ctx.region());
+        }
+    }
+
+    /** Requires what deleting the replaced resource takes, while the update runs and not in the cleanup after it. */
+    void requireDelete(StackResource resource, ProvisionContext ctx) {
+        if (asks(resource.getResourceType())) {
+            handlers.requireChange(resource.getResourceType(), List.of(Work.DELETE), null, UnaryOperator.identity(),
+                    ctx.priorPhysicalId(), resource.getAttributes(), ctx.region());
         }
     }
 

@@ -90,7 +90,13 @@ class CloudFormationLogsPoliciesIntegrationTest extends CloudFormationEnforcemen
 
         deploy("UpdateStack", root, accountPolicy("a", "two", ""), "UPDATE_COMPLETE");
         assertThat(accountPolicies().getFirst().policyDocument(), containsString("two"));
-        deploy("UpdateStack", root, accountPolicy("b", "two", ""), "UPDATE_COMPLETE");
+        String[] puts = {"logs:PutAccountPolicy", "logs:PutDataProtectionPolicy"};
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(puts)), accountPolicy("b", "two", ""),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(reason(), containsString("is not authorized to perform: logs:DeleteAccountPolicy"));
+        assertEquals(List.of(name + "a"), accountPolicies().stream().map(AccountPolicy::policyName).toList());
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(puts), allow("logs:DeleteAccountPolicy")),
+                accountPolicy("b", "two", ""), "UPDATE_COMPLETE");
         assertEquals(List.of(name + "b"), accountPolicies().stream().map(AccountPolicy::policyName).toList());
 
         deleteStack(root);

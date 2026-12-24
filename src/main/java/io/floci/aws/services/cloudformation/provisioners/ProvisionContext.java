@@ -160,6 +160,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
+    /** Requires what deleting the resource an update replaces needs, for a provisioner that does so itself. */
+    void requireDelete(StackResource resource) {
+        if (handlerWork != null && isUpdate()) {
+            handlerWork.requireDelete(resource, this);
+        }
+    }
+
     /**
      * Whether a rollback puts the resource back on its previous properties through this provision. What the
      * resource records of its last provision then describes the attempted properties, not the ones put back, and

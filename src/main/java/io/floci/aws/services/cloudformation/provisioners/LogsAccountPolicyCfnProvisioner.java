@@ -75,6 +75,9 @@ public class LogsAccountPolicyCfnProvisioner implements CfnResourceProvisioner {
                     + "' was not found.", 404);
         }
         boolean removes = held != null && !keeps && !"Retain".equals(r.getUpdateReplacePolicy());
+        if (removes) {
+            ctx.requireDelete(r);
+        }
         if (keeps || removes) {
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
             snapshot.put("removed", removes ? ctx.priorPhysicalId() : null);
