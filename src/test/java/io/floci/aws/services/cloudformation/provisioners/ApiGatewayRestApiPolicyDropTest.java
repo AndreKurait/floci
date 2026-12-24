@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -26,9 +27,12 @@ import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -107,6 +111,20 @@ class ApiGatewayRestApiPolicyDropTest {
         assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, decision(methodArn));
     }
 
+    @Test
+    void anUpdateWhosePolicyDoesNotResolveLeavesTheOneThatDecides() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+        provisioner.provision(r, mapper.readTree(DECLARED_PROPERTIES), context(null, null));
+        ProvisionContext unresolved = context(r.getPhysicalId(), mapper.readTree(DECLARED_PROPERTIES));
+        AwsException failure = new AwsException("ValidationError", "Policy document contains unresolved intrinsics", 400);
+        doThrow(failure).when(unresolved.engine()).resolveJsonAttributeStrict(any());
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> provisioner.provision(r, mapper.readTree(DECLARED_PROPERTIES), unresolved)));
+
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, decision(methodArn(r.getPhysicalId())));
+    }
+
     private static String methodArn(String apiId) {
         return "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/prod/GET/items";
     }
@@ -124,7 +142,7 @@ class ApiGatewayRestApiPolicyDropTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(engine.resolveJsonAttribute(any())).thenAnswer(inv -> {
+        when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             if (node == null || node.isMissingNode() || node.isNull()) {
                 return null;

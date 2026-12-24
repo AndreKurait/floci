@@ -385,7 +385,7 @@ class ApiGatewayRestApiPolicyAccessTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(engine.resolveJsonAttribute(any())).thenAnswer(inv -> {
+        when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             if (node == null || node.isMissingNode() || node.isNull()) {
                 return null;

@@ -2245,7 +2245,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     /** {@link #ctx(String)} whose engine also resolves a JSON-valued property, as the real engine does. */
     private ProvisionContext policyCtx(String priorPhysicalId) {
         ProvisionContext ctx = ctx(priorPhysicalId);
-        when(ctx.engine().resolveJsonAttribute(any())).thenAnswer(inv -> {
+        when(ctx.engine().resolveJsonAttributeStrict(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             if (node == null || node.isMissingNode() || node.isNull()) {
                 return null;
