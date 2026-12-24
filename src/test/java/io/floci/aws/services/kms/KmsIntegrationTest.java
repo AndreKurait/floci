@@ -589,7 +589,7 @@ class KmsIntegrationTest {
     }
 
     @Test
-    void generateRandomWithRecipientReturnsError() {
+    void generateRandomWithARecipientHoldingNoDocumentReturnsError() {
         given()
             .header("X-Amz-Target", "TrentService.GenerateRandom")
             .contentType(KMS_CONTENT_TYPE)
@@ -1980,9 +1980,8 @@ class KmsIntegrationTest {
     }
 
     /**
-     * AWS accepts KEY_AGREEMENT for NIST-standard ECC key specs at CreateKey, even though
-     * Floci has no DeriveSharedSecret operation yet. Matching AWS at the CreateKey boundary
-     * is deliberate; this guards against an over-broad tightening.
+     * AWS accepts KEY_AGREEMENT for NIST-standard ECC key specs at CreateKey, as DeriveSharedSecret
+     * needs; this guards against an over-broad tightening.
      */
     @Test
     void createKeyAllowsKeyAgreementForNistEccSpecs() {

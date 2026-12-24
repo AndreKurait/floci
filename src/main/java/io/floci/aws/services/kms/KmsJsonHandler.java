@@ -27,6 +27,9 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
+import java.security.interfaces.RSAPublicKey;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -47,36 +50,44 @@ public class KmsJsonHandler {
     private final KmsListedGranteeServicePrincipals listedPrincipals;
     private final KmsGrantCallers grantCallers;
     private final KmsCustomKeyStoreService customKeyStores;
+    private final KmsAttestationDocuments attestationDocuments;
+    private final SecureRandom secureRandom = new SecureRandom();
 
     @Inject
     public KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver,
                           KmsListedGranteeServicePrincipals listedPrincipals, KmsGrantCallers grantCallers,
-                          KmsCustomKeyStoreService customKeyStores) {
+                          KmsCustomKeyStoreService customKeyStores, KmsAttestationDocuments attestationDocuments) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.regionResolver = regionResolver;
         this.listedPrincipals = listedPrincipals;
         this.grantCallers = grantCallers;
         this.customKeyStores = customKeyStores;
+        this.attestationDocuments = attestationDocuments;
     }
 
     KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver,
                    KmsListedGranteeServicePrincipals listedPrincipals, KmsGrantCallers grantCallers) {
-        this(service, objectMapper, regionResolver, listedPrincipals, grantCallers, null);
+        this(service, objectMapper, regionResolver, listedPrincipals, grantCallers, null, null);
     }
 
     KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver,
                    KmsListedGranteeServicePrincipals listedPrincipals) {
-        this(service, objectMapper, regionResolver, listedPrincipals, null, null);
+        this(service, objectMapper, regionResolver, listedPrincipals, null, null, null);
     }
 
     KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver,
                    KmsCustomKeyStoreService customKeyStores) {
-        this(service, objectMapper, regionResolver, null, null, customKeyStores);
+        this(service, objectMapper, regionResolver, customKeyStores, null);
+    }
+
+    KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver,
+                   KmsCustomKeyStoreService customKeyStores, KmsAttestationDocuments attestationDocuments) {
+        this(service, objectMapper, regionResolver, null, null, customKeyStores, attestationDocuments);
     }
 
     KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver) {
-        this(service, objectMapper, regionResolver, null, null, null);
+        this(service, objectMapper, regionResolver, null, null, null, null);
     }
 
     private String listed(Object principal) {
@@ -201,6 +212,7 @@ public class KmsJsonHandler {
             case "Verify" -> used(action, dryRun, handleVerify(request, region));
             case "GenerateMac" -> used(action, dryRun, handleGenerateMac(request, region));
             case "VerifyMac" -> used(action, dryRun, handleVerifyMac(request, region));
+            case "DeriveSharedSecret" -> used(action, dryRun, handleDeriveSharedSecret(request, region));
             case "CreateAlias" -> handleCreateAlias(request, region);
             case "UpdateAlias" -> handleUpdateAlias(request, region);
             case "DeleteAlias" -> handleDeleteAlias(request, region);
@@ -573,10 +585,11 @@ public class KmsJsonHandler {
         String requestKeyId = JsonNodes.asText(request.path("KeyId"), null);
         String algorithm = JsonNodes.asText(request.path("EncryptionAlgorithm"), null);
 
+        Optional<RSAPublicKey> recipient = recipient("Decrypt", request);
         KmsService.DecryptResult result = service.decryptAndResolveKey(ciphertext, context, region, requestKeyId, algorithm);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("Plaintext", Base64.getEncoder().encodeToString(result.plaintext()));
+        putPlaintext(response, "Plaintext", result.plaintext(), recipient.orElse(null));
         if (result.keyArn() != null) {
             response.put("KeyId", result.keyArn());
         }
@@ -590,11 +603,12 @@ public class KmsJsonHandler {
         Integer numberOfBytes = readNumberOfBytes("GenerateDataKey", request);
         Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
 
+        Optional<RSAPublicKey> recipient = recipient("GenerateDataKey", request);
         Map<String, Object> result = service.generateDataKey(keyId, spec, numberOfBytes, context, region,
                 "GenerateDataKey");
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("Plaintext", Base64.getEncoder().encodeToString((byte[]) result.get("Plaintext")));
+        putPlaintext(response, "Plaintext", (byte[]) result.get("Plaintext"), recipient.orElse(null));
         response.put("CiphertextBlob", Base64.getEncoder().encodeToString((byte[]) result.get("CiphertextBlob")));
         response.put("KeyId", (String) result.get("KeyId"));
         return Response.ok(response).build();
@@ -619,10 +633,11 @@ public class KmsJsonHandler {
         String spec = readDataKeyPairSpec(request);
         Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
 
+        Optional<RSAPublicKey> recipient = recipient("GenerateDataKeyPair", request);
         KmsService.DataKeyPair result = service.generateDataKeyPair(keyId, spec, context, region);
 
         ObjectNode response = dataKeyPairResponse(result);
-        response.put("PrivateKeyPlaintext", Base64.getEncoder().encodeToString(result.privateKeyPlaintext()));
+        putPlaintext(response, "PrivateKeyPlaintext", result.privateKeyPlaintext(), recipient.orElse(null));
         return Response.ok(response).build();
     }
 
@@ -643,6 +658,66 @@ public class KmsJsonHandler {
         response.put("KeyId", result.keyArn());
         response.put("KeyPairSpec", result.keyPairSpec());
         return response;
+    }
+
+    private Response handleDeriveSharedSecret(JsonNode request, String region) {
+        byte[] peerPublicKey = requireSizedBlob(request, "PublicKey", false, KmsService.MAX_PUBLIC_KEY_BYTES);
+        String algorithm = JsonNodes.asText(request.path("KeyAgreementAlgorithm"), null);
+        Optional<RSAPublicKey> recipient = recipient("DeriveSharedSecret", request);
+
+        KmsService.SharedSecret result = service.deriveSharedSecret(JsonNodes.asText(request.path("KeyId")), algorithm,
+                peerPublicKey, region);
+
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("KeyId", result.keyArn());
+        putPlaintext(response, "SharedSecret", result.secret(), recipient.orElse(null));
+        response.put("KeyAgreementAlgorithm", algorithm);
+        response.put("KeyOrigin", result.keyOrigin());
+        return Response.ok(response).build();
+    }
+
+    /**
+     * The key the response of {@code operation} is encrypted under: that of the verified attestation document the
+     * request's {@code Recipient} holds, empty where the request has none. A Recipient holding no document, or one with
+     * no key, is refused, never answered in plaintext.
+     */
+    private Optional<RSAPublicKey> recipient(String operation, JsonNode request) {
+        KmsRequestShapes.Attestation attestation = KmsRequestShapes.attestation();
+        JsonNode recipient = request.path(attestation.recipient());
+        if (recipient.isMissingNode() || recipient.isNull()) {
+            return Optional.empty();
+        }
+        String algorithm = JsonNodes.asText(recipient.path("KeyEncryptionAlgorithm"), null);
+        if (algorithm != null) {
+            KmsService.validateEnumMember("recipient.keyEncryptionAlgorithm", algorithm,
+                    KmsRequestShapes.enumValues(operation, attestation.recipient() + ".KeyEncryptionAlgorithm"));
+        }
+        byte[] document = requireSizedBlob(recipient, attestation.member(), false,
+                (int) attestation.length().max());
+        RSAPublicKey key = attestationDocuments.verify(document).recipientKey();
+        if (key == null) {
+            throw new AwsException("ValidationException", "The attestation document has no public key.", 400);
+        }
+        return Optional.of(key);
+    }
+
+    /**
+     * Puts {@code plaintext} in {@code response} as {@code member}, or, for a non-null recipient, encrypted under it as
+     * {@code CiphertextForRecipient} in its place.
+     */
+    private void putPlaintext(ObjectNode response, String member, byte[] plaintext,
+                              RSAPublicKey recipient) {
+        if (recipient == null) {
+            response.put(member, Base64.getEncoder().encodeToString(plaintext));
+            return;
+        }
+        try {
+            response.put("CiphertextForRecipient", Base64.getEncoder().encodeToString(
+                    RecipientEnvelope.seal(recipient, plaintext, secureRandom)));
+        } catch (GeneralSecurityException e) {
+            throw new AwsException("ValidationException",
+                    "The public key of the attestation document cannot encrypt the response.", 400);
+        }
     }
 
     private Response handleReEncrypt(JsonNode request, String region) {
@@ -1124,11 +1199,7 @@ public class KmsJsonHandler {
     }
 
     private Response handleGenerateRandom(JsonNode request, String region) {
-        if (!request.path("Recipient").isMissingNode()) {
-            throw new AwsException("ValidationException",
-                    "Recipient is not supported for GenerateRandom without Nitro Enclave support.",
-                    400);
-        }
+        Optional<RSAPublicKey> recipient = recipient("GenerateRandom", request);
         if (!request.path("CustomKeyStoreId").isMissingNode()) {
             throw new AwsException("ValidationException",
                     "Custom key stores are not supported.",
@@ -1140,7 +1211,7 @@ public class KmsJsonHandler {
         int numberOfBytes = JsonNodes.asInt(request.path("NumberOfBytes"), 0);
         byte[] randomBytes = service.generateRandom(numberOfBytes);
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("Plaintext", Base64.getEncoder().encodeToString(randomBytes));
+        putPlaintext(response, "Plaintext", randomBytes, recipient.orElse(null));
         return Response.ok(response).build();
     }
 
@@ -1387,6 +1458,10 @@ public class KmsJsonHandler {
         } else if (KmsKeyUsage.GENERATE_VERIFY_MAC == key.getKeyUsage()
                 && key.getKeySpec().getKeyType() == KmsKeySpec.KeyType.HMAC) {
                     response.putArray("MacAlgorithms").add(key.getKeySpec().getAlgorithm().getFirst().getAlgName());
-            }
+        } else if (KmsKeyUsage.KEY_AGREEMENT == key.getKeyUsage()) {
+            ArrayNode keyAgreementAlgorithms = response.putArray("KeyAgreementAlgorithms");
+            KmsRequestShapes.enumValues("DeriveSharedSecret", "KeyAgreementAlgorithm")
+                    .forEach(keyAgreementAlgorithms::add);
+        }
     }
 }

@@ -2,6 +2,8 @@ package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
 
+import java.util.Optional;
+
 /**
  * Spells a value a request member carries the way its service spells the member's botocore shape, for the condition
  * keys IAM reads from request members (Route 53 spells a {@code DNSName} as its record names are spelled, so
@@ -28,5 +30,14 @@ public interface RequestConditionSpelling {
      */
     default JsonNode requestBody(JsonNode body) {
         return body;
+    }
+
+    /**
+     * The document a member of {@code shape} holds as {@code text}, for a key the table reads from a field of it, where
+     * the service encodes that shape its own way (the signed attestation document KMS takes): a missing node for a
+     * document the service refuses, which gives no key a value, and empty for any other shape, whose document is JSON.
+     */
+    default Optional<JsonNode> document(String shape, String text) {
+        return Optional.empty();
     }
 }

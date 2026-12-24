@@ -91,6 +91,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -147,6 +148,7 @@ public class IamConditionContextResolver {
     private static final Logger LOG = Logger.getLogger(IamConditionContextResolver.class);
     /** Reads the JSON document a request member holds as a string (an EventBridge rule's event pattern). */
     private static final ObjectMapper DOCUMENT_MAPPER = JacksonConfig.jsonMapper();
+    private static final BiFunction<String, String, JsonNode> JSON_DOCUMENTS = (member, text) -> jsonDocument(text);
     /** A member's place in a format of members the request condition key table gives ({@code {VPC.VPCId}}). */
     private static final Pattern MEMBER_PLACE = Pattern.compile("\\{([^}]+)}");
     /** The variable in a key's name, which each value the table reads for it fills: {@code ${EncryptionContextKey}}. */
@@ -1680,10 +1682,12 @@ public class IamConditionContextResolver {
         String entry = RequestConditionKeys.entry(requestAction(operation), operation);
         JsonNode json = body == null || spelling == null ? body : spelling.requestBody(body);
         Set<String> unselected = RequestResources.unselectedOfBody(operation, body);
+        BiFunction<String, String, JsonNode> documents = documents(entry, spelling);
         Function<String, List<String>> values = member -> {
             String input = RequestConditionKeys.inputMember(entry, member);
             return json == null || unselected.contains(input) ? List.of()
-                    : memberValues(json, input, "boolean".equals(RequestConditionKeys.type(entry, member)));
+                    : memberValues(json, input, "boolean".equals(RequestConditionKeys.type(entry, member)),
+                            (ignored, text) -> documents.apply(member, text));
         };
         Function<String, Map<String, List<String>>> filled = member -> {
             String input = RequestConditionKeys.inputMember(entry, member);
@@ -1854,7 +1858,7 @@ public class IamConditionContextResolver {
      * spells one, is no member of a body, so it gives none.
      */
     public static List<String> bodyValues(String member, JsonNode body) {
-        return body == null ? List.of() : memberValues(body, member, false);
+        return body == null ? List.of() : memberValues(body, member, false, JSON_DOCUMENTS);
     }
 
     /** The value a handler binding a parameter reads: none for one absent or blank. */
@@ -1983,13 +1987,13 @@ public class IamConditionContextResolver {
             return null;
         }
         String namespace = action.substring(0, action.indexOf(':'));
+        RequestConditionSpelling spelling = requestConditionSpelling(namespace);
         // An action whose members the table reads for some APIs alone is read in the protocol of the API the request
         // reached the service by: SES's SendEmail in v1's Query form or in v2's JSON body.
         Predicate<String> reads = operation == null ? null
                 : apiReads(RequestConditionKeys.entryApis(entry), RequestResources.requestApi(operation, ctx), ctx);
         String protocol = reads == null ? RequestConditionKeys.protocol(entry)
                 : RequestConditionKeys.protocol(entry, reads);
-        RequestConditionSpelling spelling = requestConditionSpelling(namespace);
         List<String> bodyMembers = Stream.concat(keys.stream()
                         .flatMap(key -> RequestConditionKeys.members(entry, key).stream()),
                         RequestConditionKeys.headerMembers(entry).stream())
@@ -2022,8 +2026,10 @@ public class IamConditionContextResolver {
                 return null;
             }
             jsonBody = json;
+            BiFunction<String, String, JsonNode> documents = documents(entry, spelling);
             body = member -> json == null ? List.of()
-                    : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
+                    : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)),
+                            documents);
             filled = member -> json == null ? Map.of()
                     : filledValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
         } else {
@@ -2086,7 +2092,7 @@ public class IamConditionContextResolver {
             Function<String, List<String>> own = member -> !member.startsWith(field) ? values.apply(member)
                     : unselected.contains(member) ? List.of()
                     : memberValues(element, member.substring(field.length()),
-                            "boolean".equals(RequestConditionKeys.type(entry, member)));
+                            "boolean".equals(RequestConditionKeys.type(entry, member)), JSON_DOCUMENTS);
             // An entry giving none of the keys (no Source and no DetailType) is read as giving none of them.
             each.add(Objects.requireNonNullElse(requestConditions(entry, member -> formattedValues(entry, member, own),
                     filled, has, named, found, spelling), Map.of()));
@@ -2338,11 +2344,13 @@ public class IamConditionContextResolver {
      * The scalar values of the member at {@code member} in a JSON body, a path as the table writes it: the values at
      * the path ({@link #jsonValues}), or, for a string member holding a JSON document, the path after {@code #} read
      * in each document it holds (an EventBridge rule's {@code EventPattern#source.*}, the literal strings of its
-     * {@code source}). A document that is not JSON, which the handler refuses, names nothing. A {@code bool} member
+     * {@code source}), as {@code documents} reads the document of the member it is given. A document it cannot read,
+     * which the handler refuses, names nothing. A {@code bool} member
      * is read as AWS's JSON deserializers read one ({@link JsonBooleanCoercion#deserialized}): a string {@code yes}
      * is {@code true}, and a number, which they refuse before the request is authorized, names nothing.
      */
-    private static List<String> memberValues(JsonNode body, String member, boolean bool) {
+    private static List<String> memberValues(JsonNode body, String member, boolean bool,
+                                             BiFunction<String, String, JsonNode> documents) {
         int document = member.indexOf('#');
         if (document < 0) {
             return jsonValues(body, member.split("\\."), 0, new ArrayList<>(), bool);
@@ -2350,14 +2358,35 @@ public class IamConditionContextResolver {
         List<String> found = new ArrayList<>();
         for (String text : jsonValues(body, member.substring(0, document).split("\\."), 0, new ArrayList<>(),
                 false)) {
-            try {
-                jsonValues(DOCUMENT_MAPPER.readTree(text), member.substring(document + 1).split("\\."), 0, found,
-                        bool);
-            } catch (JacksonException ignored) {
-                // A document that is not JSON names nothing; the handler refuses the request.
-            }
+            jsonValues(documents.apply(member, text), member.substring(document + 1).split("\\."), 0, found, bool);
         }
         return found;
+    }
+
+    /** The JSON document {@code text} is; null for one that is not JSON, which the handler refuses. */
+    private static JsonNode jsonDocument(String text) {
+        try {
+            return DOCUMENT_MAPPER.readTree(text);
+        } catch (JacksonException ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Reads the document a member of a request for {@code entry} holds, by the member and its text: as {@code spelling}
+     * reads one of the member's shape, or else as JSON. Each document is read once, whichever of its fields the
+     * request's keys are read from: KMS verifies the signature of an attestation document, which 59 keys are read from.
+     */
+    private static BiFunction<String, String, JsonNode> documents(String entry, RequestConditionSpelling spelling) {
+        if (spelling == null) {
+            return JSON_DOCUMENTS;
+        }
+        Map<List<String>, Optional<JsonNode>> read = new HashMap<>();
+        return (member, text) -> {
+            String shape = RequestConditionKeys.shape(entry, member);
+            return read.computeIfAbsent(Arrays.asList(shape, text), document -> spelling.document(shape, text)
+                    .or(() -> Optional.ofNullable(jsonDocument(text)))).orElse(null);
+        };
     }
 
     /**
@@ -2680,7 +2709,8 @@ public class IamConditionContextResolver {
         JsonNode body = request.body();
         boolean form = !request.form().isEmpty();
         Function<String, List<String>> values = form ? named -> formValues(request.form(), named)
-                : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)));
+                : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)),
+                        JSON_DOCUMENTS);
         AwsArnUtils.Arn owner = keyOwner(action, values, accountId, region);
         Map<String, List<String>> conditions = sentConditions(action, request,
                 resource -> RequestResources.resourceArns(action, resource, request,
@@ -2759,7 +2789,7 @@ public class IamConditionContextResolver {
      * {@link #requestConditions(String, SentRequest, String, String)} reads it ({@link #headersStandIn}).
      */
     static boolean readsFromHeaders(String action, String key, SentRequest request) {
-        return headersStandIn(action, key, sentValues(action, request));
+        return headersStandIn(action, key, sentValues(action, request, null));
     }
 
     /**
@@ -2776,16 +2806,19 @@ public class IamConditionContextResolver {
         // A Query request fills no key from a map's entries, as the filter reads one.
         Function<String, Map<String, List<String>>> filled = form ? NOTHING_FILLED
                 : member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member)));
-        return requestConditions(action, sentValues(action, request), filled,
+        return requestConditions(action, sentValues(action, request, spelling), filled,
                 member -> !form && body != null && body.hasNonNull(member), resourceArns, valueArns, spelling);
     }
 
     /** The values each member of a request for {@code action} carrying {@code request} gives, formatted. */
-    private static Function<String, List<String>> sentValues(String action, SentRequest request) {
+    private static Function<String, List<String>> sentValues(String action, SentRequest request,
+                                                             RequestConditionSpelling spelling) {
         JsonNode body = request.body();
         boolean form = !request.form().isEmpty();
+        BiFunction<String, String, JsonNode> documents = documents(action, spelling);
         Function<String, List<String>> values = form ? named -> formValues(request.form(), named)
-                : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)));
+                : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)),
+                        documents);
         // A member the table reads for some APIs alone is read in a request of their protocols alone, a form for
         // Query's and a JSON body for the others': a v2 SendEmail's JSON body gives no ses:FromAddress from a Source
         // member v1's form has.

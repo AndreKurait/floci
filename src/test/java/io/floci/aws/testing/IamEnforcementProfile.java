@@ -44,6 +44,10 @@ import java.util.Map;
  *   <li>{@code floci.services.cloudwatchmetrics.metric-condition-key-prefix=example} gives CloudWatch
  *   requests condition keys of their metrics. {@code MetricConditionKeysIntegrationTest} relies on it.
  *   No other policy here names a key of that prefix.</li>
+ *   <li>{@code floci.services.kms.attestation} trusts the root certificate {@link NitroAttestation} signs
+ *   attestation documents under, and maps one value of PCR8 to Amazon ECS.
+ *   {@code KmsAttestationEnforcementIntegrationTest} relies on it, to see the condition keys such a document
+ *   gives. No other class here sends one.</li>
  * </ul>
  *
  * <p>SCP enforcement is inert for every other class. An SCP only applies to a member account of an
@@ -76,6 +80,10 @@ public class IamEnforcementProfile implements QuarkusTestProfile {
         overrides.put("floci.services.iam.partner-permission-boundaries-path",
                 "src/test/resources/partner-permission-boundaries.json");
         overrides.put("floci.services.cloudwatchmetrics.metric-condition-key-prefix", "example");
+        overrides.put("floci.services.kms.attestation.trusted-root-certificates-path",
+                NitroAttestation.create().save());
+        overrides.put("floci.services.kms.attestation.pcr8-service-names.\"" + "08".repeat(48) + "\"",
+                "ecs.amazonaws.com");
         return overrides;
     }
 
