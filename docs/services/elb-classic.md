@@ -237,6 +237,9 @@ and [node ownership across zones](../design/classic-multiaz.md).
   The configured health timeout bounds the whole connection, handshake and response probe.
   Continuous response progress does not extend that deadline; expiry closes the probe socket.
   Health probes do not authenticate backend certificates.
+- For faster local tests, [`floci.services.elbv2.max-health-check-interval-millis`](elb.md) caps the
+  interval of these checks, too, for each instance until that is in service. After that the instance
+  is checked at the load balancer's own interval, which `DescribeLoadBalancers` answers in any case.
 - Between registration and the first successful check an instance reports `OutOfService` with
   reason code `ELB`, as it does on AWS.
 - Health is tracked per account, so two accounts can each have a load balancer with the same name

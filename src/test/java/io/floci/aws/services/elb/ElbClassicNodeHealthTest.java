@@ -48,6 +48,7 @@ class ElbClassicNodeHealthTest {
     private final AtomicInteger goodChecks = new AtomicInteger();
     private final AtomicInteger badChecks = new AtomicInteger();
     private final AtomicBoolean goodReachable = new AtomicBoolean(true);
+    private final EmulatorConfig.ElbV2ServiceConfig elbV2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
     private Vertx vertx;
     private ElbClassicHealthChecker health;
 
@@ -57,6 +58,7 @@ class ElbClassicNodeHealthTest {
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         when(config.services()).thenReturn(services);
         when(services.elb()).thenReturn(mock(EmulatorConfig.ElbServiceConfig.class));
+        when(services.elbv2()).thenReturn(elbV2);
         when(frontends.enabled()).thenReturn(true);
         when(frontends.probesFor(lb, INSTANCE)).thenAnswer(invocation -> nodes.get());
         when(frontends.current(eq(lb), any())).thenAnswer(invocation -> {
@@ -104,6 +106,40 @@ class ElbClassicNodeHealthTest {
                 });
         verify(frontends, never()).healthChanged(lb, bad, ElbClassicHealthChecker.InstanceHealth.inService());
         verify(frontends).healthChanged(lb, good, ElbClassicHealthChecker.InstanceHealth.inService());
+    }
+
+    @Test
+    void theIntervalCeilingHoldsForANodeUntilItHasTheInstanceInService() {
+        when(elbV2.maxHealthCheckIntervalMillis()).thenReturn(10L);
+        health.startMonitoring(lb);
+        health.registerInstances(lb, List.of(INSTANCE));
+
+        await().atMost(Duration.ofSeconds(3)).until(() -> "InService".equals(health.getHealth(lb, INSTANCE).state()));
+
+        int checksInService = goodChecks.get();
+        int otherChecks = badChecks.get();
+        await().atMost(Duration.ofSeconds(3)).until(() -> badChecks.get() > otherChecks + 5);
+        assertEquals(checksInService, goodChecks.get(), "an instance in service has the load balancer's own interval");
+    }
+
+    @Test
+    void aTickOfTheIntervalCeilingStartsNoCheckBesideOneThatRuns() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        when(frontends.probe(eq(good), any(), anyInt())).thenAnswer(invocation -> {
+            goodChecks.incrementAndGet();
+            return release.await(5, TimeUnit.SECONDS);
+        });
+        when(elbV2.maxHealthCheckIntervalMillis()).thenReturn(10L);
+        try {
+            health.startMonitoring(lb);
+            health.registerInstances(lb, List.of(INSTANCE));
+            await().atMost(Duration.ofSeconds(3)).until(() -> badChecks.get() > 5);
+            // The registration's own check and the timer's first tick are both the load balancer's.
+            assertTrue(goodChecks.get() <= 2, "checks that ran at once: " + goodChecks.get());
+        } finally {
+            release.countDown();
+        }
+        await().atMost(Duration.ofSeconds(3)).until(() -> "InService".equals(health.getHealth(lb, INSTANCE).state()));
     }
 
     @Test
